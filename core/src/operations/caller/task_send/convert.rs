@@ -85,7 +85,8 @@ impl RefusalOf for OutboxError {
                 CallField::Call,
                 &detail,
             ),
-            OutboxError::MalformedPayload { .. } => {
+            OutboxError::MalformedPayload { .. }
+            | OutboxError::UnsupportedPayloadVersion { .. } => {
                 contract_defect(ContractDefect::HeldCommandPayloadMalformed)
             }
             OutboxError::CorruptCommandRecord { .. } => stored_defect(StoredWhat::CommandRecord),

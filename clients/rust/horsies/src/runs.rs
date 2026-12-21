@@ -452,6 +452,10 @@ pub trait RunRef:
     ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
         None
     }
+    /// The workflow form of a workflow rerun from the ref's type (`Graph` or `DurableFunction`).
+    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
+        None
+    }
 }
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
@@ -708,6 +712,15 @@ impl<In, T, E> TaskRunRef<In, T, E> {
         self.task_name.as_deref().unwrap_or("")
     }
 
+    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `TaskById` call).
+    pub(crate) fn of_id_any(id: TaskRunId) -> TaskRunRef<In, T, E> {
+        TaskRunRef {
+            id,
+            task_name: None,
+            types: PhantomData,
+        }
+    }
+
     pub(crate) fn run_id(&self) -> RunId {
         RunId::Task(self.id.clone())
     }
@@ -778,6 +791,16 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         RunId::Workflow(self.id.clone())
     }
 
+    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    pub(crate) fn of_id_any(id: WorkflowRunId) -> DurableRunRef<In, T, E> {
+        DurableRunRef {
+            id,
+            workflow_name: None,
+            workflow_version: None,
+            types: PhantomData,
+        }
+    }
+
     /// A ref of the same durable function, with the same readers, for the workflow run `id`.
     pub(crate) fn with_run_id(&self, id: &RunId) -> DurableRunRef<In, T, E> {
         match id {
@@ -838,6 +861,16 @@ impl<In, T> GraphRunRef<In, T> {
 
     pub(crate) fn run_id(&self) -> RunId {
         RunId::Workflow(self.id.clone())
+    }
+
+    /// A ref from the id alone with any phantom type parameters (for `DeferredCall::parse` of a `WorkflowById` call).
+    pub(crate) fn of_id_any(id: WorkflowRunId) -> GraphRunRef<In, T> {
+        GraphRunRef {
+            id,
+            workflow_name: None,
+            workflow_version: None,
+            types: PhantomData,
+        }
     }
 
     /// A ref of the same graph, with the same readers, for the workflow run `id`.
@@ -970,6 +1003,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
                 )
             })
     }
+    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
+        Some(horsies_core::definitions::WorkflowForm::DurableFunction)
+    }
 }
 
 impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for GraphRunRef<In, T> {
@@ -1008,6 +1044,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
                     horsies_core::definitions::WorkflowForm::Graph,
                 )
             })
+    }
+    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
+        Some(horsies_core::definitions::WorkflowForm::Graph)
     }
 }
 

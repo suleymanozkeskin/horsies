@@ -482,6 +482,12 @@ pub(crate) fn decode_held_signal_payload(
     kind: HeldSignalKind,
     bytes: &[u8],
 ) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated held signal payload version"));
+    };
+    if version != COMMAND_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let body = bytes
         .strip_prefix(payload_header(kind).as_slice())
         .ok_or_else(|| malformed("held signal payload header does not match its kind"))?;
@@ -494,6 +500,12 @@ pub(crate) fn decode_held_signal_payload(
 pub(crate) fn decode_outbox_signal_payload(
     bytes: &[u8],
 ) -> Result<(HeldSignalCommand, HeldCallOrigin), OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated outbox signal payload version"));
+    };
+    if version != super::call_names::OUTBOX_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let body = bytes
         .strip_prefix(outbox_signal_header().as_slice())
         .ok_or_else(|| malformed("outbox signal payload header does not match a signal"))?;

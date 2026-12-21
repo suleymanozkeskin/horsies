@@ -42,6 +42,7 @@ use crate::broker::outbox::{
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
     HeldWrite, HeldWriteError, Keying, RunDefinition, WorkflowRerunCommand,
 };
+use crate::broker::registries::WorkflowForm;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
@@ -156,7 +157,7 @@ pub(crate) async fn prepare_workflow_rerun_for_relay(
     operator_reason: &str,
     key: RerunKey,
     trace: Option<crate::workflow_engine::start::WorkflowStartTrace>,
-) -> Result<(WorkflowRerunCommand, RunDefinition), WorkflowRerunError> {
+) -> Result<(WorkflowRerunCommand, WorkflowForm), WorkflowRerunError> {
     use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
     let located = locate_workflow_run(horsies_pool, log, source_run_id)
         .await
@@ -181,13 +182,13 @@ pub(crate) async fn prepare_workflow_rerun_for_relay(
     let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
     let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
     let start = prepare_rerun_start(&request, &source, &plain_input, codec)?;
-    let definition = source.definition();
+    let form = source.form();
     let command = WorkflowRerunCommand {
         source: source.location,
         rerun_root_workflow_run_id: rerun_root_of(&source),
         start,
     };
-    Ok((command, definition))
+    Ok((command, form))
 }
 
 /// Writes the rerun `command` in the caller's open transaction `run`: inline

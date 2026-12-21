@@ -254,6 +254,10 @@ pub struct RerunWorkflowRunRequest {
     /// The source workflow definition from the client's ref: the app's list
     /// check and the deferred call definition of an outbox rerun.
     pub workflow: Option<WorkflowTarget>,
+    /// The workflow form from the caller's ref type when `workflow` is absent
+    /// (an id-only run ref). Carries `Graph` or `DurableFunction` so an app
+    /// outbox rerun preserves the ref's form while the relay locates by id.
+    pub form: Option<WorkflowForm>,
 }
 
 wire_request!(RerunWorkflowRunRequest {
@@ -263,6 +267,7 @@ wire_request!(RerunWorkflowRunRequest {
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,
     workflow: Option<WorkflowTarget> => CallField::Workflow,
+    form: Option<WorkflowForm> => CallField::Workflow,
 });
 
 /// The signal of a call: v9 `payload` (its declared name and its value),

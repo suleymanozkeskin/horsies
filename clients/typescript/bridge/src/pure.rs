@@ -418,6 +418,23 @@ fn definition_fields(definition: RunDefinition) -> DefinitionFields {
             workflow_version: None,
             workflow_form: None,
         },
+        RunDefinition::TaskById => DefinitionFields {
+            form: "TASK_BY_ID",
+            task_name: None,
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: None,
+        },
+        RunDefinition::WorkflowById { form } => DefinitionFields {
+            form: "WORKFLOW_BY_ID",
+            task_name: None,
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: Some(match form {
+                WorkflowForm::Graph => "GRAPH",
+                WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+            }),
+        },
     }
 }
 

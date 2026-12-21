@@ -1341,6 +1341,11 @@ def build_rerun_in_caller_call(
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
             trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
             workflow=workflow,
+            form=(
+                wo.RerunWorkflowRunInCallerReqCallFormGraph()
+                if isinstance(source, GraphRunRef)
+                else wo.RerunWorkflowRunInCallerReqCallFormDurableFunction()
+            ),
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)

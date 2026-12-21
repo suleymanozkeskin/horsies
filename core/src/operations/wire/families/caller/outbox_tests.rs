@@ -1,6 +1,6 @@
 //! One test for each outbox call of a caller transaction with the horsies pool
 //! unreachable: the call checks only the app's definitions and writes one
-//! version 3 row (the names form) to the app database outbox.
+//! version 4 row (the names form) to the app database outbox.
 
 #![deny(
     clippy::too_many_lines,
@@ -109,7 +109,7 @@ impl OutboxFixture {
         assert_eq!(
             payload.first().copied(),
             Some(3),
-            "payload version 3: the names form"
+            "payload version 4: the names form"
         );
         answer
     }
@@ -509,22 +509,63 @@ async fn outbox_send_batch_refuses_a_total_over_the_declared_stored_limit() {
 }
 
 #[tokio::test]
-async fn outbox_task_rerun_without_a_task_definition_is_refused_name_invalid() {
+async fn outbox_task_rerun_without_a_task_definition_writes_a_task_by_id_row() {
     let f = OutboxFixture::new().await;
     let source = Uuid::from_u128(7);
     let call = json!({
         "source": source.to_string(),
         "reason": "again",
     });
-    let record = f.refusal("rerun_task_run_in_caller", call, &[]).await;
+    let answer = f
+        .call_and_check("rerun_task_run_in_caller", call, &[], 4, "queued")
+        .await;
     assert_eq!(
-        (
-            record["class"].as_str(),
-            record["code"].as_str(),
-            record["field"].as_str()
-        ),
-        (Some("InvalidCall"), Some("NAME_INVALID"), Some("task")),
-        "{record}"
+        answer["call"]["definition"],
+        json!({ "kind": "task_by_id" }),
+        "{answer}"
     );
-    assert_eq!(f.row_count().await, 0);
+    let text = answer["call"]["text"].as_str().expect("call text");
+    let record = crate::broker::outbox::DeferredCallRecord::parse(text).expect("parse text");
+    assert_eq!(
+        record.definition,
+        crate::broker::outbox::RunDefinition::TaskById
+    );
+}
+
+#[tokio::test]
+async fn outbox_workflow_rerun_without_a_workflow_definition_writes_a_workflow_by_id_row() {
+    let f = OutboxFixture::new().await;
+    let source = Uuid::from_u128(9);
+    for (form_json, expected_form) in [
+        (
+            json!({ "kind": "graph" }),
+            crate::broker::registries::WorkflowForm::Graph,
+        ),
+        (
+            json!({ "kind": "durable_function" }),
+            crate::broker::registries::WorkflowForm::DurableFunction,
+        ),
+    ] {
+        let call = json!({
+            "source": source.to_string(),
+            "reason": "again",
+            "form": form_json,
+        });
+        let answer = f
+            .call_and_check("rerun_workflow_run_in_caller", call, &[], 8, "deferred")
+            .await;
+        assert_eq!(
+            answer["call"]["definition"],
+            json!({ "kind": "workflow_by_id", "form": form_json }),
+            "{answer}"
+        );
+        let text = answer["call"]["text"].as_str().expect("call text");
+        let record = crate::broker::outbox::DeferredCallRecord::parse(text).expect("parse text");
+        assert_eq!(
+            record.definition,
+            crate::broker::outbox::RunDefinition::WorkflowById {
+                form: expected_form,
+            }
+        );
+    }
 }

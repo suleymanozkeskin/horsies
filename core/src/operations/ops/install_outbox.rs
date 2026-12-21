@@ -143,6 +143,7 @@ fn install_failure(error: OutboxError, site: &crate::operations::CallSite) -> Fa
         | OutboxError::CallOfAnotherDatabase { .. }
         | OutboxError::CallStorageMismatch { .. }
         | OutboxError::MalformedPayload { .. }
+        | OutboxError::UnsupportedPayloadVersion { .. }
         | OutboxError::CorruptCommandRecord { .. }) => error.failure(site),
     }
 }

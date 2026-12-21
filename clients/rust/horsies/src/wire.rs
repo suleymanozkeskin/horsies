@@ -880,6 +880,7 @@ pub(crate) fn rerun_workflow_request(
     key: Option<&Once>,
     reason: &str,
     workflow: Option<(&str, u16, horsies_core::definitions::WorkflowForm)>,
+    form: Option<horsies_core::definitions::WorkflowForm>,
 ) -> Result<RerunWorkflowRunRequest, InvalidCall> {
     let call = CallName::Rerun;
     let reason = text(call, "reason", reason)?;
@@ -899,6 +900,7 @@ pub(crate) fn rerun_workflow_request(
         trace: crate::trace_context::send_trace(call, "reason")?,
         run: None,
         workflow,
+        form,
     })
 }
 
@@ -1309,7 +1311,7 @@ mod tests {
         let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(2),
         ));
-        let request = rerun_workflow_request(&workflow, None, "retry", None).expect("built");
+        let request = rerun_workflow_request(&workflow, None, "retry", None, None).expect("built");
         assert!(request.key.is_none());
         let long = "x".repeat(100_000);
         assert_eq!(

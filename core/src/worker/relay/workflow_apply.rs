@@ -25,19 +25,26 @@ use super::{
     InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY, ROLLBACK_SAVEPOINT_RELAY_APPLY,
     SAVEPOINT_RELAY_APPLY,
 };
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     decode_held_workflow_payload, decode_workflow_rerun_payload, encode_refused_answer,
     encode_workflow_applied_answer, encode_workflow_rerun_answer, CallRefusedAtApply,
     HeldCallOrigin, HeldWorkflowKind,
 };
-use crate::db::{Transaction, WorkDeadline};
+use crate::broker::registries::WorkflowForm;
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartMode, StartWorkflowError,
 };
+
+static READ_WORKFLOW_FORM_BY_NAME: TypedStatement = TypedStatement::new(
+    "relay_read_workflow_form_by_name",
+    "SELECT form FROM horsies.horsies_workflows WHERE name = $1",
+    &[ParameterType::Text],
+);
 
 /// How the relay treats a start that did not apply.
 pub(super) enum StartApplyFailure {
@@ -125,7 +132,7 @@ pub(super) async fn apply_held_workflow_rerun(
     let Ok((command, origin)) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    apply_workflow_rerun_command(tx, log, &command, origin, deadline).await
+    apply_workflow_rerun_command(tx, log, &command, origin, None, deadline).await
 }
 
 /// Applies one prepared workflow rerun command (the decoded held command, or
@@ -135,6 +142,7 @@ pub(super) async fn apply_workflow_rerun_command(
     log: StatementLog,
     command: &crate::broker::outbox::WorkflowRerunCommand,
     origin: HeldCallOrigin,
+    source_form: Option<WorkflowForm>,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let lineage = origin.rerun_start_lineage(
@@ -158,7 +166,23 @@ pub(super) async fn apply_workflow_rerun_command(
                     command.start.workflow_run_id
                 );
             };
-            let (answer_code, answer_detail) = encode_workflow_rerun_answer(command, outcome);
+            let form = match outcome {
+                crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Started {
+                    form,
+                    ..
+                } => *form,
+                crate::workflow_engine::start_statement::StartWorkflowItemOutcome::Replayed {
+                    ..
+                } => match source_form {
+                    Some(form) => form,
+                    None => {
+                        read_workflow_form_by_name(tx, log, &command.start.workflow_name, deadline)
+                            .await?
+                    }
+                },
+            };
+            let (answer_code, answer_detail) =
+                encode_workflow_rerun_answer(command, outcome, form)?;
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,
@@ -178,6 +202,40 @@ pub(super) async fn apply_workflow_rerun_command(
             StartApplyFailure::Database(error) => Err(RelayError::Broker(error)),
         },
     }
+}
+
+async fn read_workflow_form_by_name(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_name: &str,
+    deadline: WorkDeadline,
+) -> Result<WorkflowForm, RelayError> {
+    let owned_name = workflow_name.to_owned();
+    let statement = READ_WORKFLOW_FORM_BY_NAME
+        .bind()
+        .value(&owned_name)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline)
+        .await
+        .map_err(|error| RelayError::Broker(BrokerError::from(error)))?;
+    let Some(row) = rows.first() else {
+        return Err(RelayError::Broker(BrokerError::RowDecode(
+            crate::broker::core_rows::RowDecodeError::Shape {
+                statement: READ_WORKFLOW_FORM_BY_NAME.name(),
+                reason: format!("workflow {workflow_name:?} has no registered form"),
+            },
+        )));
+    };
+    let code: i16 = column(row, &READ_WORKFLOW_FORM_BY_NAME, "form")
+        .map_err(|error| RelayError::Broker(BrokerError::from(error)))?;
+    WorkflowForm::from_i16(code).map_err(|error| {
+        RelayError::Broker(BrokerError::RowDecode(
+            crate::broker::core_rows::RowDecodeError::Shape {
+                statement: READ_WORKFLOW_FORM_BY_NAME.name(),
+                reason: error.to_string(),
+            },
+        ))
+    })
 }
 
 async fn release_savepoint(

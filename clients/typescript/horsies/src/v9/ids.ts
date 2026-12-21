@@ -80,7 +80,9 @@ export type HeldRunsOf =
       readonly workflowVersion: number;
       readonly form: "GRAPH" | "DURABLE_FUNCTION";
     }
-  | { readonly kind: "SIGNAL_TARGET" };
+  | { readonly kind: "SIGNAL_TARGET" }
+  | { readonly kind: "TASK_BY_ID" }
+  | { readonly kind: "WORKFLOW_BY_ID"; readonly form: "GRAPH" | "DURABLE_FUNCTION" };
 
 /** The definition of the runs of a held call in a wire answer of a caller transaction. */
 export type WireHeldDefinition =
@@ -91,7 +93,12 @@ export type WireHeldDefinition =
       readonly version: number;
       readonly form: { readonly kind: "graph" | "durable_function" };
     }
-  | { readonly kind: "signal_target" };
+  | { readonly kind: "signal_target" }
+  | { readonly kind: "task_by_id" }
+  | {
+      readonly kind: "workflow_by_id";
+      readonly form: { readonly kind: "graph" | "durable_function" };
+    };
 
 /** The `call` member of a held answer: its text, its verb and the definition of its runs. */
 export interface WireHeldCall {
@@ -154,6 +161,13 @@ function heldRunsOfWire(definition: WireHeldDefinition): HeldRunsOf {
       };
     case "signal_target":
       return { kind: "SIGNAL_TARGET" };
+    case "task_by_id":
+      return { kind: "TASK_BY_ID" };
+    case "workflow_by_id":
+      return {
+        kind: "WORKFLOW_BY_ID",
+        form: definition.form.kind === "graph" ? "GRAPH" : "DURABLE_FUNCTION",
+      };
   }
 }
 
@@ -170,6 +184,10 @@ function sameRunsOf(a: HeldRunsOf, b: HeldRunsOf): boolean {
       );
     case "SIGNAL_TARGET":
       return b.kind === "SIGNAL_TARGET";
+    case "TASK_BY_ID":
+      return b.kind === "TASK_BY_ID";
+    case "WORKFLOW_BY_ID":
+      return b.kind === "WORKFLOW_BY_ID" && a.form === b.form;
   }
 }
 
@@ -821,6 +839,16 @@ function heldRunsOfFacts(
 
     case "SIGNAL_TARGET":
       return { kind: "SIGNAL_TARGET" };
+    case "TASK_BY_ID":
+      return { kind: "TASK_BY_ID" };
+    case "WORKFLOW_BY_ID": {
+      if (facts.workflowForm !== "GRAPH" && facts.workflowForm !== "DURABLE_FUNCTION") {
+        throw new HorsiesDefect(subject, "the core named workflow runs by id and no form");
+      }
+
+      return { kind: "WORKFLOW_BY_ID", form: facts.workflowForm };
+    }
+
     case null:
     case undefined:
       throw new HorsiesDefect(subject, "the core named runs and no form");

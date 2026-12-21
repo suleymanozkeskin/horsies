@@ -159,9 +159,45 @@ def test_an_applied_start_batch_gives_the_started_runs() -> None:
 
 
 def test_an_applied_workflow_rerun_gives_rerun() -> None:
-    applied = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(run=_RUN_A, source=_RUN_B, rerun_root=_RUN_B)
+    applied = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
+        run=_RUN_A,
+        source=_RUN_B,
+        rerun_root=_RUN_B,
+        form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormDurableFunction(),
+    )
     answer = _apply(HeldVerb.WORKFLOW_RERUN).applied(applied)
     assert isinstance(answer, horsies.Rerun) and not answer.already_rerun
+
+    replay = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayed(
+        run=_RUN_A,
+        end=None,
+        kept_until=None,
+        form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunKeyReplayedFormGraph(),
+    )
+    keyed = _apply(HeldVerb.WORKFLOW_RERUN_KEYED).applied(replay)
+    assert isinstance(keyed, horsies.Rerun) and keyed.already_rerun
+    with pytest.raises(horsies.HorsiesDefect):
+        _apply(HeldVerb.WORKFLOW_RERUN).applied(replay)
+
+
+def test_an_applied_workflow_rerun_reads_the_located_form_of_the_answer() -> None:
+    forms: list[str] = []
+    apply = HeldApply(
+        HeldVerb.WORKFLOW_RERUN,
+        lambda run: TaskRunRef(TaskRunId._from_uuid(run), 'pay', None),
+        (_RUN_A,),
+        typing.Never,
+        form_ref=lambda run, form: (forms.append(form), TaskRunRef(TaskRunId._from_uuid(run), 'pay', None))[1],
+    )
+    applied = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
+        run=_RUN_A,
+        source=_RUN_B,
+        rerun_root=_RUN_B,
+        form=wo.CallAnswerAnsAppliedOutcomeWorkflowRerunAppliedFormGraph(),
+    )
+    answer = apply.applied(applied)
+    assert isinstance(answer, horsies.Rerun) and not answer.already_rerun
+    assert forms == ['GRAPH']
 
 
 def test_an_outcome_of_another_verb_is_a_defect_that_names_both() -> None:

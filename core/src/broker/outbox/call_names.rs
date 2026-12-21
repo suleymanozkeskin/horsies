@@ -1,9 +1,14 @@
-//! The names form of a separate app database outbox row (payload version 3):
+//! The names form of a separate app database outbox row (payload version 4):
 //! names, the encoded input and the pre-assigned run id. The relay resolves the
 //! names on the horsies database when it applies the row.
 //!
 //! Same-database held rows keep the prepared form (`COMMAND_PAYLOAD_VERSION`,
 //! version 2). The relay tells the two forms apart by the first byte alone.
+//!
+//! The payload version changes when the layout changes. Pre-1.0 app outboxes
+//! have no migration: drain the outbox rows before you upgrade the workers and
+//! producers that write and relay them. A row of an unknown version is refused
+//! with [`OutboxError::UnsupportedPayloadVersion`].
 
 #![deny(
     clippy::too_many_lines,
@@ -43,7 +48,7 @@ use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, Wor
 /// The first byte of a names-form outbox payload. The relay reads the first
 /// byte to choose the decoder, so it differs from the prepared form's
 /// `COMMAND_PAYLOAD_VERSION`.
-pub(crate) const OUTBOX_PAYLOAD_VERSION: u8 = 3;
+pub(crate) const OUTBOX_PAYLOAD_VERSION: u8 = 4;
 const _: () = assert!(
     OUTBOX_PAYLOAD_VERSION != super::COMMAND_PAYLOAD_VERSION,
     "the names form and the prepared form of a held call need different first bytes",
@@ -124,7 +129,8 @@ pub(crate) struct OutboxTaskRerun {
     pub(crate) operator_reason: String,
     pub(crate) key: Option<OutboxOnce>,
     pub(crate) trace: Option<TaskSendTrace>,
-    pub(crate) source_task_name: String,
+    /// `None` for an id-only run ref; the relay locates the source run by id.
+    pub(crate) source_task_name: Option<String>,
 }
 
 /// The names form of a workflow rerun row (kind 8).
@@ -135,8 +141,8 @@ pub(crate) struct OutboxWorkflowRerun {
     pub(crate) operator_reason: String,
     pub(crate) key: Option<OutboxOnce>,
     pub(crate) trace: Option<WorkflowStartTrace>,
-    pub(crate) workflow_name: String,
-    pub(crate) version: i16,
+    /// `None` for an id-only run ref; the relay locates the source run by id.
+    pub(crate) target: Option<(String, i16)>,
     pub(crate) form: WorkflowForm,
 }
 
@@ -669,7 +675,13 @@ pub(crate) fn encode_outbox_task_rerun(rerun: &OutboxTaskRerun) -> Result<Vec<u8
     write_text(&mut buf, &rerun.operator_reason)?;
     write_opt_once(&mut buf, rerun.key.as_ref())?;
     write_trace(&mut buf, rerun.trace.as_ref()).map_err(|_| malformed("bad task trace"))?;
-    write_text(&mut buf, &rerun.source_task_name)?;
+    match &rerun.source_task_name {
+        None => buf.push(0),
+        Some(name) => {
+            buf.push(1);
+            write_text(&mut buf, name)?;
+        }
+    }
     finish_payload(buf)
 }
 
@@ -690,8 +702,14 @@ pub(crate) fn encode_outbox_workflow_rerun(
             write_text(&mut buf, &trace.trace_carrier)?;
         }
     }
-    write_text(&mut buf, &rerun.workflow_name)?;
-    buf.extend_from_slice(&rerun.version.to_be_bytes());
+    match &rerun.target {
+        None => buf.push(0),
+        Some((name, version)) => {
+            buf.push(1);
+            write_text(&mut buf, name)?;
+            buf.extend_from_slice(&version.to_be_bytes());
+        }
+    }
     buf.push(u8::try_from(rerun.form.as_i16()).map_err(|_| malformed("bad workflow form code"))?);
     finish_payload(buf)
 }
@@ -710,6 +728,12 @@ pub(crate) fn encode_outbox_signal_or_start(
 }
 
 fn body_of<'a>(kind: CallerCommandKind, bytes: &'a [u8]) -> Result<BinaryReader<'a>, OutboxError> {
+    let Some(&version) = bytes.first() else {
+        return Err(malformed("truncated outbox payload version"));
+    };
+    if version != OUTBOX_PAYLOAD_VERSION {
+        return Err(OutboxError::UnsupportedPayloadVersion { found: version });
+    }
     let body = bytes
         .strip_prefix(header(kind).as_slice())
         .ok_or_else(|| malformed("outbox payload header does not match its kind"))?;
@@ -797,7 +821,11 @@ pub(crate) fn decode_outbox_task_rerun(bytes: &[u8]) -> Result<OutboxTaskRerun, 
     let operator_reason = reader.read_string().map_err(bad)?;
     let key = read_opt_once(&mut reader)?;
     let trace = read_trace(&mut reader).map_err(bad)?;
-    let source_task_name = reader.read_string().map_err(bad)?;
+    let source_task_name = match reader.read_u8().map_err(bad)? {
+        0 => None,
+        1 => Some(reader.read_string().map_err(bad)?),
+        _ => return Err(malformed("bad task rerun name tag")),
+    };
     finish(reader)?;
     Ok(OutboxTaskRerun {
         new_task_run_id,
@@ -831,8 +859,15 @@ pub(crate) fn decode_outbox_workflow_rerun(
         }
         _ => return Err(malformed("bad workflow rerun trace tag")),
     };
-    let workflow_name = reader.read_string().map_err(bad)?;
-    let version = reader.read_i16().map_err(bad)?;
+    let target = match reader.read_u8().map_err(bad)? {
+        0 => None,
+        1 => {
+            let workflow_name = reader.read_string().map_err(bad)?;
+            let version = reader.read_i16().map_err(bad)?;
+            Some((workflow_name, version))
+        }
+        _ => return Err(malformed("bad workflow rerun target tag")),
+    };
     let form_code = reader.read_u8().map_err(bad)?;
     let form = WorkflowForm::from_i16(i16::from(form_code))
         .map_err(|_| malformed("bad workflow rerun form"))?;
@@ -843,8 +878,7 @@ pub(crate) fn decode_outbox_workflow_rerun(
         operator_reason,
         key,
         trace,
-        workflow_name,
-        version,
+        target,
         form,
     })
 }

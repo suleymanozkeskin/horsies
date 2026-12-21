@@ -2332,13 +2332,13 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
     case "WORKFLOW":
       return {
         task: () => failWrite("a held call of workflow runs names a task run"),
-        workflow: (id) =>
+        workflow: (id, locatedForm) =>
           // SAFETY: the form names which run ref the workflow run has.
           makeWorkflowRunRef(
             id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due"),
             undefined,
             true,
-            runsOf.form,
+            locatedForm ?? runsOf.form,
             { workflowName: runsOf.workflowName, workflowVersion: runsOf.workflowVersion },
           ) as AnyWorkflowRunRef,
         replySchema,
@@ -2347,6 +2347,25 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
       return {
         task: () => failWrite("a held signal makes no run ref"),
         workflow: () => failWrite("a held signal makes no run ref"),
+        replySchema,
+      };
+    case "TASK_BY_ID":
+      return {
+        task: (id) => makeTaskRunRef(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due"), undefined, true),
+        workflow: () => failWrite("a held call of task runs names a workflow run"),
+        replySchema,
+      };
+    case "WORKFLOW_BY_ID":
+      return {
+        task: () => failWrite("a held call of workflow runs names a task run"),
+        workflow: (id, locatedForm) =>
+          // SAFETY: the form names which run ref the workflow run has.
+          makeWorkflowRunRef(
+            id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due"),
+            undefined,
+            true,
+            locatedForm ?? runsOf.form,
+          ) as AnyWorkflowRunRef,
         replySchema,
       };
   }
@@ -2461,7 +2480,13 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
     case "RERUN":
       return ["task_rerun_applied", "workflow_rerun_applied"];
     case "RERUN_KEYED":
-      return ["task_rerun_applied", "workflow_rerun_applied", "task_key_replayed", "workflow_key_replayed"];
+      return [
+        "task_rerun_applied",
+        "workflow_rerun_applied",
+        "workflow_rerun_key_replayed",
+        "task_key_replayed",
+        "workflow_key_replayed",
+      ];
     case "SIGNAL":
       return ["signal_sent"];
     case "SIGNAL_OR_START":
@@ -2476,7 +2501,8 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
 export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
   const subject = "app.callAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
-  const workflowRef = (uuid: string): AnyWorkflowRunRef => refs.workflow(makeWorkflowRunIdFromUuid(uuid));
+  const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
+    refs.workflow(makeWorkflowRunIdFromUuid(uuid), form);
 
   if (!appliedKindsOfVerb(verb).includes(outcome.kind)) {
     throw new HorsiesDefect(subject, `the core gave the applied outcome ${outcome.kind}, which no apply of ${verb} makes`);
@@ -2500,7 +2526,19 @@ export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswer
         ? makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: true }, undefined, subject)
         : makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: true }, undefined, subject);
     case "workflow_rerun_applied":
-      return makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: false }, undefined, subject);
+      return makeOutcome(
+        "RERUN",
+        { run: workflowRef(outcome.run, locatedFormOf(outcome.form)), alreadyRerun: false },
+        undefined,
+        subject,
+      );
+    case "workflow_rerun_key_replayed":
+      return makeOutcome(
+        "RERUN",
+        { run: workflowRef(outcome.run, locatedFormOf(outcome.form)), alreadyRerun: true },
+        undefined,
+        subject,
+      );
     case "workflow_batch_applied":
       return makeOutcome(
         "BATCH_STARTED",
@@ -2713,7 +2751,10 @@ export function serializeAppConfigForBridge(
 /** The refs that a write makes: the engine knows the definition (or the form) of the call. */
 interface WriteRefs {
   readonly task: (id: TaskRunId | WorkflowRunId) => AnyTaskRunRef;
-  readonly workflow: (id: TaskRunId | WorkflowRunId) => AnyWorkflowRunRef;
+  readonly workflow: (
+    id: TaskRunId | WorkflowRunId,
+    locatedForm?: "GRAPH" | "DURABLE_FUNCTION" | undefined,
+  ) => AnyWorkflowRunRef;
   readonly replySchema?: Schema<unknown> | undefined;
 }
 
@@ -2873,8 +2914,17 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
 /** The refs of a lost call that the client parsed from text: the values stay encoded. */
 const ENCODED_WRITE_REFS: WriteRefs = {
   task: (id) => TaskRunRefValue.ofId(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due")),
-  workflow: (id) => DurableRunRefValue.ofId(id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due")),
+  workflow: (id, locatedForm) => {
+    const workflowId = id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due");
+
+    return locatedForm === "GRAPH" ? GraphRunRefValue.ofId(workflowId) : DurableRunRefValue.ofId(workflowId);
+  },
 };
+
+/** The form of a workflow run on the wire as the client's form literal. */
+function locatedFormOf(form: { readonly kind: "graph" | "durable_function" }): "GRAPH" | "DURABLE_FUNCTION" {
+  return form.kind === "graph" ? "GRAPH" : "DURABLE_FUNCTION";
+}
 
 // =============================================================================
 // createHorsiesApp
@@ -3560,13 +3610,13 @@ export function createHorsiesApp(
           ?             (taskMeta.definition.ref(taskId) as TaskRunRef<I, O, E>)
           : TaskRunRefValue.ofId(taskId);
       },
-      workflow: (id) => {
+      workflow: (id, locatedForm) => {
         const workflowId = workflowIdOf(id);
 
         // SAFETY: the ref of a typed run names its definition, which makes a ref of the form that the definition has.
-        return workflowMeta?.definition !== undefined
+        return workflowMeta?.definition !== undefined && locatedForm === undefined
           ?             (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
-          : !isTask && source.form === "GRAPH"
+          : (locatedForm ?? (isTask ? "DURABLE_FUNCTION" : source.form)) === "GRAPH"
             ? GraphRunRefValue.ofId(workflowId)
             : DurableRunRefValue.ofId(workflowId);
       },

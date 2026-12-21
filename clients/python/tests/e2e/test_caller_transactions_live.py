@@ -842,6 +842,56 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 await _not_found(app, new_run)
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('workflow', [False, True], ids=['task', 'workflow'])
+async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: LiveEnv, workflow: bool) -> None:
+    """An id-only run ref rerun inside an app-outbox caller transaction is held and applied by the relay."""
+    async with _app_of(live_env) as app:
+        label = f'rerun-outbox-by-id-{"workflow" if workflow else "task"}'
+        data = _effect(live_env, label)
+        if workflow:
+            started = await app.start(tx_flow_fail, data)
+            assert isinstance(started, horsies.Started), started
+            typed_source: Any = started.run
+            source: Any = horsies.DurableRunRef.of_id(started.run.id)
+        else:
+            sent = await app.send(tx_fail, data)
+            assert isinstance(sent, horsies.Sent), sent
+            typed_source = sent.run
+            source = horsies.TaskRunRef.of_id(sent.run.id)
+        ended = await app.wait(typed_source, max_wait=_RUN_WAIT)
+        assert isinstance(ended, TxFailure) and ended.reason == label, ended
+        before = len(_markers(live_env, label))
+        assert before == 1
+
+        async def call(tx: Any, source: Any = source) -> Any:
+            return await tx.rerun(source, reason='id-only-outbox')
+
+        outcome = await _in_psycopg_transaction(app, live_env, OUTBOX_FORM, True, call)
+        assert isinstance(outcome, horsies.RerunHeld), outcome
+        assert isinstance(outcome.call, horsies.DeferredRerun)
+        new_run = outcome.run
+        answer = await _answer_of(app, outcome.call, live_env)
+        assert isinstance(answer, horsies.Rerun) and not answer.already_rerun, answer
+        assert answer.run.id == new_run.id
+        if workflow:
+            assert isinstance(answer.run, horsies.DurableRunRef)
+            assert answer.run.workflow_name is horsies.NOT_KNOWN
+        else:
+            assert isinstance(answer.run, horsies.TaskRunRef)
+            assert answer.run.task_name is horsies.NOT_KNOWN
+        parsed = horsies.DeferredCall.parse(outcome.call.to_text())
+        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.DeferredRerun), parsed
+        parsed_answer = await _answer_of(app, parsed.value, live_env)
+        assert isinstance(parsed_answer, horsies.Rerun) and parsed_answer.run.id == new_run.id, parsed_answer
+        rows = _workflow_run_rows(live_env, new_run) if workflow else _task_run_rows(live_env, new_run)
+        assert rows == 1
+        await _eventually(
+            lambda: _async_value(len(_markers(live_env, label))), lambda n: n == before + 1, f'markers of {label}'
+        )
+
+
 # --- Drivers: psycopg (blocking), asyncpg, SQLAlchemy
 
 
