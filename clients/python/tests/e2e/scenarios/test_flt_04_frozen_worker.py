@@ -33,10 +33,13 @@ from tests.e2e.scenarios.harness import (
 from tests.e2e.scenarios.helpers_a import (
     check_attempts_match_ledger,
     check_fresh_app_reads,
+    describe_run,
+    step_numbers_of_kind,
     wait_for_end,
 )
 from tests.e2e.scenarios.mix import task_step_run
 from tests.e2e.scenarios.programs import batch_import
+from tests.e2e.scenarios.programs import ledger_posting as lp
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
     LIVENESS_MARGIN,
@@ -68,6 +71,33 @@ MODE_PARAMS: Final = [
     pytest.param(Mode.ISOLATED, id='isolated'),
 ]
 KEYS: Final = tuple(batch_import.item_key(item) for item in batch_import.ITEMS)
+POSTING_LOCATOR: Final = 'tests.e2e.scenarios.programs.ledger_posting:app_shared_async'
+FROZEN_ENTRY: Final = 'frozen-inline'
+FROZEN_POSTED: Final = lp.Posted(
+    entry_id=FROZEN_ENTRY, fee='COMPLETED Fee', fx='COMPLETED FxQuote', limits='FEE_SERVICE_BUSY',
+    sign='COMPLETED Signed', stamp='COMPLETED Stamped', entry='COMPLETED EntryPosted',
+    reject='ENTRY_REJECTED', flaky='COMPLETED EntryFlaked', bad='UNHANDLED_EXCEPTION',
+)
+DB_STEP_BACKEND_QUERY: Final = """SELECT a.pid FROM pg_stat_activity a
+JOIN pg_locks l ON l.pid = a.pid JOIN pg_class c ON c.oid = l.relation
+WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
+  AND a.state = 'idle in transaction' AND l.locktype = 'relation' AND l.granted
+  AND c.relname = 'e2e_ledger_rows' AND l.mode = 'RowExclusiveLock' ORDER BY a.pid LIMIT 1"""
+
+
+async def wait_db_step_backend(url: str, *, bound: timedelta) -> int:
+    """Wait until a backend holds the open transaction of a database step that wrote `e2e_ledger_rows`."""
+    deadline = time.monotonic() + bound.total_seconds()
+    async with await psycopg.AsyncConnection.connect(url, autocommit=True) as conn:
+        while True:
+            cursor = await conn.execute(DB_STEP_BACKEND_QUERY)
+            row = await cursor.fetchone()
+            await cursor.close()
+            if row is not None:
+                return int(row[0])
+            if time.monotonic() >= deadline:
+                raise AssertionError(f'the database-step transaction did not open within {bound.total_seconds()} s')
+            await asyncio.sleep(0.005)
 
 
 def worker_tree_pids(worker: WorkerProcess) -> set[int]:
@@ -374,6 +404,242 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
         assert ledger.body_starts(scenario.url, 'import') == starts_before, 'W1 started a body after it resumed'
         inv.check_effects_once(scenario.url, {'import': set(KEYS)})
         await inv.check_no_stuck_run(app)
+
+        w2_exit = w2.terminate()
+        assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
+        assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
+        await wait_worker_state(
+            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced(
+    scenario: Scenario,
+) -> None:
+    """Freeze W1 while its wake-up runs the inline step `stamp`; W2 replaces it; W1 writes nothing when it resumes."""
+    prog = lp.program(Mode.SHARED_ASYNC)
+    lp.install_rows(scenario.url)
+    for gate in (lp.GATE_SIGN, lp.GATE_POST_ENTRY):
+        ledger.open_gate(scenario.url, gate)
+    w1 = scenario.workers.start(POSTING_LOCATOR, name='w1')
+
+    async with open_app(prog.definitions, scenario.url) as app:
+        w1_id = await live_worker_id(app, w1.pid)
+        started = await when_range_open(
+            lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=FROZEN_ENTRY))
+        )
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def stamp_starts() -> list[ledger.BodyStart]:
+            return ledger.body_starts(scenario.url, 'stamp')
+
+        async def first_stamp() -> list[ledger.BodyStart] | None:
+            starts = await stamp_starts()
+            return starts if len(starts) >= 1 else None
+
+        first = await wait_until(first_stamp, bound=RECOVERY_BOUND, what='the stamp body of W1 at its gate')
+        assert first[0].attempt == 1 and first[0].pid in worker_tree_pids(w1)  # guarantee: D09p
+        stopped_at = time.monotonic()
+        w1.stop_signal(signal.SIGSTOP)
+        w2 = scenario.workers.start(POSTING_LOCATOR, name='w2')
+
+        async def replaced_stamp() -> ledger.BodyStart | None:
+            starts = await stamp_starts()
+            live = worker_tree_pids(w2)
+            mine = [start for start in starts if start.pid in live]
+            return mine[0] if len(starts) >= 2 and mine else None
+
+        second = await wait_until(
+            replaced_stamp, bound=RECOVERY_BOUND, what='the retried stamp body of W2 at its gate'
+        )
+        elapsed = time.monotonic() - stopped_at
+        assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
+        assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
+        assert second.operation_key == first[0].operation_key  # guarantee: D10p
+        w2_id = await live_worker_id(app, w2.pid)
+        ledger.open_gate(scenario.url, lp.GATE_STAMP)
+
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
+        inv.check_effects_once(
+            scenario.url,
+            {'fee': {FROZEN_ENTRY}, 'fx': {FROZEN_ENTRY}, 'sign': {FROZEN_ENTRY}, 'stamp': {FROZEN_ENTRY},
+             'notify': {FROZEN_ENTRY}, 'reconcile': {FROZEN_ENTRY}},
+        )
+        inv.check_body_starts(
+            scenario.url,
+            {('compute_fee', FROZEN_ENTRY): 3, ('quote_fx', FROZEN_ENTRY): 2,
+             ('check_limits', FROZEN_ENTRY): 2, ('sign', FROZEN_ENTRY): 1, ('stamp', FROZEN_ENTRY): 2,
+             ('notify', FROZEN_ENTRY): 1, ('reconcile', FROZEN_ENTRY): 1,
+             (lp.POST_ENTRY_OPEN, FROZEN_ENTRY): 1},
+        )
+        assert inv.check_operation_key_stable(scenario.url, 'stamp', FROZEN_ENTRY)  # guarantee: D10p
+        inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        assert len(inline_numbers) == 5, inline_numbers
+        made = await inv.step_run_id(app, run, inline_numbers[4], prog.stamp)
+        assert made is not None, 'the stamp step made no run'
+        stamp_ref = prog.stamp.ref(made)
+        attempts = await inv.attempts(app, stamp_ref)
+        assert len(attempts) == 2, attempts
+        assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
+        first_end = attempts[0].end
+        assert isinstance(first_end, horsies.AttemptEndedByHorsies), attempts[0]
+        assert first_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, first_end
+        assert first_end.ended_by is horsies.EndedBy.RECOVERY and attempts[0].worker == w1_id, attempts[0]
+        assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
+        assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+        assert attempts[1].worker == w2_id, attempts[1]
+
+        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))  # guarantee: D59p
+        assert wake_ups_before, 'the run has no end wake-up'
+        lost = await inv.check_lost_wake_ups(app, run, w1_id)
+        assert lost == 1, f'the frozen run lost {lost} wake-ups on W1, expected 1'
+        await check_attempts_match_ledger(app, scenario.url, {('stamp', FROZEN_ENTRY): stamp_ref})
+        await inv.check_no_stuck_run(app)
+
+        effects_before = ledger.effects(scenario.url)
+        starts_before = ledger.body_starts(scenario.url)
+        attempts_before = await inv.attempts(app, stamp_ref)
+        events_before = await inv.history(app, run)
+        w1.stop_signal(signal.SIGCONT)
+        exit_code = await wait_process_exit(w1, bound=WORKER_STOP_BOUND)
+        expected_exit = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS]
+        assert exit_code == expected_exit, (exit_code, w1.log_tail())
+        assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
+        state = await read_worker_state(app, w1_id)
+        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
+        assert ledger.body_starts(scenario.url) == starts_before, 'W1 started a body after it resumed'
+        assert await inv.attempts(app, stamp_ref) == attempts_before, 'W1 changed the stamp attempts after it resumed'  # guarantee: C20
+        assert await inv.history(app, run) == events_before, 'W1 committed a late event after it resumed'  # guarantee: E1
+        assert ledger.repeats(scenario.url) == [], ledger.repeats(scenario.url)
+        inv.check_effects_once(
+            scenario.url,
+            {'fee': {FROZEN_ENTRY}, 'fx': {FROZEN_ENTRY}, 'sign': {FROZEN_ENTRY}, 'stamp': {FROZEN_ENTRY},
+             'notify': {FROZEN_ENTRY}, 'reconcile': {FROZEN_ENTRY}},
+        )
+
+        w2_exit = w2.terminate()
+        assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
+        assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
+        await wait_worker_state(
+            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session(
+    scenario: Scenario,
+) -> None:
+    """Freeze W1 with the transaction of `post_entry` open; the server ends its session; W2 commits the row once."""
+    prog = lp.program(Mode.SHARED_ASYNC)
+    lp.install_rows(scenario.url)
+    for gate in (lp.GATE_SIGN, lp.GATE_STAMP):
+        ledger.open_gate(scenario.url, gate)
+    w1 = scenario.workers.start(POSTING_LOCATOR, name='w1')
+
+    async with open_app(prog.definitions, scenario.url) as app:
+        w1_id = await live_worker_id(app, w1.pid)
+        started = await when_range_open(
+            lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=FROZEN_ENTRY))
+        )
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def post_entry_open() -> list[ledger.BodyStart] | None:
+            starts = ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN)
+            return starts if len(starts) >= 1 else None
+
+        first_open = await wait_until(
+            post_entry_open, bound=RECOVERY_BOUND, what='post_entry holding its transaction open'
+        )
+        assert first_open[0].pid in worker_tree_pids(w1), first_open
+        backend_pid = await wait_db_step_backend(scenario.url, bound=RECOVERY_BOUND)
+        stopped_at = time.monotonic()
+        w1.stop_signal(signal.SIGSTOP)
+        w2 = scenario.workers.start(POSTING_LOCATOR, name='w2')
+        await wait_backend_gone(
+            scenario.url, backend_pid, bound=DEATH_SPAN,
+            what='the server ends the frozen W1 session of the open database step',
+        )
+
+        async def retried_post_entry() -> int | None:
+            count = lp.db_step_starts(scenario.url).get('post_entry', 0)
+            return count if count >= 2 else None
+
+        starts_count = await wait_until(
+            retried_post_entry, bound=RECOVERY_BOUND, what='the retried post_entry body of W2 in its transaction'
+        )
+        assert starts_count == 2, starts_count
+        elapsed = time.monotonic() - stopped_at
+        assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
+        assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
+        assert lp.ledger_rows(scenario.url) == [], 'a database step row committed while its gate stayed closed'
+        w2_id = await live_worker_id(app, w2.pid)
+        ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
+
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
+        rows = lp.ledger_rows(scenario.url)
+        assert rows == [(FROZEN_ENTRY, 'flaky', 2), (FROZEN_ENTRY, 'post', 2)], rows  # guarantee: O13p
+        assert lp.db_step_starts(scenario.url) == {
+            'post_entry': 2, 'reject_entry': 1, 'flaky_entry': 2, 'bad_entry': 1
+        }, lp.db_step_starts(scenario.url)  # guarantee: O13p
+        inv.check_effects_once(
+            scenario.url,
+            {'fee': {FROZEN_ENTRY}, 'fx': {FROZEN_ENTRY}, 'sign': {FROZEN_ENTRY}, 'stamp': {FROZEN_ENTRY},
+             'notify': {FROZEN_ENTRY}, 'reconcile': {FROZEN_ENTRY}},
+        )
+        inv.check_body_starts(
+            scenario.url,
+            {('compute_fee', FROZEN_ENTRY): 3, ('quote_fx', FROZEN_ENTRY): 2,
+             ('check_limits', FROZEN_ENTRY): 2, ('sign', FROZEN_ENTRY): 1, ('stamp', FROZEN_ENTRY): 1,
+             ('notify', FROZEN_ENTRY): 1, ('reconcile', FROZEN_ENTRY): 1,
+             (lp.POST_ENTRY_OPEN, FROZEN_ENTRY): 2},
+        )
+        db_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.DATABASE_STEP)
+        assert len(db_numbers) == 4, db_numbers
+        post_made = await inv.step_run_id(app, run, db_numbers[0], prog.post_entry)
+        assert post_made is not None, 'the post_entry step made no run'
+        post_ref = horsies.TaskRunRef.of_id(post_made)
+        post_attempts = await inv.attempts(app, post_ref)
+        assert len(post_attempts) == 1, post_attempts
+        assert isinstance(post_attempts[0], horsies.AttemptEnded), post_attempts[0]
+        assert isinstance(post_attempts[0].end, horsies.AttemptCompleted), post_attempts[0]
+        assert post_attempts[0].worker == w2_id, post_attempts[0]  # guarantee: O13p
+        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))  # guarantee: D59p
+        lost = await inv.check_lost_wake_ups(app, run, w1_id)
+        assert lost == 1, f'the frozen run lost {lost} wake-ups on W1, expected 1'
+        await inv.check_no_stuck_run(app)
+
+        rows_before = lp.ledger_rows(scenario.url)
+        starts_before = lp.db_step_starts(scenario.url)
+        db_body_before = ledger.body_starts(scenario.url)
+        effects_before = ledger.effects(scenario.url)
+        attempts_before = await inv.attempts(app, post_ref)
+        events_before = await inv.history(app, run)
+        w1.stop_signal(signal.SIGCONT)
+        exit_code = await wait_process_exit(w1, bound=WORKER_STOP_BOUND)
+        expected_exit = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS]
+        assert exit_code == expected_exit, (exit_code, w1.log_tail())
+        assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
+        state = await read_worker_state(app, w1_id)
+        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert lp.ledger_rows(scenario.url) == rows_before, 'W1 committed a database step row after it resumed'
+        assert lp.db_step_starts(scenario.url) == starts_before, 'W1 started a database step after it resumed'
+        assert ledger.body_starts(scenario.url) == db_body_before, 'W1 started a body after it resumed'
+        assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
+        assert await inv.attempts(app, post_ref) == attempts_before, 'W1 changed the post_entry attempts after resume'
+        assert await inv.history(app, run) == events_before, 'W1 committed a late event after it resumed'
+        _ = wake_ups_before
 
         w2_exit = w2.terminate()
         assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
