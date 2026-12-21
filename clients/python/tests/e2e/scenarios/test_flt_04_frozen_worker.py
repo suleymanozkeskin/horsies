@@ -449,7 +449,8 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
             return starts if len(starts) >= 1 else None
 
         first = await wait_until(first_stamp, bound=RECOVERY_BOUND, what='the stamp body of W1 at its gate')
-        assert first[0].attempt == 1 and first[0].pid in worker_tree_pids(w1)  # guarantee: D09p
+        # guarantee: D09p
+        assert first[0].attempt == 1 and first[0].pid in worker_tree_pids(w1)
         stopped_at = time.monotonic()
         w1.stop_signal(signal.SIGSTOP)
         w2 = scenario.workers.start(POSTING_LOCATOR, name='w2')
@@ -466,7 +467,8 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         elapsed = time.monotonic() - stopped_at
         assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
-        assert second.operation_key == first[0].operation_key  # guarantee: D10p
+        # guarantee: D10p
+        assert second.operation_key == first[0].operation_key
         w2_id = await live_worker_id(app, w2.pid)
         ledger.open_gate(scenario.url, lp.GATE_STAMP)
 
@@ -486,7 +488,8 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
              ('notify', FROZEN_ENTRY): 1, ('reconcile', FROZEN_ENTRY): 1,
              (lp.POST_ENTRY_OPEN, FROZEN_ENTRY): 1},
         )
-        assert inv.check_operation_key_stable(scenario.url, 'stamp', FROZEN_ENTRY)  # guarantee: D10p
+        # guarantee: D10p
+        assert inv.check_operation_key_stable(scenario.url, 'stamp', FROZEN_ENTRY)
         inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
         assert len(inline_numbers) == 5, inline_numbers
         made = await inv.step_run_id(app, run, inline_numbers[4], prog.stamp)
@@ -501,9 +504,10 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         assert first_end.ended_by is horsies.EndedBy.RECOVERY and attempts[0].worker == w1_id, attempts[0]
         assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
         assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+        # guarantee: D59p
         assert attempts[1].worker == w2_id, attempts[1]
 
-        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))  # guarantee: D59p
+        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))
         assert wake_ups_before, 'the run has no end wake-up'
         lost = await inv.check_lost_wake_ups(app, run, w1_id)
         assert lost == 1, f'the frozen run lost {lost} wake-ups on W1, expected 1'
@@ -523,8 +527,10 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
         assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
         assert ledger.body_starts(scenario.url) == starts_before, 'W1 started a body after it resumed'
-        assert await inv.attempts(app, stamp_ref) == attempts_before, 'W1 changed the stamp attempts after it resumed'  # guarantee: C20
-        assert await inv.history(app, run) == events_before, 'W1 committed a late event after it resumed'  # guarantee: E1
+        # guarantee: C20
+        assert await inv.attempts(app, stamp_ref) == attempts_before, 'W1 changed the stamp attempts after it resumed'
+        # guarantee: E1
+        assert await inv.history(app, run) == events_before, 'W1 committed a late event after it resumed'
         assert ledger.repeats(scenario.url) == [], ledger.repeats(scenario.url)
         inv.check_effects_once(
             scenario.url,
@@ -597,10 +603,12 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
         rows = lp.ledger_rows(scenario.url)
-        assert rows == [(FROZEN_ENTRY, 'flaky', 2), (FROZEN_ENTRY, 'post', 2)], rows  # guarantee: O13p
+        # guarantee: O13p
+        assert rows == [(FROZEN_ENTRY, 'flaky', 2), (FROZEN_ENTRY, 'post', 2)], rows
+        # guarantee: O13p
         assert lp.db_step_starts(scenario.url) == {
             'post_entry': 2, 'reject_entry': 1, 'flaky_entry': 2, 'bad_entry': 1
-        }, lp.db_step_starts(scenario.url)  # guarantee: O13p
+        }, lp.db_step_starts(scenario.url)
         inv.check_effects_once(
             scenario.url,
             {'fee': {FROZEN_ENTRY}, 'fx': {FROZEN_ENTRY}, 'sign': {FROZEN_ENTRY}, 'stamp': {FROZEN_ENTRY},
@@ -622,8 +630,10 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         assert len(post_attempts) == 1, post_attempts
         assert isinstance(post_attempts[0], horsies.AttemptEnded), post_attempts[0]
         assert isinstance(post_attempts[0].end, horsies.AttemptCompleted), post_attempts[0]
-        assert post_attempts[0].worker == w2_id, post_attempts[0]  # guarantee: O13p
-        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))  # guarantee: D59p
+        # guarantee: O13p
+        # guarantee: D59p
+        assert post_attempts[0].worker == w2_id, post_attempts[0]
+        wake_ups_before = inv.check_wake_ups_serial(await inv.history(app, run))
         lost = await inv.check_lost_wake_ups(app, run, w1_id)
         assert lost == 1, f'the frozen run lost {lost} wake-ups on W1, expected 1'
         await inv.check_no_stuck_run(app)

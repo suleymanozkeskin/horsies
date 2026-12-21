@@ -1,4 +1,3 @@
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario QUE-01 extra tasks: claim order of a retried run, a claim ahead during child death, and a stale release.
 
 The tasks record their starts and effects in the ledger under body names `claim_order`, `hold` and `quick`.

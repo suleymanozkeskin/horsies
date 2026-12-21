@@ -187,7 +187,7 @@ def check_body_starts(url: str, expected: dict[tuple[str, str], int]) -> None:
 
 
 def check_operation_key_stable(url: str, body: str, key: str) -> str:
-    """D10p: the attempts of one step carry the same operation key across retries and wake-up replays."""
+    """The attempts of one step carry the same operation key across retries and wake-up replays."""
     starts = [start for start in ledger.body_starts(url, body) if start.key == key]
     assert starts, f'{body} {key}: no body starts'
     keys = {start.operation_key for start in starts}
@@ -196,7 +196,7 @@ def check_operation_key_stable(url: str, body: str, key: str) -> str:
 
 
 def check_wake_ups_serial(events: HistoryEvents) -> list[horsies.WakeUpEndedEvent]:
-    """D59p: the ended wake-ups of one run never overlap in time and name one generation each."""
+    """The ended wake-ups of one run never overlap in time and name one generation each."""
     wake_ups = sorted(events_of(events, horsies.WakeUpEndedEvent), key=lambda event: event.began_at)
     for previous, current in zip(wake_ups, wake_ups[1:], strict=False):
         assert current.began_at >= previous.ended_at, (
