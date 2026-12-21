@@ -31,6 +31,8 @@ from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, w
 
 SERVICE_GATE: Final = 'svc'
 """The gate that the bodies of create_schema and seed_data wait at."""
+MIGRATE_GATE: Final = 'migrate'
+"""The gate that the bodies of migrate_up and verify wait at."""
 NOTIFY_SLEEP: Final = timedelta(seconds=2)
 """The sleep of the root between the provision and the notification."""
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
@@ -214,12 +216,12 @@ def program(mode: Mode) -> Program:
     )
     migrate_up = sync_task(
         'cmp02_migrate_up', mode,
-        effect_core('migrate_up', service_key, lambda v: MigrateDone(tenant_id=v.tenant_id, name=v.name)),
+        effect_core('migrate_up', service_key, lambda v: MigrateDone(tenant_id=v.tenant_id, name=v.name), gate=MIGRATE_GATE),
         input_type=MigrateIn, ok_type=MigrateDone,
     )
     verify = sync_task(
         'cmp02_verify', mode,
-        effect_core('verify', service_key, lambda v: Migrated(tenant_id=v.tenant_id, name=v.name)),
+        effect_core('verify', service_key, lambda v: Migrated(tenant_id=v.tenant_id, name=v.name), gate=MIGRATE_GATE),
         input_type=MigrateIn, ok_type=Migrated,
     )
     smoke_test = sync_task(

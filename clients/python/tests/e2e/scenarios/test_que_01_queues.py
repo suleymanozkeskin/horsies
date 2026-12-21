@@ -4,18 +4,29 @@ lets a step's deadline pass, a queue cap over wake-ups and steps, a cluster cap,
 
 from __future__ import annotations
 
+import signal
 from datetime import timedelta
 from typing import Any, Final
 
+import psutil
 import pytest
 
 import horsies
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import (
+    RECOVERY_BOUND,
+    STEP_BOUND,
+    check_fresh_app_reads,
+    describe_run,
+    live_worker_id,
+    wait_for_end,
+)
 from tests.e2e.scenarios.helpers_g import max_overlap, pass_database_time
+from tests.e2e.scenarios.programs import queue_claims as qc
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.queues import (
     BLOCKER_GATE,
@@ -311,3 +322,148 @@ async def _graphs(app: horsies.AsyncHorsies, prog: Program) -> str:
         assert isinstance(child_run, horsies.WorkflowRunId), item
         descriptions.append(await describe_run(app, prog.report_graph.ref(child_run)))
     return '; '.join(descriptions)[:1500]
+
+
+async def wait_worker_exit(worker: WorkerProcess, *, bound: timedelta) -> int:
+    async def read() -> int | None:
+        return worker.process.poll()
+
+    return await wait_until(read, bound=bound, what=f'the exit of worker {worker.name}')
+
+
+async def wait_task_state(
+    app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, code: horsies.TaskRunStateCode, *, what: str
+) -> None:
+    async def read() -> bool | None:
+        found = await app.state(run)
+        if isinstance(found, horsies.Found) and isinstance(found.value.state, horsies.TaskRunOpen):
+            return True if found.value.state.code is code else None
+        return None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_que_01_a_retry_joins_the_claim_order_at_its_new_due_time(scenario: Scenario) -> None:
+    prog = qc.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.queue_claims:app_one_seat', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        first = await when_range_open(lambda: app.send(prog.ordered_retry, qc.ClaimIn(key='a')))
+        assert isinstance(first, horsies.Sent), first
+
+        async def first_at_gate() -> bool | None:
+            starts = ledger.body_starts(scenario.url, 'claim_order')
+            return True if any(s.key == 'a' and s.attempt == 1 for s in starts) else None
+
+        await wait_until(first_at_gate, bound=STEP_BOUND, what='the first attempt of task a at its gate')
+        second = await app.send(prog.ordered_ok, qc.ClaimIn(key='b'))
+        assert isinstance(second, horsies.Sent), second
+        await wait_task_state(app, second.run, horsies.TaskRunStateCode.WAITING, what='task b waiting behind the one seat')
+        ledger.open_gate(scenario.url, qc.RETRY_GATE)
+        first_end = await wait_for_end(app, first.run, bound=STEP_BOUND)
+        second_end = await wait_for_end(app, second.run, bound=STEP_BOUND)
+        assert first_end == horsies.Completed(qc.Claimed(key='a')), first_end
+        assert second_end == horsies.Completed(qc.Claimed(key='b')), second_end
+        starts = ledger.body_starts(scenario.url, 'claim_order')
+        order = [(start.key, start.attempt) for start in starts]
+        assert order == [('a', 1), ('b', 1), ('a', 2)], order  # guarantee: R5
+        inv.check_effects_once(scenario.url, {'claim_order': {'a', 'b'}})
+        inv.check_body_starts(scenario.url, {('claim_order', 'a'): 2, ('claim_order', 'b'): 1})
+        worker_exit = worker.terminate()
+        assert worker_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (worker_exit, worker.log_tail())
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_attempt(scenario: Scenario) -> None:
+    prog = qc.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.queue_claims:app_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        hold = await when_range_open(lambda: app.send(prog.hold, qc.HoldIn(key='h')))
+        assert isinstance(hold, horsies.Sent), hold
+
+        async def hold_started() -> list[ledger.BodyStart] | None:
+            starts = ledger.body_starts(scenario.url, 'hold')
+            return starts if len(starts) >= 1 else None
+
+        hold_starts = await wait_until(hold_started, bound=STEP_BOUND, what='the hold body on the only child')
+        quick = await app.send(prog.quick, qc.ClaimIn(key='q'))
+        assert isinstance(quick, horsies.Sent), quick
+        await wait_task_state(
+            app, quick.run, horsies.TaskRunStateCode.CLAIMED, what='the quick task claimed ahead behind the busy seat'
+        )
+        before = await app.attempts(quick.run)
+        assert isinstance(before, horsies.Found) and len(before.value) == 1, before
+        assert isinstance(before.value[0], horsies.AttemptOpen) and before.value[0].began_at is None, before
+        psutil.Process(hold_starts[0].pid).kill()
+        quick_end = await app.wait(quick.run, max_wait=STEP_BOUND)
+        assert quick_end == horsies.Completed(qc.Claimed(key='q')), quick_end
+        assert worker.alive(), 'the worker parent died with its isolated child'
+        attempts = await inv.attempts(app, quick.run)
+        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts  # guarantee: R8
+        quick_starts = ledger.body_starts(scenario.url, 'quick')
+        assert [(s.key, s.attempt) for s in quick_starts] == [('q', 1)], quick_starts
+        inv.check_effects_once(scenario.url, {'quick': {'q'}})
+        ledger.open_gate(scenario.url, qc.hold_gate('h'))
+        hold_end = await app.wait(hold.run, max_wait=STEP_BOUND)
+        assert hold_end == horsies.Completed(qc.Held(key='h')), hold_end
+        inv.check_effects_once(scenario.url, {'quick': {'q'}, 'hold': {'h'}})
+        inv.check_body_starts(scenario.url, {('quick', 'q'): 1, ('hold', 'h'): 2})
+        worker_exit = worker.terminate()
+        assert worker_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (worker_exit, worker.log_tail())
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_que_01_a_stale_release_does_not_touch_a_reclaimed_and_completed_row(scenario: Scenario) -> None:
+    prog = qc.program()
+    w1 = scenario.workers.start('tests.e2e.scenarios.programs.queue_claims:app_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        w1_id = await live_worker_id(app, w1.pid)
+        hold = await when_range_open(lambda: app.send(prog.hold, qc.HoldIn(key='h')))
+        assert isinstance(hold, horsies.Sent), hold
+
+        async def hold_started() -> list[ledger.BodyStart] | None:
+            starts = ledger.body_starts(scenario.url, 'hold')
+            return starts if len(starts) >= 1 else None
+
+        hold_starts = await wait_until(hold_started, bound=STEP_BOUND, what='the hold body of W1 on the only child')
+        quick = await app.send(prog.quick, qc.ClaimIn(key='t'))
+        assert isinstance(quick, horsies.Sent), quick
+        await wait_task_state(app, quick.run, horsies.TaskRunStateCode.CLAIMED, what='task t claimed ahead by W1')
+        w1.stop_signal(signal.SIGSTOP)
+        w2 = scenario.workers.start('tests.e2e.scenarios.programs.queue_claims:app_one_seat', name='w2')
+        w2_id = await live_worker_id(app, w2.pid)
+        quick_end = await app.wait(quick.run, max_wait=RECOVERY_BOUND)
+        assert quick_end == horsies.Completed(qc.Claimed(key='t')), quick_end
+        attempts = await inv.attempts(app, quick.run)
+        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, horsies.AttemptCompleted) and attempts[0].worker == w2_id, attempts
+        quick_starts = ledger.body_starts(scenario.url, 'quick')
+        assert len(quick_starts) == 1 and quick_starts[0].pid in {p.pid for p in w2.descendants()} | {w2.pid}, quick_starts
+        psutil.Process(hold_starts[0].pid).kill()
+        state_before = await app.state(quick.run)
+        attempts_before = await inv.attempts(app, quick.run)
+        effects_before = ledger.effects(scenario.url)
+        starts_before = ledger.body_starts(scenario.url)
+        w1.stop_signal(signal.SIGCONT)
+        exit_code = await wait_worker_exit(w1, bound=WORKER_STOP_BOUND)
+        expected_exit = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS]
+        assert exit_code == expected_exit, (exit_code, w1.log_tail())
+        assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
+        assert await app.state(quick.run) == state_before, 'the stale release changed the re-claimed row'
+        assert await inv.attempts(app, quick.run) == attempts_before, 'the stale release changed its attempt'  # guarantee: R9
+        assert ledger.effects(scenario.url) == effects_before, 'the stale release applied an effect'
+        assert ledger.body_starts(scenario.url) == starts_before, 'the stale release started a body'
+        ledger.open_gate(scenario.url, qc.hold_gate('h'))
+        hold_end = await app.wait(hold.run, max_wait=RECOVERY_BOUND)
+        assert hold_end == horsies.Completed(qc.Held(key='h')), hold_end
+        inv.check_effects_once(scenario.url, {'quick': {'t'}, 'hold': {'h'}})
+        inv.check_body_starts(scenario.url, {('quick', 't'): 1, ('hold', 'h'): 2})
+        w2_exit = w2.terminate()
+        assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
+        _ = w1_id
