@@ -471,8 +471,8 @@ async fn scenario(mode: Mode) {
     }
     check_attempts_match_ledger(&url, &task_runs, &[]).await;
 
-    invariants::check_signals_once(&app, &orders["o1"], &[SignalDelivery::Delivered]).await;
-    invariants::check_signals_once(&app, &orders["o2"], &[SignalDelivery::Delivered]).await;
+    invariants::check_signals_once(&app, &orders["o1"], &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+    invariants::check_signals_once(&app, &orders["o2"], &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
     invariants::check_signals_once(&app, &orders["o3"], &[]).await;
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for order in &b.orders {

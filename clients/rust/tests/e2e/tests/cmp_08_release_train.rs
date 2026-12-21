@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
+    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
     GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
     StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
     WorkflowRunStatus,
@@ -134,8 +134,8 @@ impl Child {
 
     async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) -> usize {
         match self {
-            Child::Graph(run) => invariants::check_lost_wake_ups(app, run, worker).await,
-            Child::Durable(run) => invariants::check_lost_wake_ups(app, run, worker).await,
+            Child::Graph(run) => invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await,
+            Child::Durable(run) => invariants::check_lost_wake_ups_with(app, run, worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await,
         }
     }
 
@@ -720,9 +720,6 @@ async fn scenario(mode: Mode) {
         let _previous = starts.insert(body_key(body, key), count);
     }
     invariants::check_body_starts(&url, &starts).await;
-    for body in ["break", "test"] {
-        invariants::check_tokens_grow(&url, body, &[]).await;
-    }
 
     // crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
     let build_c_ref = match &children["build_c"] {
@@ -738,7 +735,10 @@ async fn scenario(mode: Mode) {
     .await;
     let broken = program::break_task_ref(task_id(broken, "broken"));
     let facts = invariants::attempts(&app, &broken).await;
-    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "build_c broken");
+    let mut break_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+    let _previous = break_attempts.insert("c".to_owned(), facts.clone());
+    invariants::check_tokens_grow_with_keys(&url, "break", &[], &break_attempts).await;
+    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "build_c broken", false);
     assert_eq!(lost, 1, "build_c broken lost {lost} attempts");
     let test_x = match &children["test_x"] {
         Child::Durable(run) => run.clone(),
@@ -747,15 +747,18 @@ async fn scenario(mode: Mode) {
     let x_step = child_run(&app, &test_x, StepAddress::Number(1), "the step of test_x").await;
     let x_step = program::test_gated_task_ref(task_id(x_step, "test_x step"));
     let facts = invariants::attempts(&app, &x_step).await;
-    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step");
+    let mut test_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+    let _previous = test_attempts.insert("x".to_owned(), facts.clone());
+    invariants::check_tokens_grow_with_keys(&url, "test", &[], &test_attempts).await;
+    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step", true);
     assert_eq!(lost, 1, "test_x step lost {lost} attempts");
-    let _ = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    let _ = invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     for child in children.values() {
         let _ = child.check_lost_wake_ups(&app, &killed_worker).await;
     }
 
     // signals_once, lineage, no_stuck_run.
-    invariants::check_signals_once(&app, &build_b, &[SignalDelivery::Delivered]).await;
+    invariants::check_signals_once(&app, &build_b, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (node, child) in &children {
         let number = node_step_number(&app, &root, node).await;

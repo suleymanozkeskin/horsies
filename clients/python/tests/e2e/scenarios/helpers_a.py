@@ -58,9 +58,13 @@ async def wait_for_open_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflow
 
 
 async def last_wake_up_suspended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
-    """The last wake-up of the run ended SUSPENDED: the run holds no seat."""
+    """The last wake-up of the run ended SUSPENDED and no live worker runs a wake-up now: the run holds no seat."""
     wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
-    return bool(wake_ups) and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
+    return (
+        bool(wake_ups)
+        and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
+        and await inv.open_wake_up_count(app) == 0
+    )
 
 
 async def suspended_in_step_of_kind(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind) -> bool:
@@ -90,7 +94,7 @@ async def check_attempts_match_ledger(
     """history_matches_effects, for task steps: for each `(body, key)` the attempts that `app.attempts` reads are as
     many as the body starts of the ledger, and the completed attempts are as many as the effects of the body (the effect
     has the name of the body unless `effect_of_body` names another)."""
-    effects = {(e.effect, e.key) for e in ledger.effects(url)}
+    effects = {(e.effect, e.key): e for e in ledger.effects(url)}
     all_starts = ledger.body_starts(url)
     starts = Counter((s.body, s.key) for s in all_starts)
     for (body, key), run in runs.items():
@@ -99,9 +103,19 @@ async def check_attempts_match_ledger(
         starts_here = [s for s in all_starts if s.body == body and s.key == key]
         inv.check_attempt_starts(starts_here, facts, subject=f'{body} {key}')
         assert len(facts) == starts[(body, key)], f'{body} {key}: {len(facts)} attempts, {starts[(body, key)]} body starts'
-        completed = sum(1 for a in facts if isinstance(a, horsies.AttemptEnded) and isinstance(a.end, horsies.AttemptCompleted))
-        applied = 1 if ((effect_of_body or {}).get(body, body), key) in effects else 0
-        assert completed == applied, f'{body} {key}: {completed} completed attempts, {applied} effects applied'
+        completed_attempts = [
+            a for a in facts if isinstance(a, horsies.AttemptEnded) and isinstance(a.end, horsies.AttemptCompleted)
+        ]
+        effect = effects.get(((effect_of_body or {}).get(body, body), key))
+        applied = 1 if effect is not None else 0
+        assert len(completed_attempts) == applied, (
+            f'{body} {key}: {len(completed_attempts)} completed attempts, {applied} effects applied'
+        )
+        if effect is not None:
+            assert [a.number for a in completed_attempts] == [effect.attempt], (
+                f'{body} {key}: completed attempts {[a.number for a in completed_attempts]}, '
+                f'but the effect was applied by attempt {effect.attempt}'
+            )
 
 
 async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outcomes: Sequence[tuple[Any, object]]) -> None:

@@ -320,46 +320,12 @@ fn signal_consumed_positions(events: &[HistoryRow]) -> Vec<usize> {
         .collect()
 }
 
-async fn check_signals_once<W: WorkflowRef>(app: &Client, run: &W, expected: &[SignalDelivery]) {
-    let events = invariants::history(app, run).await;
-    let accepted: Vec<SignalDelivery> = events
-        .iter()
-        .filter_map(|row| match &row.event {
-            WorkflowRunEvent::SignalAccepted { delivery, .. } => Some(*delivery),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        accepted,
-        expected,
-        "{}: accepted {accepted:?}, expected {expected:?}",
-        run.id()
-    );
-    let consumed: Vec<u32> = events
-        .iter()
-        .filter_map(|row| match &row.event {
-            WorkflowRunEvent::SignalConsumed { step, .. } => Some(*step),
-            _ => None,
-        })
-        .collect();
-    let left = events
-        .iter()
-        .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
-        .count();
-    assert_eq!(
-        consumed.len() + left,
-        accepted.len(),
-        "{}: {} consumed + {left} left of {accepted:?}",
-        run.id(),
-        consumed.len()
-    );
-    let distinct: BTreeSet<u32> = consumed.iter().copied().collect();
-    assert_eq!(
-        distinct.len(),
-        consumed.len(),
-        "{}: one step consumed two signals: {consumed:?}",
-        run.id()
-    );
+async fn check_signals_once<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    expected: &[(SignalDelivery, invariants::SignalResolution)],
+) {
+    invariants::check_signals_once(app, run, expected).await;
 }
 
 async fn draining_children(app: &Client) -> Vec<ChildProcessFacts> {
@@ -580,8 +546,8 @@ async fn scenario(mode: Mode, cooperative: bool) {
     }
 
     // signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-    check_signals_once(&app, &c1, &[SignalDelivery::Buffered]).await;
-    check_signals_once(&app, &c2, &[SignalDelivery::Delivered]).await;
+    check_signals_once(&app, &c1, &[(SignalDelivery::Buffered, invariants::SignalResolution::Consumed)]).await;
+    check_signals_once(&app, &c2, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
     check_signals_once(&app, &c3, &[]).await;
     let all_keys = ["C1", "C2", "C3"];
     let c1_keys = ["C1"];

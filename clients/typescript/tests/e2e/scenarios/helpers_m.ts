@@ -7,6 +7,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { STEP_BOUND, waitUntil } from "./harness.ts";
+import { refOfDefinition } from "./helpers.ts";
 
 /** The pid of the process that ran start `number` (1-based) of `body` for `key`. */
 export async function startPid(url: string, body: string, key: string, number: number): Promise<number> {
@@ -31,7 +32,7 @@ export async function taskRunOf<T>(
   app: H.Horsies,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
-  definition: { ref(id: H.TaskRunId): T },
+  definition: { ref(id: H.TaskRunId): T; readonly kind?: string },
   what: string,
 ): Promise<T> {
   const made = await waitUntil(
@@ -39,7 +40,7 @@ export async function taskRunOf<T>(
     { bound: STEP_BOUND, what },
   );
 
-  return definition.ref(made as H.TaskRunId);
+  return refOfDefinition(definition, made as H.TaskRunId, what);
 }
 
 /** Wait for the workflow run of `step` of `parent`, then read it as `definition`'s ref. */
@@ -47,7 +48,7 @@ export async function workflowRunOf<T>(
   app: H.Horsies,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
-  definition: { ref(id: H.WorkflowRunId): T },
+  definition: { ref(id: H.WorkflowRunId): T; readonly kind?: string },
   what: string,
 ): Promise<T> {
   const made = await waitUntil(
@@ -55,7 +56,7 @@ export async function workflowRunOf<T>(
     { bound: STEP_BOUND, what },
   );
 
-  return definition.ref(made as H.WorkflowRunId);
+  return refOfDefinition(definition, made as H.WorkflowRunId, what);
 }
 
 /** The ended attempt at `index`, with the cause that names it if it did not end. */

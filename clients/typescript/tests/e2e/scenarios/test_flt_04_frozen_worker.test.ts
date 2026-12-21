@@ -269,7 +269,19 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
         run: helpersH.must(stepRuns.get(key), `missing run for ${key}`),
       })),
     );
-    await invariants.checkLostWakeUps(app, root, w1Id, { requireLoss: false });
+    // Make the late write of each frozen attempt with the exact attempt facts it recorded: the retry holds the fence
+    // of the operation key, so the effect ledger refuses the stale write and keeps it as a refusal (C20, E1).
+    for (const start of startsW1) {
+      await ledger.applyEffectAt(scenario.url, "import", start.key, {
+        operationKey: start.operationKey,
+        attempt: start.attempt,
+        fencingToken: start.fencingToken,
+      });
+    }
+    await invariants.checkRefusals(scenario.url, KEYS.map((key) => ["import", key, 1] as const));
+    const attemptFacts = await Promise.all([...stepRuns.values()].map((run) => invariants.attempts(app, run)));
+
+    await invariants.checkLostWakeUps(app, root, w1Id, { attempts: attemptFacts });
     await invariants.checkNoStuckRun(app);
 
     const attemptsBefore = await taskSnapshot(app, stepRuns);
@@ -287,6 +299,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     assert.deepEqual(await taskSnapshot(app, stepRuns), attemptsBefore, "W1 changed an attempt after it resumed");
     assert.deepEqual(await ledger.effects(scenario.url), effectsBefore, "W1 applied an effect after it resumed");
     assert.deepEqual(await ledger.bodyStarts(scenario.url, "import"), startsBefore, "W1 started a body after it resumed");
+    await invariants.checkRefusals(scenario.url, KEYS.map((key) => ["import", key, 1] as const));
     await invariants.checkEffectsOnce(scenario.url, { import: new Set(KEYS) });
     await invariants.checkNoStuckRun(app);
 

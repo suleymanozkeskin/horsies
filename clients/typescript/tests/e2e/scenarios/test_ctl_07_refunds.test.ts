@@ -8,6 +8,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
+import { originText } from "./programs/digest.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -285,6 +286,8 @@ describe("CTL-07 the refund desk", () => {
           ["flow_rerun", flowRerun, 1, prog.flowStep, "completed"],
         ];
 
+        const attemptOrigins = new Map<string, string>();
+
         for (const [label, run, nodeId, task, expected] of taskSpecs) {
           const read = await (app.step as unknown as (
             run: invariants.AnyWorkflowRunRef,
@@ -307,9 +310,11 @@ describe("CTL-07 the refund desk", () => {
             continue;
           }
 
-          const taskRun = task.ref(facts.run.run as never);
+          const taskRun = helpers.refOfDefinition(task, facts.run.run, `${label} task run`);
 
-          await invariants.checkOrigin(app, taskRun, { kind: "SENT_BY_RUN", run: run.id, step: facts.number });
+          const origin = { kind: "SENT_BY_RUN", run: run.id, step: facts.number } as const;
+          attemptOrigins.set(label, originText(origin));
+          await invariants.checkOrigin(app, taskRun, origin);
           const attempts = await invariants.attempts(app, taskRun);
 
           assert.equal(attempts.length, 1, `${label}: ${JSON.stringify(attempts)}`);
@@ -355,10 +360,22 @@ describe("CTL-07 the refund desk", () => {
           .sort();
 
         assert.equal(origins.length, 3, JSON.stringify(origins));
-        assert.ok(
-          origins.every((key) => key.includes("|SentByCaller()") || key.includes("RerunOf(source=")),
-          JSON.stringify(origins),
-        );
+        const expectedOrigins: readonly (readonly [string, string])[] = [
+          [`${GRAPH}:0:`, attemptOrigins.get("graph_source") ?? ""],
+          [`${GRAPH}:1:`, attemptOrigins.get("graph_rerun1") ?? ""],
+          [`${GRAPH}:2:`, attemptOrigins.get("graph_rerun2") ?? ""],
+        ];
+
+        for (const [prefix, origin] of expectedOrigins) {
+          const matched = origins.filter((key) => key.startsWith(prefix));
+
+          assert.equal(matched.length, 1, `${prefix}: ${JSON.stringify(origins)}`);
+          invariants.checkRecordedOrigin(helpersH.must(matched[0], `missing ${prefix}`), {
+            origin,
+            rootOrigin: originText({ kind: "SENT_BY_CALLER" }),
+            subject: `graph pay attempt ${prefix}`,
+          });
+        }
         await invariants.checkEffectsOnce(url, {
           refund: new Set([GRAPH]),
           flow: new Set([FLOW]),

@@ -7,15 +7,22 @@ import * as H from "../../../horsies/src/index.ts";
 
 import { STEP_BOUND, durationMs, waitUntil } from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf, type Micros } from "./time.ts";
 
-export function maxOverlap(intervals: readonly (readonly [Date, Date])[]): number {
+export type TimePoint = Date | Micros;
+
+function microsAt(value: TimePoint): Micros {
+  return typeof value === "number" ? value : microsOf(value);
+}
+
+export function maxOverlap(intervals: readonly (readonly [TimePoint, TimePoint])[]): number {
   // The largest number of intervals that hold one instant. An interval that ends at an instant frees it for one that
   // begins at that instant: at equal times the end (-1) sorts before the start (+1).
   const points: [number, number][] = [];
 
   for (const [begin, end] of intervals) {
-    points.push([begin.getTime(), 1]);
-    points.push([end.getTime(), -1]);
+    points.push([microsAt(begin), 1]);
+    points.push([microsAt(end), -1]);
   }
 
   points.sort((left, right) => (left[0] === right[0] ? left[1] - right[1] : left[0] - right[0]));
@@ -52,7 +59,7 @@ export async function historyOf(app: H.Horsies, name: string): Promise<H.Fire[]>
     after = found.value.nextPage;
 
     if (after === undefined) {
-      return [...entries].sort((left, right) => left.fireTime.getTime() - right.fireTime.getTime());
+      return [...entries].sort((left, right) => microsOf(left.fireTime) - microsOf(right.fireTime));
     }
   }
 
@@ -163,10 +170,13 @@ export async function checkCatchUp(
   }
 
   const stepMs = durationMs(step);
+  const stepMicros = stepMs * 1_000;
   const firstAt = madeAt[0];
 
   assert.ok(firstAt !== undefined, `${subject}: no fires after ${lastBefore.toISOString()}`);
-  const block = firesAfter.filter((_fire, index) => (madeAt[index]?.getTime() ?? 0) - firstAt.getTime() < stepMs / 2);
+  const firstMicros = microsOf(firstAt);
+  const madeMicros = madeAt.map((at) => microsOf(at));
+  const block = firesAfter.filter((_fire, index) => (madeMicros[index] ?? 0) - firstMicros < stepMicros / 2);
 
   assert.equal(
     block.length,
@@ -181,8 +191,8 @@ export async function checkCatchUp(
 
     assert.ok(later !== undefined && earlier !== undefined, `${subject}: missing fire time`);
     assert.equal(
-      later.getTime() - earlier.getTime(),
-      stepMs,
+      microsOf(later) - microsOf(earlier),
+      stepMicros,
       `${subject}: the catch-up fire times ${JSON.stringify(times)} are not consecutive by ${String(stepMs / 1000)} s`,
     );
   }
@@ -190,7 +200,7 @@ export async function checkCatchUp(
   const firstTime = times[0];
 
   assert.ok(firstTime !== undefined, `${subject}: no first catch-up fire`);
-  const missedBeforeBlock = Math.floor((firstTime.getTime() - lastBefore.getTime()) / stepMs) - 1;
+  const missedBeforeBlock = Math.floor((microsOf(firstTime) - microsOf(lastBefore)) / stepMicros) - 1;
 
   assert.ok(
     missedBeforeBlock >= 1,

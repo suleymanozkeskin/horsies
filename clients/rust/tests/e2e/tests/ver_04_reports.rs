@@ -340,7 +340,7 @@ async fn scenario(mode: Mode) {
             "{} is quarantined",
             run.id()
         );
-        invariants::check_signals_once(&app, run, &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(&app, run, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
         invariants::check_origin(&app, run, &horsies::Origin::SentByCaller).await;
     }
     let m2_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &m2)

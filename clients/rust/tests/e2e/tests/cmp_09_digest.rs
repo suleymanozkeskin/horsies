@@ -358,10 +358,10 @@ async fn scenario_detail(mode: Mode) -> String {
     let lost = invariants::check_lost_then_retried(
         &invariants::attempts(&app, &mark_run).await,
         &killed_worker,
-        "mark_sent",
-    );
+        "mark_sent", true,
+        );
     assert_eq!(lost, 1, "mark_sent lost {lost} attempts");
-    let _lost_root = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    let _lost_root = invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("no child process leaked");

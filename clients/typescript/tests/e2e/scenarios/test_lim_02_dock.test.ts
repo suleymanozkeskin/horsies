@@ -12,6 +12,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import type { Mode } from "./programs/common.ts";
 import {
@@ -398,7 +399,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const pgStart = sessionStarts.get("pg")?.[0];
 
   assert.ok(pdStart !== undefined && pgStart !== undefined, JSON.stringify(sessionStarts));
-  assert.ok(pdStart.getTime() < pgStart.getTime(), JSON.stringify(sessionStarts));
+  assert.ok(pdStart < pgStart, JSON.stringify(sessionStarts));
   assert.deepEqual(await holders(app, DOCK_NAME, "HOLDS_PLACE"), []);
 
   // limit_where per_key|caller_start: door A twice and door B: B and the first A run, the second A waits.
@@ -542,7 +543,8 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const c2Start = coolStarts.get("c2")?.[0];
 
   assert.ok(c2Start !== undefined, JSON.stringify(coolStarts));
-  const gapMs = c2Start.getTime() - (firstState.kind === "FOUND" ? firstState.value.sentAt.getTime() : 0);
+  const gapMicros = c2Start - (firstState.kind === "FOUND" ? microsOf(firstState.value.sentAt) : 0);
+  const gapMs = gapMicros / 1000;
 
   assert.ok(
     gapMs >= harness.durationMs(COOL_REUSE_DELAY),

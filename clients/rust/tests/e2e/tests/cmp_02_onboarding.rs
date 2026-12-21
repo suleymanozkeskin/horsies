@@ -4,10 +4,10 @@
 //! `configure_service` for each service, which runs two gated steps and the child graph `migrate`. The kill lands while
 //! the four step bodies stand at the gate and the whole tree is suspended; a second worker recovers it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{Client, Origin, PublishedAnswer, RunEndKind, RunId, StepKind, WorkflowRunId};
+use horsies::{AttemptFacts, Client, Origin, PublishedAnswer, RunEndKind, RunId, StepKind, WorkflowRunId};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
     child_run, last_wake_up_suspended, suspended_in_step_of_kind, wait_body_keys, wait_for_end,
@@ -358,8 +358,23 @@ async fn scenario(mode: Mode) {
     // effects_once, bodies_bounded, no_overlap.
     invariants::check_effects_once(&url, &expected_effects()).await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
-    for body in ["schema", "seed"] {
-        invariants::check_tokens_grow(&url, body, &[]).await;
+    for (number, body, make_ref) in [
+        (1_u32, "schema", program::schema_task_ref as fn(_) -> _),
+        (2_u32, "seed", program::seed_task_ref as fn(_) -> _),
+    ] {
+        let mut by_key: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+        for (name, run) in &services {
+            let found = child_run(
+                &app,
+                run,
+                StepAddress::Number(number),
+                &format!("the run of {body} step {number} of {name}"),
+            )
+            .await;
+            let task = make_ref(task_id(found, "the task step"));
+            let _previous = by_key.insert(format!("t1:{name}"), invariants::attempts(&app, &task).await);
+        }
+        invariants::check_tokens_grow_with_keys(&url, body, &[], &by_key).await;
     }
 
     // history_matches_effects and crash_traceable: each step that stood at the gate lost one attempt on the killed worker
@@ -381,17 +396,17 @@ async fn scenario(mode: Mode) {
             let lost = invariants::check_lost_then_retried(
                 &facts,
                 &killed_worker,
-                &format!("{name} step {number}"),
-            );
+                &format!("{name} step {number}"), true,
+        );
             assert_eq!(lost, 1, "{name} step {number}: {lost} lost attempts");
             assert_eq!(facts.len(), 2);
         }
     }
-    invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
-    invariants::check_lost_wake_ups(&app, &provision, &killed_worker).await;
+    invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+    invariants::check_lost_wake_ups_with(&app, &provision, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     for ((_, service), (_, migrate)) in services.iter().zip(&migrates) {
-        invariants::check_lost_wake_ups(&app, service, &killed_worker).await;
-        invariants::check_lost_wake_ups(&app, migrate, &killed_worker).await;
+        invariants::check_lost_wake_ups_with(&app, service, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
+        invariants::check_lost_wake_ups_with(&app, migrate, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     }
 
     // lineage: each level names the step or node that made it.

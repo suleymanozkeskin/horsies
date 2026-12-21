@@ -29,12 +29,12 @@ const HELD_PROBE_REGIONS = new Set(
   Array.from({ length: PROBE_REGIONS - PROBES_NEEDED }, (_, n) => String(PROBES_NEEDED + n)),
 );
 
-function maxOverlap(intervals: readonly (readonly [Date, Date])[]): number {
+function maxOverlap(intervals: readonly (readonly [number, number])[]): number {
   const points: [number, number][] = [];
 
   for (const [begin, end] of intervals) {
-    points.push([begin.getTime(), 1]);
-    points.push([end.getTime(), -1]);
+    points.push([begin, 1]);
+    points.push([end, -1]);
   }
 
   points.sort((left, right) => (left[0] === right[0] ? left[1] - right[1] : left[0] - right[0]));
@@ -274,7 +274,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
 
           assert.deepEqual([...starts.keys()].sort(), [...ALL_SKUS].sort());
           assert.deepEqual([...applied.keys()].sort(), [...ALL_SKUS].sort());
-          const openSpans: [Date, Date][] = [];
+          const openSpans: [number, number][] = [];
 
           for (const sku of ALL_SKUS) {
             const begin = starts.get(sku)?.[0];
@@ -446,7 +446,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           let lastEffect = 0;
 
           for (const at of applied.values()) {
-            lastEffect = Math.max(lastEffect, at.getTime());
+            lastEffect = Math.max(lastEffect, at);
           }
 
           const endedAll = (await invariants.history(app, run))

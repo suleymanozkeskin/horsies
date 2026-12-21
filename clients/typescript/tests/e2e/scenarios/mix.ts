@@ -16,6 +16,7 @@ import {
   type WorkerProcess,
 } from "./harness.ts";
 import { DEATH_SPAN_MS } from "./programs/common.ts";
+import { microsOf, microsText, type Micros } from "./time.ts";
 
 export const RECOVERY_BOUND = H.Duration.milliseconds(DEATH_SPAN_MS + 2 * REAPER_PASS_INTERVAL_MS + RECOVERY_BOOT_ALLOWANCE_MS);
 /** From a worker kill to the end of the recovery: the 10 s death span (see harness.ts), two reaper passes, and the
@@ -102,14 +103,14 @@ export async function taskStepRun(
   return readRun.call(task, made as H.TaskRunId);
 }
 
-export function attemptEndTime(attempt: H.AttemptFacts): Date {
+export function attemptEndTime(attempt: H.AttemptFacts): Micros {
   assert.equal(attempt.kind, "ENDED", JSON.stringify(attempt));
 
   if (attempt.kind !== "ENDED") {
     throw new Error(`attempt is not ended: ${JSON.stringify(attempt)}`);
   }
 
-  return attempt.end.endedAt;
+  return microsOf(attempt.end.endedAt);
 }
 
 export function stateChangeTime(
@@ -158,7 +159,7 @@ export function endEventTime(events: readonly invariants.HistoryEntry[]): Date {
   return first;
 }
 
-export async function effectTime(url: string, effect: string, key: string): Promise<Date> {
+export async function effectTime(url: string, effect: string, key: string): Promise<Micros> {
   const times = await ledger.effectTimes(url, effect);
   const found = times.get(key);
 
@@ -237,7 +238,7 @@ export async function checkThreadStepEndedBetween(
   endingAt: Date,
 ): Promise<void> {
   const events = await invariants.history(app, root);
-  const endedAt = endEventTime(events);
+  const endedAt = microsOf(endEventTime(events));
   const appliedAt = await effectTime(url, effect, key);
   const attempts = await invariants.attempts(app, threadRun);
 
@@ -246,12 +247,13 @@ export async function checkThreadStepEndedBetween(
 
   assert.ok(attempt !== undefined, "the thread step has no attempt");
   const attemptEndedAt = attemptEndTime(attempt);
+  const ending = microsOf(endingAt);
 
   assert.ok(
-    endingAt.getTime() <= appliedAt.getTime()
-      && appliedAt.getTime() <= attemptEndedAt.getTime()
-      && attemptEndedAt.getTime() <= endedAt.getTime(),
-    `order broken: ending ${endingAt.toISOString()}, effect ${appliedAt.toISOString()}, attempt end ${attemptEndedAt.toISOString()}, run end ${endedAt.toISOString()}`,
+    ending <= appliedAt
+      && appliedAt <= attemptEndedAt
+      && attemptEndedAt <= endedAt,
+    `order broken: ending ${microsText(ending)}, effect ${microsText(appliedAt)}, attempt end ${microsText(attemptEndedAt)}, run end ${microsText(endedAt)}`,
   );
 
   const outcome = await invariants.waitWorkflow(app, threadRun, H.Duration.microseconds(0));
@@ -263,18 +265,9 @@ export async function checkThreadStepEndedBetween(
   assert.equal(reason.code, "CANCELLED_BY_WORKFLOW_ENDING", JSON.stringify(outcome));
 }
 
-const LOST_WAKE_UP_CODES: ReadonlySet<H.WakeUpEndCode> = new Set([
-  "WORKER_LOST",
-  "LOST_WITH_SHARED_CHILD_PROCESS",
-  "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
-  "BLOCKED_SHARED_EVENT_LOOP",
-  "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
-  "STUCK_CHILD_KILLED",
-]);
-
 export function lostWakeUpCodes(events: readonly invariants.HistoryEntry[]): H.WakeUpEndCode[] {
   return invariants
     .eventsOf(events, "WAKE_UP_ENDED_EVENT")
     .map((event) => event.endedHow)
-    .filter((code) => LOST_WAKE_UP_CODES.has(code));
+    .filter((code) => invariants.WAKE_UP_LOSS_CODES.has(code));
 }

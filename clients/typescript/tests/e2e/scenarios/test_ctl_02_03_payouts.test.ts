@@ -9,6 +9,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
@@ -323,8 +324,11 @@ async function checkPausedBatch(app: H.Horsies, url: string, batch: Batch): Prom
 
     assert.equal(resumedAt.length, 1, JSON.stringify(resumedAt));
     assert.equal(started.length, 1, JSON.stringify(started));
+    const resumed = resumedAt[0];
+
+    assert.ok(resumed !== undefined, `${batch.label} ${role}: no resume event`);
     assert.ok(
-      (started[0]?.getTime() ?? 0) > (resumedAt[0]?.getTime() ?? 0),
+      (started[0] ?? 0) > microsOf(resumed),
       `${batch.label} ${role}: close started before resume`,
     );
   }

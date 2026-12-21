@@ -206,7 +206,7 @@ async fn scenario(mode: Mode) {
                 .any(|row| matches!(&row.event, WorkflowRunEvent::Quarantined { .. })),
             "{loan}: a run is quarantined"
         );
-        invariants::check_signals_once(&app_new, run, &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(&app_new, run, &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
         invariants::check_origin(&app_new, run, &horsies::Origin::SentByCaller).await;
     }
 

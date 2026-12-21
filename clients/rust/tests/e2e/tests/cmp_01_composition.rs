@@ -335,7 +335,7 @@ async fn scenario(plan: Plan) {
     for (key, run) in &pack_task_runs {
         let facts = invariants::attempts(&app, run).await;
         let lost =
-            invariants::check_lost_then_retried(&facts, &killed_worker, &format!("pack {key}"));
+            invariants::check_lost_then_retried(&facts, &killed_worker, &format!("pack {key}"), true);
         if gated_at_kill.contains(key) {
             // guarantee: G07p
             assert_eq!(
@@ -350,12 +350,12 @@ async fn scenario(plan: Plan) {
     invariants::check_tokens_grow(&url, "pack", &[]).await;
 
     // signals_once, crash_traceable for wake-ups, lineage, no_stuck_run.
-    invariants::check_signals_once(&app, &orders["o1"], &[SignalDelivery::Delivered]).await;
-    invariants::check_signals_once(&app, &orders["o2"], &[SignalDelivery::Buffered]).await;
+    invariants::check_signals_once(&app, &orders["o1"], &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
+    invariants::check_signals_once(&app, &orders["o2"], &[(SignalDelivery::Buffered, invariants::SignalResolution::Consumed)]).await;
     invariants::check_signals_once(&app, &orders["o3"], &[]).await;
-    invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    invariants::check_lost_wake_ups_with(&app, &root, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     for run in orders.values() {
-        invariants::check_lost_wake_ups(&app, run, &killed_worker).await;
+        invariants::check_lost_wake_ups_with(&app, run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     }
     for (order_id, run) in &orders {
         let node = app

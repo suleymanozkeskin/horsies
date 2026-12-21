@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { Duration } from "../../../horsies/src/index.ts";
+import { Duration, type WorkerId } from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -143,5 +143,79 @@ describe("scenario harness checks fail on planted bad values", () => {
       },
       /ENDED|not ended/u,
     );
+  });
+
+  test("invariants: checkRecordedOrigin fails on a planted root origin", () => {
+    const recorded = "G:0:SentByCaller()|SentByCaller()";
+
+    invariants.checkRecordedOrigin(recorded, {
+      origin: "SentByCaller()",
+      rootOrigin: "SentByCaller()",
+      subject: "planted",
+    });
+    assert.throws(
+      () => {
+        invariants.checkRecordedOrigin(recorded, {
+          origin: "SentByCaller()",
+          rootOrigin: "RerunOf(source=tr_planted)",
+          subject: "planted",
+        });
+      },
+      /recorded origin .* root origin/u,
+    );
+  });
+
+  test("invariants: equal attempt numbers fail checkAttemptSequence", () => {
+    const worker = { toText: () => "worker" } as WorkerId;
+
+    assert.throws(
+      () => {
+        invariants.checkAttemptSequence(
+          [
+            {
+              kind: "ENDED",
+              number: 1,
+              worker,
+              claims: 1,
+              claimedAt: new Date(1_000),
+              beganAt: new Date(1_000),
+              end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(2_000) },
+              text: "ENDED COMPLETED",
+            },
+            {
+              kind: "ENDED",
+              number: 1,
+              worker,
+              claims: 1,
+              claimedAt: new Date(2_000),
+              beganAt: new Date(2_000),
+              end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(3_000) },
+              text: "ENDED COMPLETED",
+            },
+          ],
+          { subject: "planted" },
+        );
+      },
+      /follows attempt/u,
+    );
+  });
+
+  test("ledger: a stale write is refused and checkRefusals fails on a missing refusal", async () => {
+    await harness.withScenario("selftest_refusals", async ({ url }) => {
+      const later = { operationKey: "planted-op", attempt: 2, fencingToken: 2 };
+      const stale = { operationKey: "planted-op", attempt: 1, fencingToken: 1 };
+
+      await ledger.applyEffectAt(url, "ship", "A", later);
+      await ledger.applyEffectAt(url, "ship", "A", stale);
+      const refused = await invariants.checkRefusals(url, [["ship", "A", 1]]);
+
+      assert.equal(refused.length, 1);
+      await assert.rejects(
+        async () => {
+          await invariants.checkRefusals(url, [["ship", "A", 2]]);
+        },
+        /refused stale writes differ/u,
+      );
+    });
   });
 });

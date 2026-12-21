@@ -11,7 +11,7 @@ use horsies::{
 use horsies_e2e::flt_helpers::{DEATH_SPAN_OF_PROFILE, check_fresh_read, start_run};
 use horsies_e2e::harness::{Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
+use horsies_e2e::invariants::{self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::batch_import::{
@@ -246,9 +246,45 @@ async fn scenario(mode: Mode) {
         .map(|key| (body_key("import", key), 2))
         .collect();
     invariants::check_body_starts(&url, &expected_starts).await;
-    invariants::check_tokens_grow(&url, "import", &[]).await;
+    let attempts_by_key: BTreeMap<String, Vec<AttemptFacts>> = ledger_runs
+        .iter()
+        .map(|run| (run.label.1.clone(), run.attempts.clone()))
+        .collect();
+    invariants::check_tokens_grow_with_keys(&url, "import", &[], &attempts_by_key).await;
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
-    let _lost = invariants::check_lost_wake_ups(&app, &root, &w1_id).await;
+    // Make the late write of each frozen attempt with the exact attempt facts it recorded: the retry holds the fence
+    // of the operation key, so the effect ledger refuses the stale write and keeps it as a refusal (C20, E1).
+    for start in &starts_w1 {
+        ledger::apply_effect_at(
+            &url,
+            "import",
+            &start.key,
+            &ledger::BodyAttempt {
+                operation_key: start.operation_key.clone(),
+                attempt: start.attempt,
+                fencing_token: start.fencing_token,
+            },
+        )
+        .await
+        .expect("apply the late write of the frozen attempt");
+    }
+    let expected_refusals: Vec<(&str, &str, u32)> = keys_vec
+        .iter()
+        .map(|key| ("import", key.as_str(), 1))
+        .collect();
+    let _refused = invariants::check_refusals(&url, &expected_refusals).await;
+    let attempt_slices: Vec<&[AttemptFacts]> = ledger_runs.iter().map(|run| run.attempts.as_slice()).collect();
+    let _lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &w1_id,
+        LostWakeUpExpectation {
+            expected_code: horsies::WakeUpEndCode::WorkerLost,
+            attempts: &attempt_slices,
+            require_loss: true,
+        },
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
 
     let snapshot_attempts = async || {
@@ -300,6 +336,7 @@ async fn scenario(mode: Mode) {
         starts_after, starts_before,
         "W1 started a body after it resumed"
     );
+    let _refused = invariants::check_refusals(&url, &expected_refusals).await;
     invariants::check_effects_once(&url, &expected_effects).await;
     invariants::check_no_stuck_run(&app).await;
 

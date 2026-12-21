@@ -198,8 +198,27 @@ pub fn body_key<Body: Into<String>, Key: Into<String>>(body: Body, key: Key) -> 
     (body.into(), key.into())
 }
 
+/// Whether a database error is a connection outage: the server ended the session, refuses connections now, or the
+/// connection is closed. Any other error is a fault that the scenario must report, not wait out.
+fn is_outage_error(error: &tokio_postgres::Error) -> bool {
+    if error.is_closed() {
+        return true;
+    }
+    if let Some(code) = error.code() {
+        let text = code.code();
+        if text.starts_with("08") || matches!(text, "57P01" | "57P02" | "57P03" | "55000") {
+            return true;
+        }
+    }
+    let message = error.to_string();
+    message.contains("Connection terminated")
+        || message.contains("not queryable")
+        || message.contains("timeout expired")
+        || message.contains("connection closed")
+}
+
 /// Wait at a gate in a body that must live through a database outage: a read that fails on a lost or refused
-/// connection is made again on a new connection.
+/// connection is made again on a new connection. Any error that is not an outage is a defect and panics.
 pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOut> {
     let deadline = std::time::Instant::now() + ledger::GATE_BOUND;
     let mut connection: Option<tokio_postgres::Client> = None;
@@ -209,10 +228,13 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
                 Ok(url) if !url.is_empty() => url,
                 other => panic!("DATABASE_URL: {other:?}"),
             };
-            if let Ok((client, driver)) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await
-            {
-                let _driver = tokio::spawn(driver);
-                connection = Some(client);
+            match tokio_postgres::connect(&url, tokio_postgres::NoTls).await {
+                Ok((client, driver)) => {
+                    let _driver = tokio::spawn(driver);
+                    connection = Some(client);
+                }
+                Err(error) if is_outage_error(&error) => {}
+                Err(error) => panic!("wait at gate {gate}: connect failed with a fault that is not an outage: {error}"),
             }
         }
         if let Some(client) = &connection {
@@ -222,7 +244,8 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
             {
                 Ok(Some(_)) => return None,
                 Ok(None) => {}
-                Err(_) => connection = None,
+                Err(error) if is_outage_error(&error) => connection = None,
+                Err(error) => panic!("wait at gate {gate}: read failed with a fault that is not an outage: {error}"),
             }
         }
         if std::time::Instant::now() >= deadline {

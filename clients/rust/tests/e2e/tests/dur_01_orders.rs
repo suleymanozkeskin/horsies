@@ -408,8 +408,18 @@ async fn scenario(mode: Mode) {
     invariants::check_effects_once(&url, &expected_effects()).await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
     check_attempts_match_ledger(&url, &attempts, &[]).await;
-    invariants::check_tokens_grow(&url, "reserve", &[]).await;
-    invariants::check_tokens_grow(&url, "ship", &[]).await;
+    let reserve_attempts: BTreeMap<String, Vec<AttemptFacts>> = attempts
+        .iter()
+        .filter(|run| run.label.0 == "reserve")
+        .map(|run| (run.label.1.clone(), run.attempts.clone()))
+        .collect();
+    let ship_attempts: BTreeMap<String, Vec<AttemptFacts>> = attempts
+        .iter()
+        .filter(|run| run.label.0 == "ship")
+        .map(|run| (run.label.1.clone(), run.attempts.clone()))
+        .collect();
+    invariants::check_tokens_grow_with_keys(&url, "reserve", &[], &reserve_attempts).await;
+    invariants::check_tokens_grow_with_keys(&url, "ship", &[], &ship_attempts).await;
 
     // crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
     let ship_d = attempts_of(&app, "ship", task_runs[&("ship", "D")].clone()).await;
@@ -429,7 +439,7 @@ async fn scenario(mode: Mode) {
         other => panic!("the outcome of the ship step of D: {other:?}"),
     }
     for run in runs.values() {
-        invariants::check_lost_wake_ups(&app, run, &killed_worker).await;
+        invariants::check_lost_wake_ups_with(&app, run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
     }
 
     // A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
@@ -482,7 +492,7 @@ async fn scenario(mode: Mode) {
 
     // signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
     for order_id in ["A", "B", "D"] {
-        invariants::check_signals_once(&app, &runs[order_id], &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(&app, &runs[order_id], &[(SignalDelivery::Delivered, invariants::SignalResolution::Consumed)]).await;
         let ack = read_ack(&app, &handles[order_id], order_id).await;
         let events = invariants::history(&app, &runs[order_id]).await;
         let accepted_at = events

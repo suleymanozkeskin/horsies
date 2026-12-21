@@ -397,7 +397,7 @@ async fn scenario_after_install(
             &completed_text(&expected_note),
         )
         .await;
-        invariants::check_signals_once(app, &session.run, &[session.sent.delivery]).await;
+        invariants::check_signals_once(app, &session.run, &[(session.sent.delivery, invariants::SignalResolution::Consumed)]).await;
 
         let email_end = match wait_for_task_end(app, &sent.run, STEP_BOUND).await {
             Ok(end) => end,

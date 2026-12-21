@@ -397,17 +397,19 @@ async fn scenario(mode: Mode) {
         let _previous = expected_starts.insert(body_key("probe", &region.to_string()), 1);
     }
     invariants::check_body_starts(&url, &expected_starts).await;
-    invariants::check_tokens_grow(&url, "price", &[]).await;
 
     // history_matches_effects: attempts per price run equal the body starts; the completed attempts equal the effects.
     let mut attempts_runs = Vec::new();
+    let mut price_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
     for (sku, price_ref) in price_refs.iter().enumerate() {
         let attempts = invariants::attempts(&app, price_ref).await;
+        let _previous = price_attempts.insert(sku.to_string(), attempts.clone());
         attempts_runs.push(AttemptsOfBody {
             label: body_key("price", &sku.to_string()),
             attempts,
         });
     }
+    invariants::check_tokens_grow_with_keys(&url, "price", &[], &price_attempts).await;
     for (region, probe_ref) in probe_refs.iter().take(PROBES_NEEDED as usize).enumerate() {
         let attempts = invariants::attempts(&app, probe_ref).await;
         attempts_runs.push(AttemptsOfBody {
@@ -427,8 +429,8 @@ async fn scenario(mode: Mode) {
             lost_count += invariants::check_lost_then_retried(
                 &facts,
                 &killed_worker,
-                &format!("price {sku}"),
-            );
+                &format!("price {sku}"), true,
+        );
         } else {
             assert_eq!(facts.len(), 1, "price {sku}: {facts:?}");
             assert!(
@@ -439,7 +441,7 @@ async fn scenario(mode: Mode) {
         }
     }
     assert_eq!(lost_count, lost_skus.len(), "{lost_skus:?}");
-    let _lost_wake_ups = invariants::check_lost_wake_ups(&app, &run, &killed_worker).await;
+    let _lost_wake_ups = invariants::check_lost_wake_ups_with(&app, &run, &killed_worker, invariants::LostWakeUpExpectation::allowing_no_loss()).await;
 
     // The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
     let last_effect = applied.values().max().cloned().expect("the price effects");
