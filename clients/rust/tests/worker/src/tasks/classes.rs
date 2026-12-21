@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention,
-    StopRequestAnswer, Task, TaskSpec, blocking,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Execution, NoError,
+    Retention, Retry, StopRequestAnswer, Task, TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -177,5 +177,59 @@ impl BlockingTask for OutlivesDrain {
     ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.milliseconds));
         Ok("survived".to_owned())
+    }
+}
+
+pub struct ThreadNeighbour;
+impl BlockingTask for ThreadNeighbour {
+    const NAME: &'static str = "e2e_thread_neighbour";
+    type Input = crate::tasks::basic::TokenInput;
+    type Output = u32;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
+    }
+    fn run(
+        _attempt: blocking::Attempt,
+        input: crate::tasks::basic::TokenInput,
+    ) -> Result<u32, AttemptStop<NoError>> {
+        let _ = markers::append_line(&format!("{}-neighbour", input.token), &std::process::id().to_string());
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(std::process::id())
+    }
+}
+
+pub struct ThreadTimeoutRetry;
+impl BlockingTask for ThreadTimeoutRetry {
+    const NAME: &'static str = "e2e_thread_timeout_retry";
+    type Input = crate::tasks::basic::TokenInput;
+    type Output = u32;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(1))
+            .queue(DEFAULT_QUEUE)
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on_built_in(&[BuiltInCode::TaskTimeout]))
+            .retention(Retention::days(7))
+    }
+    fn run(
+        attempt: blocking::Attempt,
+        input: crate::tasks::basic::TokenInput,
+    ) -> Result<u32, AttemptStop<NoError>> {
+        let pid = std::process::id();
+        let number = attempt.number();
+        let _ = markers::append_line(
+            &format!("{}-retry", input.token),
+            &format!("{number}:start:{}:{pid}", markers::unix_millis()),
+        );
+        if number == 1 {
+            std::thread::sleep(Duration::from_millis(2_500));
+        }
+        let _ = markers::append_line(
+            &format!("{}-retry", input.token),
+            &format!("{number}:end:{}:{pid}", markers::unix_millis()),
+        );
+        Ok(pid)
     }
 }

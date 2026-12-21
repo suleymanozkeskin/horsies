@@ -112,16 +112,6 @@ cargo_target = "lib"
 note = "Unified 64-item end batch commits once and reconciles replay idempotently"
 
 [[entry]]
-cell = "task-end-once/fence-logic"
-guarantee = "task-end-once"
-client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_foreign_claim_is_a_lost_claim"
-requires = []
-kind = "SUITE-GAP"
-note = "Retired 0.8 test file (test_task_history_terminalization_move.py removed); fence logic is proved in horsies-core attempt/terminalization tests."
-
-[[entry]]
 cell = "task-end-once/stale-end-classified"
 guarantee = "task-end-once"
 client = "core"
@@ -147,11 +137,11 @@ note = "Synchronous live output chunk post-commit reset retry is idempotent (Alr
 cell = "task-end-once/async-failover"
 guarantee = "task-end-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "task-end-survives-outage/refuse"
@@ -352,16 +342,6 @@ cargo_target = "lib"
 note = "Worker finalize batcher commits unified 64-item mixed outcome batches through horsies_end_task_run_batch"
 
 [[entry]]
-cell = "task-end-survives-outage/replay-logic"
-guarantee = "task-end-survives-outage"
-client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_replay_is_already_applied_from_history"
-requires = []
-kind = "SUITE-GAP"
-note = "Retired 0.8 test file (test_task_history_terminalization_move.py removed); replay logic is proved in horsies-core and Python unit tests."
-
-[[entry]]
 cell = "crash-at-most-once/worker-kill"
 guarantee = "crash-at-most-once"
 client = "python"
@@ -474,31 +454,31 @@ kind = "LINK"
 cell = "crash-at-most-once/at-drain"
 guarantee = "crash-at-most-once"
 client = "rust"
-runner = "missing"
+runner = "cargo"
 id = "horsies-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust worker test; drain-deadline crash recording is proved in Python test_task_process_lifecycle_live.py and core exit_tests."
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "child_model"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 
 [[entry]]
 cell = "crash-at-most-once/at-drain"
 guarantee = "crash-at-most-once"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/stop_request_live.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test stops a worker while a task runs past the drain timeout (ATTEMPT_LOST_AT_WORKER_SHUTDOWN or the crash code, the worker exit 0). stop_request_live proves only the cooperative drain. Core: worker::executor::child_host tests; Python: test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_the_worker_records_at_once."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "crash-at-most-once/async-failover"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "crash-at-most-once/check-text"
@@ -508,16 +488,6 @@ runner = "pytest"
 id = "clients/python/tests/unit/test_definitions_and_checks.py::test_check_flags_retry_policy_violations"
 requires = []
 kind = "LINK"
-
-[[entry]]
-cell = "crash-at-most-once/check-text"
-guarantee = "crash-at-most-once"
-client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/scenarios/test_ts_bug_check_cli_contract.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of the line of the check report for a task that retries a crash (crash rule text). The line is made by the core (core::task::crash_rule)."
 
 [[entry]]
 cell = "crash-retry-bounded/poison"
@@ -552,16 +522,6 @@ cargo_target = "lib"
 note = "Retry scheduled at or past task deadline ends terminally instead of requeuing"
 
 [[entry]]
-cell = "crash-retry-bounded/logic"
-guarantee = "crash-retry-bounded"
-client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_attempt_history.py::test_stale_cleanup_with_retry_policy_schedules_retry"
-requires = []
-kind = "SUITE-GAP"
-note = "Retired 0.8 test file (test_task_attempt_history.py removed); stale cleanup retry is proved in core and live test_cluster_live.py."
-
-[[entry]]
 cell = "crash-retry-bounded/repeated-crash-bound"
 guarantee = "crash-retry-bounded"
 client = "core"
@@ -588,11 +548,10 @@ note = "The Rust twin of the Python test: 4 attempts, 4 body starts, the crash c
 cell = "crash-retry-bounded/clients"
 guarantee = "crash-retry-bounded"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript live test of a task that crashes in every attempt under a retry on a crash (max_attempts attempts). Python and Rust have it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/crash_retry_bounded_live.test.ts::a task that crashes in every attempt under a retry on a crash ends after its last attempt and the worker serves on"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/lost-start-reply"
@@ -838,11 +797,12 @@ note = "Planned fault row B2 (virt host) not built yet"
 cell = "no-overlapping-attempts/in-worker"
 guarantee = "no-overlapping-attempts"
 client = "rust"
-runner = "missing"
+runner = "cargo"
 id = "horsies-test-worker --exact a_timed_out_thread_does_not_overlap_its_retry"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust worker test; no current Rust test pins non-overlapping retry of a timed-out thread task."
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "child_model"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 
 [[entry]]
 cell = "no-overlapping-attempts/in-worker"
@@ -857,11 +817,10 @@ kind = "LINK"
 cell = "no-overlapping-attempts/in-worker"
 guarantee = "no-overlapping-attempts"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/thread_seats_live.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "thread_seats_live proves that a timed-out thread task ends when its body returns and the next task runs in a new child; no current test proves that a timed-out thread run does not overlap its retry."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/thread_timeout_non_overlap_live.test.ts::a timed-out shared thread task does not overlap its retry and the next run takes a new child"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "no-overlapping-attempts/clients"
@@ -885,11 +844,11 @@ kind = "ROW"
 cell = "no-overlapping-attempts/async-failover"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "fencing-token/values"
@@ -1113,21 +1072,21 @@ note = "PostgreSQL max_connections exhaustion (SQLSTATE 53300) below W and past 
 cell = "worker-fails-closed/disk-full"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L13"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L13 (gha host) not built yet"
+note = "Full pg_wal tmpfs and full data disk under load (test_l13_wal_disk_full.py): workers self-stop cleanly, sends return DeployError(DATABASE_SERVER_DISK_FULL), and zero committed state is lost after space is restored"
 
 [[entry]]
 cell = "worker-fails-closed/partition-lapse"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L12"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L12 (gha host) not built yet"
+note = "Revoked CREATE and database clock past the leaf horizon (test_l12_partition_lapse.py): the health alarm fires before lapse, and writers return TransientError(ID_RANGE_NOT_OPEN) cleanly without corrupting state"
 
 [[entry]]
 cell = "worker-fails-closed/below-tolerance"
@@ -1657,31 +1616,28 @@ cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 cell = "cancel/per-mode"
 guarantee = "cancel"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/stop_request_live.test.ts::an isolated async body sees the operator cancel"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript live test of an operator cancel of a running body per execution mode (stop_request_live proves TIMEOUT_PASSED and WORKER_DRAINING). Python and Rust have it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [ISOLATED]"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "cancel/per-mode"
 guarantee = "cancel"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/stop_request_live.test.ts::an isolated sync body sees the operator cancel"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript live test of an operator cancel of a running body per execution mode (stop_request_live proves TIMEOUT_PASSED and WORKER_DRAINING). Python and Rust have it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_ASYNC]"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "cancel/per-mode"
 guarantee = "cancel"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/stop_request_live.test.ts::a shared async body sees the operator cancel"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript live test of an operator cancel of a running body per execution mode (stop_request_live proves TIMEOUT_PASSED and WORKER_DRAINING). Python and Rust have it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cancel_per_mode_live.test.ts::an operator cancel refuses a running body with ONLY_IF_NOT_RUNNING and stops it with STOP_IF_RUNNING [SHARED_THREAD]"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "cancel/grace-kill"
@@ -1833,41 +1789,39 @@ cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 cell = "expiry/logic"
 guarantee = "expiry"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::a task whose deadline passed before the worker started does not run"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of a task whose deadline passed before its start (TypeScript has no goodUntil: the field is deadline). Python has it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/integration/task_deadline_expiry.test.ts::a task sent with a deadline that is already past is never claimed"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "expiry/logic"
 guarantee = "expiry"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/ts_fixes_live.test.ts::a retry that would start after the deadline does not run"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of a task whose deadline passed before its start (TypeScript has no goodUntil: the field is deadline). Python has it."
+runner = "ts-e2e"
+id = "clients/typescript/tests/integration/task_deadline_expiry.test.ts::a waiter of a run whose deadline passes before its first attempt is woken with DEADLINE_PASSED"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "expiry/producer-skew"
 guarantee = "expiry"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L8"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L8 (gha host) not built yet"
+note = "libfaketime +/-10 min on workers, schedulers and producers (test_l8_clock_skew.py): leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches the stated producer skew"
 
 [[entry]]
 cell = "db-clock/worker-skew"
 guarantee = "db-clock"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L8"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L8 (gha host) not built yet"
+note = "libfaketime +/-10 min on workers, schedulers and producers (test_l8_clock_skew.py): leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches the stated producer skew"
 
 [[entry]]
 cell = "db-clock/db-forward"
@@ -1883,21 +1837,21 @@ note = "libfaketime steps PostgreSQL wall clock forward past running_stale_thres
 cell = "db-clock/db-backward"
 guarantee = "db-clock"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L42"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L42 (gha host) not built yet"
+note = "libfaketime database clock jumps backward (test_l42_db_clock_backward.py): monotonic claim_generation stays distinct and independent of the clock, no schedule slot fires twice, and worker liveness is unaffected"
 
 [[entry]]
 cell = "db-clock/failover-skew"
 guarantee = "db-clock"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L43"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L43 (gha host) not built yet"
+note = "Offset standby clock plus synchronous failover (test_l43_standby_clock_failover.py): zero early stale recovery, zero double-fired schedules, and leases hold"
 
 [[entry]]
 cell = "db-clock/scheduler"
@@ -2033,21 +1987,21 @@ kind = "LINK"
 cell = "drain-on-stop/deadline"
 guarantee = "drain-on-stop"
 client = "rust"
-runner = "missing"
+runner = "cargo"
 id = "horsies-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust worker test; drain-deadline crash recording is proved in Python test_task_process_lifecycle_live.py and core exit_tests."
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "child_model"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 
 [[entry]]
 cell = "drain-on-stop/deadline"
 guarantee = "drain-on-stop"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/stop_request_live.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test stops a worker while a task runs past the drain timeout (ATTEMPT_LOST_AT_WORKER_SHUTDOWN or the crash code, the worker exit 0). stop_request_live proves only the cooperative drain. Core: worker::executor::child_host tests; Python: test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_the_worker_records_at_once."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/worker_drain_deadline_live.test.ts::a task still running at the drain deadline fails as a crash that the worker records at once"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "drain-on-stop/rolling-deploy"
@@ -2078,16 +2032,6 @@ id = "horsies-core --exact worker::liveness::tests::write_worker_beat_updates_co
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-
-[[entry]]
-cell = "drain-on-stop/core-bounds"
-guarantee = "drain-on-stop"
-client = "core"
-runner = "missing"
-id = "horsies-core --exact worker::stop_bounds::tests::stop_bounds_from_default_recovery_config_sum_every_phase"
-requires = []
-kind = "SUITE-GAP"
-note = "Module worker::stop_bounds was removed in 0.9.0."
 
 [[entry]]
 cell = "retry-schedule/policy"
@@ -2273,11 +2217,11 @@ note = "The send retry is the retry of the shared core under giveUpAfter (not 4 
 cell = "send-resend-same-task/async-failover"
 guarantee = "send-resend-same-task"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "send-key-once/concurrent"
@@ -2394,11 +2338,11 @@ note = "FLT-08: a keyed send whose reply is lost once is repaired in the call an
 cell = "send-key-once/producer-skew"
 guarantee = "send-key-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L8"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L8 (gha host) not built yet"
+note = "libfaketime +/-10 min on workers, schedulers and producers (test_l8_clock_skew.py): leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches the stated producer skew"
 
 [[entry]]
 cell = "send-refused-writes-nothing/core"
@@ -2645,11 +2589,13 @@ cargo_target = "client_surface_e2e"
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "rust"
-runner = "missing"
-id = "horsies --exact a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whole_transaction"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust repeatable-read test; serialization retry is covered by Python test_pgap_serialization_retry.py and horsies-core."
+runner = "cargo"
+id = "horsies --exact a_serialization_failure_in_a_caller_transaction_send_is_refused_for_a_restart_and_the_restart_sends"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_features = ["sqlx", "tokio-postgres"]
+cargo_target = "caller_transaction_serialization_e2e"
+note = "A send inside a SERIALIZABLE caller transaction through the sqlx and tokio-postgres adapters that meets SQLSTATE 40001 is refused with CallerTransactionFailed(DatabaseTransactionConflict) and retry AFTER_CALLER_TRANSACTION_RESTART; the detail names the server message, the refused send wrote nothing and the restarted transaction sends."
 
 [[entry]]
 cell = "send-in/logic"
@@ -2819,21 +2765,21 @@ kind = "LINK"
 cell = "workflow-start-once/concurrent"
 guarantee = "workflow-start-once"
 client = "rust"
-runner = "missing"
-id = "horsies --exact two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow"
-requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 Rust test; concurrent keyed starts are covered by Python test_flow_start_and_keys.py and horsies-core."
+runner = "cargo"
+id = "horsies-test-worker --exact two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "caller_transaction_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 
 [[entry]]
 cell = "workflow-start-once/concurrent"
 guarantee = "workflow-start-once"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/scenarios/test_lim_03_keys.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of concurrent keyed starts with one key giving one workflow. lim_03 proves replay and conflict of keys, not the race."
+runner = "ts-e2e"
+id = "clients/typescript/tests/integration/concurrent_keyed_workflow_start.test.ts::concurrent keyed starts under one key give one run and with two inputs one wins and the other conflicts"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "workflow-start-once/lost-reply"
@@ -2937,11 +2883,11 @@ note = "A root workflow start whose id falls in a closed id range is refused wit
 cell = "workflow-start-once/async-failover"
 guarantee = "workflow-start-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "node-advance-once/db-restart"
@@ -3051,11 +2997,11 @@ kind = "LINK"
 cell = "node-advance-once/async-failover"
 guarantee = "node-advance-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "node-advance-once/scale"
@@ -3271,21 +3217,21 @@ kind = "LINK"
 cell = "workflow-limits/depth-nodes"
 guarantee = "workflow-limits"
 client = "rust"
-runner = "missing"
-id = "horsies --exact workflow::spec::tests::more_nodes_than_the_limit_are_refused"
+runner = "cargo"
+id = "horsies-test-worker --exact more_nodes_than_the_limit_are_refused"
 requires = []
-kind = "SUITE-GAP"
-note = "Removed 0.8 unit test; node-limit check is enforced by horsies-core and Python unit_pgap_graph_limits."
+kind = "LINK"
+cargo_target = "graph_node_limit"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
 
 [[entry]]
 cell = "workflow-limits/depth-nodes"
 guarantee = "workflow-limits"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/unit/definitions_and_checks.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of the node limit of a graph (10,001 nodes). The limit is in the core check."
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/graph_node_limit.test.ts::a graph of 10001 nodes is refused by check with GRAPH_TOO_MANY_NODES"
+requires = ["native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "schedule-slot-once/concurrent-fire"
@@ -3500,11 +3446,11 @@ note = "Planned fault row B1 (lab host) not built yet"
 cell = "async-failover-loss-bounded/negative"
 guarantee = "async-failover-loss-bounded"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L46"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L46 (gha host) not built yet"
+note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
 
 [[entry]]
 cell = "liveness-after-failover/regain"
@@ -3574,21 +3520,20 @@ note = "The module is ported. Needs the PgBouncer fixture; not run in this task.
 cell = "pooler-support/smoke"
 guarantee = "pooler-support"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/live_worker.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test runs a worker through PgBouncer with split URLs (Python: test_pgbouncer_smoke)."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/pooler_smoke_live.test.ts::a worker behind a transaction pooler with a direct session URL runs a task and a graph to their results"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
 
 [[entry]]
 cell = "pooler-support/restart"
 guarantee = "pooler-support"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L41"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L41 (gha host) not built yet"
+note = "PgBouncer restart under load with a split session URL (test_l41_pgbouncer_restart.py): zero task ends lost below T_self, and the worker reconnects and resumes"
 
 [[entry]]
 cell = "pooler-support/cancel"
@@ -3684,16 +3629,6 @@ cargo_target = "lib"
 cell = "connection-bounds/core-fit"
 guarantee = "connection-bounds"
 client = "core"
-runner = "missing"
-id = "horsies-core --exact worker::connection_fit::tests::invalid_profile_is_refused_before_querying_server"
-requires = []
-kind = "SUITE-GAP"
-note = "Renamed/removed in 0.9.0; server connection fit is proved by workload_sizing_gives_zero_child_db_conns_for_tasks_only_and_full_wake_up_pools_for_workflows and unreadable/refusal/timeout tests."
-
-[[entry]]
-cell = "connection-bounds/core-fit"
-guarantee = "connection-bounds"
-client = "core"
 runner = "cargo"
 id = "horsies-core --exact worker::connection_fit::tests::database_step_connections_are_counted_per_shared_child"
 requires = []
@@ -3779,26 +3714,6 @@ id = "horsies-core --exact broker::migrations::schema_rule_tests::a_later_migrat
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-
-[[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
-client = "core"
-runner = "missing"
-id = "horsies-core --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended"
-requires = []
-kind = "SUITE-GAP"
-note = "Retired: the release line (horsies_release_line) was removed in 0.9.0."
-
-[[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
-client = "core"
-runner = "missing"
-id = "horsies-core --exact sql_tests::release_line_sql::single_session_cases"
-requires = []
-kind = "SUITE-GAP"
-note = "Retired: the release line (horsies_release_line) was removed in 0.9.0; installation_sql::single_session_cases tests installation reset, not release line."
 
 [[entry]]
 cell = "schema-version-gate/same-line-later-migrations"
@@ -3970,11 +3885,11 @@ note = "A coverage pass that fails on one class records it and covers the others
 cell = "partition-coverage/lapse"
 guarantee = "partition-coverage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L12"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L12 (gha host) not built yet"
+note = "Revoked CREATE and database clock past the leaf horizon (test_l12_partition_lapse.py): the health alarm fires before lapse, and writers return TransientError(ID_RANGE_NOT_OPEN) cleanly without corrupting state"
 
 [[entry]]
 cell = "partition-coverage/days"
@@ -4207,11 +4122,10 @@ note = "The mapping: a failure that may clear is 503, one that stays is 500."
 cell = "web-under-db-failure/mapping"
 guarantee = "web-under-db-failure"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/integration/web_ui_test_runtime.test.ts::a database that does not answer gives 503 on every route"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of the web handler on a database that does not answer (web_ui_test_runtime serves the routes on the test runtime only). The mapping is proved in core (web::tests::a_database_failure_that_may_clear_is_503_on_every_route_kind) and in Python."
+runner = "ts-e2e"
+id = "clients/typescript/tests/integration/web_under_database_failure.test.ts::every route kind of the web app answers 503 DATABASE_UNAVAILABLE while the database does not answer and 200 after it returns"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "web-under-db-failure/python"
@@ -4292,31 +4206,11 @@ note = "Live worker: the first of two handlers panics on every event; the neighb
 cell = "telemetry-never-affects-tasks/handler-crash"
 guarantee = "telemetry-never-affects-tasks"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/cli_child_parts.test.ts::a throwing handler child start hook ends the handler child"
-requires = []
-kind = "SUITE-GAP"
-note = "The handler child and its onHandlerChildStart hook of the 0.8.2-era TypeScript client are not in the current client: a failed start hook ends the worker (mod_06). The guarantees of the group are proved in core (handler_tests), Python and Rust."
-
-[[entry]]
-cell = "telemetry-never-affects-tasks/handler-crash"
-guarantee = "telemetry-never-affects-tasks"
-client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/cli_child_parts.test.ts::a handler child start hook past its bound ends the handler child"
-requires = []
-kind = "SUITE-GAP"
-note = "The handler child and its onHandlerChildStart hook of the 0.8.2-era TypeScript client are not in the current client: a failed start hook ends the worker (mod_06). The guarantees of the group are proved in core (handler_tests), Python and Rust."
-
-[[entry]]
-cell = "telemetry-never-affects-tasks/handler-crash"
-guarantee = "telemetry-never-affects-tasks"
-client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/cli_child_parts.test.ts::a throwing handler takes the next event"
-requires = []
-kind = "SUITE-GAP"
-note = "The handler child and its onHandlerChildStart hook of the 0.8.2-era TypeScript client are not in the current client: a failed start hook ends the worker (mod_06). The guarantees of the group are proved in core (handler_tests), Python and Rust."
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/notice_handler_live.test.ts::a throwing handler takes the next event"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Uses ops.onNotice (the handler child and onHandlerChildStart hook of 0.8.2 are not in the 0.9.0 TypeScript client)."
 
 [[entry]]
 cell = "telemetry-never-affects-tasks/overflow"
@@ -4592,11 +4486,10 @@ note = "A custom value codec is wired into the client config."
 cell = "type-contract/codecs"
 guarantee = "type-contract"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/unit/definitions_and_checks.test.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "No current TypeScript test of the refusal of a wire type that checkKind refuses (the check code is a core code now)."
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/wire_codec_rejections.test.ts::wire schema rejects invalid types on encode and decode"
+requires = ["native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "type-contract/codecs"

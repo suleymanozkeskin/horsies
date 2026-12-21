@@ -10,6 +10,19 @@ use crate::caller_adapter::{
 };
 use crate::client::{CallerConnection, CallerStatementError};
 
+fn server_error_text(message: &str, detail: Option<&str>, hint: Option<&str>) -> String {
+    let mut text = message.to_owned();
+    if let Some(detail) = detail {
+        text.push_str("\nDETAIL: ");
+        text.push_str(detail);
+    }
+    if let Some(hint) = hint {
+        text.push_str("\nHINT: ");
+        text.push_str(hint);
+    }
+    text
+}
+
 fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
     let sqlstate = err.code().map(|c| c.code().to_owned()).unwrap_or_else(|| {
         if err.is_closed() {
@@ -18,10 +31,11 @@ fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
             String::new()
         }
     });
-    CallerStatementError {
-        sqlstate,
-        message: err.to_string(),
-    }
+    let message = match err.as_db_error() {
+        Some(server) => server_error_text(server.message(), server.detail(), server.hint()),
+        None => err.to_string(),
+    };
+    CallerStatementError { sqlstate, message }
 }
 
 fn bind_param(ty: &Type, text: &str) -> Result<Box<dyn ToSql + Sync + Send>, CallerStatementError> {
@@ -229,5 +243,32 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
             out.push(cells);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_error_text;
+
+    #[test]
+    fn a_server_error_text_keeps_message_detail_and_hint() {
+        assert_eq!(
+            server_error_text(
+                "could not serialize access due to read/write dependencies",
+                Some("Reason code: Canceled on identification as a pivot"),
+                Some("Retry the transaction"),
+            ),
+            "could not serialize access due to read/write dependencies\n\
+             DETAIL: Reason code: Canceled on identification as a pivot\n\
+             HINT: Retry the transaction",
+        );
+    }
+
+    #[test]
+    fn a_server_error_text_without_detail_or_hint_is_the_message() {
+        assert_eq!(
+            server_error_text("could not serialize access", None, None),
+            "could not serialize access",
+        );
     }
 }
