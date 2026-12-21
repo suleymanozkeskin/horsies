@@ -889,7 +889,7 @@ mod tests {
         use crate::context::{RunStop, WorkflowContext};
         use crate::definitions::{DurableFunction, DurableFunctionSpec, Once, Retention, Signal};
         use crate::outcomes::SignaledOrStarted;
-        use horsies_core::operations::wire::families::sends::values::RetentionWire;
+        use horsies_core::operations::wire::families::sends::values::LocationRetentionWire;
 
         const SOS_PING: Signal<String, ()> = Signal::new("sos_ret_ping", 8);
 
@@ -913,7 +913,7 @@ mod tests {
 
         struct SosCaller;
 
-        static SEEN: std::sync::OnceLock<(RetentionWire, RetentionWire)> =
+        static SEEN: std::sync::OnceLock<(LocationRetentionWire, LocationRetentionWire)> =
             std::sync::OnceLock::new();
 
         #[crate::workflow]
@@ -999,8 +999,10 @@ mod tests {
             .await;
         answered.expect("the scope answers the body");
         let (started_ret, open_ret) = *SEEN.get().expect("caller recorded receiver retentions");
-        let expected = crate::wire::retention_wire(CallName::SignalOrStart, Retention::days(30))
-            .expect("30 days retention wire");
+        let expected: LocationRetentionWire =
+            crate::wire::retention_wire(CallName::SignalOrStart, Retention::days(30))
+                .expect("30 days retention wire")
+                .into();
         assert_eq!(
             started_ret, expected,
             "started receiver retention must come from core (30d)"
