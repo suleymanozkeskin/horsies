@@ -1188,7 +1188,13 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
+
+          const ctx = createWorkflowContext(inv.context, {
+            valueCodec,
+            workflowName: inv.workflowName,
+            defaultRetention: defs._defaultRetention,
+          });
+
           const ledger = ctx.ledger;
 
           try {
