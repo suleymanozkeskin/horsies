@@ -272,9 +272,25 @@ groups = ["typescript-e2e-live"]
 paths = ["clients/typescript/**"]
 groups = ["typescript-unit"]
 
-# Rust client. The Rust docs block check is disabled in the CI workflow and
-# its crate has no lockfile for offline resolution, so docs changes select
-# the Python and TypeScript docs checks.
+# Rust client. The Rust docs check, the examples, the showcase and the
+# end-path bench are separate crates outside the root workspace. Their rules
+# come before the generic client rules.
+[[rules]]
+paths = ["clients/rust/horsies/.agents/skills/**", "clients/rust/tests/docs-check/**"]
+groups = ["docs-rust"]
+
+[[rules]]
+paths = ["clients/rust/examples/showcase/**"]
+groups = ["rust-showcase-check"]
+
+[[rules]]
+paths = ["clients/rust/examples/**"]
+groups = ["rust-examples-check"]
+
+[[rules]]
+paths = ["tools/end-path-bench/rust/**"]
+groups = ["rust-end-path-bench-check"]
+
 [[rules]]
 paths = ["clients/rust/tests/programs/**"]
 groups = ["rust-programs"]
@@ -317,6 +333,10 @@ paths = ["ci/**"]
 groups = ["ci-selector"]
 
 # Documentation pages and top-level repository pages.
+[[rules]]
+paths = ["website/src/content/docs/rust/**"]
+groups = ["docs-python", "docs-rust"]
+
 [[rules]]
 paths = ["website/src/content/docs/typescript/**"]
 groups = ["docs-python", "docs-typescript"]
@@ -708,6 +728,30 @@ command = "cargo test --offline --locked --manifest-path clients/rust/tests/acme
 timeout_seconds = 300
 runner = "cargo"
 targets = ["acme-billing"]
+
+[groups.docs-rust]
+command = "cargo check --offline --locked --manifest-path clients/rust/tests/docs-check/Cargo.toml --all-targets"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-examples-check]
+command = "cargo check --offline --locked --examples --manifest-path clients/rust/examples/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-showcase-check]
+command = "cargo check --offline --locked --all-targets --manifest-path clients/rust/examples/showcase/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-end-path-bench-check]
+command = "cargo check --offline --locked --manifest-path tools/end-path-bench/rust/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
 
 [groups.docs-python]
 command = "cd clients/python && .venv/bin/python -m tests.docs_examples.check"

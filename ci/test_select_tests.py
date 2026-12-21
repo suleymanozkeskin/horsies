@@ -87,6 +87,22 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("fallback", self.names(selection))
         self.assertEqual(selection.fallback_paths, ("",))
 
+    def test_rust_external_crate_change_selects_its_check_group_and_no_fallback(self) -> None:
+        cases = {
+            "clients/rust/examples/examples/basic_tasks.rs": "rust-examples-check",
+            "clients/rust/examples/showcase/src/app.rs": "rust-showcase-check",
+            "clients/rust/tests/docs-check/tests/app_state.rs": "docs-rust",
+            "clients/rust/horsies/.agents/skills/horsies/tasks.md": "docs-rust",
+            "tools/end-path-bench/rust/src/main.rs": "rust-end-path-bench-check",
+            "website/src/content/docs/rust/index.mdx": "docs-rust",
+        }
+        for path, group in cases.items():
+            with self.subTest(path=path):
+                selection = self.select(path)
+                names = self.names(selection)
+                self.assertIn(group, names)
+                self.assertNotIn("fallback", names)
+
     def load_quarantine_text(self, text: str) -> tuple[select_tests.QuarantineEntry, ...]:
         with tempfile.TemporaryDirectory(prefix="select-tests-") as folder:
             path = Path(folder) / "quarantine.toml"
