@@ -5,6 +5,8 @@
 
 use horsies::{CheckProblemCode, Definitions, TestRuntime, TestRuntimeReason, TestSettings};
 
+// The module is shared with the unit tests of the crate, which use programs that this test does not.
+#[allow(dead_code)]
 #[path = "support/wait_edge_programs.rs"]
 mod programs;
 

@@ -173,7 +173,7 @@ fn a_durable_function_with_an_unnameable_child_call_and_waits_on_passes_with_sta
 }
 
 #[test]
-fn a_durable_function_with_an_unnameable_task_call_and_waits_on_keeps_edges_when_unrelated_task_is_added() {
+fn an_unnameable_task_call_with_waits_on_keeps_its_edges_when_an_unrelated_task_is_added() {
     let base = programs::dynamic_task_parent_with_waits_on();
     let with_extra = programs::dynamic_task_parent_with_waits_on_and_unrelated_task();
     assert_eq!(problem_codes(&base), []);
