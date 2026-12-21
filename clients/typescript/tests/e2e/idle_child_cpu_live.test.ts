@@ -25,7 +25,7 @@ import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from 
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 const IDLE_SECONDS = 6;
 const CPU_BOUND_SECONDS = 0.3;
