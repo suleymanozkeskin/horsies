@@ -11,9 +11,9 @@ members = [
     "clients/python/codegen",
     "clients/typescript/bridge",
     "clients/typescript/codegen",
+    "tools/contract-check",
 ]
-# Crates on disk that the workspace does not build: the Rust examples, the Rust docs check and the
-# contract check tool.
+# Crates on disk that the workspace does not build: the Rust examples and the Rust docs check.
 exclude = [
     "clients/rust/tests/surface",
     "clients/rust/tests/programs",
@@ -29,7 +29,6 @@ exclude = [
     "clients/rust/examples",
     "clients/rust/examples/showcase",
     "clients/rust/tests/docs-check",
-    "tools/contract-check",
 ]
 
 # The one version of the published crates (`horsies-core`, `horsies-core-derive`, `horsies-check-rules`,
