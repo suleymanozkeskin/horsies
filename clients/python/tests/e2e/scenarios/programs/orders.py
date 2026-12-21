@@ -247,6 +247,8 @@ def program(mode: Mode) -> Program:
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
                 case horsies.First(horsies.SignalReceived() as received):
                     ctx.reply(received, PaymentAck(recorded_at=ctx.now()))
@@ -256,6 +258,8 @@ def program(mode: Mode) -> Program:
                             return horsies.Err(PaymentExpired(order_id=value.order_id))
                         case horsies.NotCompleted() as failure:
                             return failure
+                        case other:
+                            raise AssertionError(f'unexpected match value: {other!r}')
             ctx.sleep(COOL_OFF)
             match ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
                 case horsies.Completed(shipment):
@@ -264,16 +268,22 @@ def program(mode: Mode) -> Program:
                     outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
                 case horsies.NotCompleted() as lost:
                     outcome = lost
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.run_step(release_stock, order):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.run_step(refund_payment, order):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             return outcome
 
     else:
@@ -291,6 +301,8 @@ def program(mode: Mode) -> Program:
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
                 case horsies.First(horsies.SignalReceived() as received):
                     await ctx.reply(received, PaymentAck(recorded_at=await ctx.now()))
@@ -300,6 +312,8 @@ def program(mode: Mode) -> Program:
                             return horsies.Err(PaymentExpired(order_id=value.order_id))
                         case horsies.NotCompleted() as failure:
                             return failure
+                        case other:
+                            raise AssertionError(f'unexpected match value: {other!r}')
             await ctx.sleep(COOL_OFF)
             match await ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
                 case horsies.Completed(shipment):
@@ -308,16 +322,22 @@ def program(mode: Mode) -> Program:
                     outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
                 case horsies.NotCompleted() as lost:
                     outcome = lost
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.run_step(release_stock, order):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.run_step(refund_payment, order):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             return outcome
 
     definitions = horsies.Definitions(

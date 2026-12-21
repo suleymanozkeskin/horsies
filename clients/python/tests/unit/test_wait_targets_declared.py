@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import cast
+from typing import Never, cast
 
 import horsies
 from horsies.core.compile import compile_check_inputs
@@ -40,7 +40,7 @@ async def _unrelated_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.Task
     return horsies.Ok(x)
 
 
-def _pick_task() -> horsies.Task[int, int, horsies.NoError]:
+def _pick_task() -> horsies.Task[int, int, Never]:
     return _target_task
 
 
@@ -57,7 +57,7 @@ async def _child_target(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Wo
     return horsies.Ok(res.value if isinstance(res, horsies.Completed) else -1)
 
 
-def _pick_child() -> horsies.DurableFunction[int, int, horsies.NoError]:
+def _pick_child() -> horsies.DurableFunction[int, int, Never]:
     return _child_target
 
 
@@ -106,10 +106,13 @@ async def _declared_step(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.W
 
 def _step_edges(definitions: horsies.Definitions, name: str) -> list[dict[str, str]]:
     compiled = compile_check_inputs(definitions)
+    # SAFETY: `compile_check_inputs` gives a bridge dict whose `definitions` entry is the compiled definitions mapping
     defs = cast('dict[str, object]', compiled['definitions'])
+    # SAFETY: `workflow_versions` is the list of compiled workflow version mappings
     versions = cast('list[dict[str, object]]', defs['workflow_versions'])
     for ver in versions:
         if ver['workflow_name'] == name:
+            # SAFETY: `step_definitions` is the list of compiled step definitions with text fields
             return cast('list[dict[str, str]]', ver['step_definitions'])
     raise AssertionError(f'missing workflow version {name}')
 

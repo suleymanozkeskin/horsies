@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -13,7 +14,7 @@ import pytest
 
 import horsies
 
-type _AsgiMessage = Mapping[str, object]  # kein-slop: ignore[no-unsafe-dict-values] -- the message type of horsies.AsgiApp, which the ASGI 3.0 standard fixes
+type _AsgiMessage = MutableMapping[str, Any]  # SAFETY: an ASGI message is the ASGI 3.0 message mapping; each read narrows the value.
 
 Q_MAIN = horsies.Queue('int_main', priority=1)
 Q_WF = horsies.Queue('int_wf', priority=2)
@@ -107,6 +108,10 @@ async def _int_exp_retry(attempt: horsies.AsyncAttempt, req: _RetryReq) -> horsi
     return horsies.Ok(attempt.number)
 
 
+def _tenant_key(r: _TenantReq) -> str:
+    return r.tenant
+
+
 @horsies.task(
     'int_tenant_wait',
     execution=horsies.Execution.SHARED,
@@ -115,7 +120,7 @@ async def _int_exp_retry(attempt: horsies.AsyncAttempt, req: _RetryReq) -> horsi
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
-    run_limit=CAP_WAIT.per_key(lambda r: r.tenant, field='tenant'),
+    run_limit=CAP_WAIT.per_key(_tenant_key, field='tenant'),
 )
 async def _int_tenant_wait(attempt: horsies.AsyncAttempt, req: _TenantReq) -> horsies.TaskResult[str]:
     _ = attempt

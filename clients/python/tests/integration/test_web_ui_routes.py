@@ -491,3 +491,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
     event_keys = {key for frame in frames for event in json_list(frame['events']) for key in json_object(event)}
     assert event_keys == {'kind', 'subject', 'other', 'code', 'detail', 'number', 'at'}, event_keys
     assert 'user_value' not in later and '"41"' not in later, 'the stream carries ids, codes and positions, never a user value'
+
+# Public names of the shared web route helpers: other test modules import these.
+open_runtime = _open
+web_app = _web

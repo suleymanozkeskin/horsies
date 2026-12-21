@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
-from typing import NotRequired, TypedDict
+from typing import NotRequired, TypedDict, cast
 
 import pydantic
 import pytest
@@ -34,8 +34,8 @@ class BookingModel(pydantic.BaseModel):
     ('value', 'declared', 'path'),
     [
         pytest.param({'seat': 1, 'extra': 2}, Ticket, 'extra', id='key'),
-        pytest.param(Booking({'seat': 1, 'x': 2}, []), Booking, 'main.x', id='dataclass-field'),
-        pytest.param(Booking({'seat': 1}, [{'seat': 1}, {'seat': 2, 'x': 3}]), Booking, 'others[1].x', id='list-in-record'),
+        pytest.param(Booking(cast('Ticket', {'seat': 1, 'x': 2}), []), Booking, 'main.x', id='dataclass-field'),  # SAFETY: the raw mapping carries an undeclared key; the dataclass constructor does not check its fields at runtime
+        pytest.param(Booking({'seat': 1}, [cast('Ticket', {'seat': 1}), cast('Ticket', {'seat': 2, 'x': 3})]), Booking, 'others[1].x', id='list-in-record'),  # SAFETY: the raw mappings carry an undeclared key; the dataclass constructor does not check its fields at runtime
         pytest.param(BookingModel.model_construct(main={'seat': 1, 'x': 2}), BookingModel, 'main.x', id='pydantic-field'),
         pytest.param([{'seat': 1, 'x': 2}], list[Ticket], '[0].x', id='list'),
         pytest.param(({'seat': 1}, {'seat': 1, 'x': 2}), tuple[Ticket, Ticket], '[1].x', id='tuple'),

@@ -7,12 +7,13 @@ import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 from zoneinfo import ZoneInfo
 
 import pytest
 
 import horsies
+from horsies.core import compile as compile_mod
 from horsies import (
     AsyncAttempt,
     AsyncCallerTransaction,
@@ -47,7 +48,6 @@ from horsies import (
     TaskResult,
     Weekday,
     WhenFull,
-    WorkflowContext,
     WorkflowResult,
     AllOf,
 )
@@ -56,25 +56,22 @@ _Q = Queue('work', priority=2, cap=Cap.at_most(10))
 
 
 class _SharedKeywords(TypedDict):
-    execution: Execution
+    execution: Literal[Execution.SHARED]
     queue: Queue
     cancel_grace: timedelta
 
 
 class _WorkKeywords(TypedDict):
-    execution: Execution
+    execution: Literal[Execution.SHARED]
     queue: Queue
 
 
 class _IsolatedKeywords(TypedDict):
-    execution: Execution
+    execution: Literal[Execution.ISOLATED]
     queue: Queue
     cancel_grace: timedelta
     on_stop_request: OnStopRequest
 
-
-class _StopKeywords(TypedDict, total=False):
-    on_stop_request: OnStopRequest
 
 
 _SHARED = _SharedKeywords(execution=Execution.SHARED, queue=_Q, cancel_grace=timedelta(seconds=2))
@@ -109,10 +106,21 @@ class _JobInput:
     value: int
 
 
+def key_of_job_input(x: _JobInput) -> str:
+    return x.tenant_id
+
+
+def key_of_hook_input(h: RunEndHookInput[_JobInput, int, object]) -> str:
+    return h.input.tenant_id
+
+
 def test_full_valid_definitions_pass_static_check() -> None:
     """Task, database step, durable function, graph, and schedule pass `horsies.check` together."""
     limit = RunLimit('per_tenant', initial_max_open=5, when_full=WhenFull.WAIT)
-    keyed = limit.per_key(lambda x: x.tenant_id, field='tenant_id')
+    def key_of_input(x: _JobInput) -> str:
+        return x.tenant_id
+
+    keyed = limit.per_key(key_of_input, field='tenant_id')
     progress = PublishedValue('progress', int)
     patch = Patch('v2_path')
 
@@ -167,6 +175,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         n1 = b.task('step1', compute, data, deadline=Deadline.first_attempt(timedelta(minutes=5)))
         return b.end(output=n1, completes_when=AllOf(n1))
 
+    # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
     sched = Schedule(
         'nightly',
         target=compute,
@@ -196,26 +205,47 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
     word: Execution, is_async: bool, expected_kind: ExecutionKind
 ) -> None:
     """The word (`SHARED`, `ISOLATED`) and the body form (`async def`, `def`) record the exact `ExecutionKind` and the queue."""
-    extra = _StopKeywords(on_stop_request=OnStopRequest.KILL_AFTER_GRACE) if word is Execution.ISOLATED else _StopKeywords()
+    match (word, is_async):
+        case (Execution.SHARED, True):
 
-    if is_async:
+            @horsies.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
+            async def kind_shared_async(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+                _ = attempt
+                return Ok(x)
 
-        @horsies.task('kind_task', execution=word, queue=_Q, timeout=timedelta(seconds=5), **extra)
-        async def kind_async(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
-            _ = attempt
-            return Ok(x)
+            task = kind_shared_async
+        case (Execution.SHARED, False):
 
-        task: Any = kind_async
-    else:
+            @horsies.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
+            def kind_shared_sync(attempt: Attempt, x: int) -> TaskResult[int]:
+                _ = attempt
+                return Ok(x)
 
-        @horsies.task('kind_task', execution=word, queue=_Q, timeout=timedelta(seconds=5), **extra)
-        def kind_sync(attempt: Attempt, x: int) -> TaskResult[int]:
-            _ = attempt
-            return Ok(x)
+            task = kind_shared_sync
+        case (Execution.ISOLATED, True):
 
-        task = kind_sync
-    assert task._execution.kind is expected_kind
-    assert task._execution.queue is _Q
+            @horsies.task(
+                'kind_task',
+                execution=Execution.ISOLATED,
+                queue=_Q,
+                timeout=timedelta(seconds=5),
+                on_stop_request=OnStopRequest.KILL_AFTER_GRACE,
+            )
+            async def kind_isolated(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+                _ = attempt
+                return Ok(x)
+
+            task = kind_isolated
+        case _:
+            raise AssertionError((word, is_async))
+    # SAFETY: `compile_app_definitions` gives the bridge mapping that the core reads by key; the task list is a list of option mappings.
+    compiled = cast(
+        'dict[str, list[dict[str, object]]]',
+        compile_mod.compile_app_definitions(Definitions(tasks=(task,))),
+    )
+    (entry,) = compiled['tasks']
+    assert entry['execution_mode'] == expected_kind.value
+    assert entry['queue_name'] == _Q.name
 
 
 @pytest.mark.parametrize(
@@ -445,7 +475,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=shared_limit.per_key(lambda d: d.tenant_id, field='tenant_id'),
+        run_limit=shared_limit.per_key(key_of_job_input, field='tenant_id'),
     )
     async def lim_input(attempt: AsyncAttempt, d: _JobInput) -> TaskResult[int]:
         _ = attempt
@@ -491,7 +521,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=_RET_7D,
-        run_limit=hook_limit.per_key(lambda h: h.run.input.tenant_id, field='run'),
+        run_limit=hook_limit.per_key(key_of_hook_input, field='run'),
     )
     async def lim_keyed_hook(attempt: AsyncAttempt, h: RunEndHookInput[_JobInput, int, object]) -> TaskResult[None]:
         _ = (attempt, h)
@@ -632,16 +662,17 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         deadline=timedelta(minutes=5),
         retention=_RET_7D,
         # SAFETY: the types refuse a database step as an end hook target; the test passes it to pin that the core check answers `END_HOOK_TARGET_NOT_QUEUED_TASK`
-        end_hooks=(EndHook.task(db_target),),  # pyright: ignore[reportArgumentType]
+        end_hooks=(EndHook.task(cast('Any', db_target)),),
     )
     async def wf_db_hook(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(x)
 
+    # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
     sched = Schedule(
         'db_nightly',
-        # SAFETY: the types refuse a database step as a schedule target; the test passes it to pin that the core check answers `SCHEDULE_TARGET_NOT_QUEUED_TASK`
-        target=db_target,  # pyright: ignore[reportArgumentType]
+        # SAFETY: the types refuse a database step as a schedule target; the test pins the core check answer
+        target=cast('Any', db_target),
         input=1,
         pattern=SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),

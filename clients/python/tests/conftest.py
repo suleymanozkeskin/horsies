@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 
 import psycopg
+from psycopg import sql
 import pytest
 
 from tests.environment import database_prefix, database_url_or_none
@@ -35,7 +36,7 @@ def create_temp_database() -> tuple[str, str, str]:
     admin_url, prefix = _admin_url_and_prefix()
     db_name = f'{prefix}{uuid.uuid4().hex[:12]}'
     with psycopg.connect(admin_url, autocommit=True) as conn:
-        conn.execute(f'CREATE DATABASE "{db_name}"')
+        conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(db_name)))
     return admin_url, db_name, _replace_db_name(admin_url, db_name)
 
 
@@ -46,7 +47,7 @@ def drop_temp_database(admin_url: str, db_name: str) -> None:
             'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()',
             (db_name,),
         )
-        conn.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+        conn.execute(sql.SQL('DROP DATABASE IF EXISTS {}').format(sql.Identifier(db_name)))
 
 
 @pytest.fixture

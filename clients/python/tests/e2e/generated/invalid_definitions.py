@@ -265,7 +265,7 @@ def body_reads_randomness() -> Extra:
 
 def body_reads_the_environment() -> Extra:
     async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
-        _ = (ctx, os.environ.get('INV_VARIABLE'))
+        _ = (ctx, os.environ)
         return Ok(value)
 
     return one_workflow(make_workflow('inv_flow', body))

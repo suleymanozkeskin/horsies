@@ -10,7 +10,7 @@ import pathlib
 import signal
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 import psutil
 import pytest
@@ -39,7 +39,7 @@ def _worker_environment(db_url: str, extra: dict[str, str] | None) -> dict[str, 
 @contextlib.asynccontextmanager
 async def _program_worker(
     command: Sequence[str], db_url: str, log_dir: pathlib.Path, *, extra_env: dict[str, str] | None = None
-) -> AsyncIterator[subprocess.Popen[str]]:
+) -> AsyncGenerator[subprocess.Popen[str]]:
     """Starts the user's program (`python <command>`) as the worker, with no locator in its environment."""
     with (log_dir / 'out.log').open('w') as out, (log_dir / 'err.log').open('w') as err:
         proc = subprocess.Popen(  # noqa: ASYNC220 -- the start of the program under test does not wait; the stop below is bounded

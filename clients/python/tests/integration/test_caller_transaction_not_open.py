@@ -8,8 +8,10 @@ it back. So the adapter asks the driver for its transaction state and answers `I
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any, cast
 
-import asyncpg
+# SAFETY: asyncpg has no type stubs in this environment.
+import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type stubs in this environment
 import psycopg
 import pytest
 
@@ -105,7 +107,8 @@ async def test_a_send_on_an_asyncpg_connection_outside_a_transaction_block_is_re
     db_url: str,
 ) -> None:
     async with await _open(db_url) as rt:
-        conn = await asyncpg.connect(db_url)
+        # SAFETY: the asyncpg package has no type stubs; the real connection is passed to the adapter
+        conn: Any = await cast('Any', asyncpg).connect(db_url)
         try:
             _refused(await rt.app.transaction(conn).send(_task, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
             assert await _task_run_count(db_url) == 0

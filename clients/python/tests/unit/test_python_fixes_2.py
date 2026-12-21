@@ -64,13 +64,13 @@ def test_an_unknown_end_hook_kind_or_a_non_workflow_target_is_a_defect() -> None
 
 
 def test_an_unanswered_failed_context_reply_keeps_its_cause_as_a_defect(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        wc,
-        'decode_ctx_unanswered',
-        lambda meta: wc.CtxUnansweredReplyFailed(
+    def _failed_reply(meta: bytes) -> wc.CtxUnansweredReply:
+        _ = meta
+        return wc.CtxUnansweredReplyFailed(
             error=wc.CtxUnansweredReplyFailedErrorQuarantine(detail='journal differs', reason='JOURNAL_MISMATCH')
-        ),
-    )
+        )
+
+    monkeypatch.setattr(wc, 'decode_ctx_unanswered', _failed_reply)
     with pytest.raises(HorsiesDefect) as raised:
         durable._handle_unanswered(b'', b'', call=CallName.SEND)
     assert raised.value.subject == 'ctx.SEND'
@@ -207,7 +207,6 @@ def test_a_blueprint_answer_without_nodes_or_a_node_body_is_a_defect() -> None:
 
 
 def test_a_lone_surrogate_in_another_definition_text_is_text_not_utf8() -> None:
-    import horsies.core.durable  # noqa: F401 -- loads the decorators
 
     @horsies.task(
         'pyfix_bad_published',

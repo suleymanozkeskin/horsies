@@ -258,7 +258,7 @@ async def test_a_blocking_write_that_its_caller_leaves_by_a_signal_still_runs_to
                 child.kill()
                 await child.wait()
     assert still_waiting >= 1, 'the write did not wait for the lock after its caller had left'
-    assert child.returncode == 0, (out, err)
+    assert child is not None and child.returncode == 0, (out, err)
     assert b'LEFT_WRITE' in out and b'LATER_CALL_WORKS' in out, out
     left_after = float(out.split(b'LEFT_WRITE')[1].split()[0])
     assert left_after < 1.5, f'the signal took {left_after}s to end the blocked write'

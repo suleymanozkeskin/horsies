@@ -13,11 +13,11 @@ import pytest
 
 import horsies
 from tests.e2e.test_six_programs_live_worker import (
-    _producer,
-    _running_worker,
-    _send_ready,
-    _start_ready,
-    _wait_for_live_worker,
+    producer,
+    running_worker,
+    send_ready,
+    start_ready,
+    wait_for_live_worker,
 )
 from tests.e2e.worker_apps import (
     EXTRA_RUNTIME_DEFS,
@@ -35,12 +35,12 @@ from tests.e2e.worker_apps import (
 async def test_live_worker_fencing_token_monotonic_and_task_timeout(db_url: str, tmp_path: pathlib.Path) -> None:
     """Live worker issues strictly increasing `fencing_token` across retries and enforces real `TASK_TIMEOUT`."""
     tok_log = tmp_path / 'fencing_tokens.log'
-    async with _running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url):
-        async with _producer(EXTRA_RUNTIME_DEFS, db_url) as app:
-            await _wait_for_live_worker(app)
+    async with running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url):
+        async with producer(EXTRA_RUNTIME_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
 
             # 1. Fencing token increases across retry attempts.
-            sent = await _send_ready(app, fencing_retry_task, str(tok_log))
+            sent = await send_ready(app, fencing_retry_task, str(tok_log))
             assert isinstance(sent, horsies.Sent), sent
             out = await app.wait(sent.run, max_wait=timedelta(seconds=15))
             assert isinstance(out, horsies.Completed), out
@@ -52,7 +52,7 @@ async def test_live_worker_fencing_token_monotonic_and_task_timeout(db_url: str,
             assert tok2 > tok1, f'expected strictly increasing fencing token: {tok1} -> {tok2}'
 
             # 2. Task timeout kills an overrunning isolated attempt and records `TASK_TIMEOUT`.
-            slow = await _send_ready(app, timeout_e2e_task, 10.0)
+            slow = await send_ready(app, timeout_e2e_task, 10.0)
             assert isinstance(slow, horsies.Sent), slow
             ended = await app.wait(slow.run, max_wait=timedelta(seconds=15))
             assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
@@ -64,14 +64,14 @@ async def test_live_worker_fencing_token_monotonic_and_task_timeout(db_url: str,
 async def test_live_worker_on_notice_receives_feed_events(db_url: str, tmp_path: pathlib.Path) -> None:
     """`app.ops.on_notice(...)` delivers real `FeedEvent` callbacks inside a live worker process."""
     notice_log = tmp_path / 'notices.log'
-    async with _running_worker(
+    async with running_worker(
         'tests.e2e.worker_apps:notice_app',
         db_url,
         extra_env={'HORSIES_NOTICE_MARKER_FILE': str(notice_log)},
     ):
-        async with _producer(EXTRA_RUNTIME_DEFS, db_url) as app:
-            await _wait_for_live_worker(app)
-            sent = await _send_ready(app, ctx_isolation_task, 'notice-probe')
+        async with producer(EXTRA_RUNTIME_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            sent = await send_ready(app, ctx_isolation_task, 'notice-probe')
             assert isinstance(sent, horsies.Sent), sent
             out = await app.wait(sent.run, max_wait=timedelta(seconds=15))
             assert isinstance(out, horsies.Completed), out
@@ -92,10 +92,10 @@ async def test_live_worker_on_notice_receives_feed_events(db_url: str, tmp_path:
 @pytest.mark.asyncio
 async def test_live_worker_database_step_task_in_durable_workflow(db_url: str) -> None:
     """`@database_step_task` executes SQL + `tx.send` atomically inside a durable workflow on a live worker."""
-    async with _running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url):
-        async with _producer(EXTRA_RUNTIME_DEFS, db_url) as app:
-            await _wait_for_live_worker(app)
-            started = await _start_ready(app, e2e_db_step_flow, 13)
+    async with running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url):
+        async with producer(EXTRA_RUNTIME_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            started = await start_ready(app, e2e_db_step_flow, 13)
             assert isinstance(started, horsies.Started), started
             wf_out = await app.wait(started.run, max_wait=timedelta(seconds=20))
             assert isinstance(wf_out, horsies.Completed), wf_out
@@ -111,9 +111,9 @@ async def test_live_worker_database_step_task_in_durable_workflow(db_url: str) -
 @pytest.mark.asyncio
 async def test_live_worker_that_stops_cleanly_reads_stopped_in_health_at_once(db_url: str) -> None:
     """A worker that gets SIGTERM and ends its drain reads `STOPPED` in `app.ops.health()`, not `LIVE`."""
-    async with _running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url) as proc:
-        async with _producer(EXTRA_RUNTIME_DEFS, db_url) as app:
-            await _wait_for_live_worker(app)
+    async with running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url) as proc:
+        async with producer(EXTRA_RUNTIME_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
             proc.send_signal(signal.SIGTERM)
             exit_code = await asyncio.to_thread(proc.wait, 30)
             assert exit_code == 0, exit_code

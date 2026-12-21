@@ -120,7 +120,12 @@ markers = [
 typeCheckingMode = "strict"
 # The package is in this folder (horsies/); pyright resolves it here with or
 # without an install.
-extraPaths = ["."]
+extraPaths = [
+    ".",
+    "../../spec/programs/python",
+    "../../spec/programs/python/acme_billing/src",
+    "../../spec/programs/python/acme_billing/tests",
+]
 
 
 [tool.ruff]

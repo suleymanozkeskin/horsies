@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import timedelta
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -73,17 +72,28 @@ def _sample_defs() -> Definitions:
 @pytest.mark.parametrize(
     ('factory', 'bad_kwarg'),
     [
-        pytest.param(lambda: Database(url=_VALID_URL, unknown_key=1), 'unknown_key', id='database_forbids_extra'),
-        pytest.param(lambda: AppDatabase('a', url=_LEDGER_URL, relay_wake=RelayWake.listen_on_database_url(), extra=1), 'extra', id='app_database_forbids_extra'),
-        pytest.param(lambda: Cluster(extra=1), 'extra', id='cluster_forbids_extra'),
-        pytest.param(lambda: Worker('w', shared_async=SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1)), extra=1), 'extra', id='worker_forbids_extra'),
-        pytest.param(lambda: SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1), extra=1), 'extra', id='shared_async_forbids_extra'),
-        pytest.param(lambda: SharedThreadProcesses(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1), extra=1), 'extra', id='shared_thread_forbids_extra'),
-        pytest.param(lambda: IsolatedProcesses(count=1, extra=1), 'extra', id='isolated_forbids_extra'),
-        pytest.param(lambda: WorkflowPolicy(wake_up_crash_limit=1, extra=1), 'extra', id='workflow_policy_forbids_extra'),
-        pytest.param(lambda: ChildProcessStart(lambda: None, max_duration=timedelta(seconds=1), extra=1), 'extra', id='child_process_start_forbids_extra'),
-        pytest.param(lambda: Scheduler(extra=1), 'extra', id='scheduler_forbids_extra'),
-        pytest.param(lambda: Telemetry(extra=1), 'extra', id='telemetry_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', Database)(url=_VALID_URL, unknown_key=1), 'unknown_key', id='database_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', AppDatabase)('a', url=_LEDGER_URL, relay_wake=RelayWake.listen_on_database_url(), extra=1), 'extra', id='app_database_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', Cluster)(extra=1), 'extra', id='cluster_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', Worker)('w', shared_async=SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1)), extra=1), 'extra', id='worker_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', SharedAsyncProcesses)(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1), extra=1), 'extra', id='shared_async_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', SharedThreadProcesses)(count=1, seats_per_process=1, max_drain_time=timedelta(seconds=1), extra=1), 'extra', id='shared_thread_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', IsolatedProcesses)(count=1, extra=1), 'extra', id='isolated_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', WorkflowPolicy)(wake_up_crash_limit=1, extra=1), 'extra', id='workflow_policy_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', ChildProcessStart)(lambda: None, max_duration=timedelta(seconds=1), extra=1), 'extra', id='child_process_start_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', Scheduler)(extra=1), 'extra', id='scheduler_forbids_extra'),
+        # SAFETY: the test calls the constructor with a keyword that its type refuses, to pin the runtime TypeError.
+        pytest.param(lambda: cast('Callable[..., object]', Telemetry)(extra=1), 'extra', id='telemetry_forbids_extra'),
     ],
 )
 def test_config_classes_reject_unknown_kwargs(factory: Callable[[], object], bad_kwarg: str) -> None:

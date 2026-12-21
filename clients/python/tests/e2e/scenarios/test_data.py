@@ -253,8 +253,11 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         # The same records at each level that carries them: the graph node, the child run, the step's task run.
         echo_node = await app.step(started.run, 'echo', prog.echo_all)
         assert isinstance(echo_node, horsies.Found) and echo_node.value.outcome == horsies.Completed(EXPECTED_ECHO), echo_node
+        assert isinstance(echo_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), echo_node.value.facts
         assert isinstance(echo_node.value.facts.run, horsies.StepHasRun), echo_node.value.facts
-        echo_child = prog.echo_all.ref(echo_node.value.facts.run.run)
+        echo_run = echo_node.value.facts.run.run
+        assert isinstance(echo_run, horsies.WorkflowRunId), echo_run
+        echo_child = prog.echo_all.ref(echo_run)
         assert await app.wait(echo_child, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_ECHO)
         await inv.check_workflow_end(app, echo_child, horsies.RunEndKind.COMPLETED, horsies.Completed(EXPECTED_ECHO))
         reject_node = await app.step(started.run, 'reject', prog.reject_flow)
@@ -262,10 +265,12 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         assert reject_node.value.outcome == EXPECTED_REJECTION, reject_node.value.outcome
         report_node = await app.step(started.run, 'report', prog.report_task)
         assert isinstance(report_node, horsies.Found) and report_node.value.outcome == horsies.Completed(EXPECTED_REPORT), report_node
-        reject_run = prog.reject_flow.ref(await inv.step_run_id(app, started.run, 'reject', prog.reject_flow))
+        reject_run_id = await inv.step_run_id(app, started.run, 'reject', prog.reject_flow)
+        assert isinstance(reject_run_id, horsies.WorkflowRunId), reject_run_id
+        reject_run = prog.reject_flow.ref(reject_run_id)
         assert await app.wait(reject_run, max_wait=RUN_BOUND) == EXPECTED_REJECTION
         step_task_id = await inv.step_run_id(app, reject_run, 1, prog.reject_customer)
-        assert step_task_id is not None
+        assert isinstance(step_task_id, horsies.TaskRunId), step_task_id
         reject_task = prog.reject_customer.ref(step_task_id)
         assert await app.wait(reject_task, max_wait=RUN_BOUND) == EXPECTED_REJECTION
         await inv.check_workflow_end(app, reject_run, horsies.RunEndKind.FAILED, EXPECTED_REJECTION)
@@ -273,8 +278,11 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
             (started.run, end), (echo_child, horsies.Completed(EXPECTED_ECHO)),
             (reject_run, EXPECTED_REJECTION), (reject_task, EXPECTED_REJECTION),
         ]
+        assert isinstance(report_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), report_node.value.facts
         assert isinstance(report_node.value.facts.run, horsies.StepHasRun), report_node.value.facts
-        report_task = prog.report_task.ref(report_node.value.facts.run.run)
+        report_run = report_node.value.facts.run.run
+        assert isinstance(report_run, horsies.TaskRunId), report_run
+        report_task = prog.report_task.ref(report_run)
         assert await app.wait(report_task, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_REPORT)
         fresh_reads.append((report_task, horsies.Completed(EXPECTED_REPORT)))
 

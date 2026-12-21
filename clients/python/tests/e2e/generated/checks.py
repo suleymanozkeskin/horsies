@@ -19,7 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TypeAlias, get_args
+from typing import Any, Final, Literal, TypeAlias, cast, get_args
 
 from tests.e2e.generated.case import Case, Durable, Record, RunChild, RunStep, SendSignal, canonical_json
 from tests.e2e.generated.choices import choices_of, entries_of
@@ -174,9 +174,10 @@ def _object(value: object) -> JsonObject:  # SAFETY: the value is read from an o
     return value
 
 
-def _list(value: object) -> list[Any]:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
+def _list(value: object) -> list[object]:  # SAFETY: the value is read from an observation (JSON data of any type); the function checks its type before it reads it
     assert isinstance(value, list), value
-    return value
+    # SAFETY: the check above proves the value is a list; its members are read from an observation (JSON data of any type).
+    return cast('list[object]', value)
 
 
 def _runs(observation: JsonObject) -> JsonObject:
@@ -202,16 +203,17 @@ def _end_word(end: object) -> str:  # SAFETY: the value is read from an observat
     return str(_object(end).get('end'))
 
 
-def _loosen(value: Any) -> Any:
+# SAFETY: the value is a view read from an observation (JSON data of any type); the function checks its type before it reads it.
+def _loosen(value: object) -> object:
     """The cause inside an `outcome_returned` view is read from the text of an end detail (`views.view_of_returned_code`). That
     text gives the code of a system failure, a cancel or an end-join. It gives the code `GEN_ERROR` for a declared error, not
     its own `error_code`, and for a returned outcome that itself returned a failed outcome it names only the code
     `FAILED_OUTCOME_RETURNED`, not the cause beneath: those two causes are compared by class only."""
     if isinstance(value, dict):
-        loosened = {key: _loosen(item) for key, item in value.items()}
+        loosened = {str(key): _loosen(item) for key, item in value.items()}
         cause = loosened.get('cause')
         if loosened.get('class') == 'outcome_returned' and isinstance(cause, dict):
-            loosened['cause'] = _loosen_cause(cause)
+            loosened['cause'] = _loosen_cause(_object(cause))
         return loosened
     if isinstance(value, list):
         return [_loosen(item) for item in value]

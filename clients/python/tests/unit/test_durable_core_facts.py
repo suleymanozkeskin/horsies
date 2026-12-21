@@ -10,9 +10,11 @@ from typing import Any, cast
 
 import pytest
 
-from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition
+from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
 from horsies._catalog import wire_context as wc
-from horsies.core.durable import DurableContextEngine, _ended_failure_of, decode_step_outcome_fields
+from horsies.core.durable import DurableContextEngine, decode_step_outcome_fields
+# SAFETY: the test pins the private result helper `_ended_failure_of`; no public name exposes it
+from horsies.core.durable import _ended_failure_of
 
 RELEASED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 
@@ -22,9 +24,12 @@ def test_a_released_step_answer_decodes_to_its_child_run_and_its_release_time() 
     answer = wc.CtxRunChildAnsReleased(child_run=child, released_at=RELEASED_AT)
     decoded = decode_step_outcome_fields(answer, ok_type=object, error_map={})
     assert isinstance(decoded, NotCompleted)
-    assert isinstance(decoded.reason, ChildStepReleased)
-    assert decoded.reason.child._uuid == child
-    assert decoded.reason.released_at == RELEASED_AT
+    # SAFETY: the decoded released outcome is `NotCompleted` with a `ChildStepReleased` reason; the test checks its fields
+    decoded_not = cast('NotCompleted[ChildStepReleased]', decoded)
+    assert isinstance(decoded_not.reason, ChildStepReleased)
+    reason = decoded_not.reason
+    assert reason.child == WorkflowRunId(child)
+    assert reason.released_at == RELEASED_AT
 
 
 def test_a_failed_run_with_a_given_message_gives_its_code_and_its_text() -> None:
@@ -62,6 +67,7 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
 
 def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that_the_run_has() -> None:
     from horsies import CallName
+    # SAFETY: the test pins the private refusal decoder `_decode_read_refusal`; no public name exposes it
     from horsies.core.durable import _decode_read_refusal
 
     refusal = wc.CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(found='wf.other')
@@ -137,6 +143,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     )
     started = engine.decode_signal_or_start_answer(started_ans, _receiver, _Ping(value='a'))
     assert isinstance(started, horsies.StartedWithSignal), started
+    # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert started.sent._retention == Retention.days(30)  # pyright: ignore[reportPrivateUsage]
 
     open_ans = wc.CtxSignalOrStartAnsSignaledOpenRun(
@@ -156,4 +163,5 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     )
     signaled_open = engine.decode_signal_or_start_answer(open_ans, _receiver, _Ping(value='b'))
     assert isinstance(signaled_open, horsies.SignaledOpenRun), signaled_open
+    # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]

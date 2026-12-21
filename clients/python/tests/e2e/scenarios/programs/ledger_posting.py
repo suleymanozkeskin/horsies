@@ -514,6 +514,8 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
     else:
 
         @horsies.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
@@ -524,6 +526,8 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
     steps = _database_steps(mode, notify, reconcile)
     post_entry, reject_entry, flaky_entry, bad_entry = (
         steps['post_entry'], steps['reject_entry'], steps['flaky_entry'], steps['bad_entry'],

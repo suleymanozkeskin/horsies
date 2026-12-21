@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
+from typing import cast
 
 import pytest
 
@@ -34,7 +35,6 @@ from horsies import (
     HorsiesDefect,
     IdRangeClosed,
     InvalidCall,
-    KeyConflict,
     KeyRunEndedInsideWindow,
     KeyRunEndedKeyKeptForever,
     KeyRunEnding,
@@ -61,13 +61,11 @@ from horsies import (
     RetryCondition,
     RunAlreadyEnded,
     RunDroppedByRetention,
-    RunEndKind,
     RunFilter,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
-    ScheduleNameTaken,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
     ScheduledFire,
@@ -315,7 +313,7 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             id='QuarantineNotCurrent_none',
         ),
         pytest.param(
-            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': horsies._core.format_feed_position('EVENT', 1, 5)}},
+            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': horsies.FeedPosition('EVENT', 1, 5).to_text()}},
             FeedGap,
             id='FeedGap',
         ),
@@ -409,15 +407,39 @@ def test_typed_ids_and_tokens_reject_malformed_text(
     assert isinstance(res.error, InvalidCall)
 
 
+def _filter_task_runs(now: datetime) -> RunFilter:
+    return RunFilter.task_runs(task='pay', state=TaskRunStateCode.WAITING, before=now)
+
+
+def _filter_workflow_runs(now: datetime) -> RunFilter:
+    return RunFilter.workflow_runs(workflow='order', state=WorkflowRunStateCode.ACTIVE, before=now)
+
+
+def _filter_quarantined(now: datetime) -> RunFilter:
+    return RunFilter.quarantined(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now)
+
+
+def _filter_not_completed_task_runs(_now: datetime) -> RunFilter:
+    return RunFilter.not_completed_task_runs(task='pay')
+
+
+def _filter_not_completed_workflow_runs(_now: datetime) -> RunFilter:
+    return RunFilter.not_completed_workflow_runs(workflow='order')
+
+
+def _filter_live_task_runs(_now: datetime) -> RunFilter:
+    return RunFilter.live_task_runs()
+
+
 @pytest.mark.parametrize(
     'factory',
     [
-        pytest.param(lambda now: RunFilter.task_runs(task='pay', state=TaskRunStateCode.WAITING, before=now), id='task_runs'),
-        pytest.param(lambda now: RunFilter.workflow_runs(workflow='order', state=WorkflowRunStateCode.ACTIVE, before=now), id='workflow_runs'),
-        pytest.param(lambda now: RunFilter.quarantined(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now), id='quarantined'),
-        pytest.param(lambda _now: RunFilter.not_completed_task_runs(task='pay'), id='not_completed_task_runs'),
-        pytest.param(lambda _now: RunFilter.not_completed_workflow_runs(workflow='order'), id='not_completed_workflow_runs'),
-        pytest.param(lambda _now: RunFilter.live_task_runs(), id='live_task_runs'),
+        pytest.param(_filter_task_runs, id='task_runs'),
+        pytest.param(_filter_workflow_runs, id='workflow_runs'),
+        pytest.param(_filter_quarantined, id='quarantined'),
+        pytest.param(_filter_not_completed_task_runs, id='not_completed_task_runs'),
+        pytest.param(_filter_not_completed_workflow_runs, id='not_completed_workflow_runs'),
+        pytest.param(_filter_live_task_runs, id='live_task_runs'),
     ],
 )
 def test_run_filter_all_six_constructors(factory: Callable[[datetime], RunFilter]) -> None:
@@ -483,8 +505,10 @@ def test_decode_refusal_schema_versions_target(oldest_served_wire: int | None, e
     }
     decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
     assert isinstance(decoded, DeployError)
-    assert decoded.code is DeployCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS
-    assert decoded.subject.target == SchemaVersions(found=9, build=8, oldest_served=expected_oldest_served)
+    # SAFETY: the decoded refusal is a `DeployError` whose code the test narrows to the deploy code set
+    deploy = cast('DeployError[DeployCode]', decoded)
+    assert deploy.code is DeployCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS
+    assert deploy.subject.target == SchemaVersions(found=9, build=8, oldest_served=expected_oldest_served)
 
 
 def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_defect() -> None:
@@ -493,8 +517,8 @@ def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_d
     from horsies.core.wire_reads import required_dedup_digest
 
     digest = uuid.uuid4()
-    with_digest = SignalAwaitingReply[int](WorkflowRunId._from_uuid(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, digest)
-    without_digest = SignalAwaitingReply[int](WorkflowRunId._from_uuid(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, None)
+    with_digest = SignalAwaitingReply[int](WorkflowRunId(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, digest)
+    without_digest = SignalAwaitingReply[int](WorkflowRunId(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, None)
     assert required_dedup_digest(with_digest, 'test') == digest
     with pytest.raises(HorsiesDefect, match='no dedup digest'):
         required_dedup_digest(without_digest, 'test')

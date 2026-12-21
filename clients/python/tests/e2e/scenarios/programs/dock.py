@@ -181,9 +181,12 @@ def program(mode: Mode) -> Program:
             case horsies.NotCompleted() as failed:
                 return failed
 
+    def _door_of(value: DoorIn) -> str:
+        return value.door
+
     @horsies.durable_function(
         'lim02_door_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-        run_limit=DOOR.per_key(lambda value: value.door, field='door'),
+        run_limit=DOOR.per_key(_door_of, field='door'),
     )
     async def door_session(ctx: horsies.AsyncWorkflowContext, value: DoorIn) -> horsies.WorkflowResult[DoorOut]:
         match await ctx.run_step(door_hold, HoldIn(door=value.door, number=value.number)):

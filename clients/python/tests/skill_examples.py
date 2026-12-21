@@ -230,7 +230,7 @@ def pyright_errors(modules: list[SkillModule], folder: Path) -> list[str]:
         if module is None:
             errors.append(f"{diagnostic['file']}: {diagnostic['message']}")
             continue
-        module_line = diagnostic['range']['start']['line']
-        page_line = module.page_lines[module_line] if module_line < len(module.page_lines) else module_line + 1
+        module_line: int = int(diagnostic['range']['start']['line'])
+        page_line: int = module.page_lines[module_line] if module_line < len(module.page_lines) else module_line + 1
         errors.append(f"{module.page}:{page_line}: {diagnostic['message']}")
     return errors

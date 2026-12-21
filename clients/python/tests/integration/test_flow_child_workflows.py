@@ -347,7 +347,9 @@ async def _run[T](db_url: str, graph: horsies.Graph[Num, T], value: Num) -> tupl
     return runtime, run
 
 
-def _failed_child_end(outcome: horsies.GraphWaitOutcome[int]) -> bool:
+def _failed_child_end[T](
+    outcome: horsies.GraphChildNodeOutcome[T] | horsies.GraphWaitOutcome[T] | horsies.GraphStepReadEnd | horsies.SubjectNotEnded,
+) -> bool:
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet)
 
 
@@ -377,7 +379,7 @@ def _completed_text(end: horsies.GraphWaitOutcome[horsies.EncodedValue]) -> str:
     return end.value.text
 
 
-def _is_failed_parent(end: horsies.GraphWaitOutcome[int]) -> bool:
+def _is_failed_parent[T](end: horsies.GraphChildNodeOutcome[T] | horsies.GraphWaitOutcome[T]) -> bool:
     return isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.EndJoinNotMet)
 
 
@@ -409,6 +411,7 @@ async def test_a_child_that_is_built_from_its_input_completes_every_shard_node_a
         child_run = _child_run_id(shards_step.facts)
         child_ref = await runtime.app.workflow_run(child_run)
         assert isinstance(child_ref, horsies.Found), child_ref
+        assert isinstance(child_ref.value, horsies.GraphRunRef), child_ref
         shard_steps = [await node_of(runtime, child_ref.value, f'shard_{i}', ok_task) for i in range(3)]
         total = await node_of(runtime, child_ref.value, 'total', sum_task)
     assert end == horsies.Completed(6)
@@ -426,6 +429,7 @@ async def test_a_read_by_the_run_id_alone_lists_the_child_step_as_completed_with
     async with runtime:
         parent_ref = await runtime.app.workflow_run(run.id)
         assert isinstance(parent_ref, horsies.Found), parent_ref
+        assert isinstance(parent_ref.value, horsies.GraphRunRef), parent_ref
         steps = await runtime.app.steps(parent_ref.value, page_size=10)
         assert isinstance(steps, horsies.Found), steps
         child_facts = next(step for step in steps.value.items if step.node == 'child')
@@ -443,6 +447,7 @@ async def test_a_read_of_a_completed_child_step_through_a_ref_made_from_the_run_
     async with runtime:
         parent_ref = await runtime.app.workflow_run(run.id)
         assert isinstance(parent_ref, horsies.Found), parent_ref
+        assert isinstance(parent_ref.value, horsies.GraphRunRef), parent_ref
         child = await node_of(runtime, parent_ref.value, 'child', _child_ok)
     assert is_completed_step(child.facts)
     assert child.outcome == horsies.Completed(7)
@@ -493,6 +498,7 @@ async def test_a_failure_in_a_nested_child_fails_every_parent_and_each_step_name
         child_run = _child_run_id(child_step.facts)
         child_ref = await runtime.app.workflow_run(child_run)
         assert isinstance(child_ref, horsies.Found), child_ref
+        assert isinstance(child_ref.value, horsies.GraphRunRef), child_ref
         child_end = await runtime.app.wait(child_ref.value, max_wait=timedelta(seconds=5))
         grandchild_step = await node_of(runtime, child_ref.value, 'grandchild', _child_fail)
         grandchild_run = _child_run_id(grandchild_step.facts)
@@ -774,6 +780,7 @@ async def test_a_graph_completes_with_its_required_task_value_and_a_failed_optio
         optional_child = await node_of(runtime, run, 'optional_child', _child_with_failed_optional_grandchild)
         child_ref = await runtime.app.workflow_run(_child_run_id(optional_child.facts))
         assert isinstance(child_ref, horsies.Found), child_ref
+        assert isinstance(child_ref.value, horsies.GraphRunRef), child_ref
         grandchild = await node_of(runtime, child_ref.value, 'optional_grandchild', _child_fail)
     assert end == horsies.Completed(3)
     assert required.outcome == horsies.Completed(3)
@@ -794,6 +801,7 @@ async def test_mixed_paths_keep_the_required_child_value_pass_the_failed_task_er
         optional_child = await node_of(runtime, run, 'optional_child', _child_with_failed_optional_grandchild)
         nested = await runtime.app.workflow_run(_child_run_id(optional_child.facts))
         assert isinstance(nested, horsies.Found), nested
+        assert isinstance(nested.value, horsies.GraphRunRef), nested
         grandchild = await node_of(runtime, nested.value, 'optional_grandchild', _child_fail)
     assert end == horsies.Completed(5)
     assert required_child.outcome == horsies.Completed(5)

@@ -49,7 +49,9 @@ def expected_codes(mode: Mode) -> tuple[horsies.BuiltInCode, horsies.BuiltInCode
 
 def end_code(attempt: horsies.AttemptEnded) -> horsies.BuiltInCode:
     assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), attempt
-    return attempt.end.code
+    code = attempt.end.code
+    assert isinstance(code, horsies.BuiltInCode), attempt
+    return code
 
 
 @pytest.mark.e2e

@@ -27,7 +27,6 @@ from tests.e2e.generated.case import (
 )
 from tests.e2e.generated.case_runner import CaseObserved, run_case
 from tests.e2e.generated.checks import format_report, judge
-from tests.e2e.generated.choices import choices_of
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
 from tests.e2e.generated.live_filter import LivePlan, NotLive, plan_live

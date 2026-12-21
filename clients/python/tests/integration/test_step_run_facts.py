@@ -13,7 +13,9 @@ import pytest
 
 import horsies
 from horsies._catalog import wire_ops as wo
-from horsies.core.wire_reads import StepRunRule, _step_facts_from_wire, step_run_rule_of
+from horsies.core.wire_reads import StepRunRule, step_run_rule_of
+# SAFETY: the test pins the private wire decoder `_step_facts_from_wire`; no public name exposes it
+from horsies.core.wire_reads import _step_facts_from_wire
 
 _Q = horsies.Queue('sr_main', priority=1)
 _Q_WF = horsies.Queue('sr_wf', priority=2)

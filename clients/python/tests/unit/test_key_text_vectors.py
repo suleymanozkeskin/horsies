@@ -18,7 +18,10 @@ _VECTORS: Final[list[dict[str, object]]] = json.loads(_FIXTURE.read_text(encodin
 
 
 def _limit_of(value: object) -> object:  # SAFETY: `value` is the key value of a vector, of any JSON type
-    return SimpleNamespace(_key_fn=lambda _input: value, _limit=SimpleNamespace(_name='keyed'))
+    def _key_fn(_input: object) -> object:
+        return value
+
+    return SimpleNamespace(_key_fn=_key_fn, _limit=SimpleNamespace(_name='keyed'))
 
 
 @pytest.mark.parametrize('vector', [v for v in _VECTORS if not v.get('refused')], ids=lambda v: str(v['name']))

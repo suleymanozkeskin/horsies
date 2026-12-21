@@ -245,7 +245,12 @@ async def _discover_hook_runs(
     if isinstance(steps, EngineFailure):
         return steps
     for number, node in steps:
-        probe: int | str = node if isinstance(node, str) else number
+        if isinstance(node, str):
+            probe: int | str = node
+        elif isinstance(number, int):
+            probe = number
+        else:
+            continue
         answer = await _read_end_hooks(app, ref, probe)
         if isinstance(answer, _HookReadRefused):
             continue
@@ -259,8 +264,6 @@ async def _discover_hook_runs(
             if not isinstance(read, horsies.Found):
                 continue
             encoded = read.value
-            if not isinstance(encoded, horsies.EncodedValue):
-                continue
             data = _decode_hook_input(encoded.text)
             if isinstance(data, _HookInputNotJson):
                 continue
@@ -282,8 +285,6 @@ async def _steps_of(
         answer = await app.steps(ref, page_size=PAGE_SIZE, after=after)
         if isinstance(answer, horsies.NotRead):
             return listed
-        if not isinstance(answer, horsies.Found):
-            return EngineFailure('app.steps', repr(answer))
         for step in answer.value.items:
             number = getattr(step, 'number', None)
             node = getattr(step, 'node', None)

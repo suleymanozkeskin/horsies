@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from collections.abc import Callable
 from types import SimpleNamespace
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -56,8 +56,10 @@ def _once(text: str) -> horsies.Once:
 # SAFETY: the builders answer a call tuple or an `InvalidCall`; the helper checks that the answer is the refusal
 def _refusal(built: object, field: str) -> None:
     assert isinstance(built, horsies.InvalidCall), built
-    assert built.code is horsies.InvalidCallCode.TEXT_NOT_UTF8
-    assert built.field == field
+    # SAFETY: the refusal is an `InvalidCall` whose code the test narrows to the text refusal code
+    refusal = cast('horsies.InvalidCall[horsies.InvalidCallCode]', built)
+    assert refusal.code is horsies.InvalidCallCode.TEXT_NOT_UTF8
+    assert refusal.field == field
 
 
 def test_a_send_key_that_utf8_cannot_encode_is_refused() -> None:
@@ -88,7 +90,7 @@ def test_a_start_batch_item_key_that_utf8_cannot_encode_is_refused() -> None:
 def test_a_signal_key_that_utf8_cannot_encode_is_refused(field: str) -> None:
     @horsies.signal('kt_signal', buffer_limit=4)
     @dataclass
-    class Ping:
+    class Ping(horsies.Signal):
         number: int = 0
 
     run: Any = None  # the key check comes before the run is read
@@ -166,7 +168,7 @@ def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
 
     @horsies.signal('kt_ctx_signal', buffer_limit=4)
     @dataclass
-    class Ping:
+    class Ping(horsies.Signal):
         number: int = 0
 
     # SAFETY: the run is `None` on purpose: the text refusal answers before `prepare_signal` reads the run
@@ -216,7 +218,9 @@ def test_a_name_or_reason_that_utf8_cannot_encode_is_refused_by_every_call_that_
         for label, call, failure, field in calls:
             outcome = call()
             assert isinstance(outcome, failure), (label, outcome)
-            _refusal(outcome.reason, field)
+            # SAFETY: each refusal class in the table carries its `reason`; the test reads it as the `InvalidCall` of the UTF-8 refusal
+            reason = cast('Any', outcome).reason
+            _refusal(reason, field)
 
 
 def test_the_schedule_create_and_change_refuse_a_name_that_utf8_cannot_encode() -> None:

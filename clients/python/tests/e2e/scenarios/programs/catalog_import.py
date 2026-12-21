@@ -215,8 +215,6 @@ def program(mode: Mode) -> Program:
                 return horsies.Ok(Rebuilt(rebuild_id=value.rebuild_id, sharded=sharded, item=normalized))
             case (horsies.NotCompleted() as failure, _) | (_, horsies.NotCompleted() as failure):
                 return failure
-            case other:
-                raise RuntimeError(f'rebuild_index: an end that no child of it has: {other!r}')
 
     definitions = horsies.Definitions(
         tasks=(normalize_step, shard_task, collect_task, report_task),

@@ -229,6 +229,7 @@ def _parse_marker(
         case 'skip' if not reason:
             return Err(SkipWithoutReason(page=page, line=line))
         case 'skip':
+            assert skip_kind is not None, text
             return _skip_mode(page, line, skip_kind, text)
         case _:
             return Err(UnknownMarker(page=page, line=line, text=text.strip()))

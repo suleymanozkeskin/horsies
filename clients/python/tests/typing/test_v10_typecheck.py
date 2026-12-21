@@ -25,7 +25,8 @@ _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 def _pyright_config(tmp_path: pathlib.Path) -> pathlib.Path:
     """A project configuration that checks the v10 programs and tests against the real client (not the stubs)."""
     config = tmp_path / 'v10-pyright.json'
-    rel = lambda target: str(pathlib.Path(target).relative_to(tmp_path, walk_up=True))
+    def rel(target: pathlib.Path) -> str:
+        return str(pathlib.Path(target).relative_to(tmp_path, walk_up=True))
     programs = _V10_ROOT / 'programs' / 'python'
     config.write_text(
         json.dumps(

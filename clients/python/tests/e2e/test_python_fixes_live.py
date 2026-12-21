@@ -129,6 +129,7 @@ async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_a
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    assert ended.reason.detail is not None
     assert MARKER not in ended.reason.detail and MARKER not in repr(ended), ended
     assert isinstance(neighbour_end, horsies.Completed), neighbour_end
 
@@ -344,7 +345,7 @@ async def test_a_body_that_raises_keyboard_interrupt_ends_unhandled_exception_na
     assert isinstance(interrupted, horsies.NotCompleted) and isinstance(interrupted.reason, horsies.SystemFailure), interrupted
     failure = interrupted.reason
     assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
-    assert failure.detail.startswith('KeyboardInterrupt'), failure.detail
+    assert failure.detail is not None and failure.detail.startswith('KeyboardInterrupt'), failure.detail
     assert isinstance(neighbour_end, horsies.Completed), neighbour_end
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import cast
 
 from horsies import DurableRunRef, GraphRunRef, NOT_KNOWN, NotKnown, Retention, TaskRunId, TaskRunRef, WorkflowRunId
 from horsies._catalog import wire_context as wc
@@ -12,8 +13,8 @@ from horsies.core.wire_sends import build_rerun_in_caller_call
 from horsies._outcomes import Ok
 
 
-_TID = TaskRunId._from_uuid(uuid.UUID('01900000-0000-7000-8000-000000000011'))
-_WID = WorkflowRunId._from_uuid(uuid.UUID('01900000-0000-7000-8000-000000000012'))
+_TID = TaskRunId(uuid.UUID('01900000-0000-7000-8000-000000000011'))
+_WID = WorkflowRunId(uuid.UUID('01900000-0000-7000-8000-000000000012'))
 
 
 def test_of_id_refs_return_not_known_instead_of_empty_string_or_zero() -> None:
@@ -65,8 +66,8 @@ def test_of_id_refs_round_trip_through_codec_without_empty_string_or_zero() -> N
     native_task = to_json_native(task_ref)
     assert isinstance(native_task, Ok)
     assert native_task.value == {'id': _TID.to_text(), 'task_name': None}
-    decoded_task = decode_parsed(native_task.value, TaskRunRef)
-    assert isinstance(decoded_task, Ok)
+    # SAFETY: the decoder gives a task run ref of the decoded task id
+    decoded_task = cast('Ok[TaskRunRef[object, object, object]]', decode_parsed(native_task.value, TaskRunRef[object, object, object]))
     assert isinstance(decoded_task.value, TaskRunRef)
     assert decoded_task.value.task_name is NOT_KNOWN
 
@@ -74,8 +75,8 @@ def test_of_id_refs_round_trip_through_codec_without_empty_string_or_zero() -> N
     native_wf = to_json_native(durable_ref)
     assert isinstance(native_wf, Ok)
     assert native_wf.value == {'id': _WID.to_text(), 'workflow_name': None, 'workflow_version': None}
-    decoded_wf = decode_parsed(native_wf.value, DurableRunRef)
-    assert isinstance(decoded_wf, Ok)
+    # SAFETY: the decoder gives a durable run ref of the decoded workflow id
+    decoded_wf = cast('Ok[DurableRunRef[object, object, object]]', decode_parsed(native_wf.value, DurableRunRef[object, object, object]))
     assert isinstance(decoded_wf.value, DurableRunRef)
     assert decoded_wf.value.workflow_name is NOT_KNOWN
     assert decoded_wf.value.workflow_version is NOT_KNOWN

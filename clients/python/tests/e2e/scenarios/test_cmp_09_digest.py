@@ -85,6 +85,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         rollup_end = await wait_until(rollup_ended, bound=STEP_BOUND, what='the rollup ended')
         assert isinstance(await app.wait(root, max_wait=timedelta(0)), horsies.StillOpen)
         first.kill_tree()
+        # SAFETY: the SQL helper takes the raw UUID of the root workflow run id
         root_wake_up_open = root_wake_up_open_at_kill(scenario.url, root.id._uuid)  # pyright: ignore[reportPrivateUsage]
 
         second = scenario.workers.start(locator, name='w2')

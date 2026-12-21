@@ -27,7 +27,7 @@ from tests.e2e.scenarios.helpers_f import (
     wait_state,
 )
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.gated import Done, Label, gate_name
+from tests.e2e.scenarios.programs.gated import Done, gate_name
 from tests.e2e.scenarios.programs.payouts import (
     CHILD_STEP_NUMBER,
     ROLES,
