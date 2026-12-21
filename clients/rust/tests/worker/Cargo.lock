@@ -801,6 +801,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "horsies",
+ "horsies-core",
  "horsies-test-support",
  "serde",
  "serde_json",

@@ -38,6 +38,7 @@ import { program as captureProgram, workerName as captureWorkerName, workerProfi
 import { program as catalogImportProgram, workerName as catalogImportWorkerName, workerProfile as catalogImportWorkerProfile } from "./programs/catalog_import.ts";
 import { program as checkoutProgram, workerName as checkoutWorkerName, workerProfile as checkoutWorkerProfile } from "./programs/checkout.ts";
 import { appDatabasesOfEnv as rerunDeskAppDatabases, program as rerunDeskProgram, workerName as rerunDeskWorkerName, workerProfile as rerunDeskWorkerProfile } from "./programs/rerun_desk.ts";
+import { appDatabasesOfEnv as storefrontAppDatabases, program as storefrontProgram, workerName as storefrontWorkerName, workerProfile as storefrontWorkerProfile } from "./programs/storefront.ts";
 import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
 import { program as dockProgram, workerName as dockWorkerName, workerProfile as dockWorkerProfile } from "./programs/dock.ts";
@@ -56,6 +57,7 @@ import { program as recordsProgram, workerName as recordsWorkerName, workerProfi
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
+import { program as oneKeyProgram, workerName as oneKeyWorkerName, workerProfile as oneKeyWorkerProfile } from "./programs/one_key.ts";
 import { program as wholeKeyProgram, workerName as wholeKeyWorkerName, workerProfile as wholeKeyWorkerProfile } from "./programs/whole_key.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
@@ -765,6 +767,16 @@ function build(locator: string): Built {
       break;
     }
 
+    case "storefront": {
+      const prog = storefrontProgram();
+
+      definitions = prog.definitions;
+      profile = storefrontWorkerProfile(mode);
+      workerName = storefrontWorkerName(mode);
+      appDatabases = storefrontAppDatabases();
+      break;
+    }
+
     case "rerun_desk": {
       const prog = rerunDeskProgram();
 
@@ -772,6 +784,15 @@ function build(locator: string): Built {
       profile = rerunDeskWorkerProfile(mode);
       workerName = rerunDeskWorkerName(mode);
       appDatabases = rerunDeskAppDatabases();
+      break;
+    }
+
+    case "one_key": {
+      const prog = oneKeyProgram(mode);
+
+      definitions = prog.definitions;
+      profile = oneKeyWorkerProfile(mode);
+      workerName = oneKeyWorkerName(mode);
       break;
     }
 

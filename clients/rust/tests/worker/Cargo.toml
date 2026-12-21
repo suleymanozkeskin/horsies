@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 horsies = { path = "../../horsies" }
+horsies-core = { path = "../../../../core" }
 horsies-test-support = { path = "../support" }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"

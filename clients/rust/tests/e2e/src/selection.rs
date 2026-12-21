@@ -162,6 +162,8 @@ pub enum Program {
     Notifications,
     /// TXN-03: payout desk, a keyed task rerun through the outbox relay.
     RerunDesk,
+    /// LIM-04: one limit key on every path that makes a run.
+    OneKey,
     /// LIM-05: whole-value graph node with a keyed run limit.
     WholeKey,
 }
@@ -243,6 +245,7 @@ impl Program {
             Program::Records => "records",
             Program::Notifications => "notifications",
             Program::RerunDesk => "rerun_desk",
+            Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
         }
     }
@@ -323,6 +326,7 @@ impl Program {
             "records" => Ok(Program::Records),
             "notifications" => Ok(Program::Notifications),
             "rerun_desk" => Ok(Program::RerunDesk),
+            "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
