@@ -94,6 +94,7 @@ macro_rules! async_program {
 
             pub struct BoomNode;
 
+            #[horsies::task]
             impl Task for BoomNode {
                 const NAME: &'static str = "grf02_boom";
                 type Input = NodeIn;
@@ -116,6 +117,7 @@ macro_rules! async_program {
 
             pub struct SlowNode;
 
+            #[horsies::task]
             impl Task for SlowNode {
                 const NAME: &'static str = "grf02_slow";
                 type Input = NodeIn;
@@ -150,6 +152,7 @@ macro_rules! async_program {
 
             pub struct BlockerNode;
 
+            #[horsies::task]
             impl Task for BlockerNode {
                 const NAME: &'static str = "grf02_blocker";
                 type Input = NodeIn;
@@ -174,6 +177,7 @@ macro_rules! async_program {
 
             pub struct LateNode;
 
+            #[horsies::task]
             impl Task for LateNode {
                 const NAME: &'static str = "grf02_late";
                 type Input = NodeIn;
@@ -197,6 +201,7 @@ macro_rules! async_program {
 
             pub struct FlakyNode;
 
+            #[horsies::task]
             impl Task for FlakyNode {
                 const NAME: &'static str = "grf02_flaky";
                 type Input = NodeIn;

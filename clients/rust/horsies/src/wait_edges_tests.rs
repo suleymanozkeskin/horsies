@@ -160,6 +160,7 @@ fn a_schedule_without_the_limit_key_field_is_refused_by_check() {
         other: String,
     }
     struct KeyedMissingTask;
+    #[crate::task]
     impl crate::Task for KeyedMissingTask {
         const NAME: &'static str = "rs_missing_key_task";
         type Input = OtherIn;
@@ -212,6 +213,7 @@ fn a_schedule_with_a_non_canonical_limit_key_value_is_refused_by_check() {
         tenant: f64,
     }
     struct KeyedFloatTask;
+    #[crate::task]
     impl crate::Task for KeyedFloatTask {
         const NAME: &'static str = "rs_float_key_task";
         type Input = FloatKeyIn;

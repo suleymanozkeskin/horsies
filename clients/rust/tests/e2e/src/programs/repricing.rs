@@ -107,6 +107,7 @@ macro_rules! async_program {
 
             pub struct PriceSku;
 
+            #[horsies::task]
             impl Task for PriceSku {
                 const NAME: &'static str = "dur03_price_sku";
                 type Input = PriceIn;
@@ -135,6 +136,7 @@ macro_rules! async_program {
 
             pub struct ProbeTask;
 
+            #[horsies::task]
             impl Task for ProbeTask {
                 const NAME: &'static str = "dur03_probe";
                 type Input = ProbeIn;
@@ -309,6 +311,7 @@ pub mod shared_thread {
 
     pub struct PriceSku;
 
+    #[horsies::task]
     impl BlockingTask for PriceSku {
         const NAME: &'static str = "dur03_price_sku";
         type Input = PriceIn;
@@ -334,6 +337,7 @@ pub mod shared_thread {
 
     pub struct ProbeTask;
 
+    #[horsies::task]
     impl BlockingTask for ProbeTask {
         const NAME: &'static str = "dur03_probe";
         type Input = ProbeIn;

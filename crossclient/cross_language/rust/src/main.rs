@@ -23,6 +23,7 @@ const DATABASE_URL_ENV: &str = "HORSIES_XLANG_DATABASE_URL";
 
 struct XlangTask;
 
+#[horsies::task]
 impl Task for XlangTask {
     const NAME: &'static str = "xlang_task";
     type Input = i64;

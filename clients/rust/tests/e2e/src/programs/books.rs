@@ -121,6 +121,7 @@ async_effect_task!(
 );
 
 pub struct TransformEntries;
+#[horsies::task]
 impl Task for TransformEntries {
     const NAME: &'static str = "mix02_transform_entries";
     type Input = TransformIn;
@@ -164,6 +165,7 @@ blocking_effect_task!(
 );
 
 pub struct ReconcileBooks;
+#[horsies::task]
 impl Task for ReconcileBooks {
     const NAME: &'static str = "mix02_reconcile_books";
     type Input = ReconcileIn;

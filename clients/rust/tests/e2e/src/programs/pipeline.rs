@@ -52,6 +52,7 @@ macro_rules! async_program {
                 ($struct:ident, $name:literal, $stage:literal) => {
                     pub struct $struct;
 
+                    #[horsies::task]
                     impl Task for $struct {
                         const NAME: &'static str = $name;
                         type Input = Label;

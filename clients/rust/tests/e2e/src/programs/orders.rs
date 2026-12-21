@@ -143,6 +143,7 @@ macro_rules! async_program {
 
             pub struct ReserveStock;
 
+            #[horsies::task]
             impl Task for ReserveStock {
                 const NAME: &'static str = "dur01_reserve_stock";
                 type Input = ReserveIn;
@@ -200,6 +201,7 @@ macro_rules! async_program {
 
             pub struct ShipOrder;
 
+            #[horsies::task]
             impl Task for ShipOrder {
                 const NAME: &'static str = "dur01_ship_order";
                 type Input = ShipIn;
@@ -332,6 +334,7 @@ pub mod shared_thread {
 
     pub struct ReserveStock;
 
+    #[horsies::task]
     impl BlockingTask for ReserveStock {
         const NAME: &'static str = "dur01_reserve_stock";
         type Input = ReserveIn;
@@ -389,6 +392,7 @@ pub mod shared_thread {
 
     pub struct ShipOrder;
 
+    #[horsies::task]
     impl BlockingTask for ShipOrder {
         const NAME: &'static str = "dur01_ship_order";
         type Input = ShipIn;

@@ -13,6 +13,7 @@ use crate::graph_fanout::shared::{BATCH, FileError, SummarizeInput};
 
 pub struct ProcessFile;
 
+#[horsies::task]
 impl Task for ProcessFile {
     const NAME: &'static str = "process_file";
     type Input = ProcessFileInput;
@@ -46,6 +47,7 @@ impl Task for ProcessFile {
 
 pub struct Summarize;
 
+#[horsies::task]
 impl Task for Summarize {
     const NAME: &'static str = "summarize";
     type Input = SummarizeInput;

@@ -24,6 +24,7 @@ const LIMIT_B: RunLimit = RunLimit::new("we_limit_b", 1, WhenFull::Refuse);
 
 struct WeTask;
 
+#[horsies::task]
 impl Task for WeTask {
     const NAME: &'static str = "we_task";
     type Input = i64;

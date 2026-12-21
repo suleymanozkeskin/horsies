@@ -87,6 +87,7 @@ fn wait_for_stop_blocking(
 }
 
 pub struct CancelIsolatedAsync;
+#[horsies::task]
 impl Task for CancelIsolatedAsync {
     const NAME: &'static str = "e2e_cancel_isolated_async";
     type Input = TokenInput;
@@ -104,6 +105,7 @@ impl Task for CancelIsolatedAsync {
 }
 
 pub struct CancelIsolatedBlocking;
+#[horsies::task]
 impl BlockingTask for CancelIsolatedBlocking {
     const NAME: &'static str = "e2e_cancel_isolated_blocking";
     type Input = TokenInput;
@@ -124,6 +126,7 @@ impl BlockingTask for CancelIsolatedBlocking {
 }
 
 pub struct CancelSharedAsync;
+#[horsies::task]
 impl Task for CancelSharedAsync {
     const NAME: &'static str = "e2e_cancel_shared_async";
     type Input = TokenInput;
@@ -141,6 +144,7 @@ impl Task for CancelSharedAsync {
 }
 
 pub struct CancelSharedThread;
+#[horsies::task]
 impl BlockingTask for CancelSharedThread {
     const NAME: &'static str = "e2e_cancel_shared_thread";
     type Input = TokenInput;
@@ -160,6 +164,7 @@ impl BlockingTask for CancelSharedThread {
 }
 
 pub struct CancelIgnoredWithGrace;
+#[horsies::task]
 impl BlockingTask for CancelIgnoredWithGrace {
     const NAME: &'static str = "e2e_cancel_ignored_with_grace";
     type Input = TokenInput;
@@ -183,6 +188,7 @@ impl BlockingTask for CancelIgnoredWithGrace {
 }
 
 pub struct CancelIgnoredLeaveToBody;
+#[horsies::task]
 impl BlockingTask for CancelIgnoredLeaveToBody {
     const NAME: &'static str = "e2e_cancel_ignored_no_grace";
     type Input = TokenInput;

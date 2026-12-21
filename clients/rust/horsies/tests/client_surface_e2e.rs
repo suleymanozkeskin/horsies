@@ -107,6 +107,7 @@ enum SampleErr {
 
 struct EchoTask;
 
+#[horsies::task]
 impl Task for EchoTask {
     const NAME: &'static str = "e2e_echo";
     type Input = String;
@@ -435,6 +436,7 @@ async fn a_blocking_start_runs_on_a_thread_of_the_default_rust_stack() {
 /// A registered body that writes no progress.
 struct PlainTask;
 
+#[horsies::task]
 impl Task for PlainTask {
     const NAME: &'static str = "e2e_plain";
     type Input = String;

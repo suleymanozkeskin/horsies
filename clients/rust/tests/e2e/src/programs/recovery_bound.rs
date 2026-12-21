@@ -30,6 +30,7 @@ pub mod isolated {
     use super::*;
 
     pub struct Hold;
+    #[horsies::task]
     impl Task for Hold {
         const NAME: &'static str = "flt09_hold";
         type Input = Label;

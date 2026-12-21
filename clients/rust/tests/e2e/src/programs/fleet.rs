@@ -80,6 +80,7 @@ macro_rules! define_checkpoint {
     (true, $execution:expr) => {
         pub struct Checkpoint;
 
+        #[horsies::task]
         impl Task for Checkpoint {
             const NAME: &'static str = "ctl06_checkpoint";
             type Input = Label;
@@ -105,6 +106,7 @@ macro_rules! define_checkpoint {
     (false, $execution:expr) => {
         pub struct Checkpoint;
 
+        #[horsies::task]
         impl Task for Checkpoint {
             const NAME: &'static str = "ctl06_checkpoint";
             type Input = Label;
@@ -151,6 +153,7 @@ macro_rules! fleet_program {
 
             pub struct Tidy;
 
+            #[horsies::task]
             impl Task for Tidy {
                 const NAME: &'static str = "ctl06_tidy";
                 type Input = Label;
@@ -173,6 +176,7 @@ macro_rules! fleet_program {
 
             pub struct Hold;
 
+            #[horsies::task]
             impl Task for Hold {
                 const NAME: &'static str = "ctl06_hold";
                 type Input = Label;

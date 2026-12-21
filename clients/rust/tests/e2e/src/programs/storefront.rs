@@ -52,6 +52,7 @@ pub struct GoSignal {
 }
 
 pub struct CheckoutStep;
+#[horsies::task]
 impl Task for CheckoutStep {
     const NAME: &'static str = "txn02_checkout_step";
     type Input = CartRef;
@@ -73,6 +74,7 @@ impl Task for CheckoutStep {
 }
 
 pub struct Email;
+#[horsies::task]
 impl Task for Email {
     const NAME: &'static str = "txn02_email";
     type Input = CartRef;

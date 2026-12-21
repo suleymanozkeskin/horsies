@@ -5,6 +5,9 @@
 //!   named by its code and typed `horsies::ErrorCode<Self>` (`ChargeError::GATEWAY_TIMEOUT`), so a retry policy names
 //!   only codes of the task's own error type. A missing code, a repeated code or a code outside the grammar is a
 //!   compile error.
+//! - `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It writes the hidden trait item
+//!   `TASK_ATTRIBUTE`, so an impl without the attribute does not compile, and it puts `#[deny(unused_must_use)]` on
+//!   the body function `run`, so a task body that drops an outcome does not compile whatever lints the crate sets.
 //! - `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
 //!   writes the hidden trait item `BODY_FACTS`, so an impl without the attribute does not compile. In the client the
 //!   attribute also scans the `run` or `build` body at compile time (the floor lists of the body scan: clock,
@@ -15,6 +18,7 @@
 //!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 
+mod task;
 mod workflow;
 
 use proc_macro::{Delimiter, TokenStream, TokenTree};
@@ -405,6 +409,13 @@ fn render(parsed: &ParsedEnum) -> TokenStream {
     )
     .parse()
     .expect("generated code parses")
+}
+
+/// `#[horsies::task]`: required on `impl Task` and `impl BlockingTask`. It writes `TASK_ATTRIBUTE` and puts
+/// `#[deny(unused_must_use)]` on the body function `run`.
+#[proc_macro_attribute]
+pub fn task(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    task::expand(&arguments.into(), item.into()).into()
 }
 
 /// `#[horsies::workflow]`: required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It

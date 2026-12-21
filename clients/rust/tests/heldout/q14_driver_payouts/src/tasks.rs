@@ -129,6 +129,7 @@ fn payout_error(error: PayoutClientError) -> DriverPayoutError {
 
 pub struct PayDriver;
 
+#[horsies::task]
 impl Task for PayDriver {
     const NAME: &'static str = "rideshare.pay_driver";
     type Input = DriverPayoutInput;
@@ -161,6 +162,7 @@ impl Task for PayDriver {
 
 pub struct DispatchWeeklyPayouts;
 
+#[horsies::task]
 impl Task for DispatchWeeklyPayouts {
     const NAME: &'static str = "rideshare.dispatch_weekly_payouts";
     type Input = WeeklyPayoutBatchInput;

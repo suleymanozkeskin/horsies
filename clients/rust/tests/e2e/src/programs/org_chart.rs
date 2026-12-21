@@ -56,6 +56,7 @@ pub mod shared_async {
 
     pub struct Visit;
 
+    #[horsies::task]
     impl Task for Visit {
         const NAME: &'static str = "cmp07_visit";
         type Input = Stamp;
@@ -75,6 +76,7 @@ pub mod shared_async {
 
     pub struct StampTask;
 
+    #[horsies::task]
     impl Task for StampTask {
         const NAME: &'static str = "cmp07_stamp";
         type Input = Stamp;

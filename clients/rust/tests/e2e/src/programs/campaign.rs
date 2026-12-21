@@ -120,6 +120,7 @@ macro_rules! async_program {
 
             pub struct WaveStep;
 
+            #[horsies::task]
             impl Task for WaveStep {
                 const NAME: &'static str = "cmp06_wave_step";
                 type Input = Label;
@@ -137,6 +138,7 @@ macro_rules! async_program {
 
             pub struct WaveNode;
 
+            #[horsies::task]
             impl Task for WaveNode {
                 const NAME: &'static str = "cmp06_wave_node";
                 type Input = Label;
@@ -154,6 +156,7 @@ macro_rules! async_program {
 
             pub struct AnnounceStep;
 
+            #[horsies::task]
             impl Task for AnnounceStep {
                 const NAME: &'static str = "cmp06_announce";
                 type Input = Label;
@@ -172,6 +175,7 @@ macro_rules! async_program {
             /// The hook task that the registered definitions hold; its input type is the durable child hook input.
             pub struct RecordChildEnd;
 
+            #[horsies::task]
             impl Task for RecordChildEnd {
                 const NAME: &'static str = "cmp06_record_child_end";
                 type Input = StepEndHookInput<Label, Done, NoError, DurableChildEndReason>;
@@ -194,6 +198,7 @@ macro_rules! async_program {
             /// child's end hook. The definitions register only `RecordChildEnd`: a released hook carries no reason.
             pub struct RecordChildEndGraph;
 
+            #[horsies::task]
             impl Task for RecordChildEndGraph {
                 const NAME: &'static str = "cmp06_record_child_end";
                 type Input = StepEndHookInput<Label, Done, NoError, GraphChildEndReason>;

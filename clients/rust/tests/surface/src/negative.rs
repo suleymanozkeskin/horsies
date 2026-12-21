@@ -577,6 +577,104 @@ pub mod t42 {
     }
 }
 
+#[cfg(feature = "task_body_drops_an_outcome_with_the_lint_allowed")]
+#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+pub mod task_body_drops_an_outcome {
+    use crate::fixtures::*;
+    use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
+    use std::time::Duration;
+    /// `#[horsies::task]` puts `#[deny(unused_must_use)]` on the body `run` of an async task: a body that drops a
+    /// send outcome as a statement does not compile, also in a module that allows the lint (`unused_must_use` denied).
+    pub struct Drops;
+    #[horsies::task]
+    impl Task for Drops {
+        const NAME: &'static str = "drops_task";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> TaskSpec<Self> {
+            TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        }
+        async fn run(attempt: Attempt, input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            let account = input.account.clone();
+            attempt.app().send(Charge::call(input)).await;
+            Ok(Receipt { id: account })
+        }
+    }
+}
+
+#[cfg(feature = "blocking_task_body_drops_an_outcome_with_the_lint_allowed")]
+#[allow(unused_must_use, reason = "the case allows the lint: the attribute of the body must deny it again")]
+pub mod blocking_task_body_drops_an_outcome {
+    use crate::fixtures::*;
+    use horsies::{
+        AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Task, blocking,
+    };
+    use std::time::Duration;
+    /// `#[horsies::task]` puts `#[deny(unused_must_use)]` on the body `run` of a blocking task: a body that drops a
+    /// send outcome as a statement does not compile, also in a module that allows the lint (`unused_must_use` denied).
+    pub struct Drops;
+    #[horsies::task]
+    impl BlockingTask for Drops {
+        const NAME: &'static str = "drops_blocking_task";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        }
+        fn run(attempt: blocking::Attempt, input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            let account = input.account.clone();
+            attempt.app().send(Charge::call(input));
+            Ok(Receipt { id: account })
+        }
+    }
+}
+
+#[cfg(feature = "task_without_attribute")]
+pub mod task_without_attribute {
+    use crate::fixtures::*;
+    use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
+    use std::time::Duration;
+    /// A task impl without `#[horsies::task]` misses `TASK_ATTRIBUTE`: the required attribute fails the build
+    /// (E0046).
+    pub struct Unattributed;
+    impl Task for Unattributed {
+        const NAME: &'static str = "unattributed";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> TaskSpec<Self> {
+            TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        }
+        async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            Ok(Receipt { id: String::new() })
+        }
+    }
+}
+
+#[cfg(feature = "blocking_task_without_attribute")]
+pub mod blocking_task_without_attribute {
+    use crate::fixtures::*;
+    use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, blocking};
+    use std::time::Duration;
+    /// A blocking task impl without `#[horsies::task]` misses `TASK_ATTRIBUTE`: the required attribute fails the build
+    /// (E0046).
+    pub struct Unattributed;
+    impl BlockingTask for Unattributed {
+        const NAME: &'static str = "unattributed_blocking";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        }
+        fn run(_attempt: blocking::Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            Ok(Receipt { id: String::new() })
+        }
+    }
+}
+
 #[cfg(feature = "t43_database_step_call_as_send")]
 pub mod t43 {
     use crate::fixtures::*;
@@ -1018,6 +1116,7 @@ pub mod v9_39 {
     use std::time::Duration;
     /// A blocking task body is a plain `fn` (E0053).
     pub struct Wrong;
+    #[horsies::task]
     impl BlockingTask for Wrong {
         const NAME: &'static str = "wrong";
         type Input = Order;

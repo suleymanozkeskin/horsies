@@ -33,6 +33,7 @@ impl DurableFunction for CutShortDurable {
 }
 
 struct WorkTask;
+#[horsies::task]
 impl Task for WorkTask {
     const NAME: &'static str = "work_task";
     type Input = ();

@@ -119,6 +119,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Unload;
+            #[horsies::task]
             impl Task for Unload {
                 const NAME: &'static str = "lim02_unload";
                 type Input = UnloadIn;
@@ -153,6 +154,7 @@ macro_rules! async_program {
             );
 
             pub struct DoorHold;
+            #[horsies::task]
             impl Task for DoorHold {
                 const NAME: &'static str = "lim02_door_hold";
                 type Input = HoldIn;

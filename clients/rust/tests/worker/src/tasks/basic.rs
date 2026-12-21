@@ -69,6 +69,7 @@ pub struct PidInput {
 }
 
 pub struct Healthcheck;
+#[horsies::task]
 impl Task for Healthcheck {
     const NAME: &'static str = "e2e_healthcheck";
     type Input = ();
@@ -86,6 +87,7 @@ impl Task for Healthcheck {
 }
 
 pub struct Simple;
+#[horsies::task]
 impl Task for Simple {
     const NAME: &'static str = "e2e_simple";
     type Input = SimpleInput;
@@ -111,6 +113,7 @@ impl Task for Simple {
 }
 
 pub struct Kwargs;
+#[horsies::task]
 impl Task for Kwargs {
     const NAME: &'static str = "e2e_kwargs";
     type Input = KwargsInput;
@@ -130,6 +133,7 @@ impl Task for Kwargs {
 }
 
 pub struct DeliberateErrorTask;
+#[horsies::task]
 impl Task for DeliberateErrorTask {
     const NAME: &'static str = "e2e_error";
     type Input = ();
@@ -150,6 +154,7 @@ impl Task for DeliberateErrorTask {
 }
 
 pub struct NoRetryTask;
+#[horsies::task]
 impl Task for NoRetryTask {
     const NAME: &'static str = "e2e_no_retry";
     type Input = ();
@@ -170,6 +175,7 @@ impl Task for NoRetryTask {
 }
 
 pub struct ComplexResultTask;
+#[horsies::task]
 impl Task for ComplexResultTask {
     const NAME: &'static str = "e2e_complex_result";
     type Input = ();
@@ -193,6 +199,7 @@ impl Task for ComplexResultTask {
 }
 
 pub struct Slow;
+#[horsies::task]
 impl BlockingTask for Slow {
     const NAME: &'static str = "e2e_slow";
     type Input = DurationInput;
@@ -214,6 +221,7 @@ impl BlockingTask for Slow {
 }
 
 pub struct TimeoutSleeper;
+#[horsies::task]
 impl BlockingTask for TimeoutSleeper {
     const NAME: &'static str = "e2e_timeout_sleeper";
     type Input = DurationInput;
@@ -235,6 +243,7 @@ impl BlockingTask for TimeoutSleeper {
 }
 
 pub struct AsyncTimeoutSleeper;
+#[horsies::task]
 impl Task for AsyncTimeoutSleeper {
     const NAME: &'static str = "e2e_async_timeout_sleeper";
     type Input = DurationInput;
@@ -253,6 +262,7 @@ impl Task for AsyncTimeoutSleeper {
 }
 
 pub struct TimeoutRetrySleeper;
+#[horsies::task]
 impl Task for TimeoutRetrySleeper {
     const NAME: &'static str = "e2e_timeout_retry_sleeper";
     type Input = DurationInput;
@@ -272,6 +282,7 @@ impl Task for TimeoutRetrySleeper {
 }
 
 pub struct Pid;
+#[horsies::task]
 impl Task for Pid {
     const NAME: &'static str = "e2e_pid";
     type Input = PidInput;
@@ -292,6 +303,7 @@ impl Task for Pid {
 }
 
 pub struct Panics;
+#[horsies::task]
 impl Task for Panics {
     const NAME: &'static str = "e2e_panic";
     type Input = ();
@@ -309,6 +321,7 @@ impl Task for Panics {
 }
 
 pub struct Abort;
+#[horsies::task]
 impl BlockingTask for Abort {
     const NAME: &'static str = "e2e_abort";
     type Input = ();
@@ -326,6 +339,7 @@ impl BlockingTask for Abort {
 }
 
 pub struct CrashMidBody;
+#[horsies::task]
 impl BlockingTask for CrashMidBody {
     const NAME: &'static str = "e2e_crash_mid_body";
     type Input = TokenInput;
@@ -371,6 +385,7 @@ const CRASH_AND_LOSS_CODES: &[BuiltInCode] = &[
 /// A blocking task that kills its own child process in every attempt and retries a crash: the body appends one line
 /// to the marker `<token>-body` at each start and aborts.
 pub struct CrashEveryAttempt;
+#[horsies::task]
 impl BlockingTask for CrashEveryAttempt {
     const NAME: &'static str = "e2e_crash_every_attempt";
     type Input = TokenInput;
@@ -412,6 +427,7 @@ impl Serialize for UnwritableInput {
 
 /// A task whose input cannot be written: it is never sent, so its body never runs.
 pub struct RefusesItsInput;
+#[horsies::task]
 impl Task for RefusesItsInput {
     const NAME: &'static str = "e2e_refuses_its_input";
     type Input = UnwritableInput;
@@ -432,6 +448,7 @@ impl Task for RefusesItsInput {
 }
 
 pub struct Idempotent;
+#[horsies::task]
 impl Task for Idempotent {
     const NAME: &'static str = "e2e_idempotent";
     type Input = TokenInput;
@@ -458,6 +475,7 @@ impl Task for Idempotent {
 }
 
 pub struct SlowIdempotent;
+#[horsies::task]
 impl BlockingTask for SlowIdempotent {
     const NAME: &'static str = "e2e_slow_idempotent";
     type Input = SlowTokenInput;
@@ -485,6 +503,7 @@ impl BlockingTask for SlowIdempotent {
 }
 
 pub struct AsyncSends;
+#[horsies::task]
 impl Task for AsyncSends {
     const NAME: &'static str = "e2e_async_sends";
     type Input = SimpleInput;
@@ -512,6 +531,7 @@ impl Task for AsyncSends {
 }
 
 pub struct Stamp;
+#[horsies::task]
 impl Task for Stamp {
     const NAME: &'static str = "e2e_stamp";
     type Input = DurationInput;
@@ -534,6 +554,7 @@ impl Task for Stamp {
 /// A slow blocking task whose retry policy lists every process loss: a worker that dies with its child makes the
 /// next attempt run. Each start of the body appends a line to the marker `<token>-started`.
 pub struct SlowRetriedOnLoss;
+#[horsies::task]
 impl BlockingTask for SlowRetriedOnLoss {
     const NAME: &'static str = "e2e_slow_retried_on_loss";
     type Input = SlowTokenInput;

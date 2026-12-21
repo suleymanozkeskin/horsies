@@ -67,6 +67,7 @@ macro_rules! async_program {
 
             pub struct Work;
 
+            #[horsies::task]
             impl Task for Work {
                 const NAME: &'static str = "mod04_work";
                 type Input = StepIn;
@@ -152,6 +153,7 @@ pub mod shared_thread {
 
     pub struct Work;
 
+    #[horsies::task]
     impl BlockingTask for Work {
         const NAME: &'static str = "mod04_work";
         type Input = StepIn;

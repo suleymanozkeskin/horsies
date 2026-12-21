@@ -65,6 +65,7 @@ pub struct Worked {
 }
 
 pub struct Resolve;
+#[horsies::task]
 impl Task for Resolve {
     const NAME: &'static str = "lim05_resolve";
     type Input = AccountIn;
@@ -87,6 +88,7 @@ impl Task for Resolve {
 
 /// The input of `work` is the whole value of the node `resolve`: a stand-in at the build, the real `WorkIn` in the body.
 pub struct Work;
+#[horsies::task]
 impl Task for Work {
     const NAME: &'static str = "lim05_work";
     type Input = NodeValue<WorkIn>;

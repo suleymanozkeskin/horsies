@@ -68,6 +68,7 @@ pub fn fire_key(origin: &Origin) -> String {
 }
 
 pub struct RollupNode;
+#[horsies::task]
 impl Task for RollupNode {
     const NAME: &'static str = "sch01_rollup_node";
     type Input = Label;
@@ -87,6 +88,7 @@ impl Task for RollupNode {
 }
 
 pub struct SyncStep;
+#[horsies::task]
 impl Task for SyncStep {
     const NAME: &'static str = "sch01_sync_step";
     type Input = Label;
@@ -106,6 +108,7 @@ impl Task for SyncStep {
 }
 
 pub struct QuotaStep;
+#[horsies::task]
 impl Task for QuotaStep {
     const NAME: &'static str = "sch01_quota_step";
     type Input = QuotaIn;
@@ -128,6 +131,7 @@ impl Task for QuotaStep {
 }
 
 pub struct ReportStep;
+#[horsies::task]
 impl Task for ReportStep {
     const NAME: &'static str = "sch01_report_step";
     type Input = ReportIn;

@@ -168,6 +168,7 @@ macro_rules! async_program {
 
             pub struct OkWork;
 
+            #[horsies::task]
             impl Task for OkWork {
                 const NAME: &'static str = "cmp03_ok_work";
                 type Input = ChildIn;
@@ -188,6 +189,7 @@ macro_rules! async_program {
 
             pub struct BadWorkTask;
 
+            #[horsies::task]
             impl Task for BadWorkTask {
                 const NAME: &'static str = "cmp03_bad_work";
                 type Input = ChildIn;
@@ -208,6 +210,7 @@ macro_rules! async_program {
 
             pub struct Explode;
 
+            #[horsies::task]
             impl Task for Explode {
                 const NAME: &'static str = "cmp03_explode";
                 type Input = ChildIn;
@@ -228,6 +231,7 @@ macro_rules! async_program {
 
             pub struct TallyTask;
 
+            #[horsies::task]
             impl Task for TallyTask {
                 const NAME: &'static str = "cmp03_tally";
                 type Input = TallyIn;

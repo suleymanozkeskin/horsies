@@ -67,6 +67,7 @@ pub mod shared_async {
 
     pub struct RefundTask;
 
+    #[horsies::task]
     impl Task for RefundTask {
         const NAME: &'static str = "ctl07_refund_task";
         type Input = Label;
@@ -101,6 +102,7 @@ pub mod shared_async {
 
     pub struct RefundNode;
 
+    #[horsies::task]
     impl Task for RefundNode {
         const NAME: &'static str = "ctl07_refund_node";
         type Input = Label;
@@ -135,6 +137,7 @@ pub mod shared_async {
 
     pub struct FlowStep;
 
+    #[horsies::task]
     impl Task for FlowStep {
         const NAME: &'static str = "ctl07_flow_step";
         type Input = Label;

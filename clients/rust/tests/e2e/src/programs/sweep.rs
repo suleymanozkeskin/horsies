@@ -174,6 +174,7 @@ fn loss_retry<E: HorsiesError>() -> Retry<E> {
 }
 
 pub struct PriceBatch;
+#[horsies::task]
 impl Task for PriceBatch {
     const NAME: &'static str = "flt07_price_batch";
     type Input = PriceIn;
@@ -205,6 +206,7 @@ impl Task for PriceBatch {
 }
 
 pub struct ReserveStock;
+#[horsies::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "flt07_reserve_stock";
     type Input = ReserveIn;
@@ -225,6 +227,7 @@ impl Task for ReserveStock {
 }
 
 pub struct PackItem;
+#[horsies::task]
 impl Task for PackItem {
     const NAME: &'static str = "flt07_pack_item";
     type Input = PackItemIn;
@@ -253,6 +256,7 @@ impl Task for PackItem {
 }
 
 pub struct SealBox;
+#[horsies::task]
 impl Task for SealBox {
     const NAME: &'static str = "flt07_seal_box";
     type Input = SealIn;
@@ -278,6 +282,7 @@ impl Task for SealBox {
 }
 
 pub struct ShipOrder;
+#[horsies::task]
 impl Task for ShipOrder {
     const NAME: &'static str = "flt07_ship_order";
     type Input = ShipIn;
@@ -299,6 +304,7 @@ impl Task for ShipOrder {
 }
 
 pub struct Summarize;
+#[horsies::task]
 impl Task for Summarize {
     const NAME: &'static str = "flt07_summarize";
     type Input = SummaryIn;

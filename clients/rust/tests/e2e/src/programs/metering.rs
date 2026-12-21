@@ -84,6 +84,7 @@ macro_rules! async_program {
 
             pub struct Bill;
 
+            #[horsies::task]
             impl Task for Bill {
                 const NAME: &'static str = "sig02_bill";
                 type Input = BillIn;
@@ -108,6 +109,7 @@ macro_rules! async_program {
 
             pub struct Record;
 
+            #[horsies::task]
             impl Task for Record {
                 const NAME: &'static str = "sig02_record";
                 type Input = RecordIn;

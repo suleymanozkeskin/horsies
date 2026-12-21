@@ -43,6 +43,7 @@ pub struct Paid {
 }
 
 pub struct ConfirmEmail;
+#[horsies::task]
 impl Task for ConfirmEmail {
     const NAME: &'static str = "txn01_confirm_email";
     type Input = OrderRef;
@@ -63,6 +64,7 @@ impl Task for ConfirmEmail {
 }
 
 pub struct SendReceipt;
+#[horsies::task]
 impl Task for SendReceipt {
     const NAME: &'static str = "txn01_send_receipt";
     type Input = OrderRef;
@@ -83,6 +85,7 @@ impl Task for SendReceipt {
 }
 
 pub struct Ship;
+#[horsies::task]
 impl Task for Ship {
     const NAME: &'static str = "txn01_ship";
     type Input = OrderRef;
@@ -103,6 +106,7 @@ impl Task for Ship {
 }
 
 pub struct InvoiceLine;
+#[horsies::task]
 impl Task for InvoiceLine {
     const NAME: &'static str = "txn01_invoice_line";
     type Input = OrderRef;

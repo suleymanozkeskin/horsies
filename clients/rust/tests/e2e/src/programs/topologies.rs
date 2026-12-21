@@ -98,6 +98,7 @@ macro_rules! async_program {
 
             pub struct TopTask;
 
+            #[horsies::task]
             impl Task for TopTask {
                 const NAME: &'static str = concat!("mod05_task_", $mode_name);
                 type Input = Job;
@@ -193,6 +194,7 @@ pub mod shared_thread {
 
     pub struct TopTask;
 
+    #[horsies::task]
     impl BlockingTask for TopTask {
         const NAME: &'static str = "mod05_task_shared_thread";
         type Input = Job;

@@ -384,6 +384,7 @@ async fn begin(attempt: &Attempt, key: &str) {
 macro_rules! simple_step {
     ($struct:ident, name = $name:literal, input = $input:ty, output = $output:ty, key = $key:expr, body = $body:expr) => {
         pub struct $struct;
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = $input;
@@ -542,6 +543,7 @@ simple_step!(
 );
 
 pub struct RejectCustomer;
+#[horsies::task]
 impl Task for RejectCustomer {
     const NAME: &'static str = "dat01_reject_customer";
     type Input = Customer;
@@ -581,6 +583,7 @@ impl Task for RejectCustomer {
 }
 
 pub struct Report;
+#[horsies::task]
 impl Task for Report {
     const NAME: &'static str = "dat01_report";
     type Input = ReportIn;

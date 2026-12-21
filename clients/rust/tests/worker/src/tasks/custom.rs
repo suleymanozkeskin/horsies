@@ -11,6 +11,7 @@ use crate::instance::{HIGH_QUEUE, LOW_QUEUE, NORMAL_QUEUE, PRIORITY_ZERO_QUEUE};
 use crate::tasks::basic::DurationInput;
 
 pub struct CustomHealthcheck;
+#[horsies::task]
 impl Task for CustomHealthcheck {
     const NAME: &'static str = "e2e_custom_healthcheck";
     type Input = ();
@@ -28,6 +29,7 @@ impl Task for CustomHealthcheck {
 }
 
 pub struct HighTask;
+#[horsies::task]
 impl Task for HighTask {
     const NAME: &'static str = "e2e_high";
     type Input = ();
@@ -45,6 +47,7 @@ impl Task for HighTask {
 }
 
 pub struct NormalTask;
+#[horsies::task]
 impl Task for NormalTask {
     const NAME: &'static str = "e2e_normal";
     type Input = ();
@@ -62,6 +65,7 @@ impl Task for NormalTask {
 }
 
 pub struct LowTask;
+#[horsies::task]
 impl Task for LowTask {
     const NAME: &'static str = "e2e_low";
     type Input = ();
@@ -79,6 +83,7 @@ impl Task for LowTask {
 }
 
 pub struct SlowHighTask;
+#[horsies::task]
 impl BlockingTask for SlowHighTask {
     const NAME: &'static str = "e2e_slow_high";
     type Input = DurationInput;
@@ -100,6 +105,7 @@ impl BlockingTask for SlowHighTask {
 }
 
 pub struct SlowNormalTask;
+#[horsies::task]
 impl BlockingTask for SlowNormalTask {
     const NAME: &'static str = "e2e_slow_normal";
     type Input = DurationInput;
@@ -121,6 +127,7 @@ impl BlockingTask for SlowNormalTask {
 }
 
 pub struct SlowLowTask;
+#[horsies::task]
 impl BlockingTask for SlowLowTask {
     const NAME: &'static str = "e2e_slow_low";
     type Input = DurationInput;
@@ -143,6 +150,7 @@ impl BlockingTask for SlowLowTask {
 
 /// The task of [`crate::instance::Instance::QueuePriorityOutOfBound`]: its queue's priority is outside 1 to 100.
 pub struct PriorityZeroTask;
+#[horsies::task]
 impl Task for PriorityZeroTask {
     const NAME: &'static str = "e2e_priority_zero";
     type Input = ();

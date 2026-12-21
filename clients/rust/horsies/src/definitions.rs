@@ -1120,10 +1120,11 @@ impl BodyFacts {
 // Tasks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A task with an `async fn` body (a shared async seat or an isolated child process). Its timeout is 1 s to 49.7
-/// days. A length in a definition is whole microseconds in a signed 64-bit number (at most 9,223,372,036,854,775,807
-/// microseconds, about 292,000 years); a deadline is at most 100,000 years, and a cancel grace is at most the
-/// 64-bit maximum. `horsies::check` and `Client::create` refuse a length outside its bound with
+/// A task with an `async fn` body (a shared async seat or an isolated child process). The impl takes
+/// `#[horsies::task]`, which writes `TASK_ATTRIBUTE` and denies `unused_must_use` on `run`. Its timeout is 1 s to
+/// 49.7 days. A length in a definition is whole microseconds in a signed 64-bit number (at most
+/// 9,223,372,036,854,775,807 microseconds, about 292,000 years); a deadline is at most 100,000 years, and a cancel
+/// grace is at most the 64-bit maximum. `horsies::check` and `Client::create` refuse a length outside its bound with
 /// `VALUE_OUT_OF_BOUND`.
 pub trait Task: Sized + Send + Sync + 'static {
     const NAME: &'static str;
@@ -1131,6 +1132,9 @@ pub trait Task: Sized + Send + Sync + 'static {
     type Output: Value;
     /// The closed error enum (`#[derive(HorsiesError)]`), or [`NoError`].
     type Error: HorsiesError;
+    /// Written by `#[horsies::task]`.
+    #[doc(hidden)]
+    const TASK_ATTRIBUTE: ();
     fn spec() -> TaskSpec<Self>;
     fn run(
         attempt: Attempt,
@@ -1161,12 +1165,16 @@ pub trait Task: Sized + Send + Sync + 'static {
     }
 }
 
-/// A task with a blocking `fn` body (a shared thread seat or an isolated child process). The same items as [`Task`].
+/// A task with a blocking `fn` body (a shared thread seat or an isolated child process). The impl takes
+/// `#[horsies::task]`. The same items as [`Task`].
 pub trait BlockingTask: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
+    /// Written by `#[horsies::task]`.
+    #[doc(hidden)]
+    const TASK_ATTRIBUTE: ();
     fn spec() -> BlockingTaskSpec<Self>;
     fn run(
         attempt: blocking_forms::Attempt,

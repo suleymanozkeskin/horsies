@@ -120,6 +120,7 @@ macro_rules! async_program {
 
             pub struct Checkpoint;
 
+            #[horsies::task]
             impl Task for Checkpoint {
                 const NAME: &'static str = "dur05_checkpoint";
                 type Input = CheckpointIn;
@@ -409,6 +410,7 @@ pub mod shared_thread {
 
     pub struct Checkpoint;
 
+    #[horsies::task]
     impl BlockingTask for Checkpoint {
         const NAME: &'static str = "dur05_checkpoint";
         type Input = CheckpointIn;

@@ -123,6 +123,7 @@ macro_rules! async_program {
 
             pub struct MarkSent;
 
+            #[horsies::task]
             impl Task for MarkSent {
                 const NAME: &'static str = "cmp09_mark_sent";
                 type Input = DayRef;
@@ -146,6 +147,7 @@ macro_rules! async_program {
 
             pub struct ArchiveTask;
 
+            #[horsies::task]
             impl Task for ArchiveTask {
                 const NAME: &'static str = "cmp09_archive";
                 type Input = DayRef;
@@ -172,6 +174,7 @@ macro_rules! async_program {
 
             pub struct AggregateTask;
 
+            #[horsies::task]
             impl Task for AggregateTask {
                 const NAME: &'static str = "cmp09_aggregate";
                 type Input = DayRef;
@@ -388,6 +391,7 @@ pub mod shared_thread {
 
     pub struct MarkSent;
 
+    #[horsies::task]
     impl BlockingTask for MarkSent {
         const NAME: &'static str = "cmp09_mark_sent";
         type Input = DayRef;
@@ -408,6 +412,7 @@ pub mod shared_thread {
 
     pub struct ArchiveTask;
 
+    #[horsies::task]
     impl BlockingTask for ArchiveTask {
         const NAME: &'static str = "cmp09_archive";
         type Input = DayRef;
@@ -434,6 +439,7 @@ pub mod shared_thread {
 
     pub struct AggregateTask;
 
+    #[horsies::task]
     impl BlockingTask for AggregateTask {
         const NAME: &'static str = "cmp09_aggregate";
         type Input = DayRef;

@@ -50,6 +50,7 @@ pub struct SizesInput {
 
 pub struct CheckStock;
 
+#[horsies::task]
 impl Task for CheckStock {
     const NAME: &'static str = "check_stock";
     type Input = Item;
@@ -70,6 +71,7 @@ impl Task for CheckStock {
 
 pub struct SumSizes;
 
+#[horsies::task]
 impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
@@ -241,6 +243,7 @@ Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `c
 ```rust
 pub struct Double;
 
+#[horsies::task]
 impl Task for Double {
     const NAME: &'static str = "double";
     type Input = Item;
@@ -350,6 +353,7 @@ use horsies::{EndHook, RunEndHookInput};
 
 pub struct AuditEnd;
 
+#[horsies::task]
 impl Task for AuditEnd {
     const NAME: &'static str = "audit_end";
     type Input = RunEndHookInput<Basket, i64, Rejected>;

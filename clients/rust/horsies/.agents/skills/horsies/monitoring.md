@@ -29,6 +29,7 @@ pub enum JobError {
 
 pub struct CheckedJob;
 
+#[horsies::task]
 impl Task for CheckedJob {
     const NAME: &'static str = "checked_job";
     type Input = Job;

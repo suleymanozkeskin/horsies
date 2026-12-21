@@ -177,6 +177,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct LabelTask;
+            #[horsies::task]
             impl Task for LabelTask {
                 const NAME: &'static str = "hok01_label";
                 type Input = ShipIn;
@@ -233,6 +234,7 @@ macro_rules! async_program {
             );
 
             pub struct NotifyGraphEnd;
+            #[horsies::task]
             impl Task for NotifyGraphEnd {
                 const NAME: &'static str = "hok01_notify_graph_end";
                 type Input = GraphRunEndHookInput<ShipIn, Dispatched>;
@@ -265,6 +267,7 @@ macro_rules! async_program {
             }
 
             pub struct NotifyLabel;
+            #[horsies::task]
             impl Task for NotifyLabel {
                 const NAME: &'static str = "hok01_notify_label";
                 type Input = StepEndHookInput<ShipIn, Labelled, LabelRefused>;
@@ -292,6 +295,7 @@ macro_rules! async_program {
             }
 
             pub struct NotifyCharge;
+            #[horsies::task]
             impl Task for NotifyCharge {
                 const NAME: &'static str = "hok01_notify_charge";
                 type Input = StepEndHookInput<ChargeIn, Charged, NoError>;
@@ -321,6 +325,7 @@ macro_rules! async_program {
             }
 
             pub struct SlowHook;
+            #[horsies::task]
             impl Task for SlowHook {
                 const NAME: &'static str = "hok01_slow_hook";
                 type Input = RunEndHookInput<OrderIn, Receipt, NoError>;
@@ -350,6 +355,7 @@ macro_rules! async_program {
             }
 
             pub struct AuditStep;
+            #[horsies::task]
             impl Task for AuditStep {
                 const NAME: &'static str = "hok01_audit_step";
                 type Input = AuditIn;

@@ -86,6 +86,7 @@ macro_rules! async_program {
 
             pub struct Payout;
 
+            #[horsies::task]
             impl Task for Payout {
                 const NAME: &'static str = "ctl02_payout";
                 type Input = Label;
@@ -300,6 +301,7 @@ pub mod shared_thread {
 
     pub struct Payout;
 
+    #[horsies::task]
     impl BlockingTask for Payout {
         const NAME: &'static str = "ctl02_payout";
         type Input = Label;

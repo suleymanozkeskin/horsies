@@ -18,6 +18,7 @@ pub struct MillisInput {
 }
 
 pub struct SharedHealthcheck;
+#[horsies::task]
 impl Task for SharedHealthcheck {
     const NAME: &'static str = "e2e_shared_healthcheck";
     type Input = ();
@@ -35,6 +36,7 @@ impl Task for SharedHealthcheck {
 }
 
 pub struct ThreadHealthcheck;
+#[horsies::task]
 impl BlockingTask for ThreadHealthcheck {
     const NAME: &'static str = "e2e_thread_healthcheck";
     type Input = ();
@@ -51,6 +53,7 @@ impl BlockingTask for ThreadHealthcheck {
 }
 
 pub struct SharedSleep;
+#[horsies::task]
 impl Task for SharedSleep {
     const NAME: &'static str = "e2e_shared_sleep";
     type Input = MillisInput;
@@ -71,6 +74,7 @@ impl Task for SharedSleep {
 }
 
 pub struct SharedHang;
+#[horsies::task]
 impl Task for SharedHang {
     const NAME: &'static str = "e2e_shared_hang";
     type Input = ();
@@ -89,6 +93,7 @@ impl Task for SharedHang {
 }
 
 pub struct SharedCooperative;
+#[horsies::task]
 impl Task for SharedCooperative {
     const NAME: &'static str = "e2e_shared_cooperative";
     type Input = ();
@@ -113,6 +118,7 @@ impl Task for SharedCooperative {
 }
 
 pub struct ThreadSleep;
+#[horsies::task]
 impl BlockingTask for ThreadSleep {
     const NAME: &'static str = "e2e_thread_sleep";
     type Input = MillisInput;
@@ -135,6 +141,7 @@ impl BlockingTask for ThreadSleep {
 }
 
 pub struct ThreadHang;
+#[horsies::task]
 impl BlockingTask for ThreadHang {
     const NAME: &'static str = "e2e_thread_hang";
     type Input = ();
@@ -152,6 +159,7 @@ impl BlockingTask for ThreadHang {
 }
 
 pub struct OutlivesDrain;
+#[horsies::task]
 impl BlockingTask for OutlivesDrain {
     const NAME: &'static str = "e2e_outlives_drain";
     type Input = MillisInput;

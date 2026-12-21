@@ -55,6 +55,7 @@ fn sequencing_task_spec<D: Task<Error = SequencingError>>(
 
 pub struct AlignReads;
 
+#[horsies::task]
 impl Task for AlignReads {
     const NAME: &'static str = "genomics.align_reads";
     type Input = SampleSpec;
@@ -80,6 +81,7 @@ impl Task for AlignReads {
 
 pub struct ComputeQualityControl;
 
+#[horsies::task]
 impl Task for ComputeQualityControl {
     const NAME: &'static str = "genomics.compute_qc";
     type Input = SampleSpec;
@@ -105,6 +107,7 @@ impl Task for ComputeQualityControl {
 
 pub struct CallVariants;
 
+#[horsies::task]
 impl Task for CallVariants {
     const NAME: &'static str = "genomics.call_variants";
     type Input = CallVariantsInput;
@@ -138,6 +141,7 @@ impl Task for CallVariants {
 
 pub struct FinalizeCohort;
 
+#[horsies::task]
 impl Task for FinalizeCohort {
     const NAME: &'static str = "genomics.finalize_cohort";
     type Input = FinalizeCohortInput;

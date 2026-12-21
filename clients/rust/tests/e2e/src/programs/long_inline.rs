@@ -66,6 +66,7 @@ macro_rules! async_program {
 
             pub struct Nap;
 
+            #[horsies::task]
             impl Task for Nap {
                 const NAME: &'static str = "mod03_nap";
                 type Input = NapIn;
