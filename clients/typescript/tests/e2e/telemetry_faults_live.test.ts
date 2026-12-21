@@ -523,4 +523,3 @@ describe("telemetry faults on live workers", () => {
     }
   }, TEST_TIMEOUT_MS);
 });
-
