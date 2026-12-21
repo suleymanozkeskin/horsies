@@ -1916,7 +1916,6 @@ fn connect_error(detail: String) -> TxPhaseError {
 
 fn reason_phase_error(reason: &impl Reason) -> TxPhaseError {
     let code = Reason::code(reason).text();
-    let detail = Reason::detail(reason).to_owned();
     let kind = if code == "CALLER_TRANSACTION_FAILED" {
         TxErrorKind::Connection
     } else {
@@ -1926,7 +1925,10 @@ fn reason_phase_error(reason: &impl Reason) -> TxPhaseError {
         phase: TxPhase::SendIn,
         kind,
         sqlstate: None,
-        detail: format!("{code}: {detail}"),
+        detail: match Reason::detail(reason) {
+            Some(detail) => format!("{code}: {detail}"),
+            None => code.to_owned(),
+        },
     }
 }
 
