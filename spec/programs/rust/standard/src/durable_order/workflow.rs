@@ -6,13 +6,17 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, Retention, RunStop, StepError, Task, WorkflowContext,
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, Retention, RunStop, StepError, Task,
+    WorkflowContext,
 };
 
 use crate::durable_order::domain::{
-    OrderInput, PaymentAck, RefundPaymentInput, ReleaseStockInput, ReserveStockInput, ShipOrderInput, ShipmentRecord,
+    OrderInput, PaymentAck, RefundPaymentInput, ReleaseStockInput, ReserveStockInput,
+    ShipOrderInput, ShipmentRecord,
 };
-use crate::durable_order::shared::{DAY, HOUR, ORDERS, OrderError, PAYMENT_CONFIRMED, ReserveStockError, ShipOrderError};
+use crate::durable_order::shared::{
+    DAY, HOUR, ORDERS, OrderError, PAYMENT_CONFIRMED, ReserveStockError, ShipOrderError,
+};
 use crate::durable_order::tasks::{RefundPayment, ReleaseStock, ReserveStock, ShipOrder};
 
 pub struct ProcessOrder;
@@ -32,7 +36,10 @@ impl DurableFunction for ProcessOrder {
             .signal(PAYMENT_CONFIRMED)
     }
 
-    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<ShipmentRecord, RunStop<OrderError>> {
+    async fn run(
+        ctx: WorkflowContext,
+        input: OrderInput,
+    ) -> Result<ShipmentRecord, RunStop<OrderError>> {
         // Step 1: reserve stock.
         let reserve_call = ReserveStock::call(ReserveStockInput {
             order_id: input.order_id.clone(),
@@ -48,10 +55,20 @@ impl DurableFunction for ProcessOrder {
         };
 
         // Step 2: wait for the payment confirmation, at most 3 days.
-        let payment_id = match ctx.wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY)).await {
+        let payment_id = match ctx
+            .wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY))
+            .await
+        {
             FirstOf1::First(received) => {
                 let recorded_at = ctx.now().await;
-                ctx.reply(&received, PaymentAck { order_id: input.order_id.clone(), recorded_at }).await;
+                ctx.reply(
+                    &received,
+                    PaymentAck {
+                        order_id: input.order_id.clone(),
+                        recorded_at,
+                    },
+                )
+                .await;
                 received.payload.payment_id
             }
             FirstOf1::TimeReached(_) => {
@@ -61,7 +78,10 @@ impl DurableFunction for ProcessOrder {
                 });
                 // `?` compiles because release_stock declares no error.
                 ctx.run_step(release_call).await?;
-                return Err(OrderError::PaymentExpired { order_id: input.order_id }.into());
+                return Err(OrderError::PaymentExpired {
+                    order_id: input.order_id,
+                }
+                .into());
             }
         };
 

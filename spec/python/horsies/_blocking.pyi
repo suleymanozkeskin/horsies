@@ -16,7 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember, WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember,
+    WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -918,12 +919,12 @@ class WorkflowContext:
     def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[ChildOutcome[T, E]]: ...
+    ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[GraphChildOutcome[T]]: ...
+    ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,

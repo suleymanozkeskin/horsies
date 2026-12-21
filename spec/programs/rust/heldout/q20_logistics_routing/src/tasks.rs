@@ -1,11 +1,14 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+    Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::clients::{CarrierApiClient, CustomsBrokerClient, HubDispatchClient, LogisticsClientError};
+use crate::clients::{
+    CarrierApiClient, CustomsBrokerClient, HubDispatchClient, LogisticsClientError,
+};
 use crate::domain::{
     CarrierBooking, CarrierBookingInput, CustomsClearance, CustomsClearanceInput, HubDispatchInput,
     HubDispatchReceipt,
@@ -23,8 +26,12 @@ pub enum RoutingTaskError {
 
 fn map_client_error(err: LogisticsClientError) -> RoutingTaskError {
     match err {
-        LogisticsClientError::PartnerUnavailable(message) => RoutingTaskError::PartnerUnavailable { message },
-        LogisticsClientError::ShipmentRejected(detail) => RoutingTaskError::ShipmentRejected { detail },
+        LogisticsClientError::PartnerUnavailable(message) => {
+            RoutingTaskError::PartnerUnavailable { message }
+        }
+        LogisticsClientError::ShipmentRejected(detail) => {
+            RoutingTaskError::ShipmentRejected { detail }
+        }
     }
 }
 
@@ -55,9 +62,15 @@ impl Task for ClearCustoms {
         partner_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let client = CustomsBrokerClient::connect();
-        let output = client.clear_shipment(&input, attempt.operation_key()).await.map_err(map_client_error)?;
+        let output = client
+            .clear_shipment(&input, attempt.operation_key())
+            .await
+            .map_err(map_client_error)?;
         Ok(output)
     }
 }
@@ -75,9 +88,15 @@ impl Task for BookCarrier {
         partner_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let client = CarrierApiClient::connect();
-        let output = client.book_carrier(&input, attempt.operation_key()).await.map_err(map_client_error)?;
+        let output = client
+            .book_carrier(&input, attempt.operation_key())
+            .await
+            .map_err(map_client_error)?;
         Ok(output)
     }
 }
@@ -95,9 +114,15 @@ impl Task for DispatchToHub {
         partner_task_spec()
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let client = HubDispatchClient::connect();
-        let output = client.dispatch_to_hub(&input, attempt.operation_key()).await.map_err(map_client_error)?;
+        let output = client
+            .dispatch_to_hub(&input, attempt.operation_key())
+            .await
+            .map_err(map_client_error)?;
         Ok(output)
     }
 }

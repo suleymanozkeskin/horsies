@@ -24,8 +24,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::definitions::HorsiesError;
 use crate::code_sets::*;
+use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
     DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
@@ -387,7 +387,14 @@ macro_rules! lost_text {
     )*};
 }
 
-lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R>, MaybeSignaled<R>, MaybeRerun<R>);
+lost_text!(
+    MaybeSent<R>,
+    MaybeBatchSent<R>,
+    MaybeStarted<R>,
+    MaybeBatchStarted<R>,
+    MaybeSignaled<R>,
+    MaybeRerun<R>
+);
 
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
@@ -823,7 +830,10 @@ impl<T, E, N> From<Result<T, StepError<E, N>>> for NodeOutcome<T, E, N> {
 impl<N: serde::Serialize> serde::Serialize for NotCompleted<N> {}
 impl<'de, N: serde::Deserialize<'de>> serde::Deserialize<'de> for NotCompleted<N> {}
 impl<E: serde::Serialize, N: serde::Serialize> serde::Serialize for StepError<E, N> {}
-impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deserialize<'de> for StepError<E, N> {}
+impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deserialize<'de>
+    for StepError<E, N>
+{
+}
 
 failure_display!(StepError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
 
@@ -877,9 +887,17 @@ pub enum PublishedWaitAnswer<V, S> {
 #[derive(Debug, Clone)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
-    OutputRead { attempt: u32, chunks: Vec<OutputChunk>, end_marker: Option<u32> },
-    OutputDone { end: RunEndKind },
-    NoOutputYet { state: TaskRunStateCode },
+    OutputRead {
+        attempt: u32,
+        chunks: Vec<OutputChunk>,
+        end_marker: Option<u32>,
+    },
+    OutputDone {
+        end: RunEndKind,
+    },
+    NoOutputYet {
+        state: TaskRunStateCode,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1028,8 +1046,15 @@ pub struct MaybeFired {
 #[derive(Debug, Clone)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
 pub enum FireOutcome {
-    Fired { fire_time: Timestamp, run: AnyRunRef, skipped_before: u32 },
-    AlreadyFired { fire_time: Timestamp, run: AnyRunRef },
+    Fired {
+        fire_time: Timestamp,
+        run: AnyRunRef,
+        skipped_before: u32,
+    },
+    AlreadyFired {
+        fire_time: Timestamp,
+        run: AnyRunRef,
+    },
     NotFired(ScheduleFireReason),
     MaybeFired(MaybeFired),
 }
@@ -1088,8 +1113,13 @@ pub struct MaybeRead {
 #[derive(Debug, Clone)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
 pub enum FeedReadOutcome {
-    FeedWindow { events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>, last_position: crate::runs::FeedPosition },
-    FeedEmpty { position: crate::runs::FeedPosition },
+    FeedWindow {
+        events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
+        last_position: crate::runs::FeedPosition,
+    },
+    FeedEmpty {
+        position: crate::runs::FeedPosition,
+    },
     NotRead(FeedReadReason),
     MaybeRead(MaybeRead),
 }

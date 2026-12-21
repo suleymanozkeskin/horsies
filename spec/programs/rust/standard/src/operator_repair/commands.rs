@@ -2,8 +2,8 @@
 //! make again, so the tool makes it again once.
 
 use horsies::{
-    Client, CommandOutcome, DurableRunRef, QuarantineId, Reason, UnblockReason, VersionMoveOutcome, VersionMoveReason,
-    WorkflowRunId,
+    Client, CommandOutcome, DurableRunRef, QuarantineId, Reason, UnblockReason, VersionMoveOutcome,
+    VersionMoveReason, WorkflowRunId,
 };
 
 use crate::operator_repair::domain::RepairAction;
@@ -11,10 +11,15 @@ use crate::operator_repair::domain::RepairAction;
 /// The action of an `unblock` that was not applied.
 fn unblock_refused(reason: &UnblockReason) -> RepairAction {
     let detail = match reason {
-        UnblockReason::RunAlreadyEnded(ended) => format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
+        UnblockReason::RunAlreadyEnded(ended) => {
+            format!("run already ended ({:?} at {})", ended.end, ended.ended_at)
+        }
         other => format!("{}: {}", other.code(), other.detail().unwrap_or("")),
     };
-    RepairAction::CommandRefused { command: "unblock", detail }
+    RepairAction::CommandRefused {
+        command: "unblock",
+        detail,
+    }
 }
 
 /// The action of a `move_to_version` that was not applied.
@@ -25,7 +30,10 @@ fn move_refused(reason: &VersionMoveReason) -> RepairAction {
         }
         other => format!("{}: {}", other.code(), other.detail().unwrap_or("")),
     };
-    RepairAction::CommandRefused { command: "move_to_version", detail }
+    RepairAction::CommandRefused {
+        command: "move_to_version",
+        detail,
+    }
 }
 
 pub async fn unblock_run(
@@ -42,11 +50,14 @@ pub async fn unblock_run(
         other => other,
     };
     match outcome {
-        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => RepairAction::Unblocked,
-        CommandOutcome::NotApplied(reason) => unblock_refused(&reason),
-        CommandOutcome::MaybeApplied(maybe) => {
-            RepairAction::CommandRefused { command: "unblock", detail: format!("not confirmed: {}", maybe.reason) }
+        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {
+            RepairAction::Unblocked
         }
+        CommandOutcome::NotApplied(reason) => unblock_refused(&reason),
+        CommandOutcome::MaybeApplied(maybe) => RepairAction::CommandRefused {
+            command: "unblock",
+            detail: format!("not confirmed: {}", maybe.reason),
+        },
     }
 }
 
@@ -63,7 +74,9 @@ pub async fn move_run_to_version(
         other => other,
     };
     match outcome {
-        VersionMoveOutcome::VersionMoveRecorded(recorded) => RepairAction::MovedToVersion(recorded.version),
+        VersionMoveOutcome::VersionMoveRecorded(recorded) => {
+            RepairAction::MovedToVersion(recorded.version)
+        }
         VersionMoveOutcome::NotApplied(reason) => move_refused(&reason),
         VersionMoveOutcome::MaybeApplied(maybe) => RepairAction::CommandRefused {
             command: "move_to_version",

@@ -6,24 +6,24 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
+use crate::code_sets::*;
 use crate::definitions::{
-    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch, PublishedValue,
-    SignalCall, StartCall, TaskCall, TimeBound, Value,
+    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch,
+    PublishedValue, SignalCall, StartCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
-    OutcomeKind,
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeApplied, MaybeBatchSent,
-    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotCompleted, PublishedAnswer,
-    Repeatable, ReplyNotComing, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
+    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeApplied,
+    MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
+    MaybeStarted, NotCompleted, OutcomeKind, PublishedAnswer, Repeatable, ReplyNotComing,
+    SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
-use crate::code_sets::*;
 use crate::reasons::*;
 use crate::runs::{
-    AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId, RunEndKind, RunOutcome, RunRef, RunningSteps,
-    Seen, StepEndKind, StopRequested, TaskRunId, TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId,
-    WorkflowRunState,
+    AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
+    RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopRequested, TaskRunId,
+    TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId, WorkflowRunState,
 };
 use crate::sealed::Sealed;
 
@@ -78,24 +78,18 @@ impl NoWaitApp {
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    {
         unimplemented!("API design crate")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
-    pub async fn start_keyed<S: StartCall>(
-        &self,
-        call: S,
-        key: Once,
-    ) -> KeyedStartOutcome<S::Run> {
+    pub async fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub async fn start_batch<S: StartCall>(
-        &self,
-        calls: Vec<S>,
-    ) -> BatchStartOutcome<S::Run> {
+    pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
@@ -280,7 +274,7 @@ pub struct WaitMember<A> {
     answer: PhantomData<fn() -> A>,
 }
 
-/// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// A step that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
 #[derive(Debug)]
 pub struct Pending<A> {
     step: u32,
@@ -289,7 +283,30 @@ pub struct Pending<A> {
 
 impl<A> Clone for Pending<A> {
     fn clone(&self) -> Self {
-        Pending { step: self.step, answer: PhantomData }
+        Pending {
+            step: self.step,
+            answer: PhantomData,
+        }
+    }
+}
+
+/// A child workflow run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// `R` is the typed run ref of the child (`DurableRunRef` or `GraphRunRef`).
+#[derive(Debug)]
+pub struct ChildPending<A, R> {
+    step: u32,
+    answer: PhantomData<fn() -> A>,
+    /// The typed run ref of the child run.
+    pub run: R,
+}
+
+impl<A, R: Clone> Clone for ChildPending<A, R> {
+    fn clone(&self) -> Self {
+        ChildPending {
+            step: self.step,
+            answer: PhantomData,
+            run: self.run.clone(),
+        }
     }
 }
 
@@ -304,6 +321,10 @@ impl<A> AnyWaitMember for WaitMember<A> {
 }
 impl<A> Sealed for Pending<A> {}
 impl<A> AnyWaitMember for Pending<A> {
+    type Answer = A;
+}
+impl<A, R> Sealed for ChildPending<A, R> {}
+impl<A, R> AnyWaitMember for ChildPending<A, R> {
     type Answer = A;
 }
 
@@ -365,7 +386,10 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ended(outcome) => f.debug_tuple("Ended").field(outcome).finish(),
-            Self::RunEndedValueTooLarge(too_large) => f.debug_tuple("RunEndedValueTooLarge").field(too_large).finish(),
+            Self::RunEndedValueTooLarge(too_large) => f
+                .debug_tuple("RunEndedValueTooLarge")
+                .field(too_large)
+                .finish(),
         }
     }
 }
@@ -389,7 +413,9 @@ impl ChangeOf {
     }
     /// Answers a workflow run's state at once, with its change token. A task run has no state wait: wait for its end
     /// or a published value.
-    pub fn state<W: WorkflowRef>(run: &W) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
+    pub fn state<W: WorkflowRef>(
+        run: &W,
+    ) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
         unimplemented!("API design crate")
     }
     /// Waits for a workflow run's next state change after `after`.
@@ -415,7 +441,9 @@ impl ChangeOf {
         unimplemented!("API design crate")
     }
     /// Waits for the reply to a signal whose reply type crosses the wire.
-    pub fn reply<R: Value>(signaled: &Signaled<R>) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
+    pub fn reply<R: Value>(
+        signaled: &Signaled<R>,
+    ) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
         unimplemented!("API design crate")
     }
 }
@@ -426,8 +454,14 @@ pub trait WaitFirstMembers: Sealed {
     type AllAnswers;
 }
 
-/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`]s; `wait_all` answers their ends in
-/// order.
+/// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
+/// program cannot add a pending kind.
+pub trait WaitAllMember: AnyWaitMember {}
+impl<A> WaitAllMember for Pending<A> {}
+impl<A, R> WaitAllMember for ChildPending<A, R> {}
+
+/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`] steps or [`ChildPending`] children;
+/// `wait_all` answers their ends in order.
 pub trait WaitAllMembers: Sealed {
     type Answers;
 }
@@ -550,8 +584,8 @@ macro_rules! first_of {
             type Answer = $name<$($param::Answer),+>;
             type AllAnswers = ($($param::Answer,)+);
         }
-        impl<$($param),+> WaitAllMembers for ($(Pending<$param>,)+) {
-            type Answers = ($($param,)+);
+        impl<$($param: WaitAllMember),+> WaitAllMembers for ($($param,)+) {
+            type Answers = ($($param::Answer,)+);
         }
     };
 }
@@ -562,8 +596,25 @@ first_of!(FirstOf3 { A, B, C });
 first_of!(FirstOf4 { A, B, C, D });
 first_of!(FirstOf5 { A, B, C, D, E });
 first_of!(FirstOf6 { A, B, C, D, E, F });
-first_of!(FirstOf7 { A, B, C, D, E, F, G });
-first_of!(FirstOf8 { A, B, C, D, E, F, G, H });
+first_of!(FirstOf7 {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G
+});
+first_of!(FirstOf8 {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H
+});
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The stop of a durable body
@@ -681,10 +732,17 @@ impl<E> From<StopRequested> for AttemptStop<E> {
 #[derive(Debug, Clone)]
 pub enum AttemptCallFailure {
     /// A `Not…` outcome: the call wrote nothing (or read nothing).
-    Not { outcome: OutcomeKind, reason: ReasonFacts },
+    Not {
+        outcome: OutcomeKind,
+        reason: ReasonFacts,
+    },
     /// The `Maybe…` outcome of a keyed call: the write may have committed, and the same call again is safe; `runs` are
     /// the runs that may exist.
-    Maybe { outcome: OutcomeKind, runs: Vec<RunId>, reason: ReasonFacts },
+    Maybe {
+        outcome: OutcomeKind,
+        runs: Vec<RunId>,
+        reason: ReasonFacts,
+    },
 }
 
 /// The facts of the reason of a returned call failure, copied from its typed reason.
@@ -771,7 +829,12 @@ macro_rules! attempt_read_failure_from {
     };
 }
 
-attempt_read_failure_from!(ReadReason, PublishedReadReason, AttemptReadReason, WorkflowRunReadReason);
+attempt_read_failure_from!(
+    ReadReason,
+    PublishedReadReason,
+    AttemptReadReason,
+    WorkflowRunReadReason
+);
 
 /// Why a durable body stops with no output. The body returns `Result<T, RunStop<E>>`: a declared error becomes a stop
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
@@ -857,7 +920,10 @@ pub struct WorkflowContext {
 
 impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
-    pub async fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> StepOutcome<T, E> {
+    pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
@@ -933,7 +999,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run> {
         unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
@@ -942,7 +1008,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run> {
         unimplemented!("API design crate")
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
@@ -960,7 +1026,10 @@ impl WorkflowContext {
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
+    pub async fn start<S: StartCall>(
+        &self,
+        call: S,
+    ) -> Result<Started<S::Run>, RecordedNewRunReason> {
         unimplemented!("API design crate")
     }
     pub async fn start_keyed<S: StartCall>(
@@ -1008,7 +1077,11 @@ impl WorkflowContext {
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
-    pub async fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
+    pub async fn wait_first<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
         unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
@@ -1025,7 +1098,11 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub async fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
+    pub async fn wait_all_until<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> FirstOf1<M::AllAnswers> {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
@@ -1038,21 +1115,25 @@ impl WorkflowContext {
     ) -> FirstOf2<M::AllAnswers, S> {
         unimplemented!("API design crate")
     }
-    /// Waits for every pending member of one type (1 to 10,000).
-    pub async fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+    /// Waits for every pending step or child member of one type (1 to 10,000).
+    pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub async fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> {
+    pub async fn wait_all_list_until<P: WaitAllMember>(
+        &self,
+        pending: Vec<P>,
+        until: impl TimeBound,
+    ) -> FirstOf1<Vec<P::Answer>> {
         unimplemented!("API design crate")
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<A, S>(
+    pub async fn wait_all_list_or_signal<P: WaitAllMember, S>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         early: WaitMember<S>,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<A>, S> {
+    ) -> FirstOf2<Vec<P::Answer>, S> {
         unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
@@ -1061,7 +1142,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `stop_steps`, for a list (1 to 1,000).
-    pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
+    pub async fn stop_steps_list<P: WaitAllMember>(&self, items: Vec<P>) {
         unimplemented!("API design crate")
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
@@ -1071,7 +1152,10 @@ impl WorkflowContext {
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
-    pub async fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
+    pub async fn record<V: Value>(
+        &self,
+        compute: impl FnOnce() -> V + Send,
+    ) -> Result<V, InvalidCall<RecordedValueInvalid>> {
         unimplemented!("API design crate")
     }
     /// The recorded current UTC time (the same in every replay).
@@ -1094,7 +1178,10 @@ impl WorkflowContext {
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
-    pub fn new_segment<D: DurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    pub fn new_segment<D: DurableFunction>(
+        &self,
+        input: D::Input,
+    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
         unimplemented!("API design crate")
     }
     /// What made this run.
@@ -1192,7 +1279,10 @@ pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
     /// The parent run ended and released the step's child run, which keeps running.
-    ChildReleased { child: WorkflowRunId, released_at: Timestamp },
+    ChildReleased {
+        child: WorkflowRunId,
+        released_at: Timestamp,
+    },
 }
 
 /// The input of a step end hook: the run, the 1-based step number, the step's input, and how the step ended. `N`:
@@ -1224,9 +1314,12 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     }
 }
 
-impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize> serde::Serialize for RunEndHookInput<In, T, E> {}
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: serde::Deserialize<'de>> serde::Deserialize<'de>
+impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize> serde::Serialize
     for RunEndHookInput<In, T, E>
+{
+}
+impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: serde::Deserialize<'de>>
+    serde::Deserialize<'de> for RunEndHookInput<In, T, E>
 {
 }
 impl<In: serde::Serialize, T: serde::Serialize> serde::Serialize for GraphRunEndHookInput<In, T> {}
@@ -1234,12 +1327,16 @@ impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>> serde::Deseri
     for GraphRunEndHookInput<In, T>
 {
 }
-impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize, N: serde::Serialize> serde::Serialize
-    for StepEndHookInput<In, T, E, N>
+impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize, N: serde::Serialize>
+    serde::Serialize for StepEndHookInput<In, T, E, N>
 {
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>>
-    serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
+impl<
+    'de,
+    In: serde::Deserialize<'de>,
+    T: serde::Deserialize<'de>,
+    E: serde::Deserialize<'de>,
+    N: serde::Deserialize<'de>,
+> serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
 {
 }
-

@@ -53,7 +53,13 @@ impl ShippingClient {
 pub struct PaymentsClient;
 
 impl PaymentsClient {
-    pub async fn refund(&self, payment_id: &str, order_id: &str, reason: &str, idempotency_key: &str) -> String {
+    pub async fn refund(
+        &self,
+        payment_id: &str,
+        order_id: &str,
+        reason: &str,
+        idempotency_key: &str,
+    ) -> String {
         let _ = (payment_id, order_id, reason, idempotency_key);
         todo!("outside client")
     }

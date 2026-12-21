@@ -128,9 +128,15 @@ class TimeReached:
 class NewSegment:
     """What a durable body returns to go on in a fresh segment with the same run id (`ctx.new_segment`)."""
 
-@final
 class Pending[A](WaitAllMember[A]):
-    """A started step or child that is not waited for yet; pass it to `wait_first`, `wait_all` or `stop_steps`."""
+    """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`."""
+
+@final
+class ChildPending[A, R](Pending[A]):
+    """A started child workflow run that is not waited for yet; `run` is the child's typed run ref. Pass it to
+    `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`."""
+    @property
+    def run(self) -> R: ...
 
 class ChildAtParentEnd(Enum):
     """What a started child run does when its parent ends."""
@@ -199,12 +205,12 @@ class AsyncWorkflowContext:
     async def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[ChildOutcome[T, E]]: ...
+    ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     async def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[GraphChildOutcome[T]]: ...
+    ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,

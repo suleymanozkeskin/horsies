@@ -1,6 +1,7 @@
 use horsies::{
     Client, DurableFunction, DurableRunRef, EncodedError, EncodedValue, PageRequest,
-    QuarantineReason, Reason, VersionMoveOutcome, WorkflowRunEvent, WorkflowRunId, WorkflowRunStatus,
+    QuarantineReason, Reason, VersionMoveOutcome, WorkflowRunEvent, WorkflowRunId,
+    WorkflowRunStatus,
 };
 
 use crate::domain::{LogisticsOpsError, QuarantineSummary, VersionMoveStatus};
@@ -30,7 +31,6 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ObservedRunNotInDefinitions => "OBSERVED_RUN_NOT_IN_DEFINITIONS",
         QuarantineReason::SegmentFull => "SEGMENT_FULL",
         QuarantineReason::RecordUnreadable => "RECORD_UNREADABLE",
-        QuarantineReason::GraphBuilderNotOnWorker => "GRAPH_BUILDER_NOT_ON_WORKER",
         QuarantineReason::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
         QuarantineReason::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
         QuarantineReason::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
@@ -41,19 +41,29 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
 }
 
 fn route_run(run_id_text: &str) -> Result<AnyRouteRun, LogisticsOpsError> {
-    let run_id: WorkflowRunId = run_id_text.parse().map_err(|invalid| to_ops_error(&invalid))?;
+    let run_id: WorkflowRunId = run_id_text
+        .parse()
+        .map_err(|invalid| to_ops_error(&invalid))?;
     Ok(DurableRunRef::of_id(run_id))
 }
 
 /// Reads a quarantined run by its id: its current quarantine id, reason and detail.
-pub async fn inspect_quarantined_run(app: &Client, run_id_text: &str) -> Result<QuarantineSummary, LogisticsOpsError> {
+pub async fn inspect_quarantined_run(
+    app: &Client,
+    run_id_text: &str,
+) -> Result<QuarantineSummary, LogisticsOpsError> {
     let run_ref = route_run(run_id_text)?;
-    let state = app.state(&run_ref).await.map_err(|reason| to_ops_error(&reason))?;
+    let state = app
+        .state(&run_ref)
+        .await
+        .map_err(|reason| to_ops_error(&reason))?;
 
     let quarantine = match state.state {
         WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined.quarantine),
         WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => Some(quarantined.quarantine),
-        WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => None,
+        WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {
+            None
+        }
     };
     let (quarantine_id_text, reason_label, detail) = match quarantine {
         Some(quarantine) => (
@@ -75,13 +85,20 @@ pub async fn inspect_quarantined_run(app: &Client, run_id_text: &str) -> Result<
 
 /// Asks to move an open v1 run to v2. horsies checks the move by replay at the next wake-up; a record that does not
 /// match v2 refuses the move with a diff, and the run stays as it was.
-pub async fn request_move_to_v2(app: &Client, run_id_text: &str, reason: &str) -> Result<u16, LogisticsOpsError> {
+pub async fn request_move_to_v2(
+    app: &Client,
+    run_id_text: &str,
+    reason: &str,
+) -> Result<u16, LogisticsOpsError> {
     let run_ref = route_run(run_id_text)?;
     // A command is safe to make again: a lost reply is repaired by the same move.
-    let first = app.move_to_version(&run_ref, RouteShipmentV2::VERSION, reason).await;
+    let first = app
+        .move_to_version(&run_ref, RouteShipmentV2::VERSION, reason)
+        .await;
     let outcome = match first {
         VersionMoveOutcome::MaybeApplied(_) => {
-            app.move_to_version(&run_ref, RouteShipmentV2::VERSION, reason).await
+            app.move_to_version(&run_ref, RouteShipmentV2::VERSION, reason)
+                .await
         }
         other => other,
     };
@@ -93,30 +110,45 @@ pub async fn request_move_to_v2(app: &Client, run_id_text: &str, reason: &str) -
 }
 
 /// Reads whether a requested version move happened, waits for the next wake-up, or was refused with a replay diff.
-pub async fn check_version_move_outcome(app: &Client, run_id_text: &str) -> Result<VersionMoveStatus, LogisticsOpsError> {
+pub async fn check_version_move_outcome(
+    app: &Client,
+    run_id_text: &str,
+) -> Result<VersionMoveStatus, LogisticsOpsError> {
     let run_ref = route_run(run_id_text)?;
 
-    let state = app.state(&run_ref).await.map_err(|reason| to_ops_error(&reason))?;
+    let state = app
+        .state(&run_ref)
+        .await
+        .map_err(|reason| to_ops_error(&reason))?;
     if let Some(target_version) = state.pending_version_move {
         return Ok(VersionMoveStatus::PendingNextWakeUp { target_version });
     }
     if state.workflow_version == RouteShipmentV2::VERSION {
-        return Ok(VersionMoveStatus::Moved { active_version: state.workflow_version });
+        return Ok(VersionMoveStatus::Moved {
+            active_version: state.workflow_version,
+        });
     }
 
     let mut last_refusal: Option<(u16, String)> = None;
     let mut page_request = PageRequest::first(PAGE_SIZE);
     loop {
-        let history = app.history(&run_ref, page_request).await.map_err(|reason| to_ops_error(&reason))?;
+        let history = app
+            .history(&run_ref, page_request)
+            .await
+            .map_err(|reason| to_ops_error(&reason))?;
 
         for row in history.items {
             match row.event {
-                WorkflowRunEvent::VersionMoveRefused { version, detail, .. } => {
+                WorkflowRunEvent::VersionMoveRefused {
+                    version, detail, ..
+                } => {
                     last_refusal = Some((version, detail));
                 }
                 WorkflowRunEvent::VersionMoved { version, .. } => {
                     if version == RouteShipmentV2::VERSION {
-                        return Ok(VersionMoveStatus::Moved { active_version: version });
+                        return Ok(VersionMoveStatus::Moved {
+                            active_version: version,
+                        });
                     }
                 }
                 WorkflowRunEvent::Started { .. }
@@ -143,7 +175,12 @@ pub async fn check_version_move_outcome(app: &Client, run_id_text: &str) -> Resu
     }
 
     match last_refusal {
-        Some((target_version, diff_detail)) => Ok(VersionMoveStatus::RefusedByReplay { target_version, diff_detail }),
-        None => Ok(VersionMoveStatus::Moved { active_version: state.workflow_version }),
+        Some((target_version, diff_detail)) => Ok(VersionMoveStatus::RefusedByReplay {
+            target_version,
+            diff_detail,
+        }),
+        None => Ok(VersionMoveStatus::Moved {
+            active_version: state.workflow_version,
+        }),
     }
 }
