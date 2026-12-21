@@ -47,7 +47,7 @@ use crate::broker::task_run_cancel::{
 };
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
-use crate::db::IsolationLevel;
+use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::frontier::DurableContext;
@@ -202,10 +202,11 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        self.lock_target_id_order(&mut tx, target_id, deadline)
+        let located = locate_workflow_target_in(&mut tx, self.log, target, deadline).await?;
+        self.lock_for_recorded_command(&mut tx, located, deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        let recorded = match locate_workflow_target_in(&mut tx, self.log, target, deadline).await? {
+        let recorded = match located {
             LocatedWorkflowTarget::NotFoundAnywhere(reason) => {
                 RecordedWorkflowCommand::Absent(reason)
             }
@@ -239,6 +240,31 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+}
+
+impl DurableContext {
+    /// The locks of a recorded command on a located target: the run rows of
+    /// this run and of the target in id order, then this run's fence. The
+    /// row of the target is locked before lock X, as an operator command
+    /// does; a row lock after lock X would deadlock with an operator command
+    /// that holds the row and waits for lock X. A target found nowhere locks
+    /// this run's row and fence only.
+    async fn lock_for_recorded_command(
+        &self,
+        tx: &mut Transaction<'_>,
+        located: LocatedWorkflowTarget,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        match located {
+            LocatedWorkflowTarget::Located(loc) => {
+                self.lock_run_rows_in_id_order(tx, loc, deadline).await
+            }
+            LocatedWorkflowTarget::NotFoundAnywhere(_) => self
+                .fence_resolving_with_run_locks(tx, &[], deadline)
+                .await
+                .map(|_run| ()),
+        }
     }
 }
 
