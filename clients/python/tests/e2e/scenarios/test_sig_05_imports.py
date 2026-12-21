@@ -109,8 +109,11 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                 flush_effect_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
                 ledger_end = ledger.effect_times(url, 'flush').get('JA')
                 assert ledger_end is not None and ledger_end <= flush_effect_at, (ledger_end, flush_effect_at)
+                assert isinstance(flush_step.value.facts, (horsies.StepEnded, horsies.StepOpen)), flush_step.value.facts
                 assert isinstance(flush_step.value.facts.run, horsies.StepHasRun), flush_step.value.facts
-                flush_run = prog.flush.ref(flush_step.value.facts.run.run)
+                flush_run_id = flush_step.value.facts.run.run
+                assert isinstance(flush_run_id, horsies.TaskRunId), flush_run_id
+                flush_run = prog.flush.ref(flush_run_id)
                 flush_run_seen = True
                 task_runs[('flush', 'JA')] = flush_run
                 task_origins[('flush', 'JA')] = horsies.SentByRun(run=root.id, step=flush_steps[0].number)
@@ -128,7 +131,9 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
                     job, role, child_step,
                 )
                 if isinstance(child_step.value.facts.run, horsies.StepHasRun):
-                    task_runs[('child', child_label(job, role))] = prog.child_step.ref(child_step.value.facts.run.run)
+                    child_run_id = child_step.value.facts.run.run
+                    assert isinstance(child_run_id, horsies.TaskRunId), child_run_id
+                    task_runs[('child', child_label(job, role))] = prog.child_step.ref(child_run_id)
                     task_origins[('child', child_label(job, role))] = horsies.SentByRun(
                         run=child.id, step=child_step.value.facts.number
                     )
@@ -142,7 +147,9 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             )
             assert isinstance(keep_step, horsies.Found) and isinstance(keep_step.value.facts, horsies.StepEnded), keep_step
             assert isinstance(keep_step.value.facts.run, horsies.StepHasRun), keep_step.value.facts
-            task_runs[('child', child_label(job, 'keep'))] = prog.child_step.ref(keep_step.value.facts.run.run)
+            keep_run_id = keep_step.value.facts.run.run
+            assert isinstance(keep_run_id, horsies.TaskRunId), keep_run_id
+            task_runs[('child', child_label(job, 'keep'))] = prog.child_step.ref(keep_run_id)
             task_origins[('child', child_label(job, 'keep'))] = horsies.SentByRun(
                 run=keep.id, step=keep_step.value.facts.number
             )

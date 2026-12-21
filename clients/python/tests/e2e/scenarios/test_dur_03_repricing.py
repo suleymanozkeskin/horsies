@@ -70,7 +70,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
 
         # limit_where per_creating_run: the limit admits four of the forty runs of this creating run, and the other
         # thirty-six wait for a place, in the bucket of the run that made them.
-        async def four_stand_at_gate() -> bool | None:
+        async def four_stand_at_gate() -> int | None:
             held = await app.limits.list_runs(
                 LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, key=run.id, page_size=inv.PAGE_SIZE
             )
@@ -151,7 +151,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
 
         # history_matches_effects: attempts per price run and every probe run equal the body starts; the completed
         # attempts equal the effects. Held probes are cancelled with no effect.
-        runs = {('price', str(sku)): ref for sku, ref in enumerate(price_refs)}
+        runs: dict[tuple[str, str], horsies.AnyTaskRunRef] = {('price', str(sku)): ref for sku, ref in enumerate(price_refs)}
         runs.update({('probe', str(region)): ref for region, ref in enumerate(probe_refs)})
         await check_attempts_match_ledger(app, scenario.url, runs)
         for region, ref in enumerate(probe_refs):

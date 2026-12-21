@@ -9,7 +9,7 @@ node waits and takes the place when the first ends); a run whose account has ano
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final, Literal
 
 import pytest
 
@@ -19,7 +19,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, describe_run, live_worker_id, wait_for_end
-from tests.e2e.scenarios.programs.whole_key import TENANT_NAME, AccountIn, Worked, program, work_gate
+from tests.e2e.scenarios.programs.whole_key import TENANT_NAME, AccountIn, WorkIn, Worked, program, work_gate
 
 TENANT: Final = 'acme'
 OTHER_TENANT: Final = 'globex'
@@ -28,7 +28,11 @@ WEST: Final = AccountIn(account='acme-west', ref='west')
 HEADQUARTERS: Final = AccountIn(account='globex-hq', ref='hq')
 
 
-async def runs_at(app: horsies.AsyncHorsies, role: horsies.LimitPlace, key: str) -> list[str]:
+async def runs_at(
+    app: horsies.AsyncHorsies,
+    role: Literal[horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE],
+    key: str,
+) -> list[str]:
     """The ids of the runs that hold or wait for a place of the key `key`, in list order, as text."""
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found
@@ -46,7 +50,12 @@ def begun(url: str) -> set[str]:
     return {start.key for start in ledger.body_starts(url, 'work')}
 
 
-async def node_run(app: horsies.AsyncHorsies, graph: Any, definition: Any, what: str) -> str:
+async def node_run(
+    app: horsies.AsyncHorsies,
+    graph: horsies.AnyGraphRunRef,
+    definition: horsies.Task[WorkIn, Worked, object],
+    what: str,
+) -> str:
     """The id of the task run that the node `work` of `graph` made, as text, once it made it."""
 
     async def read() -> str | None:

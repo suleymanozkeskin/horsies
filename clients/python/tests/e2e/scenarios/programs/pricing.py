@@ -92,10 +92,6 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     execution = mode.execution
     tasks = {effect: _step_task(f'ver03_{effect}', effect, execution) for effect in ('quote', 'finalize', 'audit', 'screen')}
     quote, finalize, audit, screen = tasks['quote'], tasks['finalize'], tasks['audit'], tasks['screen']
-    settings: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-        'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'signals': (Go,),
-    }
-
     async def await_go(ctx: horsies.AsyncWorkflowContext, value: Label) -> None:
         match await ctx.wait_first(Go.arrival(match_key=value.label), until=GO_WINDOW):
             case horsies.First():
@@ -106,7 +102,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     price_runs: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if 1 in versions:
 
-        @horsies.durable_function('ver03_price_run', **{**settings, 'version': 1})
+        @horsies.durable_function('ver03_price_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
         async def price_run_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
                 case horsies.NotCompleted() as failure:
@@ -123,7 +119,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
         price_runs[1] = price_run_1
     if 2 in versions:
 
-        @horsies.durable_function('ver03_price_run', **{**settings, 'version': 2})
+        @horsies.durable_function('ver03_price_run', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
         async def price_run_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
                 case horsies.NotCompleted() as failure:
@@ -145,7 +141,7 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
         price_runs[2] = price_run_2
     if 3 in versions:
 
-        @horsies.durable_function('ver03_price_run', **{**settings, 'version': 3})
+        @horsies.durable_function('ver03_price_run', version=3, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
         async def price_run_3(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
             match await ctx.run_step(screen, value):
                 case horsies.NotCompleted() as failure:
@@ -182,6 +178,8 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
                 return horsies.Ok(priced)
             case horsies.NotCompleted() as failure:
                 return failure
+            case other:
+                raise AssertionError(f'unexpected child outcome: {other!r}')
 
     definitions = horsies.Definitions(
         tasks=tuple(tasks.values()), workflows=(*price_runs.values(), price_family)

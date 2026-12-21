@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -757,7 +759,7 @@ async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durab
             assert lost_wake_up_codes(await inv.history(app, run)) == [], f'a wake-up of {run.id} was lost'
 
 
-def cascade_cancel_accepted(url: str, workflow_run_id: Any) -> bool:
+def cascade_cancel_accepted(url: str, workflow_run_id: uuid.UUID) -> bool:
     """Whether the cancel command of a parent's ending cascade is in the run's inbox now."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
@@ -794,6 +796,7 @@ async def stop_dispatch_while_thread_wake_up_runs(
     # of fulfil accepted - before opening its gate, so the next recorded call of fulfil is checked against an
     # accepted stop, not against when the root happened to enter ENDING.
     async def stop_accepted() -> bool | None:
+        # SAFETY: the SQL read of the inbox takes the raw UUID of the workflow run id
         accepted = await asyncio.to_thread(cascade_cancel_accepted, scenario.url, order.id._uuid)
         return True if accepted else None
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 import horsies
 from tests.e2e.generated.bounds import RUN_LIMIT_PLACES

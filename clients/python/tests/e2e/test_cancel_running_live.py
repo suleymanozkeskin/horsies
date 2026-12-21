@@ -71,11 +71,13 @@ class _ListenerKiller:
         try:
             with psycopg.connect(self._db_url, autocommit=True) as connection:
                 while not self._stop.is_set():
+                    # SAFETY: the test runs a query with bind parameters; the SQL text is a plain string
                     for pid, started, listening in connection.execute(self._READ).fetchall():  # pyright: ignore[reportArgumentType]
                         if listening:
                             self._listeners.add((pid, started))
                     if self._armed.is_set():
                         for pid, started in sorted(self._listeners, key=lambda found: found[0]):
+                            # SAFETY: the test runs a query with bind parameters; the SQL text is a plain string
                             killed = connection.execute(self._TERMINATE, (pid, started)).fetchall()  # pyright: ignore[reportArgumentType]
                             self.terminated += len(killed)
                             self._listeners.discard((pid, started))

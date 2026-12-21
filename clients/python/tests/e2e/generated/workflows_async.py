@@ -16,7 +16,7 @@ ended steps.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import horsies
 from tests.e2e.generated.case import (
@@ -79,6 +79,7 @@ from tests.e2e.generated.palette_types import (
     RunIn,
     RunSummary,
     WorkIn,
+    WorkOut,
 )
 from tests.e2e.generated.program_text import (
     entry_text,
@@ -107,6 +108,24 @@ from tests.e2e.generated.interpreter_support import (
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
+type StepResult = horsies.StepOutcome[WorkOut, GenError]
+type PendingStep = horsies.Pending[StepResult]
+type TaskRef = horsies.TaskRunRef[WorkIn, WorkOut, GenError]
+type SendResult = horsies.RecordedSendOutcome[TaskRef] | horsies.RecordedKeyedSendOutcome[TaskRef]
+type StartResult = (
+    horsies.RecordedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
+    | horsies.RecordedKeyedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
+    | horsies.RecordedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
+    | horsies.RecordedKeyedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
+)
+type ChildResult = horsies.ChildOutcome[RunSummary, GenError] | horsies.GraphChildOutcome[NodeValue]
+type PendingChild = (
+    horsies.Pending[horsies.ChildOutcome[RunSummary, GenError]]
+    | horsies.Pending[horsies.GraphChildOutcome[NodeValue]]
+)
+type StatementEnd = horsies.Err[GenError] | StepResult | ChildResult | None
+type DurableEnd = StatementEnd | horsies.Ok[RunSummary] | horsies.NewSegment
+
 def build_workflows(
     tasks: TaskSet,
     durable: Placement,
@@ -128,7 +147,7 @@ def build_workflows(
     def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
         return (horsies.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
 
-    async def step_call(ctx: horsies.AsyncWorkflowContext, kind: StepKindName, work: Work) -> Any:
+    async def step_call(ctx: horsies.AsyncWorkflowContext, kind: StepKindName, work: Work) -> StepResult:
         step_in = work_input(work, kind)
         match kind:
             case 'queued':
@@ -138,7 +157,7 @@ def build_workflows(
             case 'database':
                 return await database_call(ctx, work, step_in)
 
-    async def queued_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+    async def queued_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
         match work.palette_task:
             case 'gen_task_none':
                 return await ctx.run_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
@@ -157,7 +176,7 @@ def build_workflows(
 
     if inline_allowed:
 
-        async def inline_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+        async def inline_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
             match work.palette_task:
                 case 'gen_task_none':
                     return await ctx.run_inline_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
@@ -174,10 +193,10 @@ def build_workflows(
 
     else:
 
-        async def inline_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+        async def inline_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
             raise AssertionError(f'{work.path}: this mode plan allows no inline step (`horsies check` refuses it)')
 
-    async def database_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+    async def database_call(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
         match work.palette_task:
             case 'gen_db_step':
                 return await ctx.run_database_step(tasks.gen_db_step, step_in, end_hooks=hooks_of(work))
@@ -186,7 +205,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no database step')
 
-    async def start_call(ctx: horsies.AsyncWorkflowContext, work: Work) -> Any:
+    async def start_call(ctx: horsies.AsyncWorkflowContext, work: Work) -> PendingStep:
         step_in = work_input(work, 'queued')
         match work.palette_task:
             case 'gen_task_none':
@@ -211,7 +230,7 @@ def build_workflows(
             case 'long':
                 return horsies.Once(key.text, keep=units(KEY_KEEP_LONG_UNITS))
 
-    async def send_plain(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> Any:
+    async def send_plain(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn) -> SendResult:
         match work.palette_task:
             case 'gen_task_none':
                 return await ctx.send(tasks.gen_task_none, step_in)
@@ -230,7 +249,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
 
-    async def send_keyed(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn, once: horsies.Once) -> Any:
+    async def send_keyed(ctx: horsies.AsyncWorkflowContext, work: Work, step_in: WorkIn, once: horsies.Once) -> SendResult:
         match work.palette_task:
             case 'gen_task_none':
                 return await ctx.send_keyed(tasks.gen_task_none, step_in, key=once)
@@ -269,6 +288,7 @@ def build_workflows(
         """The answer word of one `StartRun`: `started`, `replayed`, `key_conflict`. A start that made or named a run adds its
         maker to the start log."""
         step_in = run_input(child)
+        outcome: StartResult
         match child:
             case Durable(version=version):
                 definition = gen_durable_v1 if version == 1 else gen_durable_v2
@@ -290,14 +310,14 @@ def build_workflows(
             case _:
                 return f'unmodelled {outcome!r}'
 
-    async def run_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph) -> Any:
+    async def run_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph) -> ChildResult:
         match child:
             case Durable(version=version):
                 return await ctx.run_child(gen_durable_v1 if version == 1 else gen_durable_v2, run_input(child))
             case Graph():
                 return await ctx.run_child(gen_graph, run_input(child))
 
-    async def start_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, keep_running: bool) -> Any:
+    async def start_child_call(ctx: horsies.AsyncWorkflowContext, child: Durable | Graph, keep_running: bool) -> PendingChild:
         at_parent_end = horsies.ChildAtParentEnd.KEEP_RUNNING if keep_running else horsies.ChildAtParentEnd.CANCEL
         match child:
             case Durable(version=version):
@@ -307,7 +327,7 @@ def build_workflows(
             case Graph():
                 return await ctx.start_child(gen_graph, run_input(child), when_parent_ends=at_parent_end)
 
-    def after_failure(on_fail: OnFail, outcome: object, path: str, state: RunState) -> Any:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+    def after_failure(on_fail: OnFail, outcome: StepResult | ChildResult, path: str, state: RunState) -> StatementEnd:
         """What the body returns after a step or child: `None` to go on, or the end of the body."""
         if isinstance(outcome, horsies.Completed):
             return None
@@ -319,7 +339,7 @@ def build_workflows(
             case OnFailReturnOutcome():
                 return outcome
 
-    def member_of(state: RunState, member: PendingMember | ArrivalMember) -> Any:
+    def member_of(state: RunState, member: PendingMember | ArrivalMember) -> horsies.WaitMember[object]:
         match member:
             case PendingMember(label=label):
                 return state.handles[label]
@@ -367,7 +387,7 @@ def build_workflows(
             case 'patch_applies':
                 return str(await ctx.patch_applies(GEN_PATCH))
 
-    async def execute(ctx: horsies.AsyncWorkflowContext, state: RunState, index: int, stmt: object, path: str) -> Any:  # SAFETY: `stmt` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+    async def execute(ctx: horsies.AsyncWorkflowContext, state: RunState, index: int, stmt: object, path: str) -> StatementEnd:  # SAFETY: `stmt` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
         """Runs one statement. Gives `None` to go on, or the end of the body."""
         entry: JsonEntry = {'i': index}
         match stmt:
@@ -439,7 +459,7 @@ def build_workflows(
                 raise AssertionError(f'{path}: unknown statement {stmt!r}')
         return None
 
-    async def interpret_durable(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> Any:
+    async def interpret_durable(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> DurableEnd:
         spec = parse_durable(value.text)
         state = RunState(handles={}, entries=[])
         for index, stmt in enumerate(spec.body):
@@ -463,7 +483,7 @@ def build_workflows(
             case BodyRaises():
                 raise BodyRaised(f'{spec.path}: the body raises after its last statement')
 
-    def join_of(join: Join, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def join_of(join: Join, nodes: dict[str, Any]) -> horsies.Join:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]
         match join:
             case AllOf():
@@ -473,7 +493,7 @@ def build_workflows(
             case QuorumOf(k=k):
                 return horsies.QuorumOf(k, *members)
 
-    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> horsies.Join | None:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         return None if join is None else join_of(join, nodes)
 
     def task_node_input(node: TaskNode, nodes: dict[str, Any]) -> WorkIn:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
@@ -490,7 +510,7 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
-    def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
@@ -509,7 +529,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
-    def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
             case Durable(version=version):
@@ -517,7 +537,7 @@ def build_workflows(
             case Graph():
                 return g.child(node.id, gen_graph, run_input(node.child), waits_for=waits_for)
 
-    def add_signal_node(g: horsies.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_signal_node(g: horsies.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.signal:
             case 'GenNote':
@@ -527,7 +547,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: a graph takes no {node.signal} signal')
 
-    def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> Any:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         match node:
             case TaskNode():
                 return add_task_node(g, node, nodes)
@@ -540,7 +560,7 @@ def build_workflows(
             case JoinNode(id=node_id, join=join):
                 return g.join(node_id, join_of(join, nodes))
 
-    def build_graph(g: horsies.GraphBuilder, value: RunIn) -> Any:
+    def build_graph(g: horsies.GraphBuilder, value: RunIn) -> horsies.GraphEnd[NodeValue]:
         spec = parse_graph(value.text)
         nodes: dict[str, Any] = {}  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         for node in spec.nodes:
@@ -552,14 +572,16 @@ def build_workflows(
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     async def gen_durable_v1(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
-        return await interpret_durable(ctx, value)
+        # SAFETY: the interpreter returns the scripted body result, including a scripted not-completed outcome that the core accepts on purpose.
+        return cast('horsies.WorkflowResult[RunSummary, GenError]', await interpret_durable(ctx, value))
 
     @horsies.durable_function(
         'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
     async def gen_durable_v2(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
-        return await interpret_durable(ctx, value)
+        # SAFETY: the interpreter returns the scripted body result, including a scripted not-completed outcome that the core accepts on purpose.
+        return cast('horsies.WorkflowResult[RunSummary, GenError]', await interpret_durable(ctx, value))
 
     @horsies.graph(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
@@ -591,6 +613,8 @@ def build_workflows(
         tasks.gen_db_step, tasks.gen_db_step_retry, tasks.gen_hook_task,
         gen_durable_v1, gen_durable_v2, gen_graph,
     )
+    # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
     gen_durable_v1._waits_on = targets
+    # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
     gen_durable_v2._waits_on = targets
     return WorkflowSet(durable_v1=gen_durable_v1, durable_v2=gen_durable_v2, graph=gen_graph)

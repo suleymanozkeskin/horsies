@@ -24,7 +24,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final, Never
+from typing import Any, Final, Never, cast
 
 import pytest
 
@@ -121,7 +121,9 @@ def _output_sleep(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
 def _value_of_sleep(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
     a = g.task('a', _g_step, data)
     pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-    reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep  # SAFETY: the value of a sleep as an input, which the type refuses; built on purpose
+    # SAFETY: a sleep node is not a task node; the test passes it as a task node on purpose to pin the check code.
+    sleep_node = cast('horsies.WorkNode[int, object]', pause)
+    reader = g.task('r', _g_sum, _ListIn(items=values_of([sleep_node])), waits_for=AllOf(pause))
     return g.end(output=reader, completes_when=AllOf(reader))
 
 

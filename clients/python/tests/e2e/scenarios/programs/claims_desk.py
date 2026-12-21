@@ -16,7 +16,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import horsies
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
@@ -88,7 +88,9 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     pass
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
-            for outcome in ctx.wait_all(assessing, verifying):
+            # SAFETY: `wait_all` on pending steps returns the tuple of their outcomes; the line above checks the wait result
+            outcomes = cast('tuple[horsies.StepOutcome[object, object], ...]', ctx.wait_all(assessing, verifying))
+            for outcome in outcomes:
                 if isinstance(outcome, horsies.NotCompleted):
                     return outcome
             match ctx.run_step(settle, label):

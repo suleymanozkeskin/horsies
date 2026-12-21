@@ -20,7 +20,6 @@ from typing import Final
 import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
-    BODY_TIMEOUT,
     GATED_BODY_TIMEOUT,
     LOSS_CODES,
     RETRY_DELAY,

@@ -25,6 +25,7 @@ from tests.e2e.generated.case import (
     RunStep,
     canonical_json,
     case_hash,
+    fields_of,
     parse_case,
     seed_text,
     seed_value,
@@ -135,10 +136,10 @@ def test_every_bound_is_held_over_many_seeds() -> None:
 def _walk(value: object, counts: Counter[str]) -> None:  # SAFETY: the value is a case value of any type; the function walks the fields of a dataclass and the members of a tuple
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         counts[type(value).__name__] += 1
-        for field in dataclasses.fields(value):
-            _walk(getattr(value, field.name), counts)
-            if field.name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep', 'hook'):
-                counts[f'{field.name}={getattr(value, field.name)}'] += 1
+        for name, item in fields_of(value):
+            _walk(item, counts)
+            if name in ('palette_task', 'kind', 'point', 'signal', 'at_parent_end', 'limit', 'mode', 'keep', 'hook'):
+                counts[f'{name}={item}'] += 1
     elif isinstance(value, tuple):
         items: tuple[object, ...] = typing.cast('tuple[object, ...]', value)  # SAFETY: the isinstance check above proves a tuple; the members are case values of any type
         for item in items:

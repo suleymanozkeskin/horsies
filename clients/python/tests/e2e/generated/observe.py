@@ -26,7 +26,7 @@ import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Final
+from typing import Final
 
 import horsies
 import psycopg
@@ -90,16 +90,88 @@ def _scalar(value: object) -> tuple[bool, object]:  # SAFETY: the value is an ou
             return text not in {'WorkflowRunId', 'TaskRunId', 'WorkerId'}, repr(value)
 
 
+type _EventFields = tuple[tuple[str, object], ...]
+
+
+def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an outcome or an event of the app, of any class; the match reads the class's fields
+    """The named fields of one history event or step fact."""
+    match event:
+        case horsies.StepOpen(number=number, node=node, kind=kind, state=state, run=run, recorded_at=recorded_at):
+            return (('number', number), ('node', node), ('kind', kind), ('state', state), ('run', run), ('recorded_at', recorded_at))
+        case horsies.StepEnded(number=number, node=node, kind=kind, run=run, recorded_at=recorded_at, ended_at=ended_at, end=end):
+            return (('number', number), ('node', node), ('kind', kind), ('run', run), ('recorded_at', recorded_at), ('ended_at', ended_at), ('end', end))
+        case horsies.StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at):
+            return (('number', number), ('node', node), ('kind', kind), ('state', state), ('recorded_at', recorded_at))
+        case horsies.StepReleased(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, released_at=released_at):
+            return (('number', number), ('node', node), ('kind', kind), ('state', state), ('child', child), ('recorded_at', recorded_at), ('released_at', released_at))
+        case horsies.TaskRunSentEvent(run=run, task_name=task_name, origin=origin):
+            return (('run', run), ('task_name', task_name), ('origin', origin))
+        case horsies.TaskRunEndedEvent(run=run, end=end, cause=cause):
+            return (('run', run), ('end', end), ('cause', cause))
+        case horsies.AttemptSupersededEvent(run=run, attempt=attempt, code=code):
+            return (('run', run), ('attempt', attempt), ('code', code))
+        case horsies.WorkflowRunStartedEvent(run=run, workflow_name=workflow_name, workflow_version=workflow_version, origin=origin):
+            return (('run', run), ('workflow_name', workflow_name), ('workflow_version', workflow_version), ('origin', origin))
+        case horsies.WorkflowRunEndedEvent(run=run, end=end, cause=cause):
+            return (('run', run), ('end', end), ('cause', cause))
+        case horsies.SignalAcceptedEvent(run=run, signal=signal, delivery=delivery):
+            return (('run', run), ('signal', signal), ('delivery', delivery))
+        case horsies.SignalConsumedEvent(run=run, signal=signal, step=step):
+            return (('run', run), ('signal', signal), ('step', step))
+        case horsies.SignalNotConsumedAtEndEvent(run=run, signal=signal):
+            return (('run', run), ('signal', signal))
+        case horsies.WakeUpEndedEvent(
+            run=run, worker=worker, generation=generation, began_at=began_at, ended_at=ended_at,
+            steps_recorded=steps_recorded, ended_how=ended_how, exit_kind=exit_kind, exit_value=exit_value,
+        ):
+            return (
+                ('run', run), ('worker', worker), ('generation', generation), ('began_at', began_at), ('ended_at', ended_at),
+                ('steps_recorded', steps_recorded), ('ended_how', ended_how), ('exit_kind', exit_kind), ('exit_value', exit_value),
+            )
+        case horsies.WorkflowRunStateChangedEvent(run=run, state=state, cause=cause):
+            return (('run', run), ('state', state), ('cause', cause))
+        case horsies.WorkflowRunQuarantinedEvent(run=run, quarantine_id=quarantine_id, reason=reason, since=since):
+            return (('run', run), ('quarantine_id', quarantine_id), ('reason', reason), ('since', since))
+        case horsies.CommandAppliedEvent(run=run, command=command, reason=reason, issued_by=issued_by):
+            return (('run', run), ('command', command), ('reason', reason), ('issued_by', issued_by))
+        case horsies.EndRequestedEvent(run=run, window_ends_at=window_ends_at, reason=reason):
+            return (('run', run), ('window_ends_at', window_ends_at), ('reason', reason))
+        case horsies.EndHookNotStartedEvent(run=run, step=step, hook=hook, code=code):
+            return (('run', run), ('step', step), ('hook', hook), ('code', code))
+        case horsies.StepRecordedEvent(run=run, step=step, kind=kind, state=state):
+            return (('run', run), ('step', step), ('kind', kind), ('state', state))
+        case horsies.ChildStepReleasedEvent(run=run, step=step, child=child):
+            return (('run', run), ('step', step), ('child', child))
+        case horsies.DuplicateInboxItemDroppedEvent(run=run, item_kind=item_kind):
+            return (('run', run), ('item_kind', item_kind))
+        case horsies.ChildProcessIncidentEvent(
+            incident_id=incident_id, worker=worker, execution_mode=execution_mode, exit_kind=exit_kind,
+            exit_value=exit_value, suspect_count=suspect_count, suspects=suspects,
+        ):
+            return (
+                ('incident_id', incident_id), ('worker', worker), ('execution_mode', execution_mode), ('exit_kind', exit_kind),
+                ('exit_value', exit_value), ('suspect_count', suspect_count), ('suspects', suspects),
+            )
+        case horsies.ScheduleFireRefusedEvent(schedule=schedule, fire=fire):
+            return (('schedule', schedule), ('fire', fire))
+        case horsies.VersionMovedEvent(run=run, version=version):
+            return (('run', run), ('version', version))
+        case horsies.VersionMoveRefusedEvent(run=run, version=version, detail=detail):
+            return (('run', run), ('version', version), ('detail', detail))
+        case _:
+            raise AssertionError(f'not a history event or a step fact: {event!r}')
+
+
 def event_json(event: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """One history event without its ids, times and makers."""
     assert dataclasses.is_dataclass(event) and not isinstance(event, type), event
     found: JsonObject = {'event': type(event).__name__.removesuffix('Event')}
-    for field in dataclasses.fields(event):
-        if field.name in _DROPPED_FIELD_NAMES or field.name.endswith('_id'):
+    for name, item in _event_fields(event):
+        if name in _DROPPED_FIELD_NAMES or name.endswith('_id'):
             continue
-        kept, value = _scalar(getattr(event, field.name))
+        kept, value = _scalar(item)
         if kept:
-            found[field.name] = value
+            found[name] = value
     return found
 
 
@@ -128,7 +200,7 @@ async def _read[T](defects: ReadDefects, call: str, subject: str, make: Callable
 
 
 async def _history(
-    app: horsies.AsyncHorsies, ref: Any, defects: ReadDefects, subject: str
+    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
 ) -> list[JsonObject] | EngineFailure | None:
     events: list[JsonObject] = []
     after: horsies.PageCursor | None = None
@@ -146,7 +218,7 @@ async def _history(
 
 
 async def _steps(
-    app: horsies.AsyncHorsies, ref: Any, defects: ReadDefects, subject: str
+    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
 ) -> list[JsonObject] | EngineFailure | None:
     items: list[JsonObject] = []
     after: horsies.PageCursor | None = None
@@ -221,7 +293,9 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
     }
 
 
-async def _published(app: horsies.AsyncHorsies, ref: Any, defects: ReadDefects, subject: str) -> JsonObject:
+async def _published(
+    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
+) -> JsonObject:
     """What `app.published` gives for the palette's published value: `{'state': 'published', 'text': T}`, `{'state': 'none'}`
     (`NotPublishedYet`), or `{'state': 'UNREADABLE', 'text': R}`."""
     found = await _read(defects, 'app.published', subject, lambda: app.published(ref, GEN_PUBLISHED))

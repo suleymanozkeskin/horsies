@@ -32,7 +32,6 @@ from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
     Mode,
     facts_of,
-    mixed_worker,
 )
 from tests import environment
 

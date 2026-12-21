@@ -74,9 +74,12 @@ def program(mode: Mode) -> Program:
     assert not mode.blocking, 'LIM-04 runs on async seats only (isolated and shared_async)'
     execution = mode.execution
 
+    def _tenant_of(value: WorkIn) -> str:
+        return value.tenant
+
     @horsies.task(
         'lim04_work', execution=execution, timeout=GATED_BODY_TIMEOUT,
-        run_limit=TENANT.per_key(lambda value: value.tenant, field='tenant'),
+        run_limit=TENANT.per_key(_tenant_of, field='tenant'),
     )
     async def work(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[Worked]:
         await ledger.record_start_async('work', value.ref, facts_of(attempt))

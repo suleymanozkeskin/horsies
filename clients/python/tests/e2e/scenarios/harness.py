@@ -16,11 +16,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
-from typing import Final
+from typing import Final, cast
 
 import psutil
 
@@ -248,8 +248,14 @@ def _id_range_not_open(
 ) -> bool:
     if not isinstance(outcome, (horsies.NotSent, horsies.NotStarted)):
         return False
-    reason = outcome.reason
-    return isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
+    # SAFETY: the narrowed refusal outcome carries a reason of its call
+    refusal = cast('horsies.NotSent[horsies.Reason] | horsies.NotStarted[horsies.Reason]', outcome)
+    reason = refusal.reason
+    if not isinstance(reason, horsies.TransientError):
+        return False
+    # SAFETY: the transient error carries a transient code
+    transient = cast('horsies.TransientError[horsies.TransientCode]', reason)
+    return transient.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
 
 
 async def when_range_open[T](call: Callable[[], Awaitable[T]]) -> T:
@@ -263,7 +269,7 @@ async def when_range_open[T](call: Callable[[], Awaitable[T]]) -> T:
 
 
 @contextlib.asynccontextmanager
-async def open_app(definitions: horsies.Definitions, database_url: str) -> AsyncIterator[horsies.AsyncHorsies]:
+async def open_app(definitions: horsies.Definitions, database_url: str) -> AsyncGenerator[horsies.AsyncHorsies]:
     app = producer(definitions, database_url)
     async with app:
         yield app

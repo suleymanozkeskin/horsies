@@ -10,7 +10,7 @@ digest of its own: each made a key of its own, unseen by the list.
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Final, Literal
 
 import pytest
 
@@ -28,7 +28,11 @@ KEY: Final = 'acme'
 OTHER_KEY: Final = 'globex'
 
 
-async def runs_at(app: horsies.AsyncHorsies, role: horsies.LimitPlace, key: str) -> list[str]:
+async def runs_at(
+    app: horsies.AsyncHorsies,
+    role: Literal[horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE],
+    key: str,
+) -> list[str]:
     """The ids of the runs that hold or wait for a place of the key `key`, in list order, as text."""
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found

@@ -18,10 +18,9 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, cast
 
 import horsies
-from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import (
     GATED_TIMEOUT,
     database_step_worker,
@@ -267,7 +266,9 @@ def program(mode: Mode) -> Program:
             step = ServiceStep(tenant_id=value.tenant_id, name=value.name, host=value.dns.host)
             schema = ctx.start_step(create_schema, step)
             seed = ctx.start_step(seed_data, step)
-            for outcome in ctx.wait_all(schema, seed):
+            # SAFETY: `wait_all` on pending steps returns the tuple of their outcomes
+            outcomes = cast('tuple[horsies.StepOutcome[object, object], ...]', ctx.wait_all(schema, seed))
+            for outcome in outcomes:
                 if isinstance(outcome, horsies.NotCompleted):
                     return outcome
             match ctx.run_child(migrate, MigrateIn(tenant_id=value.tenant_id, name=value.name)):

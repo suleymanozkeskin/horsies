@@ -8,6 +8,7 @@ import os
 import pathlib
 import time
 from dataclasses import dataclass
+from typing import cast
 from datetime import timedelta
 
 import horsies
@@ -335,12 +336,16 @@ async def e2e_db_target_task(attempt: horsies.AsyncAttempt, val: int) -> horsies
 )
 async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[dict[str, object]]:
     rows = await tx.connection.execute('SELECT $1::int + 7', (x,))
-    assert isinstance(rows, list) and len(rows) == 1
-    computed = int(rows[0][0])  # type: ignore[arg-type]  # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
+    # SAFETY: the executed SELECT on a plain connection returns its rows as a list of tuples
+    rows_list = cast('list[tuple[object, ...]]', rows)
+    assert len(rows_list) == 1
+    # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
+    computed = int(cast('int', rows_list[0][0]))
     sent = await tx.send(e2e_db_target_task, computed)
     assert isinstance(sent, horsies.SentOnCommit), sent
     sent_text = sent.run.id.to_text()
-    return horsies.Ok({'computed': computed, 'sent_task_id': sent_text})
+    result: dict[str, object] = {'computed': computed, 'sent_task_id': sent_text}  # SAFETY: the result maps computed and sent id keys to an int and a str
+    return horsies.Ok(result)
 
 
 @horsies.durable_function(

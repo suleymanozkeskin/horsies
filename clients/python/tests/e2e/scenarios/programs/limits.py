@@ -21,7 +21,6 @@ from typing import Any, Final
 import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
-    BODY_TIMEOUT,
     GATED_BODY_TIMEOUT,
     Mode,
     facts_of,

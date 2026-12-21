@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from pydantic import BaseModel
 
@@ -358,11 +358,14 @@ def program() -> Program:
         )
         results: list[Any] = []
         for task, item in calls:
-            match await ctx.run_step(task, item):
+            # SAFETY: each call pairs its task with an input of that task's type; the list holds tasks of different types
+            match await ctx.run_step(cast('Any', task), cast('Any', item)):
                 case horsies.Completed(done):
                     results.append(done)
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected step outcome: {other!r}')
         number, ratio, text, flag, numbers, table, pair, unique, contact, full, sparse = results
         return horsies.Ok(
             EchoOut(

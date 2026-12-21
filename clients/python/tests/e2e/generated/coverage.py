@@ -24,7 +24,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from tests.e2e.generated.bounds import ENGINE_RUN_DEPTH_LIMIT
 from tests.e2e.generated.case import (
@@ -123,7 +123,7 @@ class Catalog:
     cells: tuple[CatalogCell, ...]
 
 
-def _table(data: Mapping[str, Any], key: str, where: str) -> Any:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
+def _table(data: Mapping[str, object], key: str, where: str) -> object:  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     if key not in data:
         raise CatalogReadError(where, f'has no `{key}`')
     return data[key]
@@ -133,21 +133,38 @@ def load_catalog(path: Path) -> Catalog:
     """Reads the dimensions, the rule cells and the higher-order cells. Raises `CatalogReadError`."""
     try:
         with path.open('rb') as handle:
-            data: dict[str, Any] = tomllib.load(handle)  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
+            data: dict[str, object] = tomllib.load(handle)  # SAFETY: an observation or a coverage record: a JSON object with text keys and values of any JSON type that the functions read by key
     except (OSError, tomllib.TOMLDecodeError) as failure:
         raise CatalogReadError(str(path), f'cannot be read: {failure}') from failure
-    dimensions = {name: frozenset(_table(spec, 'values', f'dimension {name}')) for name, spec in _table(data, 'dimensions', str(path)).items()}
+    # SAFETY: a catalog file has this shape; the tested catalog is the boundary that rejects another shape.
+    dimension_specs = cast('Mapping[str, Mapping[str, object]]', _table(data, 'dimensions', str(path)))
+    dimensions = {}
+    for name, spec in dimension_specs.items():
+        # SAFETY: a catalog dimension lists its values as text.
+        dimensions[name] = frozenset(cast('list[str]', _table(spec, 'values', f'dimension {name}')))
     cells: list[CatalogCell] = []
-    for rule in _table(data, 'rules', str(path)):
-        names: list[str] = rule['dims']
-        for text in rule['cells']:
+    # SAFETY: a catalog file lists its rules as mappings with an id, dimension names and cells.
+    rules = cast('list[Mapping[str, object]]', _table(data, 'rules', str(path)))
+    for rule in rules:
+        # SAFETY: a catalog rule names its id, its dimensions and its cells as text.
+        rule_id = cast('str', rule['id'])
+        # SAFETY: a catalog rule names its dimensions as text.
+        names = cast('list[str]', rule['dims'])
+        # SAFETY: a catalog rule lists its cells as text.
+        rule_cells = cast('list[str]', rule['cells'])
+        for text in rule_cells:
             values = text.split('|')
             if len(values) != len(names):
-                raise CatalogReadError(f'{rule["id"]}:{text}', f'has {len(values)} values for {len(names)} dimensions')
-            cells.append(CatalogCell(f'{rule["id"]}:{text}', frozenset(zip(names, values, strict=True)), False))
-    for xcell in _table(data, 'xcells', str(path)):
-        pairs = frozenset((name, value) for name, values in xcell['needs'].items() for value in values)
-        cells.append(CatalogCell(xcell['id'], pairs, True))
+                raise CatalogReadError(f'{rule_id}:{text}', f'has {len(values)} values for {len(names)} dimensions')
+            cells.append(CatalogCell(f'{rule_id}:{text}', frozenset(zip(names, values, strict=True)), False))
+    # SAFETY: a catalog file lists its higher-order cells as mappings with an id and needs.
+    xcells = cast('list[Mapping[str, object]]', _table(data, 'xcells', str(path)))
+    for xcell in xcells:
+        # SAFETY: a higher-order cell maps each dimension name to its text values.
+        needs = cast('Mapping[str, list[str]]', xcell['needs'])
+        pairs = frozenset((name, value) for name, values in needs.items() for value in values)
+        # SAFETY: a higher-order cell names its id as text.
+        cells.append(CatalogCell(cast('str', xcell['id']), pairs, True))
     for cell in cells:
         for name, value in cell.needs:
             if name not in dimensions or value not in dimensions[name]:
