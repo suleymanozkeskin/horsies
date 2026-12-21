@@ -493,44 +493,34 @@ def test_python_phase_error_reads_sqlstate_and_the_lost_connection() -> None:
     assert python_phase_error(TxPhase.COMMIT, failure, connection_lost=False).kind is TxErrorKind.CONNECTION
 
 
-def _statement_failed(sql_state: object) -> Any:
-    from horsies import CallerTransactionAfter, SendInRetry, TaskSendInStatementFailed
-
-    return TaskSendInStatementFailed(
-        database='core',
-        sql_state=cast(Any, sql_state),
-        driver_error=RuntimeError('driver'),
-        message='statement failed',
-        transaction_after=CallerTransactionAfter.ABORTED,
-        retry=SendInRetry.WHOLE_TRANSACTION,
-    )
-
-
 def test_python_send_error_classifies_each_error() -> None:
     from horsies import (
-        CallerTransactionAfter,
-        ConnectionLostSqlState,
-        MalformedSqlState,
-        NoSqlState,
-        SendInRetry,
-        ServerSqlState,
-        TaskSendInRowRefused,
+        CallName,
+        CallerTransactionFailed,
+        InvalidCall,
+        InvalidCallCode,
+        ReasonSubject,
+        TransientCode,
+        TransientError,
     )
 
     from faults.tier1.tests.test_l47_l48_send_in_caller_tx import python_send_error
 
-    assert python_send_error(_statement_failed(ServerSqlState('08006'))).kind is TxErrorKind.CONNECTION
-    assert python_send_error(_statement_failed(ServerSqlState('42P01'))).kind is TxErrorKind.SQL
-    assert python_send_error(_statement_failed(MalformedSqlState('x'))).kind is TxErrorKind.SQL
-    assert python_send_error(_statement_failed(ConnectionLostSqlState())).kind is TxErrorKind.CONNECTION
-    assert python_send_error(_statement_failed(NoSqlState())).kind is TxErrorKind.DRIVER
-    refused = TaskSendInRowRefused(
-        database='core',
-        detail='row',
-        message='row refused',
-        transaction_after=CallerTransactionAfter.MAY_HAVE_WRITTEN,
-        retry=SendInRetry.NEVER,
+    subject = ReasonSubject(call=CallName.SEND, target=None)
+    transient = TransientError(
+        code=TransientCode.DATABASE_CONNECTION_LOST,
+        subject=subject,
+        detail='lost',
     )
+    tx_failed = CallerTransactionFailed(cause=transient, subject=subject, detail='tx')
+    refused = InvalidCall(
+        code=InvalidCallCode.INPUT_REFUSED,
+        field='key',
+        subject=subject,
+        detail='bad',
+    )
+    assert python_send_error(transient).kind is TxErrorKind.CONNECTION
+    assert python_send_error(tx_failed).kind is TxErrorKind.CONNECTION
     assert python_send_error(refused).kind is TxErrorKind.REFUSED
     assert python_send_error(refused).phase is TxPhase.SEND_IN
 
@@ -609,7 +599,7 @@ class _ScriptedPort:
                 pass
         return outcome
 
-    async def read_command(self, kind: object, command_id: str) -> Any:
+    async def read_command(self, kind: object, command_id: str, *, wait_applied: bool = False) -> Any:
         return self.reads[command_id]
 
     async def task_ids(self, kind: object) -> frozenset[str]:

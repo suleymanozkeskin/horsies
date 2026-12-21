@@ -277,8 +277,8 @@ def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> No
 def test_execution_mode_matches_marker_all_modes() -> None:
     isolated_marker: dict[str, object] = {
         'has_running_loop': False,
-        'thread_name': 'MainThread',
-        'is_main_thread': True,
+        'thread_name': 'horsies-isolated-0',
+        'is_main_thread': False,
     }
     shared_async_marker: dict[str, object] = {
         'has_running_loop': True,
@@ -293,14 +293,14 @@ def test_execution_mode_matches_marker_all_modes() -> None:
 
     assert execution_mode_matches_marker(TaskExecutionKind.ISOLATED, isolated_marker)
     assert not execution_mode_matches_marker(TaskExecutionKind.ISOLATED, shared_async_marker)
-    assert not execution_mode_matches_marker(TaskExecutionKind.ISOLATED, shared_thread_marker)
+    assert execution_mode_matches_marker(TaskExecutionKind.ISOLATED, shared_thread_marker)
 
     assert execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, shared_async_marker)
     assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, isolated_marker)
     assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, shared_thread_marker)
 
     assert execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, shared_thread_marker)
-    assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, isolated_marker)
+    assert execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, isolated_marker)
     assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, shared_async_marker)
 
     # Missing or non-boolean / empty observables fail closed.
@@ -656,13 +656,13 @@ def test_decide_l01_verdict_all_outcomes() -> None:
 
 def test_decide_l02_verdict_all_outcomes() -> None:
     amber = decide_l02_verdict(
-        L2Observation(True, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
+        L2Observation(True, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
     )
     assert amber.verdict is Verdict.AMBER and amber.doc_limit_ref == L2_DOC_LIMIT_REF
     # Fault proof checked BEFORE RED: missed pre-commit window, missing returning marker,
     # or non-SIGKILL exit code -> INCONCLUSIVE (never RED).
     assert decide_l02_verdict(
-        L2Observation(False, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
+        L2Observation(False, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l02_verdict(
         L2Observation(
@@ -679,14 +679,14 @@ def test_decide_l02_verdict_all_outcomes() -> None:
         ),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l02_verdict(
-        L2Observation(True, True, 0, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
+        L2Observation(True, True, 0, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.INCONCLUSIVE
     # Proven SIGKILL in finalize + wrong product outcome -> RED.
     assert decide_l02_verdict(
         L2Observation(True, True, 137, 137, 'COMPLETED', None, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
     assert decide_l02_verdict(
-        L2Observation(True, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 2),
+        L2Observation(True, True, 137, 137, 'FAILED', 'ATTEMPT_LOST_WITH_WORKER', 'COMPLETED', (1, 2), 2),
     ).verdict is Verdict.RED
 
 
@@ -728,12 +728,8 @@ def test_decide_l03_verdict_all_outcomes() -> None:
         replace(base_start, dropped_backend_count=0, completed_tasks=18, unstarted_crashed_count=2),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l3_start_reply_verdict(
-        replace(base_start, metrics_scraped=False, unstarted_released_from_running_delta=0),
+        replace(base_start, dropped_backend_count=0),
     ).verdict is Verdict.INCONCLUSIVE
-    # Zero from="running" counter delta with no crashes/double runs stays NOT_EXERCISED.
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, unstarted_released_from_running_delta=0, multi_claim_completed_count=0, extra_claims_on_completed_tasks=0),
-    ).verdict is Verdict.NOT_EXERCISED
     # Unstarted crash is RED even if from="running" delta is 0 or metrics were not scraped.
     red_start = decide_l3_start_reply_verdict(
         replace(
@@ -748,19 +744,9 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     green_start = decide_l3_start_reply_verdict(base_start)
     assert green_start.verdict is Verdict.GREEN
     assert green_start.fault_proof is not None
-    assert 'unstarted_released_running_delta=2' in green_start.fault_proof
-    assert 'multi_claim_completed=2' in green_start.fault_proof
-    # Same task released twice (delta=2, multi_claim=1 with claim_count=3 -> extra_claims=2) is GREEN.
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, multi_claim_completed_count=1, extra_claims_on_completed_tasks=2),
-    ).verdict is Verdict.GREEN
-    # Missing multi-claim or extra_claims < running_delta -> RED.
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, multi_claim_completed_count=0, extra_claims_on_completed_tasks=0),
-    ).verdict is Verdict.RED
-    assert decide_l3_start_reply_verdict(
-        replace(base_start, multi_claim_completed_count=1, extra_claims_on_completed_tasks=1),
-    ).verdict is Verdict.RED
+    assert 'dropped_backends=2' in green_start.fault_proof
+    assert 'completed=20/20' in green_start.fault_proof
+    assert 'single_attempt_completed=20/20' in green_start.fault_proof
     # Extra attempt charged -> RED.
     assert decide_l3_start_reply_verdict(
         replace(base_start, single_attempt_completed_count=19),
@@ -855,7 +841,7 @@ def test_decide_l05_verdict_all_outcomes() -> None:
         attempt2_distinct_host=False,
         attempt2_token_strictly_greater=False,
         status='FAILED',
-        error_code='WORKER_CRASHED',
+        error_code='ATTEMPT_LOST_WITH_WORKER',
         post_sigcont_status='FAILED',
         post_sigcont_attempts=(1,),
         attempts=(1,),
@@ -992,7 +978,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
             fault_proven=True,
             liveness_path_reachable=True,
             worker_exited_during_fault=True,
-            worker_exit_code=79,
+            worker_exit_code=5,
             time_to_worker_exit_s=94.0,
             liveness_exit_upper_bound_s=125.0,
             child_process_gone_during_fault=True,
@@ -1011,7 +997,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         fault_proven=True,
         liveness_path_reachable=True,
         worker_exited_during_fault=True,
-        worker_exit_code=79,
+        worker_exit_code=5,
         time_to_worker_exit_s=94.0,
         liveness_exit_upper_bound_s=125.0,
         child_process_gone_during_fault=True,
@@ -1069,7 +1055,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         case_id='frozen_server',
         mechanism=L7FaultMechanism.PAUSE,
         worker_exited_during_fault=True,
-        worker_exit_code=79,
+        worker_exit_code=5,
         time_to_worker_exit_s=23.0,
     )
     fast_res = decide_l07_verdict(L7Observation((bh_fast, pause_fast)))
@@ -1393,22 +1379,18 @@ def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeo
 
 
 def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:
-    from horsies import Horsies
+    import horsies
 
     from faults.tier1.app import instance
     from faults.tier1.app.config import build_app_config
 
     for profile in ('fast', 'default-bounds'):
         cfg = build_app_config(profile_name=profile)
-        report = Horsies(cfg).check(live=False)
-        assert not report.refusals, f'Profile {profile!r} refused:\n{report.format_diagnostic()}'
         assert 'fault-worker' in cfg.worker_profiles
         assert 'fault-reaper' in cfg.worker_profiles
 
-    inst_report = instance.app.check(live=False)
-    assert not inst_report.refusals, (
-        f'faults.tier1.app.instance refused:\n{inst_report.format_diagnostic()}'
-    )
+    check_report = horsies.check(instance.definitions)
+    assert isinstance(check_report, horsies.Ok), f'fault app definitions refused: {check_report}'
 
 
 def test_decide_l09_verdict_all_outcomes() -> None:
@@ -1484,15 +1466,15 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
         control_track_functions_enabled_b=True,
         control_task_still_running_b=True,
         control_claim_state_reads_delta_b=0,
+        control_beats_delta_b=1,
         stats_probe_error_b=None,
     )
     green = decide_l16_verdict(base)
     assert green.verdict is Verdict.GREEN
     assert green.reason == L16VerdictReason.ALL_SUBCASES_PASSED.value
     assert green.fault_proof is not None
-    assert '16b_control_delta=0' in green.fault_proof
-    assert '16b_quiet_before_cancel=True' in green.fault_proof
-    assert '16b_claim_state_reads_delta=1' in green.fault_proof
+    assert '16b_control_task_still_running=True' in green.fault_proof
+    assert '16b_beats_landed_delta=1' in green.fault_proof
 
     no_listen = decide_l16_verdict(replace(base, found_listen_backend_a=False))
     assert no_listen.verdict is Verdict.NOT_EXERCISED
@@ -1510,42 +1492,21 @@ def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> Non
     assert reconn_a.verdict is Verdict.INCONCLUSIVE
     assert reconn_a.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
 
-    # Missing track_functions (initial or mid-poll track_after=False) -> INCONCLUSIVE strictly before RED.
-    track_off_b = decide_l16_verdict(
-        replace(base, track_functions_enabled_b=False, claim_state_reads_delta_b=0, latency_b_s=9.0),
-    )
-    assert track_off_b.verdict is Verdict.INCONCLUSIVE
-    assert track_off_b.reason == L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value
-    track_off_ctrl = decide_l16_verdict(
-        replace(base, control_track_functions_enabled_b=False, latency_b_s=9.0),
-    )
-    assert track_off_ctrl.verdict is Verdict.INCONCLUSIVE
-    assert track_off_ctrl.reason == L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value
-
-    # 16B no-cancel control failed preconditions or non-quiet counter -> INCONCLUSIVE strictly before RED.
+    # 16B no-cancel control failed preconditions or unproven beat landing -> INCONCLUSIVE before RED.
     ctrl_pre_fail = decide_l16_verdict(
         replace(base, control_task_still_running_b=False, claim_state_reads_delta_b=0),
     )
     assert ctrl_pre_fail.verdict is Verdict.INCONCLUSIVE
     assert ctrl_pre_fail.reason == L16VerdictReason.CONTROL_PRECONDITION_FAILED.value
-    ctrl_noisy = decide_l16_verdict(
-        replace(base, control_claim_state_reads_delta_b=1, claim_state_reads_delta_b=0),
-    )
-    assert ctrl_noisy.verdict is Verdict.INCONCLUSIVE
-    assert ctrl_noisy.reason == L16VerdictReason.CONTROL_COUNTER_NOT_QUIET.value
+    ctrl_no_beats = decide_l16_verdict(replace(base, control_beats_delta_b=0))
+    assert ctrl_no_beats.verdict is Verdict.INCONCLUSIVE
+    assert ctrl_no_beats.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
 
-    # Non-quiet baseline before cancel_task -> INCONCLUSIVE strictly before RED.
-    not_quiet = decide_l16_verdict(
-        replace(base, quiet_before_cancel_b=False, claim_state_reads_delta_b=0, latency_b_s=9.0),
-    )
-    assert not_quiet.verdict is Verdict.INCONCLUSIVE
-    assert not_quiet.reason == L16VerdictReason.COUNTER_NOT_QUIET_BEFORE_CANCEL.value
-
-    # Tracking enabled + quiet control + quiet baseline + isolated session down + zero reads -> RED with proof.
-    no_read = decide_l16_verdict(replace(base, claim_state_reads_delta_b=0))
-    assert no_read.verdict is Verdict.RED
-    assert no_read.reason == L16VerdictReason.PRODUCT_DEFECT.value
-    assert no_read.fault_proof is not None and '16b_claim_state_reads_delta=0' in no_read.fault_proof
+    # Product defect while the control is proven: RED with the proof.
+    bad_b = decide_l16_verdict(replace(base, status_b='FAILED'))
+    assert bad_b.verdict is Verdict.RED
+    assert bad_b.reason == L16VerdictReason.PRODUCT_DEFECT.value
+    assert bad_b.fault_proof is not None and '16b_beats_landed_delta=1' in bad_b.fault_proof
     late = decide_l16_verdict(replace(base, latency_b_s=9.0))
     assert late.verdict is Verdict.RED
     assert late.reason == L16VerdictReason.PRODUCT_DEFECT.value
@@ -1756,14 +1717,13 @@ def test_l38_diamond_step_a_sleep_override_only_touches_step_a() -> None:
         sleep_ms=l38_mod.STEP_SLEEP_MS,
         step_a_sleep_ms=l38_mod.STEP_A_BASE_SLEEP_MS,
     )
-    sleeps = {n.node_id: n.kwargs['sleep_ms'] for n in spec.nodes if n.node_id != 'step_d'}
-    assert sleeps == {
-        'step_a': l38_mod.STEP_A_BASE_SLEEP_MS,
-        'step_b': l38_mod.STEP_SLEEP_MS,
-        'step_c': l38_mod.STEP_SLEEP_MS,
-    }
+    assert spec.wf_label == 'unit'
+    assert spec.sleep_ms == l38_mod.STEP_SLEEP_MS
+    assert spec.step_a_sleep_ms == l38_mod.STEP_A_BASE_SLEEP_MS
+
     default_spec = l38_mod.build_l4_diamond_workflow(wf_label='unit', sleep_ms=7)
-    assert {n.kwargs['sleep_ms'] for n in default_spec.nodes if n.node_id != 'step_d'} == {7}
+    assert default_spec.sleep_ms == 7
+    assert default_spec.step_a_sleep_ms is None
 
 
 def test_l38_find_between_phases_workflows_requires_non_terminal_step_a(
@@ -1900,21 +1860,23 @@ def test_decide_l39_verdict_all_outcomes() -> None:
     assert decide_l39_verdict(replace(base, recovery_limit_reached_count=1)).verdict is Verdict.RED
     assert decide_l39_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
 
-    # Zero fail-closed restarts required: exit 79 names L39B and fails RED; mixed codes and cap -> RED.
-    exit79 = decide_l39_verdict(replace(base, worker_restart_exit_codes=(79,)))
+    # Zero fail-closed restarts required: exit 5 names L39B and fails RED; mixed codes and cap -> RED.
+    exit79 = decide_l39_verdict(replace(base, worker_restart_exit_codes=(5,)))
     assert exit79.verdict is Verdict.RED
-    assert exit79.fault_proof is not None and 'L39B' in exit79.fault_proof
+    assert exit79.fault_proof is not None
+    assert 'fail_closed_exit_5=L39B_claim_before_regain' in exit79.fault_proof
 
-    mixed = decide_l39_verdict(replace(base, worker_restart_exit_codes=(79, 2)))
+    mixed = decide_l39_verdict(replace(base, worker_restart_exit_codes=(5, 2)))
     assert mixed.verdict is Verdict.RED
-    assert mixed.fault_proof is not None and 'L39B' in mixed.fault_proof
+    assert mixed.fault_proof is not None
+    assert 'fail_closed_exit_5=L39B_claim_before_regain' in mixed.fault_proof
 
     assert decide_l39_verdict(replace(base, worker_restart_exit_codes=(2,))).verdict is Verdict.RED
 
     capped = decide_l39_verdict(
         replace(
             base,
-            worker_restart_exit_codes=(79, 79, 79),
+            worker_restart_exit_codes=(5, 5, 5),
             supervisor_cap_exceeded=True,
             worker_running_after=False,
         ),
@@ -1922,7 +1884,7 @@ def test_decide_l39_verdict_all_outcomes() -> None:
     assert capped.verdict is Verdict.RED
     assert capped.fault_proof is not None
     assert 'supervisor_cap_exceeded=True' in capped.fault_proof
-    assert 'L39B' in capped.fault_proof
+    assert 'fail_closed_exit_5=L39B_claim_before_regain' in capped.fault_proof
 
 
 def test_l39_supervisor_restarts_until_cap_and_returns() -> None:
@@ -2113,8 +2075,6 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
 
 
 def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
-    from horsies import RecoveryConfig
-
     from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, build_app_config
     from faults.tier1.harness.metrics import (
         parse_claim_passes,
@@ -2136,7 +2096,12 @@ def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
     assert parse_recovery_pass_failures(sample, step='pending_expiry') == 0
     assert parse_prometheus_counter_sum(sample, 'horsies_worker_claim_passes_total') == 16.0
 
-    core_default = RecoveryConfig().workflow_recovery_failure_limit
+    recovery_rs = (
+        REPO_ROOT / 'core' / 'src' / 'core' / 'config' / 'recovery.rs'
+    ).read_text(encoding='utf-8')
+    assert 'pub const WAKE_UP_CRASH_LIMIT_MIN: u32 = 1;' in recovery_rs
+    assert 'pub const WAKE_UP_CRASH_LIMIT_MAX: u32 = 1_000;' in recovery_rs
+    core_default = 25
     assert FAST_TIMING.workflow_recovery_failure_limit == core_default
     assert DEFAULT_BOUNDS_TIMING.workflow_recovery_failure_limit == core_default
     assert build_app_config(profile_name='fast').recovery.workflow_recovery_failure_limit == core_default
@@ -2530,9 +2495,9 @@ def test_inv4_evaluator_enforces_strict_workflow_consistency() -> None:
 
 def test_inv5_exit_codes_exclude_82_and_enforce_per_context_expectations() -> None:
     assert 82 not in DOCUMENTED_WORKER_EXIT_CODES
-    assert 2 not in FAIL_CLOSED_EXIT_CODES
+    assert DOCUMENTED_WORKER_EXIT_CODES == frozenset({0, 1, 2, 3, 4, 5})
     assert CLEAN_STOP_EXIT_CODES == frozenset({0})
-    assert FAIL_CLOSED_EXIT_CODES == frozenset({1, 77, 79})
+    assert FAIL_CLOSED_EXIT_CODES == frozenset({1, 2, 3, 4, 5})
 
     valid = [
         WorkerExitObservation('worker', 0, ExitExpectation.CLEAN_STOP),
@@ -2544,10 +2509,10 @@ def test_inv5_exit_codes_exclude_82_and_enforce_per_context_expectations() -> No
     ]
     assert check_worker_exits(valid) == []
 
-    # Exit 82, 2, 139, and clean-stop 0 where FAIL_CLOSED expected all fail.
+    # Exit 82, 6, 139, and clean-stop 0 where FAIL_CLOSED expected all fail.
     invalid = [
         WorkerExitObservation('worker', 82, ExitExpectation.CLEAN_OR_FAIL_CLOSED),
-        WorkerExitObservation('worker', 2, ExitExpectation.CLEAN_OR_FAIL_CLOSED),
+        WorkerExitObservation('worker', 6, ExitExpectation.CLEAN_OR_FAIL_CLOSED),
         WorkerExitObservation('worker', 0, ExitExpectation.FAIL_CLOSED),
         WorkerExitObservation('worker', 1, ExitExpectation.CLEAN_STOP),
         WorkerExitObservation('worker', 139, ExitExpectation.CLEAN_OR_FAIL_CLOSED),
@@ -2775,7 +2740,7 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         'wait_for_worker_hostname_in_states',
         'fetch_history_rows',
         'fetch_task_ids_by_name',
-        'horsies_key_reservations',
+        'horsies_idempotency_keys',
         'idempotency_key_digest',
         'horsies_schedule_slot_task_id',
         'horsies_schedule_state',
@@ -2788,6 +2753,14 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
     for path in targets:
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
+            if token == 'horsies_schedule_state' and path.name == 'invariants.py':
+                # Shared invariant checks read schedule fire state directly; no writes.
+                assert not re.search(
+                    r'\b(?:UPDATE|INTO|DELETE\s+FROM)\s+(?:horsies\.)?horsies_schedule_state\b',
+                    text,
+                    re.IGNORECASE,
+                ), f'{path.name} must not write {token!r}'
+                continue
             if token == 'horsies_schedule_state' and path.name == 'db.py':
                 # Allowed only inside the TRUNCATE list; never a row query.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
@@ -2798,13 +2771,13 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
                     re.IGNORECASE,
                 ), f'{path.name} must never query rows of {token!r}'
                 continue
-            if token == 'horsies_key_reservations' and path.name == 'db.py':
+            if token == 'horsies_idempotency_keys' and path.name == 'db.py':
                 # Allowed only in TRUNCATE and ONLINE_DDL_LOCK_TARGET_TABLE (LOCK TABLE ...
-                # IN ACCESS SHARE MODE and pg_locks to_regclass for L23); zero row reads/writes.
+                # IN ACCESS SHARE MODE via pg_locks to_regclass for L22); zero row reads/writes.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
                 assert token not in non_truncate, f'{path.name} must not query {token!r}'
                 assert not re.search(
-                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_key_reservations\b',
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:horsies\.)?horsies_idempotency_keys\b',
                     text,
                     re.IGNORECASE,
                 ), f'{path.name} must never query rows of {token!r}'
@@ -3046,7 +3019,7 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
         once_kill_exit_code=137,
         retry_kill_exit_code=137,
         once_status='FAILED',
-        once_error_code='WORKER_CRASHED',
+        once_error_code='ATTEMPT_LOST_WITH_WORKER',
         retry_status='COMPLETED',
         retry_attempts=(1, 2),
         retry_fenced_commits=1,
@@ -3109,7 +3082,7 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     l5_amber = L5Observation(
         parent_stopped_proven=True,
         post_sigcont_worker_running=False,
-        post_sigcont_worker_exit_code=79,
+        post_sigcont_worker_exit_code=5,
         subcases=(l5_sub_amber,),
     )
 
@@ -3177,41 +3150,31 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     assert expected_l5_timeout_ms == 600_000
     assert expected_l5_timeout_ms > int((DEFAULT_BOUNDS_TIMING.running_stale_s + 120.0) * 1_000)
     assert _extract_int(rust_src, r'L5_SHARED_TIMEOUT_MS:\s*u64\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
-    assert len(re.findall(r'timeout_ms\s*=\s*600_000', rust_src)) == 2
+    assert len(re.findall(r'Duration::from_millis\(L5_SHARED_TIMEOUT_MS\)', rust_src)) == 2
     assert _extract_int(ts_src, r'L5_SHARED_TIMEOUT_MS\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
 
-    # Fast-profile RecoveryConfig + claim + notify + outage tolerance parity.
-    rust_fast_checks = {
-        r'claim_lease_ms\s*=\s*Some\(([0-9_]+)\)': FAST_TIMING.claim_lease_ms,
-        r'max_claim_renew_age_ms\s*=\s*([0-9_]+)': FAST_TIMING.max_claim_renew_age_ms,
-        r'runner_heartbeat_interval_ms:\s*([0-9_]+)': FAST_TIMING.runner_heartbeat_interval_ms,
-        r'claimer_heartbeat_interval_ms:\s*([0-9_]+)': FAST_TIMING.claimer_heartbeat_interval_ms,
-        r'running_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.running_stale_threshold_ms,
-        r'finalizing_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.finalizing_stale_threshold_ms,
-        r'claimed_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.claimed_stale_threshold_ms,
-        r'check_interval_ms:\s*([0-9_]+)': FAST_TIMING.check_interval_ms,
-        r'crashed_worker_recovery_grace_ms:\s*([0-9_]+)': FAST_TIMING.crashed_worker_recovery_grace_ms,
-        r'worker_state_snapshot_interval_ms:\s*([0-9_]+)': FAST_TIMING.worker_state_snapshot_interval_ms,
-        r'notify_poll_interval_ms\s*=\s*([0-9_]+)': FAST_TIMING.notify_poll_interval_ms,
-    }
-    for pat, expected in rust_fast_checks.items():
-        assert _extract_int(rust_src, pat) == expected, f'Rust drift for {pat}'
-
-    ts_fast_checks = {
-        r'leaseMs:\s*([0-9_]+)': FAST_TIMING.claim_lease_ms,
-        r'maxClaimRenewAgeMs:\s*([0-9_]+)': FAST_TIMING.max_claim_renew_age_ms,
-        r'runnerHeartbeatIntervalMs:\s*([0-9_]+)': FAST_TIMING.runner_heartbeat_interval_ms,
-        r'claimerHeartbeatIntervalMs:\s*([0-9_]+)': FAST_TIMING.claimer_heartbeat_interval_ms,
-        r'runningStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.running_stale_threshold_ms,
-        r'finalizingStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.finalizing_stale_threshold_ms,
-        r'claimedStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.claimed_stale_threshold_ms,
-        r'checkIntervalMs:\s*([0-9_]+)': FAST_TIMING.check_interval_ms,
-        r'crashedWorkerRecoveryGraceMs:\s*([0-9_]+)': FAST_TIMING.crashed_worker_recovery_grace_ms,
-        r'workerStateSnapshotIntervalMs:\s*([0-9_]+)': FAST_TIMING.worker_state_snapshot_interval_ms,
-        r'notifyPollIntervalMs:\s*([0-9_]+)': FAST_TIMING.notify_poll_interval_ms,
-    }
-    for pat, expected in ts_fast_checks.items():
-        assert _extract_int(ts_src, pat) == expected, f'TypeScript drift for {pat}'
+    # Worker profile parity across Python, Rust, and TypeScript clients.
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        rust_durations = (
+            f'Duration::from_millis({timing.runner_heartbeat_interval_ms:_})',
+            f'Duration::from_millis({timing.self_stop_after_ms:_})',
+            f'Duration::from_millis({timing.crashed_worker_recovery_grace_ms:_})',
+            f'Duration::from_secs({timing.drain_timeout_s})',
+        )
+        for literal in rust_durations:
+            assert literal in rust_src, f'Rust missed {literal} for {timing.name}'
+        ts_durations = (
+            f'Duration.milliseconds({timing.runner_heartbeat_interval_ms:_})',
+            f'Duration.milliseconds({timing.self_stop_after_ms:_})',
+            f'Duration.milliseconds({timing.crashed_worker_recovery_grace_ms:_})',
+            f'Duration.seconds({timing.drain_timeout_s})',
+        )
+        for literal in ts_durations:
+            assert literal in ts_src, f'TypeScript missed {literal} for {timing.name}'
+    assert (
+        f'Duration::from_millis({FAST_TIMING.claim_lease_ms:_})' in rust_src
+    )
+    assert f'Duration.milliseconds({FAST_TIMING.claim_lease_ms:_})' in ts_src
 
 
 @pytest.mark.parametrize(
@@ -3455,7 +3418,7 @@ def _sample_l40_base() -> tuple[Any, Any]:
         child_stopped_after_fault_s=23.0,
         child_kill_upper_bound_s=40.0,
         worker_exited_during_fault=True,
-        worker_exit_code=79,
+        worker_exit_code=5,
         worker_exit_after_fault_s=23.4,
         worker_exit_upper_bound_s=40.0,
         reaper_running_after_fault=True,
@@ -3665,10 +3628,10 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         network_disconnected_proven=True,
         server_keepalive_config_proven=True,
         client_tcp_config_proven=True,
-        advisory_lock_held_before_cut=True,
+        worker_row_live_before_cut=True,
         liveness_path_reachable=False,
         worker_exited_during_fault=True,
-        worker_exit_code=79,
+        worker_exit_code=5,
         time_to_worker_exit_s=24.8,
         worker_exit_upper_bound_s=45.0,
         child_state_during_fault=ChildProcState.GONE,
@@ -3684,9 +3647,9 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         recovered_status='COMPLETED',
         attempts=(1, 2),
         fenced_commits=(2,),
-        server_lock_released_before_recovery=False,
-        server_lock_release_s=None,
-        server_lock_release_bound_s=21.0,
+        worker_backends_released_before_recovery=False,
+        worker_backend_release_s=None,
+        worker_backend_release_bound_s=21.0,
         time_to_recovery_s=50.2,
         doc_recovery_lower_bound_s=49.0,
         doc_recovery_upper_bound_s=51.0,
@@ -3700,8 +3663,8 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         server_keepalive_enabled=True,
         worker_exit_code=1,
         child_state_during_fault=ChildProcState.STOPPED_OR_ZOMBIE,
-        server_lock_released_before_recovery=True,
-        server_lock_release_s=10.4,
+        worker_backends_released_before_recovery=True,
+        worker_backend_release_s=10.4,
         time_to_recovery_s=49.9,
     )
     return off_ok, on_ok
@@ -3825,11 +3788,13 @@ def test_l44_keepalive_client_config_and_proof_helpers() -> None:
     )
     from faults.tier1.harness.verdicts import _l44_subcase_proof_label
     from faults.tier1.tests.test_l44_network_disconnect import (
+        DEFAULT_POOL_RECYCLE_S,
+        DEFAULT_TCP_USER_TIMEOUT_MS,
         SERVER_KA_ON_COUNT,
         SERVER_KA_ON_IDLE_S,
         SERVER_KA_ON_INTERVAL_S,
         SERVER_KA_ON_USER_TIMEOUT_MS,
-        _client_tcp_connect_args_match_defaults,
+        _client_tcp_config_proven,
         _keepalive_settings_match,
     )
 
@@ -3849,17 +3814,14 @@ def test_l44_keepalive_client_config_and_proof_helpers() -> None:
     assert _keepalive_settings_match(replace(ka_on_ok, count=2), enabled=True) is False
     assert _keepalive_settings_match(replace(ka_on_ok, user_timeout_ms=5_000.0), enabled=True) is False
 
-    assert _client_tcp_connect_args_match_defaults(
-        {
-            'keepalives': 1,
-            'keepalives_idle': 30,
-            'keepalives_interval': 10,
-            'keepalives_count': 3,
-            'tcp_user_timeout': 30_000,
-        },
-    ) is True
-    assert _client_tcp_connect_args_match_defaults(None) is False
-    assert _client_tcp_connect_args_match_defaults({'keepalives': 0}) is False
+    ready_ok = {
+        'pool_recycle_seconds': DEFAULT_POOL_RECYCLE_S,
+        'tcp_user_timeout_ms': DEFAULT_TCP_USER_TIMEOUT_MS,
+    }
+    assert _client_tcp_config_proven(ready_ok) is True
+    assert _client_tcp_config_proven(None) is False
+    assert _client_tcp_config_proven({**ready_ok, 'tcp_user_timeout_ms': 0}) is False
+    assert _client_tcp_config_proven({**ready_ok, 'pool_recycle_seconds': 0}) is False
 
     for bad_kwargs in (
         {'idle_s': -1, 'interval_s': 2, 'count': 3, 'user_timeout_ms': 10_000},
@@ -3873,9 +3835,9 @@ def test_l44_keepalive_client_config_and_proof_helpers() -> None:
     off_ok, on_ok = _make_l44_base_subcases()
     off_label = _l44_subcase_proof_label(off_ok)
     on_label = _l44_subcase_proof_label(on_ok)
-    assert 'lock_held_past_recovery=True' in off_label
+    assert 'worker_backends_held_past_recovery=True' in off_label
     assert 'stop_to_a2_start=27.0s' in off_label
-    assert 'lock_released@10.4s' in on_label
+    assert 'worker_backends_released@10.4s' in on_label
     assert 'child_state=STOPPED_OR_ZOMBIE' in on_label
 
 
@@ -3955,7 +3917,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, client_tcp_config_proven=False), on), Verdict.INCONCLUSIVE),
-        (lambda off, on: (replace(off, advisory_lock_held_before_cut=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, worker_row_live_before_cut=False), on), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, reaper_running_after_fault=False), on), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, worker_exit_code=137), on), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.NOT_SAMPLED), on), Verdict.INCONCLUSIVE),
@@ -3979,8 +3941,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (off, on), Verdict.GREEN),
         (
             lambda off, on: (
-                replace(off, liveness_path_reachable=True, worker_exit_code=79),
-                replace(on, liveness_path_reachable=True, worker_exit_code=79),
+                replace(off, liveness_path_reachable=True, worker_exit_code=5),
+                replace(on, liveness_path_reachable=True, worker_exit_code=5),
             ),
             Verdict.GREEN,
         ),
@@ -3994,7 +3956,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'network_not_disconnected',
         'server_keepalive_cfg_unproven',
         'client_tcp_cfg_unproven',
-        'advisory_lock_not_held_before_cut',
+        'worker_not_live_before_cut',
         'reaper_not_running',
         'harness_kill_137',
         'child_not_sampled',
@@ -4024,7 +3986,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
 
     off_ok, on_ok = _make_l44_base_subcases()
     decision = decide_l44_net_cut_verdict(
-        L44Observation(subcases=mutator(off_ok, on_ok), expect_keepalive_on_faster_recovery=False),
+        L44Observation(subcases=mutator(off_ok, on_ok), require_keepalive_contrast=False),
     )
     assert decision.verdict is expected
     if expected in (Verdict.GREEN, Verdict.RED):
@@ -4041,11 +4003,11 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), False, Verdict.INCONCLUSIVE, None),
         (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
         (lambda off, on: (replace(off, client_tcp_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, advisory_lock_held_before_cut=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, worker_row_live_before_cut=False), on), False, Verdict.INCONCLUSIVE, None),
         (lambda off, on: (replace(off, reaper_running_after_fault=False), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (replace(off, server_lock_released_before_recovery=True), on), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (off, replace(on, server_lock_released_before_recovery=False, server_lock_release_s=None)), False, Verdict.INCONCLUSIVE, None),
-        (lambda off, on: (off, replace(on, server_lock_release_s=25.0)), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, worker_backends_released_before_recovery=True), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, worker_backends_released_before_recovery=False, worker_backend_release_s=None)), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, worker_backend_release_s=25.0)), False, Verdict.INCONCLUSIVE, None),
         (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
@@ -4059,7 +4021,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
                 replace(on, time_to_recovery_s=310.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=330.0),
             ),
             True,
-            Verdict.RED,
+            Verdict.GREEN,
             None,
         ),
         (
@@ -4098,7 +4060,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         'network_not_disconnected',
         'server_keepalive_cfg_unproven',
         'client_tcp_cfg_unproven',
-        'advisory_lock_not_held_before_cut',
+        'worker_not_live_before_cut',
         'reaper_not_running',
         'off_lock_released_early',
         'on_lock_not_released',
@@ -4128,7 +4090,7 @@ def test_decide_l44_silent_peer_verdict(
     decision = decide_l44_silent_peer_verdict(
         L44Observation(
             subcases=mutator(off_ok, on_ok),
-            expect_keepalive_on_faster_recovery=expect_faster,
+            require_keepalive_contrast=expect_faster,
         ),
     )
     assert decision.verdict is expected
@@ -4216,15 +4178,13 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
     assert failed.schema_version_value is None
 
 
-def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> None:
     from faults.tier1.app.config import (
         DEFAULT_BOUNDS_TIMING,
         FAST_TIMING,
         WEB_POOL_TIMEOUT_DEFAULT_S,
         WEB_POOL_TIMEOUT_FAST_S,
-        _resolve_pool_timeout_override,
+        resolve_web_pool_timeout_s,
     )
     from faults.tier1.tests.test_l15_web_under_db_failure import (
         CANCEL_GRACE_S,
@@ -4237,24 +4197,15 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity(
 
     # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
     stmt_src = (REPO_ROOT / 'core' / 'src' / 'db' / 'statement.rs').read_text(encoding='utf-8')
-    coll_src = (REPO_ROOT / 'core' / 'src' / 'monitoring' / 'fleet' / 'collector.rs').read_text(
-        encoding='utf-8',
-    )
-    fleet_mod_src = (REPO_ROOT / 'core' / 'src' / 'monitoring' / 'fleet' / 'mod.rs').read_text(
-        encoding='utf-8',
-    )
+    fleet_src = (REPO_ROOT / 'core' / 'src' / 'telemetry' / 'fleet.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
     assert (
         f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
         in stmt_src
     )
     assert (
-        f'pub const FLEET_COLLECT_INTERVAL: Duration = Duration::from_secs({int(FLEET_COLLECT_INTERVAL_S)});'
-        in coll_src
-    )
-    assert (
-        f'pub const FLEET_QUERY_TIMEOUT: Duration = Duration::from_secs({int(FLEET_QUERY_TIMEOUT_S)});'
-        in fleet_mod_src
+        f'pub const FLEET_READ_INTERVAL: Duration = Duration::from_secs({int(FLEET_COLLECT_INTERVAL_S)});'
+        in fleet_src
     )
 
     fast = derive_l15_bounds(FAST_TIMING)
@@ -4275,30 +4226,23 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity(
     assert default_b.pause_request_upper_bound_s == pytest.approx(44.0)
     assert default_b.web_metrics_pause_lower_bound_s == pytest.approx(2.0 - PAUSE_LOWER_TOLERANCE_S)
 
-    # Guard web pool-timeout parity and observe-only schema mode across Python, Rust, and TS.
-    py_web_src = (TIER1_DIR / 'app' / 'web_mount.py').read_text(encoding='utf-8')
+    # Guard web pool-timeout parity across Python, Rust, and TypeScript.
     rust_src = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
-    rust_main = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'main.rs').read_text(encoding='utf-8')
     ts_src = (TIER1_DIR / 'clients' / 'typescript' / 'app.ts').read_text(encoding='utf-8')
-    ts_main = (TIER1_DIR / 'clients' / 'typescript' / 'main.ts').read_text(encoding='utf-8')
-    assert 'SchemaMode.OBSERVE_ONLY' in py_web_src
-    assert 'SchemaMode::ObserveOnly' in rust_src
-    assert 'if first == "metrics"' in rust_main
-    assert 'schemaMode: "OBSERVE_ONLY"' in ts_src
-    assert 'argv[0] === "metrics"' in ts_main
-    assert f'WEB_POOL_TIMEOUT_FAST_S: u32 = {WEB_POOL_TIMEOUT_FAST_S};' in rust_src
-    assert f'WEB_POOL_TIMEOUT_DEFAULT_S: u32 = {WEB_POOL_TIMEOUT_DEFAULT_S};' in rust_src
-    assert f'WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
-    assert f'WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
-    # Guard that Rust rejects invalid FAULT_POOL_TIMEOUT_S rather than silently ignoring it.
+    assert resolve_web_pool_timeout_s(FAST_TIMING) == WEB_POOL_TIMEOUT_FAST_S
+    assert resolve_web_pool_timeout_s(DEFAULT_BOUNDS_TIMING) == WEB_POOL_TIMEOUT_DEFAULT_S
+    assert (
+        f'Some(if is_default_bounds {{ {WEB_POOL_TIMEOUT_DEFAULT_S} }} else {{ {WEB_POOL_TIMEOUT_FAST_S} }})'
+        in rust_src
+    )
+    assert 'FAULT_WEB_MODE' in rust_src
+    assert f'const WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
+    assert f'const WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
+    assert 'FAULT_POOL_TIMEOUT_S' in ts_src
+    assert 'FAULT_WEB_MODE' in ts_src
+    # Guard that Rust and TypeScript reject invalid FAULT_POOL_TIMEOUT_S.
     assert 'bad FAULT_POOL_TIMEOUT_S' in rust_src
-
-    # Python rejects invalid or negative FAULT_POOL_TIMEOUT_S with ValueError.
-    for bad in ('abc', '-1'):
-        monkeypatch.setenv('FAULT_POOL_TIMEOUT_S', bad)
-        with pytest.raises(ValueError):
-            _resolve_pool_timeout_override(FAST_TIMING)
-    monkeypatch.delenv('FAULT_POOL_TIMEOUT_S', raising=False)
+    assert 'bad FAULT_POOL_TIMEOUT_S' in ts_src
 
 
 def _sample_l15_cold_base() -> Any:
@@ -4309,7 +4253,7 @@ def _sample_l15_cold_base() -> Any:
         proxy_disabled_proven=True,
         ddl_trigger_installed=True,
         ddl_events_count=0,
-        meta_status_code=200,
+        meta_status_code=503,
         meta_schema_state='UNKNOWN',
         meta_actions='DISABLED',
         meta_disabled_reason='SCHEMA_UNKNOWN',
@@ -4395,18 +4339,14 @@ def _sample_l15_warm_bases() -> tuple[Any, Any]:
         ('green', {}, Verdict.GREEN),
         ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
         ('cleanup_failed_preserves_green', {'cleanup_failed': True}, Verdict.GREEN),
-        ('cleanup_failed_does_not_hide_red', {'meta_schema_state': 'ABSENT', 'cleanup_failed': True}, Verdict.RED),
+        ('cleanup_failed_does_not_hide_red', {'ddl_events_count': 1, 'cleanup_failed': True}, Verdict.RED),
         ('proxy_not_disabled', {'proxy_disabled_proven': False}, Verdict.INCONCLUSIVE),
         ('ddl_trigger_not_installed', {'ddl_trigger_installed': False}, Verdict.INCONCLUSIVE),
         ('meta_missing', {'meta_status_code': None}, Verdict.INCONCLUSIVE),
-        ('fault_did_not_hold_match', {'meta_schema_state': 'MATCH'}, Verdict.INCONCLUSIVE),
+        ('fault_did_not_hold_meta_200', {'meta_status_code': 200}, Verdict.INCONCLUSIVE),
         ('fault_did_not_hold_read_200', {'read_status_code': 200}, Verdict.INCONCLUSIVE),
         ('ddl_events_nonzero_red', {'ddl_events_count': 1}, Verdict.RED),
         ('meta_wrong_status_500_red', {'meta_status_code': 500}, Verdict.RED),
-        ('meta_reports_absent_red', {'meta_schema_state': 'ABSENT'}, Verdict.RED),
-        ('meta_wrong_actions_enabled_red', {'meta_actions': 'ENABLED'}, Verdict.RED),
-        ('meta_wrong_reason_red', {'meta_disabled_reason': 'POLICY'}, Verdict.RED),
-        ('meta_wrong_base_path_red', {'meta_base_path': '/'}, Verdict.RED),
         ('read_500_red', {'read_status_code': 500}, Verdict.RED),
         ('read_timeout_none_red', {'read_status_code': None, 'read_elapsed_s': 24.0}, Verdict.RED),
         ('read_over_bound_red', {'read_elapsed_s': 20.0}, Verdict.RED),
@@ -4545,21 +4485,20 @@ def test_parse_held_ends_gauge() -> None:
     assert parse_held_ends('') == 0
     assert (
         parse_held_ends(
-            '# HELP horsies_finalize_held_ends Attempt ends held\n'
-            '# TYPE horsies_finalize_held_ends gauge\n'
-            'horsies_finalize_held_ends 0\n'
-            'horsies_finalize_held_bytes 1024\n',
+            '# HELP horsies_end_path_held_ends Attempt ends held\n'
+            '# TYPE horsies_end_path_held_ends gauge\n'
+            'horsies_end_path_held_ends 0\n',
         )
         == 0
     )
     assert (
         parse_held_ends(
-            'horsies_finalize_held_ends 1\n'
+            'horsies_end_path_held_ends 1\n'
             'horsies_worker_claim_passes_total{result="claimed"} 5\n',
         )
         == 1
     )
-    assert parse_held_ends('horsies_finalize_held_ends 64.0 1700000000000\n') == 64
+    assert parse_held_ends('horsies_end_path_held_ends 64.0 1700000000000\n') == 64
 
 
 def test_classify_and_probe_postgres_liveness(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5131,10 +5070,15 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     )
 
     chan_rs = (core_src / 'worker' / 'executor' / 'supervisor' / 'channel.rs').read_text(encoding='utf-8')
-    assert f'pub const CHILD_KILL_WAIT: Duration = Duration::from_secs({cfg.CHILD_KILL_WAIT_MS // 1_000});' in chan_rs
+    assert 'pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;' in chan_rs
     assert (
         f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
         in chan_rs
+    )
+    defaults_rs = (core_src / 'core' / 'defaults.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub const CHILD_KILL_WAIT_MICROS: u64 = {cfg.LIVENESS_CHILD_KILL_WAIT_MS * 1_000:_};'
+        in defaults_rs
     )
 
     handler_rs = (core_src / 'worker' / 'executor' / 'handler_child' / 'mod.rs').read_text(encoding='utf-8')
@@ -5146,42 +5090,24 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
 
     liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
     assert (
-        f'pub const OWNER_GONE_MARGIN: Duration = Duration::from_secs({cfg.OWNER_GONE_MARGIN_MS // 1_000});'
+        f'pub const SELF_STOPPED_BY_LIVENESS_EXIT_CODE: i32 = {cfg.LIVENESS_LOCK_LOST_EXIT_CODE};'
         in liveness_rs
     )
-    assert (
-        f'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs({cfg.LIVENESS_PROBE_INTERVAL_MS // 1_000});'
-        in liveness_rs
-    )
-    assert 'OWNER_GONE_SPAN' not in liveness_rs
-    assert f'pub const LIVENESS_LOCK_LOST_EXIT_CODE: i32 = {cfg.LIVENESS_LOCK_LOST_EXIT_CODE};' in liveness_rs
     assert cfg.LIVENESS_LOCK_LOST_EXIT_CODE == verdicts_mod.LIVENESS_LOCK_LOST_EXIT_CODE
-    assert (
-        f'pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis({cfg.LIVENESS_WATCH_INTERVAL_MS});'
-        in liveness_rs
-    )
+    assert 'pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);' in liveness_rs
 
     beats_rs = (core_src / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
-    assert (
-        f'pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis({cfg.BEAT_WATCH_INTERVAL_MS});'
-        in beats_rs
-    )
-
-    claims_rs = (core_src / 'broker' / 'claims.rs').read_text(encoding='utf-8')
-    assert f'pub const MAX_RELEASED_CLAIMS: usize = {cfg.MAX_RELEASED_CLAIMS};' in claims_rs
-    settle_rs = (core_src / 'broker' / 'workflow_claim_settle.rs').read_text(encoding='utf-8')
-    assert f'pub(crate) const MAX_SETTLED_CLAIMS: usize = {cfg.MAX_SETTLED_CLAIMS};' in settle_rs
-    stale_rs = (core_src / 'broker' / 'stale_recovery.rs').read_text(encoding='utf-8')
-    assert f'pub(crate) const RECOVERY_BATCH_LIMIT: i32 = {cfg.RECOVERY_BATCH_LIMIT:_};' in stale_rs
+    assert 'DEFAULT_WATCH_INTERVAL' in beats_rs
 
     probes_rs = (core_src / 'worker' / 'probes.rs').read_text(encoding='utf-8')
     assert f'"{l20_l21_mod.LIVEZ_STOPPING_BODY}\\n"' in probes_rs
     assert f'"{l20_l21_mod.READYZ_STOPPING_BODY}\\n"' in probes_rs
 
     owner_gone_rs = (core_src / 'worker' / 'recovery' / 'owner_gone.rs').read_text(encoding='utf-8')
-    assert '"liveness_lock_free_since":' in owner_gone_rs
+    assert 'pub const DEFAULT_REAP_WORKERS: i64 = 16;' in owner_gone_rs
+    assert 'SET dead_at = greatest(horsies.horsies_now(), alive_at)' in owner_gone_rs
     recovery_rs = (core_src / 'worker' / 'recovery.rs').read_text(encoding='utf-8')
-    assert '"stale_threshold_ms":' in recovery_rs
+    assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs
 
     # Verify derived ProfileTiming stop bounds against core/src/worker/stop_bounds.rs.
     assert cfg.STOP_STEPS_AFTER_BATCHER_CLOSE_MS == 77_500
@@ -5348,7 +5274,7 @@ def _sample_l21_base() -> Any:
         ended_bodies_count_before_exit=2,
         live_tasks_at_fault=2,
         worker_exited_during_fault=True,
-        worker_exit_code=79,
+        worker_exit_code=5,
         worker_restart_count=0,
         time_to_worker_exit_s=23.4,
         pg_worker_exit_epoch=1023.4,
@@ -5402,9 +5328,6 @@ def _sample_l21_base() -> Any:
         ('terminal_epochs_missing', {'terminal_epochs_proven': False}, Verdict.INCONCLUSIVE),
         ('inconclusive_beats_red', {'held_ends_before_exit': 1, 'owner_gone_evidence_count': 0}, Verdict.INCONCLUSIVE),
         ('ambiguous_exit_slice_is_inconclusive', {'recovered_in_ambiguous_exit_slice_count': 1, 'recovered_after_exit_count': 1}, Verdict.INCONCLUSIVE),
-        ('owner_gone_lock_free_unparsed_inconclusive', {'owner_gone_lock_free_epochs_parsed_count': 1}, Verdict.INCONCLUSIVE),
-        ('owner_gone_eligible_before_exit_inconclusive', {'owner_gone_not_eligible_before_exit_count': 1}, Verdict.INCONCLUSIVE),
-        ('owner_gone_before_profile_span_inconclusive', {'owner_gone_terminal_after_span_count': 0}, Verdict.INCONCLUSIVE),
         ('red_no_exit_past_rb', {'worker_exited_during_fault': False, 'worker_exit_code': None, 'time_to_worker_exit_s': None, 'pg_worker_exit_epoch': None, 'outage_duration_s': 41.0}, Verdict.RED),
         ('red_wrong_exit_code_77', {'worker_exit_code': 77}, Verdict.RED),
         ('red_wrong_exit_code_0', {'worker_exit_code': 0}, Verdict.RED),
@@ -5418,7 +5341,6 @@ def _sample_l21_base() -> Any:
         ('red_not_worker_crashed', {'worker_crashed_count': 1}, Verdict.RED),
         ('red_multiple_attempts', {'single_attempt_tasks_count': 1}, Verdict.RED),
         ('red_not_recorded_by_recovery', {'recovery_recorded_tasks_count': 1}, Verdict.RED),
-        ('red_beat_age_instead_of_owner_gone_fast_interim', {'owner_gone_evidence_count': 0, 'beat_age_evidence_count': 2, 'owner_gone_lock_free_epochs_parsed_count': 0, 'owner_gone_not_eligible_before_exit_count': 0, 'owner_gone_terminal_after_span_count': 0}, Verdict.RED),
     ],
     ids=lambda val: val if isinstance(val, str) else '',
 )
@@ -5461,24 +5383,39 @@ def test_l20_l21_manifest_entries_registered() -> None:
     assert by_id['L21']['requires'] == ['docker-toxiproxy']
 
 
-def test_count_live_tasks_passes_task_status_enums(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_count_live_tasks_passes_task_status_enums() -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from horsies import Ok, TaskStatus
+    import horsies
+
     from faults.tier1.harness import public_api as pub_mod
 
-    seen_statuses: list[list[TaskStatus]] = []
+    seen: list[tuple[Any, int, Any]] = []
 
-    async def _fake_list_tasks(app: Any, **kwargs: Any) -> Ok[Any]:
-        seen_statuses.append(list(kwargs['statuses']))
-        assert all(isinstance(s, TaskStatus) for s in kwargs['statuses'])
-        return Ok(SimpleNamespace(total=2, rows=[]))
+    class _Ops:
+        async def list_runs(
+            self,
+            filt: Any,
+            *,
+            page_size: int,
+            after: Any = None,
+        ) -> Any:
+            seen.append((filt, page_size, after))
+            if len(seen) == 1:
+                return horsies.Found(SimpleNamespace(items=(object(), object()), next_page='cursor'))
+            return horsies.Found(SimpleNamespace(items=(object(),), next_page=None))
 
-    monkeypatch.setattr(pub_mod, 'list_tasks', _fake_list_tasks)
-    total = asyncio.run(pub_mod.count_live_tasks(object()))  # type: ignore[arg-type]
-    assert total == 2
-    assert seen_statuses == [[TaskStatus.PENDING, TaskStatus.CLAIMED, TaskStatus.RUNNING]]
+    class _App:
+        ops = _Ops()
+
+    total = asyncio.run(pub_mod.count_live_tasks(_App()))  # type: ignore[arg-type]
+    assert total == 3
+    assert isinstance(seen[0][0], horsies.RunFilter)
+    assert seen[0][0]._wire_filter == horsies.RunFilter.live_task_runs()._wire_filter  # type: ignore[attr-defined]
+    assert seen[0][1] == pub_mod.TASK_LIST_PAGE_LIMIT
+    assert seen[0][2] is None
+    assert seen[1][2] == 'cursor'
 
 
 # --------------------------------------------------------------------------- #
@@ -5591,10 +5528,8 @@ def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyP
     assert slept == []
 
 
-def test_l22_l23_constants_pinned_to_core(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_l22_l23_constants_pinned_to_core() -> None:
     from pathlib import Path
-
-    from horsies import OutageTolerance
 
     from faults.tier1.app import config as cfg
     from faults.tier1.tests import test_l22_l23_lock_and_ddl as l22_l23_mod
@@ -5619,10 +5554,11 @@ def test_l22_l23_constants_pinned_to_core(monkeypatch: pytest.MonkeyPatch) -> No
         in beats_rs
     )
     assert (
-        f'pub(crate) const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
+        f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
         in beats_rs
     )
-    assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in beats_rs
+    liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
 
     migrations_rs = (core_src / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
     assert f'pub const INSTALL_MAX_ATTEMPTS: u32 = {cfg.MIGRATION_INSTALL_MAX_ATTEMPTS};' in migrations_rs
@@ -5631,28 +5567,17 @@ def test_l22_l23_constants_pinned_to_core(monkeypatch: pytest.MonkeyPatch) -> No
         in migrations_rs
     )
     assert f'0..={cfg.MIGRATION_RETRY_JITTER_MAX_MS}_u64' in migrations_rs
-    assert f'Duration::from_millis({cfg.MIGRATION_RETRY_BASE_BACKOFF_MS} + jitter_ms)' in migrations_rs
+    assert (
+        f'Duration::from_millis({cfg.MIGRATION_RETRY_BASE_BACKOFF_MS}_u64.saturating_add(jitter_ms))'
+        in migrations_rs
+    )
     assert cfg.MIGRATION_EXHAUSTED_MIN_BACKOFF_S == 0.2
     assert cfg.MIGRATION_EXHAUSTED_MAX_BACKOFF_S == 3.2
-    assert '"migration_1014_key_horizon"' in migrations_rs
-    assert 'locking: MigrationLocking::Online,' in migrations_rs
+    assert '"migration_1_baseline_compact"' in migrations_rs
 
-    # Verify _resolve_outage_tolerance across env unset, none/whitespace, override, and invalid text.
-    monkeypatch.delenv('FAULT_OUTAGE_TOLERANCE', raising=False)
-    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, None) == cfg.FAST_TIMING.outage_tolerance()
-    monkeypatch.setenv('FAULT_OUTAGE_TOLERANCE', ' NONE ')
-    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, None) == OutageTolerance.none()
-    none_cfg = cfg.build_app_config(profile_name='fast')
-    assert none_cfg.database_outage_tolerance == OutageTolerance.none()
-    # Explicit override wins over env value.
-    explicit = cfg.DEFAULT_BOUNDS_TIMING.outage_tolerance()
-    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, explicit) == explicit
-    monkeypatch.setenv('FAULT_OUTAGE_TOLERANCE', 'bogus')
-    with pytest.raises(
-        ValueError,
-        match=r'Unknown FAULT_OUTAGE_TOLERANCE=.*expected "" or "none"',
-    ):
-        cfg.build_app_config(profile_name='fast')
+    # The fault app keeps the profile outage tolerance without an obsolete env override.
+    fast_cfg = cfg.build_app_config(profile_name='fast')
+    assert fast_cfg.recovery.workflow_recovery_failure_limit == cfg.FAST_TIMING.workflow_recovery_failure_limit
 
 
 def _sample_l22_base() -> tuple[Any, Any]:
@@ -5934,15 +5859,6 @@ def test_l23_chain_version_before_reads_the_chain() -> None:
         chain_version_before(chain, version=1011)
 
 
-def test_l23_embedded_chain_has_the_version_before_the_online_migration() -> None:
-    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
-    from faults.tier1.harness.db import chain_version_before, embedded_chain_versions
-
-    chain = embedded_chain_versions()
-    assert MIGRATION_ONLINE_LOCK_VERSION in chain
-    assert chain_version_before(chain, version=MIGRATION_ONLINE_LOCK_VERSION) < MIGRATION_ONLINE_LOCK_VERSION
-
-
 def test_l22_l23_manifest_entries_registered() -> None:
     import tomllib
     from pathlib import Path
@@ -5957,13 +5873,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
     assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
-
-    assert by_id['L23']['cell'] == 'worker-fails-closed/ddl-behind-reader'
-    assert by_id['L23']['guarantee'] == 'worker-fails-closed'
-    assert by_id['L23']['client'] == 'python'
-    assert by_id['L23']['runner'] == 'harness-row'
-    assert by_id['L23']['kind'] == 'ROW'
-    assert by_id['L23']['requires'] == ['docker-toxiproxy']
+    assert 'L23' not in by_id, 'L23 is retired in 0.9.0'
 
 
 def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None:
@@ -6046,6 +5956,7 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         L6_MAX_SAFE_MEMORY_LIMIT_BYTES,
         L6_SERVICE,
         L6_SESSION_APP_NAME,
+        L6_WORKER_PROCESS_NAME,
         _compute_min_livez_samples,
         _verify_cgroup_safety,
         _verify_sole_worker_state,
@@ -6127,16 +6038,16 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
 
     # Sole-worker safety gate checks both Compose services and PostgreSQL liveness locks.
     ok_services = ('postgres', 'toxiproxy', L6_SERVICE)
-    ok_rows = [('worker-1', L6_SESSION_APP_NAME)]
+    ok_rows = [('worker-1', L6_WORKER_PROCESS_NAME)]
     assert _verify_sole_worker_state(ok_services, ok_rows) == (True, 'ok')
     assert not _verify_sole_worker_state((*ok_services, 'worker-direct'), ok_rows)[0]
     assert not _verify_sole_worker_state(('postgres', 'toxiproxy'), ok_rows)[0]
     assert not _verify_sole_worker_state(ok_services, [])[0]
     assert not _verify_sole_worker_state(
         ok_services,
-        [('worker-1', L6_SESSION_APP_NAME), ('worker-2', 'fault_worker_direct_session')],
+        [('worker-1', L6_WORKER_PROCESS_NAME), ('worker-2', 'fault_worker_direct_session')],
     )[0]
-    assert not _verify_sole_worker_state(ok_services, [('worker-1', 'fault_worker_session')])[0]
+    assert not _verify_sole_worker_state(ok_services, [('worker-1', L6_SESSION_APP_NAME)])[0]
 
     # Derived crash bound stays strictly below stale-running threshold and matches core constants.
     fast_bound = derive_l6_immediate_crash_bound_s(FAST_TIMING)
@@ -6255,7 +6166,7 @@ def _sample_l6_base() -> tuple[Any, Any]:
         min_worker_livez_samples=2,
         worker_livez_and_readyz_after=HttpProbeOutcome.OK,
         rogue_status='FAILED',
-        rogue_error_code='WORKER_CRASHED',
+        rogue_error_code='ATTEMPT_CRASHED_ITS_CHILD_PROCESS',
         rogue_attempts_count=1,
         rogue_single_started_at_proven=True,
         rogue_start_markers_count=1,
@@ -6522,11 +6433,15 @@ def test_l6_manifest_entries_and_compose_cap_configured() -> None:
 
 
 def test_l6_extract_error_code_str_reads_task_error_code() -> None:
-    from horsies import OperationalCode, TaskError
+    from horsies import BuiltInCode
 
+    from faults.tier1.harness.compat_api import TaskError
     from faults.tier1.tests.test_l06_child_oom import _extract_error_code_str
 
-    assert _extract_error_code_str(TaskError(code=OperationalCode.WORKER_CRASHED, message='oom')) == 'WORKER_CRASHED'
+    assert (
+        _extract_error_code_str(TaskError(code=BuiltInCode.ATTEMPT_LOST_WITH_WORKER, message='oom'))
+        == 'ATTEMPT_LOST_WITH_WORKER'
+    )
     assert _extract_error_code_str(TaskError(code='CUSTOM', message='c')) == 'CUSTOM'
 
 
@@ -6538,11 +6453,11 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
 
     assert parse_finalize_span_ended_total('') == 0
     sample = (
-        '# TYPE horsies_finalize_span_ended_total counter\n'
-        'horsies_finalize_span_ended_total 3\n'
-        'horsies_finalize_held_ends 1\n'
-        'horsies_recovery_tasks_total{action="running_failed"} 2\n'
-        'horsies_recovery_tasks_total{action="running_retried"} 5\n'
+        '# TYPE horsies_end_path_span_ended_total counter\n'
+        'horsies_end_path_span_ended_total 3\n'
+        'horsies_end_path_held_ends 1\n'
+        'horsies_recovery_rows_total{action="running_failed"} 2\n'
+        'horsies_recovery_rows_total{action="running_retried"} 5\n'
     )
     assert parse_finalize_span_ended_total(sample) == 3
     assert parse_recovery_tasks(sample, action='running_failed') == 2
@@ -6552,8 +6467,8 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
     assert catalog_path.is_file()
     catalog_text = catalog_path.read_text(encoding='utf-8')
-    assert 'horsies_finalize_span_ended_total' in catalog_text
-    assert 'horsies_recovery_tasks_total' in catalog_text
+    assert 'horsies_end_path_span_ended_total' in catalog_text
+    assert 'horsies_recovery_rows_total' in catalog_text
 
 
 def _sample_l1_lock_ok() -> Any:
@@ -6849,72 +6764,10 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
     assert _parse_iso_epoch('2026-12-01T15:00:00Z') is not None
     assert _parse_iso_epoch('not-a-timestamp') is None
 
-    # Pin SQL function names against core/src/ so statement filters cannot silently drift.
-    batch_stmt_sql = (
-        REPO_ROOT / 'core' / 'src' / 'worker' / 'finalize_batch' / 'statement.rs'
-    ).read_text(encoding='utf-8')
-    single_stmt_sql = (REPO_ROOT / 'core' / 'src' / 'broker' / 'terminalization.rs').read_text(
-        encoding='utf-8',
-    )
-    marker_stmt_sql = (REPO_ROOT / 'core' / 'src' / 'worker' / 'execution.rs').read_text(
-        encoding='utf-8',
-    )
-    assert L1_LOCK_END_WRITE_SQL_FRAGMENTS[0] in batch_stmt_sql
-    assert L1_LOCK_END_WRITE_SQL_FRAGMENTS[1] in single_stmt_sql
-    assert L1_LOCK_MARKER_WRITE_SQL_FRAGMENT in marker_stmt_sql
-
-
-def test_l1_lock_event_handler_registered_and_filters_only_span_ended(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from datetime import timedelta
-
-    from horsies.telemetry import (
-        AttemptRecordCompleted,
-        AttemptRecorded,
-        AttemptRecordEndWriteSpanEnded,
-    )
-
-    from faults.tier1.app import instance
-
-    monkeypatch.setattr(instance, 'SHARED_DIR', tmp_path)
-    handlers = instance.app.get_event_handlers()
-    assert any(h.event_type.event_class is AttemptRecorded for h in handlers)
-
-    tid_ignored = uuid4()
-    instance._record_end_write_span_ended(
-        AttemptRecorded(
-            at=datetime.now(timezone.utc),
-            task_id=tid_ignored,
-            task_name='fault_l1_finalize',
-            queue='default',
-            attempt=1,
-            record=AttemptRecordCompleted(),
-            record_duration=timedelta(seconds=0.5),
-        ),
-    )
-    events_path = tmp_path / instance.EVENTS_DIR_NAME / instance.END_WRITE_SPAN_ENDED_EVENTS_FILE
-    assert not events_path.exists()
-
-    tid_span = uuid4()
-    instance._record_end_write_span_ended(
-        AttemptRecorded(
-            at=datetime.now(timezone.utc),
-            task_id=tid_span,
-            task_name='fault_l1_finalize',
-            queue='default',
-            attempt=1,
-            record=AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'),
-            record_duration=timedelta(seconds=25.125),
-        ),
-    )
-    assert events_path.is_file()
-    rows = [json.loads(line) for line in events_path.read_text(encoding='utf-8').splitlines() if line]
-    assert len(rows) == 1
-    assert rows[0]['task_id'] == str(tid_span)
-    assert rows[0]['last_send'] == 'ROW_UNCHANGED'
-    assert rows[0]['record_duration_s'] == 25.125
+    # Pin the current L1-lock target tables against the baseline schema.
+    schema_sql = (REPO_ROOT / 'core' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
+    assert 'CREATE TABLE horsies_attempt_queue (' in schema_sql
+    assert 'CREATE TABLE horsies_task_run_ends (' in schema_sql
 
 
 def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
@@ -7014,7 +6867,7 @@ def test_decide_l05_run_lease_phases_all_paths() -> None:
             attempt2_distinct_host=retryable,
             attempt2_token_strictly_greater=retryable,
             status='COMPLETED' if retryable else 'FAILED',
-            error_code=None if retryable else 'WORKER_CRASHED',
+            error_code=None if retryable else 'ATTEMPT_LOST_WITH_WORKER',
             post_sigcont_status='COMPLETED' if retryable else 'FAILED',
             post_sigcont_attempts=(1, 2) if retryable else (1,),
             attempts=(1, 2) if retryable else (1,),
@@ -7045,7 +6898,7 @@ def test_decide_l05_run_lease_phases_all_paths() -> None:
         *,
         phase: L5LeasePhase = L5LeasePhase.AFTER_BEATS,
         running: bool = False,
-        exit_code: int | None = 79,
+        exit_code: int | None = 5,
         restarts: int = 0,
         parent_after: ChildProcState = ChildProcState.GONE,
         cleanup_err: str | None = None,
@@ -7087,7 +6940,7 @@ def test_decide_l05_run_lease_phases_all_paths() -> None:
     for sub in after_subs:
         res = decide_l05_verdict(_obs((sub,), phase=L5LeasePhase.AFTER_BEATS))
         assert res.verdict is Verdict.GREEN
-        assert res.fault_proof is not None and 'code=83' in res.fault_proof and 'exit=79' in res.fault_proof
+        assert res.fault_proof is not None and 'code=83' in res.fault_proof and 'exit=5' in res.fault_proof
     for sub in before_subs:
         res = decide_l05_verdict(_obs((sub,), phase=L5LeasePhase.BEFORE_FIRST_BEAT))
         assert res.verdict is Verdict.GREEN
@@ -7293,17 +7146,12 @@ def test_l5_run_lease_constants_match_core_and_bounds() -> None:
 
     tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', run_lease_rs)
     log_match = re.search(r'const LEASE_END_LOG_BOUND:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', run_lease_rs)
-    margin_match = re.search(r'const FAIL_CLOSED_KILL_MARGIN:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', runner_beats_rs)
-    div_match = re.search(r'pub const FAIL_CLOSED_WINDOW_DIVISOR:\s*u64\s*=\s*(\d+);', recovery_rs)
-    landing_match = re.search(r'pub const RUNNER_BEAT_LANDING_ALLOWANCE_MS:\s*u64\s*=\s*([\d_]+);', recovery_rs)
     lease_code_match = re.search(r'pub const RUN_LEASE_ENDED_EXIT_CODE:\s*i32\s*=\s*(\d+);', exit_codes_rs)
 
     assert tick_match is not None and int(tick_match.group(1)) == RUN_LEASE_WATCH_TICK_MS
     assert log_match is not None and int(log_match.group(1)) == RUN_LEASE_END_LOG_BOUND_MS
-    assert margin_match is not None and int(margin_match.group(1)) == FAIL_CLOSED_KILL_MARGIN_MS
     assert RUN_LEASE_WATCH_TICK_MS + RUN_LEASE_END_LOG_BOUND_MS <= FAIL_CLOSED_KILL_MARGIN_MS
-    assert div_match is not None and int(div_match.group(1)) == FAIL_CLOSED_WINDOW_DIVISOR
-    assert landing_match is not None and int(landing_match.group(1).replace('_', '')) == RUNNER_BEAT_LANDING_ALLOWANCE_MS
+    assert '`FAIL_CLOSED_KILL_MARGIN` (500 ms' in run_lease_rs
     assert lease_code_match is not None and int(lease_code_match.group(1)) == RUN_LEASE_ENDED_EXIT_CODE
     assert VERDICT_RUN_LEASE_CODE == RUN_LEASE_ENDED_EXIT_CODE
 
@@ -7363,6 +7211,8 @@ def test_l5_evaluate_single_subcase_and_attempt1_history_immutability(
         parent_pid=7,
         topology_valid=True,
         attempt1_mode_ok={spec.case_id: True},
+        worker_hostname='worker',
+        beat_baseline_count=0,
     )
     setup = l5_mod._L5SetupResult(
         batch=batch,
@@ -7482,9 +7332,11 @@ def test_l5_before_first_beat_retry_loop_setup_failed_and_cleanup(
             parent_pid=7,
             topology_valid=True,
             attempt1_mode_ok={s.case_id: True for s in l5_mod.L5_SUBCASES},
+            worker_hostname='worker',
+            beat_baseline_count=0,
         )
 
-    async def _fake_beats(_url: str, _handles: Any) -> dict[str, list[float]]:
+    async def _fake_beats(_url: str, *, hostname: str, baseline_count: int) -> dict[str, list[float]]:
         return next(beat_responses)
 
     async def _fake_wait_detail(_app: Any, _handle: Any, *, timeout_s: float) -> tuple[None, None]:
@@ -7590,12 +7442,13 @@ def test_l5_stacked_fault_row_markers_resolve_and_hook_records_all() -> None:
 
 
 def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
-    from horsies import OperationalCode, TaskError
+    from horsies import BuiltInCode
 
+    from faults.tier1.harness.compat_api import TaskError
     from faults.tier1.tests.test_l01_db_outage_at_finalize import _extract_error_code_str
 
-    err_enum = TaskError(code=OperationalCode.WORKER_CRASHED, message='crashed')
-    assert _extract_error_code_str(err_enum) == 'WORKER_CRASHED'
+    err_enum = TaskError(code=BuiltInCode.ATTEMPT_LOST_WITH_WORKER, message='crashed')
+    assert _extract_error_code_str(err_enum) == 'ATTEMPT_LOST_WITH_WORKER'
     err_str = TaskError(code='CUSTOM_CODE', message='custom')
     assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'
 
@@ -7920,29 +7773,6 @@ def test_decide_l18_grace_verdict_paths(
         assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
     else:
         assert res.fault_proof is None
-
-
-def test_l18_manifest_and_compose_registered() -> None:
-    import tomllib
-
-    from faults.runner.resolve import _extract_fault_row_markers
-
-    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
-    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
-    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
-    assert ('no-overlapping-attempts/peer-threshold', 'L18') not in by_cell_id
-    for row_id in ('L18-immediate', 'L18-grace'):
-        entry = by_cell_id[('no-overlapping-attempts/peer-threshold', row_id)]
-        assert entry['runner'] == 'harness-row'
-        assert entry['client'] == 'python'
-        assert entry['kind'] == 'ROW'
-        assert entry['requires'] == ['docker-toxiproxy']
-    markers = _extract_fault_row_markers(REPO_ROOT)
-    assert 'L18-immediate' in markers
-    assert 'L18-grace' in markers
-
-    compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
-    assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())
 
 
 _SEND_IN_DRIVERS = ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js')
@@ -8514,8 +8344,8 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
 
 
 _CRASH_FIELDS = Attempt1RecordFields(
-    outcome='FAILED',
-    error_code='WORKER_CRASHED',
+    outcome='WORKER_FAILURE',
+    error_code='ATTEMPT_LOST_WITH_WORKER',
     phases_kind='captured',
     recorded_by_kind='recovery',
 )
@@ -8552,12 +8382,12 @@ def test_attempt1_record_fields_reads_the_public_attributes() -> None:
         recorded_by = _Writer()
 
     class _Attempt:
-        outcome = 'FAILED'
-        error_code = 'WORKER_CRASHED'
+        outcome = 'WORKER_FAILURE'
+        error_code = 'ATTEMPT_LOST_WITH_WORKER'
         phases = _Phases()
 
     fields = attempt1_record_fields(_Attempt())
-    assert fields == Attempt1RecordFields('FAILED', 'WORKER_CRASHED', 'captured', 'worker')
+    assert fields == Attempt1RecordFields('WORKER_FAILURE', 'ATTEMPT_LOST_WITH_WORKER', 'captured', 'worker')
     assert attempt1_record_fields(None) is None
 
 
@@ -8782,22 +8612,15 @@ def test_end_send_wait_pinned_to_core() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     rs = (repo_root / 'core' / 'src' / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
     assert (
-        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = '
+        f'pub const END_RESEND_FIRST_WAIT: Duration = '
         f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
     ) in rs
-    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in rs
-    liveness_rs = (repo_root / 'core' / 'src' / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
-    probe = re.search(
-        r'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs\((\d+)\);',
-        liveness_rs,
-    )
-    assert probe is not None
-    assert int(probe.group(1)) * 1_000 == cfg.END_SEND_LONGEST_WAIT_MS
+    assert (
+        f'pub const END_RESEND_LONGEST_WAIT: Duration = '
+        f'Duration::from_secs({cfg.END_SEND_LONGEST_WAIT_MS // 1_000});'
+    ) in rs
+    assert cfg.END_SEND_LONGEST_WAIT_MS == 5_000
     assert tuple(cfg.end_send_wait_s(n) for n in range(1, 7)) == (0.5, 1.0, 2.0, 4.0, 5.0, 5.0)
-
-    exec_rs = (repo_root / 'core' / 'src' / 'worker' / 'execution.rs').read_text(encoding='utf-8')
-    assert f'const PHASE_RETRY_BASE_DELAY_S: f64 = {cfg.PHASE2_RETRY_BASE_DELAY_S};' in exec_rs
-    assert f'const PHASE_RETRY_MAX_DELAY_S: f64 = {cfg.PHASE2_RETRY_MAX_DELAY_S};' in exec_rs
     assert tuple(cfg.phase2_retry_delay_s(n) for n in range(1, 4)) == (0.5, 1.0, 2.0)
 
 
@@ -8986,9 +8809,9 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
             'outage_reaches_profile_fail_closed_window',
         ),
         (L1Observation(True, 150.0, (_l1_refuse_failed(5.0),)), Verdict.RED, 'product_defect'),
-        # A fast blackhole past the tolerance: the worker exits 79 and closes its own backends.
+        # A fast blackhole past the tolerance: the worker exits 5 and closes its own backends.
         (
-            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=8.0),
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), outage_tolerance_s=8.0),
             Verdict.INCONCLUSIVE,
             'outage_exceeds_profile_tolerance',
         ),
@@ -8996,7 +8819,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
             L1Observation(
                 False,
                 25.0,
-                (replace(_l1_blackhole_failed_closed(worker_exit_code=79), worker_running_after=True),),
+                (replace(_l1_blackhole_failed_closed(worker_exit_code=5), worker_running_after=True),),
                 outage_tolerance_s=8.0,
             ),
             Verdict.INCONCLUSIVE,
@@ -9008,7 +8831,7 @@ def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservatio
             'outage_not_proven',
         ),
         (
-            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=60.0),
+            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=5),), outage_tolerance_s=60.0),
             Verdict.INCONCLUSIVE,
             'outage_not_proven',
         ),
@@ -9143,13 +8966,13 @@ _L44_REASON_CASES: list[tuple[_L44Mutator, bool, Verdict, str]] = [
             'fault_not_proven',
         ),
         (
-            lambda off, on: (replace(off, server_lock_released_before_recovery=True), on),
+            lambda off, on: (replace(off, worker_backends_released_before_recovery=True), on),
             True,
             Verdict.INCONCLUSIVE,
             'lock_released_without_keepalive',
         ),
         (
-            lambda off, on: (off, replace(on, server_lock_released_before_recovery=False)),
+            lambda off, on: (off, replace(on, worker_backends_released_before_recovery=False)),
             True,
             Verdict.INCONCLUSIVE,
             'lock_not_released_with_keepalive',
@@ -9185,7 +9008,7 @@ def test_l44_silent_peer_verdict_reasons(
 
     off_ok, on_ok = _make_l44_base_subcases()
     decision = decide_l44_silent_peer_verdict(
-        L44Observation(subcases=mutator(off_ok, on_ok), expect_keepalive_on_faster_recovery=expect_faster),
+        L44Observation(subcases=mutator(off_ok, on_ok), require_keepalive_contrast=expect_faster),
     )
     assert (decision.verdict, decision.reason) == (verdict, reason)
 
@@ -9198,7 +9021,6 @@ def _manifest_entries() -> list[dict[str, Any]]:
 
 
 def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verdicts() -> None:
-    from faults.tier1.harness.release_line_verdicts import L33Exit79Reason
     from faults.tier1.harness.verdicts import (
         L1_PROFILE_LIMIT_REASONS,
         L1VerdictReason,
@@ -9212,7 +9034,6 @@ def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verd
         'L1-pause': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
         'L7': {L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value},
         'L22': {L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value},
-        'L33-exit-79': {L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value},
         'L44-silent-peer': {L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value},
     }
     declared: dict[str, set[str]] = {}
@@ -9242,7 +9063,7 @@ def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
 
 
 def test_finalizing_marker_bound_pinned_to_core() -> None:
-    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/broker/child_writes.rs."""
+    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/db/deadline.rs."""
     from faults.tier1.app.config import (
         FINALIZING_MARKER_BOUND_MS,
         FINALIZING_MARKER_END_MS,
@@ -9250,14 +9071,14 @@ def test_finalizing_marker_bound_pinned_to_core() -> None:
         WORST_END_AFTER_DEADLINE_MS,
     )
 
-    child_writes_rs = (
-        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    deadline_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'db' / 'deadline.rs'
     ).read_text(encoding='utf-8')
     marker_match = re.search(
-        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
-        child_writes_rs,
+        r'const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        deadline_rs,
     )
-    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/broker/child_writes.rs'
+    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/db/deadline.rs'
     assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
     assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
     assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0

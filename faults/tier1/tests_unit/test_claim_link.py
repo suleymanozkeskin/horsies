@@ -66,17 +66,24 @@ def _run_wait(reads: list[ClaimPassRead], *, bound_s: float, poll_s: float = 0.1
 
 
 def test_claim_retry_defaults_pinned_to_core() -> None:
-    resilience_rs = (CORE_SRC / 'core' / 'config' / 'resilience.rs').read_text(encoding='utf-8')
-    default_impl = resilience_rs.split('impl Default for WorkerResilienceConfig', 1)[1]
-    initial = re.search(r'database_retry_initial_ms:\s*([\d_]+),', default_impl)
-    maximum = re.search(r'database_retry_max_ms:\s*([\d_]+),', default_impl)
-    assert initial is not None and int(initial.group(1).replace('_', '')) == CLAIM_RETRY_INITIAL_MS
-    assert maximum is not None and int(maximum.group(1).replace('_', '')) == CLAIM_RETRY_MAX_MS
     backoff_rs = (CORE_SRC / 'worker' / 'backoff.rs').read_text(encoding='utf-8')
-    jitter = re.search(r'random_range\(([\d.]+)\.\.=([\d.]+)\)', backoff_rs)
-    assert jitter is not None and float(jitter.group(2)) == CLAIM_RETRY_JITTER_MAX_FACTOR
-    assert 'base_ms.min(self.max_ms)' in backoff_rs
-    assert 'initial_ms.saturating_mul(multiplier)' in backoff_rs
+    first = re.search(
+        r'START_RETRY_FIRST_WAIT:\s*Duration\s*=\s*Duration::from_millis\(([\d_]+)\);',
+        backoff_rs,
+    )
+    longest = re.search(
+        r'START_RETRY_LONGEST_WAIT:\s*Duration\s*=\s*Duration::from_secs\(([\d_]+)\);',
+        backoff_rs,
+    )
+    share = re.search(r'START_RETRY_JITTER_SHARE:\s*f64\s*=\s*([\d.]+);', backoff_rs)
+    assert first is not None and int(first.group(1).replace('_', '')) == CLAIM_RETRY_INITIAL_MS
+    assert longest is not None and int(longest.group(1)) * 1_000 == CLAIM_RETRY_MAX_MS
+    assert share is not None and 1.0 + float(share.group(1)) == pytest.approx(CLAIM_RETRY_JITTER_MAX_FACTOR)
+    assert (
+        'let factor = 1.0 - START_RETRY_JITTER_SHARE + 2.0 * START_RETRY_JITTER_SHARE * fraction.get();'
+        in backoff_rs
+    )
+    assert 'doubled.mul_f64(factor).max(START_RETRY_WAIT_FLOOR)' in backoff_rs
 
 
 def test_fault_profiles_keep_the_claim_retry_defaults() -> None:
