@@ -5,6 +5,8 @@ import "../../support/dev_addon_preload.ts";
 import * as H from "../../../horsies/src/index.ts";
 import { Client } from "pg";
 
+import { createTestDatabase } from "../../support/pg.ts";
+
 import { parseCase } from "./case.ts";
 import type { Case } from "./case.ts";
 import { drive } from "./driver.ts";
@@ -55,7 +57,7 @@ async function createTempDatabase(): Promise<{ readonly admin: Client; readonly 
   const admin = new Client({ connectionString: adminUrl });
 
   await admin.connect();
-  await admin.query(`CREATE DATABASE "${name}"`);
+  await createTestDatabase(admin, name);
   parsed.pathname = `/${name}`;
 
   return { admin, name, url: parsed.toString() };

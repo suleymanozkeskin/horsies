@@ -39,6 +39,14 @@ const RUST_INFIX: &str = "rs_";
 /// The database that the create and the drop connect to.
 const ADMIN_DATABASE: &str = "postgres";
 
+/// The `idle_in_transaction_session_timeout` of every scratch database: 30 s.
+///
+/// The source is the default worker `wake_up_time_limit` of 60 s (`DEFAULT_WAKE_UP_TIME_LIMIT_MICROS` of
+/// `core/src/core/defaults.rs`; these tests use workers with no override). `check_live` requires this timeout
+/// strictly below that limit (`IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). The test server setting stays
+/// untouched: each created database gets the value with `ALTER DATABASE ... SET`.
+pub const IDLE_IN_TRANSACTION_SESSION_TIMEOUT: &str = "30s";
+
 /// How the apps of a test reach its database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Topology {
@@ -78,6 +86,12 @@ impl TestDatabase {
             .batch_execute(&format!("CREATE DATABASE \"{name}\""))
             .await
             .unwrap_or_else(|error| panic!("create the test database {name}: {error}"));
+        admin
+            .batch_execute(&format!(
+                "ALTER DATABASE \"{name}\" SET idle_in_transaction_session_timeout = '{IDLE_IN_TRANSACTION_SESSION_TIMEOUT}'"
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("set the idle-in-transaction timeout of {name}: {error}"));
         let topology = match std::env::var(TRANSACTION_POOL_URL_VARIABLE) {
             Ok(pool) if !pool.is_empty() => Topology::TransactionPool {
                 pool_url: url_with_database(&pool, &name),

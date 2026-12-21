@@ -21,6 +21,7 @@ import horsies
 from tests import environment
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.harness import IDLE_IN_TRANSACTION_SESSION_TIMEOUT
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
 from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, LIVENESS_MARGIN, SELF_STOP_AFTER
 
@@ -118,7 +119,9 @@ class DatabaseOutage:
         from tests.conftest import create_temp_database
 
         subject_name = urlsplit(subject_url).path.lstrip('/')
-        admin_url, control_name, control_url = create_temp_database()
+        admin_url, control_name, control_url = create_temp_database(
+            idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT
+        )
         return DatabaseOutage(admin_url, control_name, control_url, subject_name)
 
     def begin(self) -> None:

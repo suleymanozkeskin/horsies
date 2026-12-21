@@ -21,7 +21,12 @@ from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import WorkerProcess, live_worker_id, wait_until
+from tests.e2e.scenarios.harness import (
+    IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+    WorkerProcess,
+    live_worker_id,
+    wait_until,
+)
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import wait_end
 from tests.e2e.scenarios.programs import rerun_desk
@@ -98,7 +103,9 @@ async def _commit_rerun(
 @pytest.mark.asyncio
 async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario: Scenario) -> None:
     prog = rerun_desk.program()
-    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    app_admin_url, app_db_name, app_db_url = create_temp_database(
+        idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT
+    )
     relay: WorkerProcess | None = None
     try:
         with psycopg.connect(app_db_url, autocommit=True) as setup_connection:
