@@ -1,4 +1,4 @@
-// The public surface of the horsies TypeScript client, API v10: one name per exported name of `api/v10/typescript/horsies.d.ts`.
+// The public surface of the horsies TypeScript client, API v10: one name per exported name of `spec/typescript/horsies.d.ts`.
 
 export {
   AllOf,

@@ -117,7 +117,7 @@ fn kind_of(failure: Failure) -> RefusalKind {
 }
 
 #[test]
-fn the_refusals_of_the_call_are_the_v9_signal_or_start_union() {
+fn the_refusals_of_the_call_are_the_expected_signal_or_start_union() {
     let codes = SignalOrStartWorkflow::REFUSALS;
     for code in [
         RefusalCode::KeyConflict,

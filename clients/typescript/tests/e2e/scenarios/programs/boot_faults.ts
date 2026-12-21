@@ -29,7 +29,7 @@ import {
   type WorkflowImplementation,
   type Worker,
 } from "../../../../horsies/src/index.ts";
-import { readChildProcessState } from "../../../../horsies/src/v9/child_process_state.ts";
+import { readChildProcessState } from "../../../../horsies/src/engine/child_process_state.ts";
 
 import * as ledger from "../ledger.ts";
 import {

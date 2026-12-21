@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
+    NodeOutcome, NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,8 +67,8 @@ impl Task for SumSizes {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
-                Ok(size) => total += size,
-                Err(StepError::NotCompleted(_)) => {}
+                NodeOutcome::Completed(size) => total += size,
+                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {}
             }
         }
         Ok(total)

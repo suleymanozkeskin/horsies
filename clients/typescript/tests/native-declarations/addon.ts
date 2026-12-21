@@ -3,7 +3,7 @@
 // generated declarations with arguments and a result that the interface accepts.
 
 import type * as Generated from "../../bridge/index.js";
-import type { BridgeAddon } from "../../horsies/src/v9/bridge.ts";
+import type { BridgeAddon } from "../../horsies/src/engine/bridge.ts";
 
 export function generatedDeclarationsServeBridgeAddon(generated: typeof Generated): BridgeAddon {
   return generated;

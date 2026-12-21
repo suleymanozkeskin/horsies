@@ -146,7 +146,7 @@ fn key_conflict(item_index: usize) -> StartWorkflowError {
 }
 
 #[test]
-fn each_start_error_answers_the_refusal_code_of_its_v9_class() {
+fn each_start_error_answers_the_refusal_code_of_its_expected_class() {
     let at = DateTime::<Utc>::UNIX_EPOCH;
     let cases: Vec<(StartWorkflowError, RefusalCode)> = vec![
         (
@@ -197,7 +197,7 @@ fn each_start_error_answers_the_refusal_code_of_its_v9_class() {
 }
 
 #[test]
-fn each_start_error_of_the_registrations_and_the_keys_answers_the_code_of_its_v9_class() {
+fn each_start_error_of_the_registrations_and_the_keys_answers_the_code_of_its_expected_class() {
     let cases: Vec<(StartWorkflowError, RefusalCode)> = vec![
         (
             StartWorkflowError::RetentionClassNotRegistered {
@@ -420,7 +420,7 @@ fn rerun_site(lost: LostReplyRepair) -> CallSite {
 }
 
 #[test]
-fn each_rerun_refusal_answers_the_refusal_code_of_its_v9_class() {
+fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
     let cases: Vec<(WorkflowRerunRefusal, RefusalCode)> = vec![
         (
             WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunNotFound),
@@ -559,7 +559,7 @@ fn the_other_rerun_errors_answer_the_code_of_their_class() {
 }
 
 #[test]
-fn the_refusal_sets_are_the_v9_unions_of_the_calls() {
+fn the_refusal_sets_are_the_expected_unions_of_the_calls() {
     for refusals in [
         StartWorkflow::REFUSALS,
         StartWorkflowBatch::REFUSALS,

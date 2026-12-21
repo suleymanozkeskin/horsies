@@ -14,6 +14,7 @@ too. See [Definitions](#definitions) and [The Worker](#the-worker).
 
 ## Build the Client
 
+<!-- rust-check: skip partial -- ChargeCard is defined in the Definitions section below -->
 ```rust
 use std::time::Duration;
 

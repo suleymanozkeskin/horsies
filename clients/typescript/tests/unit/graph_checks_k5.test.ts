@@ -19,7 +19,7 @@ import {
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake } from "../../horsies/src/v9/graph.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake } from "../../horsies/src/engine/graph.ts";
 import type { GraphBody, Node } from "../../horsies/src/index.ts";
 
 const queue = Queue("default", { priority: 1 });

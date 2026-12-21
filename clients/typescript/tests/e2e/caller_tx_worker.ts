@@ -1,7 +1,7 @@
 // The worker process of the live caller-transaction tests: serves `DEFINITIONS` and relays the outbox of one app database.
 
 import { Duration, Horsies } from "../../horsies/src/index.ts";
-import { serveChildProcess } from "../../horsies/src/v9/child_host.ts";
+import { serveChildProcess } from "../../horsies/src/engine/child_host.ts";
 import { APP_DATABASE_NAME, DEFINITIONS } from "../support/caller_tx_defs.ts";
 
 const rawArgs = process.argv.slice(2);

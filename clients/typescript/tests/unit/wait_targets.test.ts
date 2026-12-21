@@ -1,4 +1,4 @@
-// The wait targets of a durable function (`horsies/src/v9/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
+// The wait targets of a durable function (`horsies/src/engine/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
 // named sites plus `waitsOn` only, never expanding unnameable calls to every definition in the build.
 
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ import {
 } from "../../horsies/src/index.ts";
 import type { ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
+import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
@@ -27,7 +27,7 @@ import {
   type SeenCallSites,
   type TargetCandidates,
   type WaitTargetDto,
-} from "../../horsies/src/v9/wait_targets.ts";
+} from "../../horsies/src/engine/wait_targets.ts";
 
 const candidate = (name: string) => ({ name, identifierForm: identifierForm(name) });
 

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { Definitions, Horsies, TestRuntime } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import type { NativeEnvelope } from "../../horsies/src/native/call/envelope.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

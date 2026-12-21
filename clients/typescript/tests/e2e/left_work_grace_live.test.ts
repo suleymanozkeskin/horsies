@@ -23,11 +23,11 @@ import {
   type SendOutcome,
   type TaskDefinition,
 } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 const AFTER_END_WAIT_MS = 3_500;
 const RUN_WORK_BOUND = unwrapSync("hostWorkBound", () => getAddon().hostWorkBound());

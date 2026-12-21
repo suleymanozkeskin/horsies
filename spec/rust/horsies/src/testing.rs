@@ -49,14 +49,14 @@ impl TestSettings {
     /// (`TestDatabaseIsProduction`), and so is a test database that another live runtime holds (`TestDatabaseInUse`):
     /// run parallel tests on separate test databases.
     pub fn new(database_url: impl Into<String>) -> TestSettings {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// 1 to 1,000.
     pub fn wake_up_crash_limit(self, limit: u32) -> TestSettings {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn give_up_after(self, bound: Duration) -> TestSettings {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -69,10 +69,10 @@ pub struct TestClock {
 impl TestClock {
     /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next step.
     pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub async fn now(&self) -> Result<Timestamp, ClockNowReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -105,7 +105,7 @@ impl TestRuntime {
         F: AsyncFnOnce(&TestRuntime) -> Result<T, E>,
         E: From<TestRuntimeReason>,
     {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn app(&self) -> &Client {
         &self.app
@@ -115,31 +115,31 @@ impl TestRuntime {
     }
     /// The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would.
     pub fn crash_at(&self, point: CrashPoint) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
     /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
     /// (a panic with `HorsiesDefect`).
     pub fn lose_next_reply(&self, call: CallName) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The next call of this name commits, and the reply of every try is lost until the bound of `give_up_after`
     /// passes: the app sees the `Maybe` answer (`LostReply`). `lose_next_reply` loses one reply, which the in-call
     /// repair repairs, so the app sees the success. The same `CallName` values are a defect as for `lose_next_reply`.
     pub fn lose_reply_until_give_up(&self, call: CallName) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
     pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs one step of due work.
     pub async fn step(&self) -> Result<TestStep, TestServiceReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The runtime's worker dies, as a lost host would; recovery runs as it would for a dead worker.
     pub async fn lose_worker(&self) -> Result<(), TestServiceReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies).
     pub fn with_body<D: Task, F, Fut>(&self, stand_in: F)
@@ -147,14 +147,14 @@ impl TestRuntime {
         F: Fn(Attempt, D::Input) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<D::Output, AttemptStop<D::Error>>> + Send + 'static,
     {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs `stand_in` in place of the body of blocking task `D`.
     pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
     where
         F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>> + Send + Sync + 'static,
     {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs `stand_in` in place of the body of database step task `D`.
     pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)
@@ -167,13 +167,13 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
         F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
     {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }

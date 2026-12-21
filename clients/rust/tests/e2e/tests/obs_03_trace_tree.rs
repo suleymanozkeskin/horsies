@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use horsies::{Client, RunEndKind, SignalOutcome, StartOutcome, StepFacts, StepKind};
+use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_e2e::harness::{
     Scenario, WorkerExit, producer, wait_for_workers, wait_until, when_range_open,
 };
@@ -18,7 +19,7 @@ use horsies_e2e::invariants::{self, StepAddress, completed_text};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::obs_ver_helpers::{
-    AttributeValue, CollectedSpan, check_fresh_app_reads, start_collector, wait_for_spans,
+    AttributeValue, CollectedSpan, Collector, check_fresh_app_reads, start_collector,
 };
 use horsies_e2e::programs::fulfilment::{
     self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE,
@@ -36,6 +37,7 @@ const APPROVED_ORDERS: [&str; 2] = ["obs03order1", "obs03order2"];
 const CALLER_TRACE_ID_TEXT: &str = "0af7651916cd43dd8448eb211c80319c";
 const CALLER_TRACE_ID: u128 = 0x0af7_6519_16cd_43dd_8448_eb21_1c80_319c;
 const CALLER_SPAN_ID: u64 = 0xb7ad_6b71_6920_3331;
+const CALLER_SPAN_ID_TEXT: &str = "b7ad6b7169203331";
 
 #[derive(Debug)]
 struct TestPropagator;
@@ -119,6 +121,28 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
 ];
 
 const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
+
+const TREE_ATTRIBUTE_KEYS: [&str; 19] = [
+    "horsies.workflow.id",
+    "horsies.workflow.name",
+    "horsies.workflow.form",
+    "horsies.workflow.version",
+    "horsies.workflow.root_id",
+    "horsies.workflow.depth",
+    "horsies.workflow.origin",
+    "horsies.workflow.end",
+    "horsies.wake_up.generation",
+    "horsies.worker.id",
+    "horsies.wake_up.end",
+    "horsies.wake_up.steps_recorded",
+    "horsies.step.seq",
+    "horsies.step.kind",
+    "horsies.step.end",
+    "horsies.workflow.node_index",
+    "horsies.wait.kind",
+    "horsies.wait.outcome",
+    "error.type",
+];
 
 fn batch() -> Batch {
     Batch {
@@ -289,6 +313,38 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
 struct RunResult {
     spans: Vec<CollectedSpan>,
     state_trace_id: Option<String>,
+    root_run_text: String,
+}
+
+async fn wait_for_trace_ready(collector: &Collector, root_run_text: &str) -> Vec<CollectedSpan> {
+    wait_until(
+        async || {
+            let spans = collector.spans();
+            let attempts = spans
+                .iter()
+                .filter(|span| span.attributes.contains_key("horsies.task.name"))
+                .count();
+            let root_seen = spans.iter().any(|span| {
+                span.name.starts_with("horsies.workflow.")
+                    && span
+                        .attributes
+                        .get("horsies.workflow.id")
+                        .map(AttributeValue::text)
+                        .as_deref()
+                        == Some(root_run_text)
+            });
+            (attempts >= EXPECTED_SPAN_COUNT && root_seen).then_some(spans)
+        },
+        STEP_BOUND,
+        "all attempt spans and the root workflow run span at the collector",
+    )
+    .await
+}
+
+fn root_run_text(root: &fulfilment::FulfilBatchRef) -> String {
+    let text = root.id().to_string();
+    let parsed = WorkflowRunIdText::parse(&text).expect("the root run id is a workflow run id text");
+    parsed.0.to_string()
 }
 
 async fn run_scenario(scenario: Scenario) -> RunResult {
@@ -333,6 +389,7 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     };
     let state = app.state(&root).await.expect("state of the root run");
     let state_trace_id = state.trace_id.clone();
+    let root_run_text = root_run_text(&root);
     let orders = order_runs(&app, &root).await;
     for order_id in APPROVED_ORDERS {
         let run = orders.get(order_id).expect("order run");
@@ -354,6 +411,7 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     .await;
     invariants::check_effects_once(&url, &expected_effects(&batch())).await;
     invariants::check_no_stuck_run(&app).await;
+    let _ = wait_for_trace_ready(&collector, &root_run_text).await;
     let exit = scenario.workers.get(worker).terminate().expect("w1 stops");
     match exit {
         WorkerExit::Code(code) => assert_eq!(code, 0, "worker exit code {code}"),
@@ -365,13 +423,14 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
         .leaked_children()
         .expect("the leaked children");
     assert!(leaked.is_empty(), "w1 left child processes: {leaked:?}");
-    let spans = wait_for_spans(&collector, EXPECTED_SPAN_COUNT, STEP_BOUND).await;
+    let spans = wait_for_trace_ready(&collector, &root_run_text).await;
     drop(collector);
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
     RunResult {
         spans,
         state_trace_id,
+        root_run_text,
     }
 }
 
@@ -397,10 +456,95 @@ fn check_no_payload_attributes(spans: &[CollectedSpan], sentinels: &[String]) {
         for sentinel in sentinels {
             assert!(!span.name.contains(sentinel.as_str()), "{}", span.name);
         }
+        for event in &span.events {
+            for sentinel in sentinels {
+                assert!(
+                    !event.name.contains(sentinel.as_str()),
+                    "{} {}",
+                    span.name,
+                    event.name
+                );
+            }
+            for (key, value) in &event.attributes {
+                let lower = key.to_lowercase();
+                assert!(
+                    !PAYLOAD_LIKE_KEYS.iter().any(|word| lower.contains(*word)),
+                    "{} {} {key} {}",
+                    span.name,
+                    event.name,
+                    value.text()
+                );
+                let text = value.text();
+                for sentinel in sentinels {
+                    assert!(
+                        !text.contains(sentinel.as_str()),
+                        "{} {} {key} {text}",
+                        span.name,
+                        event.name
+                    );
+                }
+            }
+        }
     }
 }
 
-fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str) {
+fn attribute_text(span: &CollectedSpan, key: &str) -> String {
+    match span.attributes.get(key) {
+        Some(AttributeValue::Text(text)) => text.clone(),
+        Some(AttributeValue::Int(number)) => number.to_string(),
+        None => panic!("{}: no attribute {key}", span.name),
+    }
+}
+
+fn check_wake_up_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedSpan>) {
+    let parent = by_id
+        .get(span.parent_span_id.as_str())
+        .copied()
+        .unwrap_or_else(|| panic!("wake-up span {} has no parent in the tree", span.name));
+    assert!(
+        parent.name.starts_with("horsies.workflow."),
+        "wake-up span {} is not under a run span",
+        span.name
+    );
+    assert_eq!(
+        attribute_text(parent, "horsies.workflow.id"),
+        attribute_text(span, "horsies.workflow.id")
+    );
+}
+
+fn check_step_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedSpan>) {
+    let parent = by_id
+        .get(span.parent_span_id.as_str())
+        .copied()
+        .unwrap_or_else(|| panic!("span {} has no parent in the tree", span.name));
+    assert!(
+        parent.name.starts_with("horsies.wake_up."),
+        "step span {} is not under a wake-up span",
+        span.name
+    );
+    assert_eq!(
+        attribute_text(parent, "horsies.workflow.id"),
+        attribute_text(span, "horsies.workflow.id")
+    );
+}
+
+fn check_attempt_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedSpan>) {
+    let parent = by_id
+        .get(span.parent_span_id.as_str())
+        .copied()
+        .unwrap_or_else(|| panic!("attempt span {} has no parent in the tree", span.name));
+    assert!(
+        parent.name.starts_with("horsies.step."),
+        "attempt span {} is not under a step span",
+        span.name
+    );
+    assert_eq!(
+        attribute_text(parent, "horsies.workflow.id"),
+        attribute_text(span, "horsies.workflow.id")
+    );
+}
+
+fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &str) {
     let tree: Vec<&CollectedSpan> = spans
         .iter()
         .filter(|span| !span.attributes.contains_key("horsies.task.name"))
@@ -424,25 +568,165 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str) {
         strays.len(),
         strays.first().map(|span| span.name.as_str()).unwrap_or("")
     );
-    let tree_ids: HashSet<&str> = tree.iter().map(|span| span.span_id.as_str()).collect();
+    let by_id: BTreeMap<&str, &CollectedSpan> = tree
+        .iter()
+        .map(|span| (span.span_id.as_str(), *span))
+        .collect();
+    assert_eq!(by_id.len(), tree.len(), "duplicate span ids in the tree");
     let attempts: Vec<&CollectedSpan> = spans
         .iter()
         .filter(|span| span.attributes.contains_key("horsies.task.name"))
         .collect();
-    assert!(
-        attempts
-            .iter()
-            .all(|span| tree_ids.contains(span.parent_span_id.as_str())),
-        "an attempt span is not linked under a step span"
-    );
-    let roots = tree
+    let run_spans: Vec<&CollectedSpan> = tree
         .iter()
-        .filter(|span| !tree_ids.contains(span.parent_span_id.as_str()))
-        .count();
-    assert_eq!(
-        roots, 1,
-        "{roots} root spans in the tree, expected one run span"
+        .copied()
+        .filter(|span| span.name.starts_with("horsies.workflow."))
+        .collect();
+    let wake_spans: Vec<&CollectedSpan> = tree
+        .iter()
+        .copied()
+        .filter(|span| span.name.starts_with("horsies.wake_up."))
+        .collect();
+    let step_spans: Vec<&CollectedSpan> = tree
+        .iter()
+        .copied()
+        .filter(|span| span.name.starts_with("horsies.step."))
+        .collect();
+    let wait_spans: Vec<&CollectedSpan> = tree
+        .iter()
+        .copied()
+        .filter(|span| span.name.starts_with("horsies.wait."))
+        .collect();
+    assert!(
+        !run_spans.is_empty() && !wake_spans.is_empty() && !step_spans.is_empty() && !wait_spans.is_empty(),
+        "the tree lacks a run, wake-up, step or wait span: {:?}",
+        tree.iter().map(|span| span.name.as_str()).collect::<BTreeSet<_>>()
     );
+    let roots: Vec<&CollectedSpan> = run_spans
+        .iter()
+        .copied()
+        .filter(|span| !by_id.contains_key(span.parent_span_id.as_str()))
+        .collect();
+    assert_eq!(
+        roots.len(),
+        1,
+        "{} root spans in the tree, expected one run span",
+        roots.len()
+    );
+    let root = roots[0];
+    assert_eq!(root.name, "horsies.workflow.cmp01_fulfil_batch");
+    assert_eq!(root.parent_span_id, CALLER_SPAN_ID_TEXT);
+    assert_eq!(attribute_text(root, "horsies.workflow.id"), root_run_text);
+    for span in &tree {
+        let unknown: Vec<&String> = span
+            .attributes
+            .keys()
+            .filter(|key| !TREE_ATTRIBUTE_KEYS.contains(&key.as_str()))
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "{}: unexpected tree attributes {unknown:?}",
+            span.name
+        );
+    }
+    for span in run_spans
+        .iter()
+        .copied()
+        .filter(|span| span.span_id != root.span_id)
+    {
+        let parent = by_id
+            .get(span.parent_span_id.as_str())
+            .copied()
+            .unwrap_or_else(|| panic!("child run span {} has no parent in the tree", span.name));
+        assert!(
+            parent.name.starts_with("horsies.step."),
+            "child run span {} is not under a parent step span",
+            span.name
+        );
+    }
+    for span in &wake_spans {
+        check_wake_up_parent(span, &by_id);
+    }
+    for span in step_spans.iter().chain(&wait_spans) {
+        check_step_parent(span, &by_id);
+    }
+    for span in &attempts {
+        check_attempt_parent(span, &by_id);
+    }
+    let price_attempts: Vec<&CollectedSpan> = attempts
+        .iter()
+        .copied()
+        .filter(|span| attribute_text(span, "horsies.task.name") == "cmp01_price_batch")
+        .collect();
+    assert_eq!(price_attempts.len(), 2);
+    let price_parents: HashSet<&str> = price_attempts
+        .iter()
+        .map(|span| span.parent_span_id.as_str())
+        .collect();
+    assert_eq!(
+        price_parents.len(),
+        1,
+        "the price retry moved to another step span"
+    );
+    let waits_with_signal = wait_spans
+        .iter()
+        .filter(|span| {
+            span.events
+                .iter()
+                .any(|event| event.name == "horsies.signal.consumed")
+        })
+        .count();
+    assert_eq!(waits_with_signal, 2);
+    let runs_with_signal: Vec<&CollectedSpan> = run_spans
+        .iter()
+        .copied()
+        .filter(|span| {
+            span.events
+                .iter()
+                .any(|event| event.name == "horsies.signal.accepted")
+        })
+        .collect();
+    assert_eq!(runs_with_signal.len(), 2);
+    for span in &runs_with_signal {
+        let accepted = span
+            .events
+            .iter()
+            .filter(|event| event.name == "horsies.signal.accepted")
+            .count();
+        let consumed = span
+            .events
+            .iter()
+            .filter(|event| event.name == "horsies.signal.consumed")
+            .count();
+        assert_eq!(accepted, 1, "{}: signal accepted count", span.name);
+        assert_eq!(consumed, 1, "{}: signal consumed count", span.name);
+    }
+    let attempt_keys: HashSet<(String, String, String)> = attempts
+        .iter()
+        .map(|span| {
+            (
+                attribute_text(span, "horsies.task.id"),
+                attribute_text(span, "horsies.attempt"),
+                span.parent_span_id.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        attempt_keys.len(),
+        attempts.len(),
+        "duplicate attempt span"
+    );
+    let wake_keys: HashSet<(String, String)> = wake_spans
+        .iter()
+        .map(|span| {
+            (
+                attribute_text(span, "horsies.workflow.id"),
+                attribute_text(span, "horsies.wake_up.generation"),
+            )
+        })
+        .collect();
+    assert_eq!(wake_keys.len(), wake_spans.len(), "duplicate wake-up span");
+    check_no_payload_attributes(spans, &sentinels(&batch()));
 }
 
 fn hex_32(text: &str) -> bool {
@@ -467,7 +751,12 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
             .expect("the scenario starts"),
     )
     .await;
-    let spans = &result.spans;
+    let spans: Vec<CollectedSpan> = result
+        .spans
+        .iter()
+        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+        .cloned()
+        .collect();
     assert_eq!(
         spans.len(),
         EXPECTED_SPAN_COUNT,
@@ -476,7 +765,7 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
         EXPECTED_SPAN_COUNT
     );
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
-    for span in spans {
+    for span in &spans {
         let task_name = match span.attributes.get("horsies.task.name") {
             Some(AttributeValue::Text(text)) => text.clone(),
             other => panic!("{}: no horsies.task.name {other:?}", span.name),
@@ -488,7 +777,7 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
         .map(|(name, count)| ((*name).to_owned(), *count))
         .collect();
     assert_eq!(names, expected_counts);
-    for span in spans {
+    for span in &spans {
         let task_name = match span.attributes.get("horsies.task.name") {
             Some(AttributeValue::Text(text)) => text.clone(),
             other => panic!("{}: no horsies.task.name {other:?}", span.name),
@@ -507,7 +796,7 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
             span.name
         );
     }
-    check_no_payload_attributes(spans, &sentinels(&batch()));
+    check_no_payload_attributes(&spans, &sentinels(&batch()));
     // The run carries the trace id of the caller's active span.
     let state_trace_id = result.state_trace_id.as_deref().unwrap_or_else(|| {
         panic!("the root run has no trace id; the Rust client sent no trace of a caller span")
@@ -528,5 +817,5 @@ async fn obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans() {
         .state_trace_id
         .as_deref()
         .expect("the state of the root run names its trace id");
-    check_trace_tree(&result.spans, root_trace);
+    check_trace_tree(&result.spans, root_trace, &result.root_run_text);
 }

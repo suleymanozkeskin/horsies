@@ -643,7 +643,7 @@ codes = ["NOT_A_FIRE_TIME_OF_PATTERN"]
 
 [family.i_caller_transaction]
 catalog = "InvalidCallCode"
-source = "the clients: clients/python/horsies/core/caller_tx.py and clients/typescript/horsies/src/v9/caller_tx.ts ask the driver for its transaction state; a Rust adapter whose type guarantees a transaction has no producer"
+source = "the clients: clients/python/horsies/core/caller_tx.py and clients/typescript/horsies/src/engine/caller_tx.ts ask the driver for its transaction state; a Rust adapter whose type guarantees a transaction has no producer"
 codes = ["CALLER_TRANSACTION_NOT_OPEN"]
 
 [family.i_text_utf8]

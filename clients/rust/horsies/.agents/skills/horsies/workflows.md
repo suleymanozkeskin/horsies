@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
+    NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,10 +86,10 @@ impl Task for SumSizes {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
-                Ok(size) => total += size,
+                NodeOutcome::Completed(size) => total += size,
                 // an out-of-stock item, a skipped node or a failed node adds nothing
-                Err(StepError::Failed(StockError::OutOfStock { .. })) => {}
-                Err(StepError::NotCompleted(_)) => {}
+                NodeOutcome::Failed(StockError::OutOfStock { .. }) => {}
+                NodeOutcome::NotCompleted(_) | NodeOutcome::Failed(_) | NodeOutcome::NodeNotEnded(_) => {}
             }
         }
         Ok(total)

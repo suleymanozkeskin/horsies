@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reviveFailedStep } from "../../horsies/src/v9/schema.ts";
+import { reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 
 const ENDED_AT = new Date("2026-12-19T08:00:00.000Z");
 const FACTS = { endedAt: ENDED_AT, cancelCause: undefined, deadlineCause: undefined };

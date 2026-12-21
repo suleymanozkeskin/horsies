@@ -13,7 +13,7 @@ import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, WAIT_B
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const PROFILE_VAR = "HORSIES_RECYCLE_PROFILE";
 const POLL_MS = 150;
 

@@ -13,6 +13,7 @@ service builds the client without a database connection.
 
 ## Share One Client
 
+<!-- rust-check: skip partial -- SendReceipt is defined in the sending tasks page -->
 ```rust
 use std::sync::Arc;
 use std::time::Duration;

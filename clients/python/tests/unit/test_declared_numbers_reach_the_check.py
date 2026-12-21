@@ -10,7 +10,7 @@
 
 Expected texts: the field names and the form "`<field>` is <number>; the bound is <least>..=<most>" are the ones of the
 check of the core (`core/src/check/rules/parse.rs`, `parse_task.rs`); each bound is the one of the spec
-(`api/v10/model/definitions.toml`) and of the core constant that it names.
+(`spec/model/definitions.toml`) and of the core constant that it names.
 """
 
 from __future__ import annotations

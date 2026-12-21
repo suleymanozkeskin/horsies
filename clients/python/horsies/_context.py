@@ -1,7 +1,7 @@
 """horsies public API, Python client: wait members, the graph builder and the end-hook inputs.
 
 The attempt, the output writer and the workflow context (async and blocking) are written by
-tools/gen_context_calls.py in horsies/_context_calls.py from the v10 stubs; this module gives them their public home.
+tools/gen_context_calls.py in horsies/_context_calls.py from the spec stubs; this module gives them their public home.
 """
 # pyright: reportPrivateUsage=false
 
@@ -844,7 +844,7 @@ class StepEndHookInput[In, T, E]:
         return self._end_kind
 
 
-# --- The classes written by tools/gen_context_calls.py from the stubs of the v10 projection.
+# --- The classes written by tools/gen_context_calls.py from the stubs of the spec projection.
 from horsies._context_calls import (  # noqa: E402
     AsyncAttempt as AsyncAttempt,
     AsyncOutputWriter as AsyncOutputWriter,

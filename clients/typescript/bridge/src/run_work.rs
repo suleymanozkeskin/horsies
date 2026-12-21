@@ -7,7 +7,7 @@
 //! (`RunHandle::register_host_work`). This module keeps that registration for
 //! TypeScript.
 //!
-//! - The JavaScript side (`horsies/src/v9/left_work.ts`) tracks the timers
+//! - The JavaScript side (`horsies/src/engine/left_work.ts`) tracks the timers
 //!   that a body creates in its `AsyncLocalStorage` context. It calls
 //!   [`host_work_register`] when a timer is created and [`host_work_end`]
 //!   when the timer fires, is cleared, or is stopped.

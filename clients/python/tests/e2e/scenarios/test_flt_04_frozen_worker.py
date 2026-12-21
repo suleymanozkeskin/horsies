@@ -79,11 +79,12 @@ async def wait_worker_state(
     return await wait_until(read, bound=bound, what=what)
 
 
-async def wait_starts(url: str, *, prior: int, pids: set[int], what: str) -> list[ledger.BodyStart]:
+async def wait_starts(url: str, *, prior: int, worker: WorkerProcess, what: str) -> list[ledger.BodyStart]:
     async def read() -> list[ledger.BodyStart] | None:
         starts = ledger.body_starts(url, 'import')
         new = starts[prior:]
-        if len(new) >= len(KEYS) and all(start.pid in pids for start in new):
+        live = worker_tree_pids(worker)
+        if len(new) >= len(KEYS) and all(start.pid in live for start in new):
             return starts
         return None
 
@@ -130,18 +131,16 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         started = await when_range_open(lambda: app.start(prog.batch_import, batch_import.BatchIn(batch_import.BATCH_ID, batch_import.ITEMS)))
         assert isinstance(started, horsies.Started), started
         root = started.run
-        w1_pids = worker_tree_pids(w1)
-        starts_w1 = await wait_starts(scenario.url, prior=0, pids=w1_pids, what='six import bodies of W1 at the gate')
+        starts_w1 = await wait_starts(scenario.url, prior=0, worker=w1, what='six import bodies of W1 at the gate')
         assert len(starts_w1) == len(KEYS), starts_w1
 
         w2 = scenario.workers.start(locator, name='w2')
         w2_id = await live_worker_id(app, w2.pid)
-        w2_pids = worker_tree_pids(w2)
 
         stopped_at = time.monotonic()
         w1.stop_signal(signal.SIGSTOP)
         starts_both = await wait_starts(
-            scenario.url, prior=len(KEYS), pids=w2_pids, what='six retried import bodies of W2 at the gate'
+            scenario.url, prior=len(KEYS), worker=w2, what='six retried import bodies of W2 at the gate'
         )
         assert time.monotonic() - stopped_at >= DEATH_SPAN.total_seconds(), 'W1 was declared dead before its death span'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'

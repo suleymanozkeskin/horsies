@@ -25,7 +25,7 @@ waits for the run to end, up to a maximum wait, and gives the end of the run:
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
+use horsies::{Client, Reason, TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
 
 pub async fn wait_for_receipt(
     app: &Client,
@@ -34,7 +34,7 @@ pub async fn wait_for_receipt(
     match app.wait(run, Duration::from_secs(10)).await {
         Ok(WaitAnswer::Completed(())) => "done".to_owned(),
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
-        Err(WaitError::Failed(error)) => format!("task failed: {}", error.code()),
+        Err(WaitError::Failed(_)) => "task failed".to_owned(),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
             TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
@@ -65,6 +65,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 
 A task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`; or `TaskRunStatus::Ended(RunEnded { end })`. `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such as `OPEN RUNNING` or `ENDED COMPLETED`.
 
+<!-- rust-check: skip partial -- history reads workflow runs; task state reads attempts -->
 ```rust
 use horsies::{AttemptFacts, Client, PageRequest, TaskRunRef};
 

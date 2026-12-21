@@ -8,7 +8,7 @@
 export const TEST_ONLY_EXPORTS: readonly string[] = ["probeCallback", "probePanicLogForwarder", "probeReadTaskChildCore"];
 
 /**
- * The functions of the addon that the client calls through `BridgeAddon` (`horsies/src/v9/bridge.ts`): a build that lacks
+ * The functions of the addon that the client calls through `BridgeAddon` (`horsies/src/engine/bridge.ts`): a build that lacks
  * one cannot serve the package.
  */
 export const REQUIRED_EXPORTS: readonly string[] = [

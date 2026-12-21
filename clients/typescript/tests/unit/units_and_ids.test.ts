@@ -26,14 +26,14 @@ import {
   DurableRunRef,
   GraphRunRef,
 } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { makeEncodedValue } from "../../horsies/src/v9/ids.ts";
-import { decodeEncodedValue } from "../../horsies/src/v9/schema.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { makeEncodedValue } from "../../horsies/src/engine/ids.ts";
+import { decodeEncodedValue } from "../../horsies/src/engine/schema.ts";
 import {
   durationFromMicros,
   durationToMicros,
   DurationNotWholeMicroseconds,
-} from "../../horsies/src/v9/units.ts";
+} from "../../horsies/src/engine/units.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 const CHECKSUM_DOMAIN = Buffer.from("horsies.text_form.v1\0", "utf8");
@@ -382,7 +382,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   });
 
   // A lost call text names its runs and their definition, so a text that the core reads comes from a real lost
-  // reply: `tests/integration/lost_call_parse_v10.test.ts` reads real texts back. These checks need no valid text.
+  // reply: `tests/integration/lost_call_parse.test.ts` reads real texts back. These checks need no valid text.
   it("refuses a lost call text with an unknown subtag and a text of another kind", () => {
     const badSubtag = parseLostCall(
       encodeOpaqueTextForm("ou_", 2, 9, Uint8Array.from([99])),

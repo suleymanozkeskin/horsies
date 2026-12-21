@@ -17,7 +17,7 @@ import { STEP_QUEUE_DEFINITIONS, STEPS_WORKFLOW } from "../support/step_queue_de
 const TIMEOUT_MS = 120_000;
 
 function workerScript(): string {
-  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
   const definitionsUrl = pathToFileURL(path.join(TS_ROOT, "tests/support/step_queue_definitions.ts")).href;
 
   return [

@@ -14,7 +14,7 @@ import type {
   TaskRunState,
   TaskRunStatus,
 } from "../../../../clients/typescript/horsies/src/index.ts";
-import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/v9/ids.ts";
+import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
 import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
 import {
   buildApp,

@@ -16,7 +16,7 @@ import { RESUME_SIGNAL, SIGNAL_BY_ID_WORKFLOW, SIGNAL_WAIT_DEFINITIONS, STARTING
 const TIMEOUT_MS = 120_000;
 
 function workerScript(): string {
-  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/v9/child_host.ts")).href;
+  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
   const definitionsUrl = pathToFileURL(path.join(TS_ROOT, "tests/support/signal_wait_definitions.ts")).href;
 
   return [

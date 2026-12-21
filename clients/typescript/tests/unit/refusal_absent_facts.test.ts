@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
-import "../../horsies/src/v9/ids.ts";
-import { HorsiesDefect, refusalFromRecord } from "../../horsies/src/v9/results.ts";
+import "../../horsies/src/engine/ids.ts";
+import { HorsiesDefect, refusalFromRecord } from "../../horsies/src/engine/results.ts";
 
 const RUN_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 

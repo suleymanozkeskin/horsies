@@ -78,6 +78,10 @@ function endText(outcome: unknown): string {
       return `FAILED ${String(reason.code)}`;
     }
 
+    if (reason.kind === "FAILED_OUTCOME_RETURNED") {
+      return `FAILED ${String(reason.code)}`;
+    }
+
     if (reason.kind === "CANCELLED") {
       return `CANCELLED ${String(reason.code)}`;
     }
@@ -94,6 +98,8 @@ function reasonClassName(kind: string): string {
   switch (kind) {
     case "SYSTEM_FAILURE":
       return "SystemFailure";
+    case "FAILED_OUTCOME_RETURNED":
+      return "FailedOutcomeReturned";
     case "CANCELLED":
       return "Cancelled";
     case "DEADLINE_PASSED":

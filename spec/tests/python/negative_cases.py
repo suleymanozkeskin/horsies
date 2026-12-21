@@ -246,11 +246,11 @@ class V8NoCode(horsies.Error):  # pyright: ignore[reportCallIssue, reportGeneral
     detail: str
 
 
-def v9_sent_has_already_sent(sent: Sent) -> bool:
+def legacy_sent_has_already_sent(sent: Sent) -> bool:
     return sent.replayed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V9: the v9 name `replayed` is `already_sent`
 
 
-async def v10_step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
+async def step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
     match await ctx.run_step(pay, data):
         case Ok():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V10: a step answers Completed, never Ok
             pass

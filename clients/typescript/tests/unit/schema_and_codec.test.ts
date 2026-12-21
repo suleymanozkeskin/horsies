@@ -19,10 +19,10 @@ import {
   encodeSchemaBytes as encodeSchemaBytesResult,
   fromWireJsonValue as fromWireJsonValueResult,
   toWireJsonValue as toWireJsonValueResult,
-} from "../../horsies/src/v9/schema.ts";
-import type { SchemaFailure, SchemaResult } from "../../horsies/src/v9/schema.ts";
-import { Instant, isInstant } from "../../horsies/src/v9/value_kinds.ts";
-import { runEndKindOf } from "../../horsies/src/v9/wire_convert.ts";
+} from "../../horsies/src/engine/schema.ts";
+import type { SchemaFailure, SchemaResult } from "../../horsies/src/engine/schema.ts";
+import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { runEndKindOf } from "../../horsies/src/engine/wire_convert.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {

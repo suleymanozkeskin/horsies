@@ -1,114 +1,170 @@
-//! A task that builds a workflow at run time and starts it: the region of
-//! the report is the task's input. The task does not wait for the workflow
-//! (a wait inside a task is refused); it returns the workflow id, and the
-//! demo reads the workflow's result by that id.
+//! A task that starts a workflow of the app with the region of its input:
+//! the task does not wait for the workflow (a wait inside a task is refused);
+//! it returns the workflow id, and the demo reads the workflow's result by
+//! that id.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example dynamic_start -- worker --profile default
+//! cargo run -p horsies-examples --example dynamic_start -- worker
 //! cargo run -p horsies-examples --example dynamic_start -- demo
 //! ```
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, CustomErrorCode, Horsies, HorsiesError, TaskError, TaskOutcome, TaskRuntime,
-    WaitLimit, WorkflowSpec, WorkflowSpecBuilder,
+    AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
+    GraphSpec, HorsiesError, NoError, NodeValue, RunDeadline, SendOutcome, StartOutcome, Task,
+    TaskSpec, WaitAnswer, WorkflowRunId,
 };
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
-};
-use uuid::Uuid;
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use serde::{Deserialize, Serialize};
 
 /// The codes of `start_report`'s own errors.
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
-enum ReportCode {
+#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+pub enum ReportCode {
+    #[horsies(code = "SPEC_REFUSED")]
     SpecRefused,
+    #[horsies(code = "START_FAILED")]
     StartFailed,
 }
 
-#[task("fetch_sales")]
-async fn fetch_sales(region: String) -> Result<u64, TaskError<Infallible>> {
-    Ok(u64::try_from(region.len()).unwrap_or(0) * 1_000)
-}
+pub struct FetchSales;
 
-#[task("format_report")]
-async fn format_report(
-    sales: TaskOutcome<u64, Infallible>,
-) -> Result<String, TaskError<Infallible>> {
-    match sales {
-        TaskOutcome::Succeeded(cents) => Ok(format!("sales: {cents} cents")),
-        TaskOutcome::Failed(error) => Ok(format!("no sales figure: {error}")),
+#[horsies::task]
+impl Task for FetchSales {
+    const NAME: &'static str = "fetch_sales";
+    type Input = String;
+    type Output = u64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, region: String) -> Result<u64, AttemptStop<NoError>> {
+        Ok(u64::try_from(region.len()).unwrap_or(0) * 1_000)
     }
 }
 
-/// The spec of the report of `region`, built at run time on `builder`, a
-/// workflow builder of the app.
-fn report_spec(
-    mut builder: WorkflowSpecBuilder,
-    region: String,
-) -> Result<WorkflowSpec, HorsiesError> {
-    builder.definition_key("examples.regional_report.v1");
-    let sales = builder.task(fetch_sales::node().set(fetch_sales::fields::region(), region)?)?;
-    let report =
-        builder.task(format_report::node().arg_from(format_report::fields::sales(), sales))?;
-    builder.output(report);
-    builder.build()
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormatInput {
+    pub sales: NodeValue<u64>,
 }
 
-#[task("start_report")]
-async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError<ReportCode>> {
-    // The runtime gives a builder of the app that runs the task.
-    let spec = report_spec(rt.workflow_builder("regional_report"), region)
-        .map_err(|refused| TaskError::custom(ReportCode::SpecRefused, refused.to_string()))?;
-    let handle = rt
-        .start::<String>(&spec)
-        .await
-        .map_err(|error| TaskError::custom(ReportCode::StartFailed, error.to_string()))?;
-    Ok(handle.workflow_id())
+pub struct FormatReport;
+
+#[horsies::task]
+impl Task for FormatReport {
+    const NAME: &'static str = "format_report";
+    type Input = FormatInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: FormatInput) -> Result<String, AttemptStop<NoError>> {
+        let cents = input.sales.into_inner();
+        Ok(format!("sales: {cents} cents"))
+    }
 }
 
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let mut config = AppConfig::from_database_url(
-        database_url(),
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1)?,
-    );
-    config.worker_profiles = BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]);
-    let mut app = Horsies::new(config)?;
-    let _fetch_sales = fetch_sales::register(&mut app)?;
-    let _format_report = format_report::register(&mut app)?;
-    let _start_report = start_report::register(&mut app)?;
-    Ok(app)
+pub struct RegionalReport;
+
+#[horsies::workflow]
+impl Graph for RegionalReport {
+    const NAME: &'static str = "regional_report";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            "check".to_owned(),
+        )
+    }
+
+    fn build(g: &mut GraphBuilder, region: String) -> GraphEnd<String> {
+        let sales = g.task("fetch_sales", FetchSales::call(region));
+        let report = g.task(
+            "format_report",
+            FormatReport::call(FormatInput {
+                sales: sales.value(),
+            }),
+        );
+        g.end(&report, AllOf::new().completed(&report))
+    }
 }
 
-async fn demo(app: Horsies) -> DemoResult {
-    let limit = WaitLimit::Within(Duration::from_secs(60));
-    let started = start_report::send(&app, "emea".to_owned()).await?;
-    let workflow_id = match started.get(limit).await? {
-        TaskOutcome::Succeeded(workflow_id) => workflow_id,
-        TaskOutcome::Failed(error) => {
-            println!("start_report failed: {error}");
-            return Ok(());
+pub struct StartReport;
+
+#[horsies::task]
+impl Task for StartReport {
+    const NAME: &'static str = "start_report";
+    type Input = String;
+    type Output = String;
+    type Error = ReportCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(attempt: Attempt, region: String) -> Result<String, AttemptStop<ReportCode>> {
+        match attempt.app().start(RegionalReport::call(region)).await {
+            StartOutcome::Started(started) => Ok(started.run.id().to_string()),
+            StartOutcome::NotStarted(_) => Err(ReportCode::StartFailed.into()),
+            StartOutcome::MaybeStarted(_) => Err(ReportCode::SpecRefused.into()),
         }
-    };
-    println!("start_report started workflow {workflow_id}");
-    match app
-        .workflow_handle::<String>(workflow_id)
-        .get(limit)
-        .await?
-    {
-        TaskOutcome::Succeeded(report) => println!("{report}"),
-        TaskOutcome::Failed(error) => println!("the report failed: {error}"),
     }
-    Ok(())
 }
 
-fn main() -> ExitCode {
+fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<FetchSales>()
+        .task::<FormatReport>()
+        .task::<StartReport>()
+        .graph::<RegionalReport>()
+}
+
+fn build_app() -> Result<Client, String> {
+    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+}
+
+fn demo(app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        let limit = Duration::from_secs(60);
+        let started = match app.send(StartReport::call("emea".to_owned())).await {
+            SendOutcome::Sent(sent) => sent.run,
+            SendOutcome::NotSent(reason) => return Err(format!("not sent: {reason:?}").into()),
+            SendOutcome::MaybeSent(maybe) => return Err(format!("maybe sent: {maybe:?}").into()),
+        };
+        let workflow_id = match app.wait(&started, limit).await {
+            Ok(WaitAnswer::Completed(workflow_id)) => workflow_id,
+            Ok(WaitAnswer::StillOpen(_)) => return Err("start_report still open".into()),
+            Err(error) => return Err(format!("start_report failed: {error}").into()),
+        };
+        println!("start_report started workflow {workflow_id}");
+        let id: WorkflowRunId = workflow_id.parse().map_err(|error| format!("{error}"))?;
+        let run = RegionalReport::ref_of(id);
+        match app.wait(&run, limit).await {
+            Ok(WaitAnswer::Completed(report)) => println!("{report}"),
+            Ok(WaitAnswer::StillOpen(_)) => println!("the report is still open"),
+            Err(error) => println!("the report failed: {error}"),
+        }
+        Ok(())
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

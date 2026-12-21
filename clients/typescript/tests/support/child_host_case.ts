@@ -3,11 +3,11 @@
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { serveChildProcess } from "../../horsies/src/v9/child_host.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { serveChildProcess } from "../../horsies/src/engine/child_host.ts";
 
 requireDevAddon();
 

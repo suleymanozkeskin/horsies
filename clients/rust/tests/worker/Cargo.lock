@@ -705,6 +705,7 @@ dependencies = [
  "chrono-tz",
  "horsies-core",
  "horsies-derive",
+ "opentelemetry",
  "serde",
  "serde_json",
  "thiserror",
