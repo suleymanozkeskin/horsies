@@ -124,8 +124,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 78
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 84
-    assert kind_counts[CellKind.SUITE_GAP] == 20  # TypeScript gaps and retired 0.8 tests with no current replacement
+    assert kind_counts[CellKind.LINK] == 103
+    assert kind_counts[CellKind.SUITE_GAP] == 1  # the Rust send-in finding
     assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
@@ -137,7 +137,7 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/solo-probation-and-fresh-confirm'] is CellKind.LINK
-    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.SUITE_GAP  # the TypeScript gap
+    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.LINK
     assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
     assert cell_kind_by_cell['unstarted-is-not-a-crash/lost-begin-reply'] is CellKind.LINK
@@ -150,7 +150,7 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['node-advance-once/reply-reset'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-terminates/reconcile'] is CellKind.LINK
     assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['cancel/per-mode'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['cancel/per-mode'] is CellKind.LINK
     assert cell_kind_by_cell['node-advance-once/lost-reply'] is CellKind.LINK
     assert cell_kind_by_cell['pause-resume/lost-reply'] is CellKind.LINK
 
@@ -161,6 +161,23 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
         not any(e.id == r or e.id.startswith(f'{r}-') for r in retired_prefixes)
         for e in manifest.entries
     )
+    # Retired entries are absent from the manifest. Their ids stay listed here so they cannot return:
+    # the 0.8 crash-rule prose line of check (the static rule has a TypeScript unit test), the 0.8.2
+    # onHandlerChildStart hook and handler child, three retired 0.8 Python test files, and four removed
+    # 0.8 core module tests (worker::stop_bounds, the old connection_fit invalid-profile test, release_line_sql).
+    retired_entry_ids = (
+        'clients/typescript/tests/e2e/scenarios/test_ts_bug_check_cli_contract.test.ts',
+        'clients/typescript/tests/e2e/cli_child_parts.test.ts::a throwing handler child start hook ends the handler child',
+        'clients/typescript/tests/e2e/cli_child_parts.test.ts::a handler child start hook past its bound ends the handler child',
+        'clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_foreign_claim_is_a_lost_claim',
+        'clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_replay_is_already_applied_from_history',
+        'clients/python/tests/integration/test_task_attempt_history.py::test_stale_cleanup_with_retry_policy_schedules_retry',
+        'horsies-core --exact worker::stop_bounds::tests::stop_bounds_from_default_recovery_config_sum_every_phase',
+        'horsies-core --exact worker::connection_fit::tests::invalid_profile_is_refused_before_querying_server',
+        'horsies-core --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended',
+        'horsies-core --exact sql_tests::release_line_sql::single_session_cases',
+    )
+    assert all(not any(e.id == r for r in retired_entry_ids) for e in manifest.entries)
     lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
     assert len(lock_entries) == 1
     assert lock_entries[0].id == 'L1-lock'
