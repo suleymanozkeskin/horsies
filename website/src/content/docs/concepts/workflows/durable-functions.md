@@ -251,6 +251,16 @@ python producer.py
 
 ```text
 check passed: 3 definitions, 0 builders
+[DEFAULT] queue (task price_item): default (priority 50)
+[DEFAULT] retry (task price_item): none (at most one attempt)
+[DEFAULT] retention (task price_item): 7 days
+[DEFAULT] cancel_grace (task price_item): 5 s
+[DEFAULT] queue (task check_stock): default (priority 50)
+[DEFAULT] retry (task check_stock): none (at most one attempt)
+[DEFAULT] retention (task check_stock): 7 days
+[DEFAULT] cancel_grace (task check_stock): 5 s
+[DEFAULT] queue (workflow checkout version 1): default (priority 50)
+[DEFAULT] retention (workflow checkout version 1): 7 days
 receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```

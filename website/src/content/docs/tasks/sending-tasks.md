@@ -194,6 +194,14 @@ python producer.py
 
 ```text
 check passed: 2 definitions, 0 builders
+[DEFAULT] queue (task echo): default (priority 50)
+[DEFAULT] retry (task echo): none (at most one attempt)
+[DEFAULT] retention (task echo): 7 days
+[DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] queue (task single_flight): default (priority 50)
+[DEFAULT] retry (task single_flight): none (at most one attempt)
+[DEFAULT] retention (task single_flight): 7 days
+[DEFAULT] cancel_grace (task single_flight): 5 s
 sent echo
 delayed run completed: later
 keyed: first send

@@ -268,6 +268,10 @@ python producer.py
 
 ```text
 check passed: 2 definitions, 0 builders
+[DEFAULT] queue (workflow waiter version 1): default (priority 50)
+[DEFAULT] retention (workflow waiter version 1): 7 days
+[DEFAULT] queue (workflow buggy version 1): default (priority 50)
+[DEFAULT] retention (workflow buggy version 1): 7 days
 state: PAUSED OPERATOR
 commands allowed: ['CANCEL', 'FAIL', 'MOVE_TO_VERSION', 'RESUME']
 signal while paused: BUFFERED

@@ -141,6 +141,16 @@ horsies worker app:app
 
 ```text
 check passed: 5 definitions, 1 builders
+[DEFAULT] queue (task send_digest): default (priority 50)
+[DEFAULT] retry (task send_digest): none (at most one attempt)
+[DEFAULT] retention (task send_digest): 7 days
+[DEFAULT] cancel_grace (task send_digest): 5 s
+[DEFAULT] queue (task rollup_step): default (priority 50)
+[DEFAULT] retry (task rollup_step): none (at most one attempt)
+[DEFAULT] retention (task rollup_step): 7 days
+[DEFAULT] cancel_grace (task rollup_step): 5 s
+[DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
+[DEFAULT] retention (workflow nightly_rollup version 1): 7 days
 ```
 
 The worker installs the schedules in the database, then fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
@@ -369,7 +379,10 @@ Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the
 | `horsies check`, `AsyncHorsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the target's `InputField` run-limit key field, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |

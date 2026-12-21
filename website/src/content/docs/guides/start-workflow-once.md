@@ -213,6 +213,16 @@ python producer.py
 
 ```text
 check passed: 3 definitions, 1 builders
+[DEFAULT] queue (task create_profile): default (priority 50)
+[DEFAULT] retry (task create_profile): none (at most one attempt)
+[DEFAULT] retention (task create_profile): 7 days
+[DEFAULT] cancel_grace (task create_profile): 5 s
+[DEFAULT] queue (task send_welcome): default (priority 50)
+[DEFAULT] retry (task send_welcome): none (at most one attempt)
+[DEFAULT] retention (task send_welcome): 7 days
+[DEFAULT] cancel_grace (task send_welcome): 5 s
+[DEFAULT] queue (workflow onboard_customer version 1): default (priority 50)
+[DEFAULT] retention (workflow onboard_customer version 1): 7 days
 started a new run
 the key names the run of an earlier start
 same run: True

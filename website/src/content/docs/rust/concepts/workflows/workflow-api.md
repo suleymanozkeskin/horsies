@@ -20,6 +20,8 @@ Horsies has two forms of workflow:
 Both impls take the required attribute `#[horsies::workflow]`. It denies `unused_must_use` on the builder or body.
 Without it rustc fails with E0046 naming the hidden item `BODY_FACTS`; that error means the attribute is missing.
 
+`#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function it owns (`run` of a durable function, `build` of a graph), so a workflow body that drops an outcome does not compile regardless of the crate's lint settings. There is no run-time check for dropped outcomes. Because `impl Task` has no attribute macro, task bodies enforce the same rule when the crate sets `unused_must_use = "deny"`.
+
 ## Define and Start a Workflow
 
 ```rust

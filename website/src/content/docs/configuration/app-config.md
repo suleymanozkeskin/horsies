@@ -34,7 +34,7 @@ AsyncHorsies.create(
 | `definitions` | yes | The `Definitions` of the program: tasks, workflows and code schedules. |
 | `database` | yes | The horsies database: `Database(url=...)`. See [Database Config](/horsies/configuration/broker-config/). |
 | `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/). |
-| `scheduler` | no | `Scheduler(check_interval=...)` runs the schedules of the definitions inside the worker. `check_interval` is whole seconds, 1 to 60, default 1 s. |
+| `scheduler` | no | `Scheduler(check_interval=...)` runs the schedules of the definitions inside the worker. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. |
 | `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
 | `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |

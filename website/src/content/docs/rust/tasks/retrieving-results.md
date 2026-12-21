@@ -97,3 +97,36 @@ A pause never ends a wait. `Duration::ZERO` reads the current answer once.
 A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`, and a read returns its answer directly. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/horsies/tasks/errors/).
 
 A read of a run that is not held gives a reason whose code is `TASK_NOT_FOUND`. A run that has not ended answers `StillOpen` on a wait or stays open in a state read. A stored value that does not read as the requested type gives a reason whose code is `RESULT_DESERIALIZATION_ERROR`; a stored custom error code that the requested error type does not name gives `UNKNOWN_CUSTOM_CODE`.
+
+## Run Refs Made From an Id
+
+When you only have a run id, build an id-only ref with `TaskRunRef::of_id`, `DurableRunRef::of_id`, or `GraphRunRef::of_id`. Metadata getters return `RefFact<T>` (`RefFact::Known(value)` or `RefFact::NotKnown`), never `""` or `0`:
+
+- `TaskRunRef::of_id(id).task_name()` returns `RefFact::NotKnown`
+- `DurableRunRef::of_id(id).workflow_name()` and `workflow_version()` return `RefFact::NotKnown`
+- `GraphRunRef::of_id(id).workflow_name()` and `workflow_version()` return `RefFact::NotKnown`
+
+Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
+
+- **Read and wait:** `state`, `wait` (and `ctx.state`, wait helpers in durable bodies)
+- **Signal and end request:** `signal`, `request_end` (on the client and on `ctx`)
+- **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel` (on the client and on `ctx`)
+- **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
+
+Inside a durable body, location-bearing calls send `not_known` retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.
+
+```rust
+use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};
+
+async fn use_id_only_refs(client: &Client, task_id: TaskRunId, workflow_id: WorkflowRunId) {
+    let task_ref = TaskRunRef::of_id(task_id);
+    assert!(matches!(task_ref.task_name(), RefFact::NotKnown));
+
+    let workflow_ref = DurableRunRef::of_id(workflow_id);
+    assert!(matches!(workflow_ref.workflow_name(), RefFact::NotKnown));
+    assert!(matches!(workflow_ref.workflow_version(), RefFact::NotKnown));
+
+    let _state = client.state(&workflow_ref).await;
+    let _rerun = client.rerun(&workflow_ref, "retry after fix").await;
+}
+```

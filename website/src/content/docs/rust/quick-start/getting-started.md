@@ -13,7 +13,7 @@ run the worker. The task body, the sender and the worker all use the same `Defin
 ## Prerequisites
 
 - Rust 1.95 or later.
-- A PostgreSQL 16 to 18 database for the app. A database belongs to one client: the core refuses a database that the Python client installed.
+- A PostgreSQL 16 to 18 database for the app. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that the Python client installed.
 
 ## Add the Crate
 

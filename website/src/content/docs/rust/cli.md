@@ -13,6 +13,7 @@ client and hands it to `horsies::cli::run(client)`, which reads the process argu
 
 ```rust
 use std::process::ExitCode;
+use std::time::Duration;
 
 fn main() -> ExitCode {
     let client = horsies::blocking::Client::create(definitions(), config()).expect("a valid config");
