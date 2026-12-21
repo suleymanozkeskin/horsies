@@ -38,6 +38,8 @@ ends. The images ``end-path-bench-py``, ``end-path-bench-rs`` and ``end-path-ben
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -45,6 +47,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -99,7 +102,7 @@ ROWS: Final = 1_000_000
 INTS: Final = 10_000_000
 RECEPTION_ROWS: Final = 200_000
 KILL_MESSAGE: Final = re.compile(r'killing|its child is killed')
-DEADLINE_MESSAGE: Final = 'a task reached its timeout_ms'
+DEADLINE_MESSAGE: Final = 'a task reached its timeout_micros'
 
 
 @dataclass(frozen=True)
@@ -402,27 +405,78 @@ def ready_lines(cell_dir: Path) -> list[dict[str, Any]]:
     return lines
 
 
+TEXT_FORM_VERSION: Final = 1
+TEXT_FORM_KIND_TASK_RUN: Final = 1
+TEXT_FORM_CHECKSUM_DOMAIN: Final = b'horsies.text_form.v1\0'
+
+
+def _b64url_nopad_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
+
+
+def _b64url_nopad_decode(text: str) -> bytes:
+    padding = '=' * (-len(text) % 4)
+    return base64.urlsafe_b64decode(text + padding)
+
+
+def task_run_text(uuid_text: str) -> str:
+    """The opaque text form `tr_...` of the task run with the UUID `uuid_text`."""
+    parsed = uuid.UUID(uuid_text)
+    body = bytes([TEXT_FORM_VERSION, TEXT_FORM_KIND_TASK_RUN]) + parsed.bytes
+    checksum = hashlib.sha256(TEXT_FORM_CHECKSUM_DOMAIN + body).digest()[:4]
+    return 'tr_' + _b64url_nopad_encode(body + checksum)
+
+
+def task_run_uuid(task_id: str) -> str:
+    """The canonical UUID text of a task id: a `tr_...` text form or a UUID text."""
+    if task_id.startswith('tr_'):
+        try:
+            raw = _b64url_nopad_decode(task_id[3:])
+        except ValueError as error:
+            raise ValueError(f'malformed task run id text form: {task_id!r}') from error
+        if (_b64url_nopad_encode(raw) != task_id[3:] or len(raw) != 22
+                or raw[0] != TEXT_FORM_VERSION or raw[1] != TEXT_FORM_KIND_TASK_RUN):
+            raise ValueError(f'malformed task run id text form: {task_id!r}')
+        body, checksum = raw[:18], raw[18:]
+        expected = hashlib.sha256(TEXT_FORM_CHECKSUM_DOMAIN + body).digest()[:4]
+        if checksum != expected:
+            raise ValueError(f'task run id text form checksum mismatch: {task_id!r}')
+        return str(uuid.UUID(bytes=body[2:]))
+    return str(uuid.UUID(task_id))
+
+
 def terminal_rows(task_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not task_ids:
         return {}
-    quoted = ','.join(f"'{task_id}'" for task_id in task_ids)
+    uuid_by_task_id = {task_id: task_run_uuid(task_id) for task_id in task_ids}
+    quoted = ','.join(f"'{task_uuid}'" for task_uuid in dict.fromkeys(uuid_by_task_id.values()))
     try:
         text = psql(
-            'SELECT task_id, status, coalesce(error_code, \'\'), coalesce(octet_length(result_payload), -1), '
-            f"extract(epoch from terminal_at) FROM horsies_task_history WHERE task_id IN ({quoted})",
+            "SELECT e.task_run_id::text, CASE e.outcome WHEN 1 THEN 'COMPLETED' WHEN 2 THEN 'FAILED' "
+            "WHEN 3 THEN 'CANCELLED' WHEN 4 THEN 'DEADLINE_PASSED' END, coalesce(c.code, ''), "
+            'coalesce(octet_length(e.result), -1), extract(epoch from e.ended_at) '
+            'FROM horsies.horsies_task_runs r '
+            'JOIN horsies.horsies_task_run_ends e '
+            'ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id '
+            'LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id '
+            f'WHERE r.id IN ({quoted})',
             CELL_DB,
         )
     except subprocess.CalledProcessError:
         # Postgres restarts after an out-of-memory kill of a backend; the next poll reads again.
         return {}
-    rows: dict[str, dict[str, Any]] = {}
+    by_uuid: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
-        task_id, status, error_code, payload_bytes, terminal_at = line.split('\t')
-        rows[task_id] = {
+        task_uuid, status, error_code, payload_bytes, terminal_at = line.split('\t')
+        by_uuid[task_uuid] = {
             'status': status, 'error_code': error_code, 'payload_bytes': int(payload_bytes),
             'terminal_at': float(terminal_at),
         }
-    return rows
+    return {
+        task_id: by_uuid[task_uuid]
+        for task_id, task_uuid in uuid_by_task_id.items()
+        if task_uuid in by_uuid
+    }
 
 
 def wait_for(task_ids: list[str], bound_s: float, cap_hit: Callable[[], bool]) -> dict[str, dict[str, Any]]:
@@ -728,7 +782,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def log_records(path: Path) -> list[dict[str, Any]]:
     """The JSON log records of the worker with ``t`` (epoch seconds),
-    ``message`` and ``task_id``."""
+    ``message`` and ``task_run_id``."""
     records: list[dict[str, Any]] = []
     for record in read_jsonl(path):
         fields: Any = record.get('fields')
@@ -740,7 +794,7 @@ def log_records(path: Path) -> list[dict[str, Any]]:
         records.append({
             't': datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp(),
             'message': str(record.get('message', '')),
-            'task_id': record.get('task_id'),
+            'task_run_id': record.get('task_run_id'),
             'level': record.get('level'),
         })
     return records
@@ -866,18 +920,23 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
          if task_id in ended and task_id in by_task_return),
         default=None,
     )
-    deadline_at = {record['task_id']: record['t'] for record in logs if record['message'] == DEADLINE_MESSAGE}
+    deadline_at: dict[str, float] = {}
+    for record in logs:
+        run_id = record.get('task_run_id')
+        if record['message'] == DEADLINE_MESSAGE and isinstance(run_id, str):
+            deadline_at.setdefault(task_run_uuid(run_id), record['t'])
     latencies: list[float] = []
-    for line in children:
-        if line.get('ev') == 'short' and line['task_id'] in deadline_at:
-            latencies.append(deadline_at[line['task_id']] - (line['t'] + SHORT_TIMEOUT_S))
-    shorts_started = sum(1 for line in children if line.get('ev') == 'short')
+    short_starts = [(task_run_uuid(str(line['task_id'])), line['t'])
+                    for line in children if line.get('ev') == 'short']
+    for task_uuid, started in short_starts:
+        if task_uuid in deadline_at:
+            latencies.append(deadline_at[task_uuid] - (started + SHORT_TIMEOUT_S))
+    shorts_started = len(short_starts)
     result['shorts'] = {'started': shorts_started, 'with_deadline_line': len(latencies)}
     result['latency_ms'] = max(latencies) * 1000 if latencies else None
     big_end_times = [ended[task_id]['at'] for task_id in big_ids if task_id in ended]
-    late = [(task_id, deadline_at[task_id]) for task_id, line in
-            ((line['task_id'], line) for line in children if line.get('ev') == 'short' and line['task_id'] in deadline_at)
-            if deadline_at[task_id] - (line['t'] + SHORT_TIMEOUT_S) > LATE_MS / 1000]
+    late = [(task_uuid, deadline_at[task_uuid]) for task_uuid, started in short_starts
+            if task_uuid in deadline_at and deadline_at[task_uuid] - (started + SHORT_TIMEOUT_S) > LATE_MS / 1000]
     result['late_reports'] = {
         'count': len(late),
         'at_a_big_end': sum(1 for _, at in late if any(0 <= at - end <= LATE_MS / 1000 for end in big_end_times)),
