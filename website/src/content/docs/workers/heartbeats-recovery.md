@@ -24,7 +24,7 @@ A thread of the worker process, independent of its async runtime, watches the ti
 2. It kills every child process that holds work.
 3. It ends the process with the exit code 5.
 
-Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) therefore leaves no child that still runs code after the reaper acts.
+Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. An isolated-child scenario measured 7 to 9 ms in that window. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
 
 ## The Reaper
 
