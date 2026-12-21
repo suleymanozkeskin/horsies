@@ -48,14 +48,14 @@ STEP_BOUND: Final = timedelta(seconds=60)
 PLAN_PARAMS: Final = [pytest.param(plan, id=plan.label) for plan in PLANS]
 
 BATCH: Final = Batch(
-    batch_id='b1',
+    batch_id='b1:batch',
     orders=(
         Order(order_id='o1', items=('a', 'b', 'c'), damaged_item=None),
         Order(order_id='o2', items=('d', 'e'), damaged_item=None),
         Order(order_id='o3', items=('f', 'g', 'h'), damaged_item='g'),
     ),
 )
-APPROVER: Final = 'ops'
+APPROVER: Final = 'ops:approver'
 GATED_BODIES_AT_KILL: Final = 3
 """Pack bodies that must stand at the gate before the kill: one more than any single order's, so the kill hits more
 than one child graph."""
