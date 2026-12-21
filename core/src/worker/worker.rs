@@ -466,6 +466,7 @@ impl WorkerCoordinator {
         app_outboxes: AppOutboxRelays,
         config: WorkerCoordinatorConfig,
     ) -> Self {
+        crate::refusal::install_defect_panic_hook();
         let regains = config.held_ends.regains().clone();
         let writer = CoreEndBatchWriter::new(
             Arc::clone(&main_pool),

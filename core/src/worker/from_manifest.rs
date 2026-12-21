@@ -534,6 +534,7 @@ async fn run_worker_with(
     schedule: &StartRetrySchedule,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    crate::refusal::install_defect_panic_hook();
     #[cfg(test)]
     let fault = start.loop_fault;
     #[cfg(not(test))]

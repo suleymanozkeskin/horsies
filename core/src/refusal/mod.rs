@@ -23,6 +23,7 @@ pub mod convert;
 pub mod defect;
 pub mod ids;
 pub mod kind;
+mod panic_hook;
 pub mod subject;
 pub mod text;
 
@@ -46,6 +47,7 @@ pub use kind::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, RefusalKind,
     RunStateCode,
 };
+pub(crate) use panic_hook::install_defect_panic_hook;
 pub use subject::{
     NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SchemaVersions,
     SubjectTarget,

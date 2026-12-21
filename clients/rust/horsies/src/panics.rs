@@ -8,9 +8,52 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind};
 use std::pin::Pin;
+use std::sync::Once;
 use std::task::{Context, Poll};
+
+static HOOK: Once = Once::new();
+
+/// Install the hook once per process. A panic with a [`HorsiesDefect`](crate::HorsiesDefect)
+/// payload prints its subject and cause; any other panic goes to the hook that was there before.
+pub(crate) fn install_defect_panic_hook() {
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
+            match info.payload().downcast_ref::<crate::HorsiesDefect>() {
+                Some(defect) => print_defect(info, defect),
+                None => previous(info),
+            }
+        }));
+    });
+}
+
+/// The text that the hook writes for the panic of `info` with `defect`: the location, subject and
+/// cause of the defect. Pure.
+pub(crate) fn defect_panic_text(
+    defect: &crate::HorsiesDefect,
+    location: Option<&std::panic::Location<'_>>,
+) -> String {
+    let location_text = match location {
+        Some(location) => {
+            format!(
+                "{}:{}:{}",
+                location.file(),
+                location.line(),
+                location.column()
+            )
+        }
+        None => "an unknown location".to_owned(),
+    };
+    format!("panicked at {location_text}:\nhorsies defect at {defect}")
+}
+
+fn print_defect(info: &PanicHookInfo<'_>, defect: &crate::HorsiesDefect) {
+    let text = defect_panic_text(defect, info.location());
+    let _write_refused = writeln!(std::io::stderr(), "{text}");
+}
 
 /// The type name and message of a defect payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,5 +209,18 @@ mod tests {
     fn a_non_defect_payload_has_no_defect() {
         assert!(defect_of_payload(&7_u32).is_none());
         assert_eq!(payload_text(&7_u32), "the panic payload is not text");
+    }
+
+    #[test]
+    fn a_defect_panic_text_names_the_subject_and_the_cause() {
+        let defect = crate::HorsiesDefect {
+            subject: "ctx.PUBLISH".to_owned(),
+            cause: "VALUE_TOO_LARGE (value): too large".to_owned(),
+        };
+        let text = defect_panic_text(&defect, None);
+        assert_eq!(
+            text,
+            "panicked at an unknown location:\nhorsies defect at ctx.PUBLISH: VALUE_TOO_LARGE (value): too large"
+        );
     }
 }

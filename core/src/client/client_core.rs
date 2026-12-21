@@ -122,6 +122,7 @@ impl ClientCore {
         faults: FaultSeam,
         ids: IdClock,
     ) -> ClientCore {
+        crate::refusal::install_defect_panic_hook();
         if let crate::client::config::OtlpEndpoint::Endpoint(endpoint) =
             &checked.config().telemetry.otlp_trace
         {

@@ -2561,6 +2561,7 @@ impl Client {
 
     /// The client over `shared`, with its sub-surfaces.
     pub(crate) fn over(shared: Arc<ClientShared>) -> Client {
+        crate::panics::install_defect_panic_hook();
         Client {
             schedules: Schedules {
                 shared: Arc::clone(&shared),
