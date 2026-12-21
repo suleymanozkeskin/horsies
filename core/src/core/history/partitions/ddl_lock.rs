@@ -146,10 +146,7 @@ pub(crate) async fn wait_ddl_lock_in(
     let _set = query_in(
         transaction,
         log,
-        &SET_LOCAL_LOCK_TIMEOUT
-            .bind()
-            .value(&timeout_text)
-            .finish(),
+        &SET_LOCAL_LOCK_TIMEOUT.bind().value(&timeout_text).finish(),
         call_deadline,
     )
     .await?;

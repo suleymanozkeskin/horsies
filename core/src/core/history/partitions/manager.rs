@@ -192,7 +192,13 @@ pub async fn ensure_partition_coverage_at_boot(
     options: &CoverageOptions,
 ) -> Result<CoveragePassReport, HistoryError> {
     let boot_deadline = pool.worker_parent_work_deadline();
-    ensure_coverage_with_mode(pool, log, options, CoverageLockMode::WaitUntil(boot_deadline)).await
+    ensure_coverage_with_mode(
+        pool,
+        log,
+        options,
+        CoverageLockMode::WaitUntil(boot_deadline),
+    )
+    .await
 }
 
 async fn ensure_coverage_with_mode(
@@ -359,7 +365,10 @@ async fn cover_class(
 /// a window with a leaf that another worker is still creating, or whose
 /// creation failed, gets its row at a later pass. Each failure is recorded in
 /// `report`.
-#[allow(clippy::too_many_arguments, reason = "window bounds plus report and lock mode match existing helper shape")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "window bounds plus report and lock mode match existing helper shape"
+)]
 async fn cover_window(
     pool: &CorePool,
     log: StatementLog,
@@ -528,7 +537,15 @@ async fn ensure_forever_class_leaf(
 ) -> Result<LeafCreation, HistoryError> {
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let ddl = create_forever_class_partition_ddl(spec, class_id)?;
-    ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl, lock_mode).await
+    ensure_class_partition_ddl(
+        pool,
+        log,
+        spec.table_name,
+        &class_partition,
+        &ddl,
+        lock_mode,
+    )
+    .await
 }
 
 async fn ensure_period_class_parent(
@@ -540,7 +557,15 @@ async fn ensure_period_class_parent(
 ) -> Result<LeafCreation, HistoryError> {
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let ddl = create_period_class_partition_ddl(spec, class_id)?;
-    ensure_class_partition_ddl(pool, log, spec.table_name, &class_partition, &ddl, lock_mode).await
+    ensure_class_partition_ddl(
+        pool,
+        log,
+        spec.table_name,
+        &class_partition,
+        &ddl,
+        lock_mode,
+    )
+    .await
 }
 
 async fn ensure_class_partition_ddl(

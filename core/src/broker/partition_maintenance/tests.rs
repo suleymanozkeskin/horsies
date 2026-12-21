@@ -2225,8 +2225,12 @@ async fn boot_coverage_waits_for_a_held_leaf_and_writes_the_range_row_after_the_
     let boot_core = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
     let pass_core = Arc::clone(&boot_core);
     let task = tokio::spawn(async move {
-        ensure_partition_coverage_at_boot(&pass_core, StatementLog::Off, &CoverageOptions::default())
-            .await
+        ensure_partition_coverage_at_boot(
+            &pass_core,
+            StatementLog::Off,
+            &CoverageOptions::default(),
+        )
+        .await
     });
 
     // Wait deterministically until the boot pass is actually blocked on the
@@ -2303,8 +2307,8 @@ async fn boot_coverage_reports_wait_timed_out_when_the_holder_exceeds_the_boot_d
     fx.advance_clock(3 * DAY).await;
     let today = db_today_utc(&fx.pool).await;
     let (lower_date, _upper_date) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
-    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, class, lower_date)
-        .expect("a leaf name");
+    let leaf =
+        period_leaf_name(TASK_FACT_TABLES[0].table_name, class, lower_date).expect("a leaf name");
     let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
 
     let short_core =
