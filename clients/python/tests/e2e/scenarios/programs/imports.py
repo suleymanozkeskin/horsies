@@ -47,6 +47,17 @@ class Imported:
     label: str
 
 
+@horsies.signal('sig05_nudge', buffer_limit=4)
+@dataclass(frozen=True)
+class Nudge(horsies.Signal):
+    note: str
+
+
+@dataclass(frozen=True)
+class ChildSignalOut:
+    note: str
+
+
 def child_label(job: str, role: str) -> str:
     return f'{job}:{role}'
 
@@ -60,6 +71,8 @@ class Program:
     child_graph: horsies.Graph[Label, Done]
     child_step: horsies.Task[Label, Done, Any]
     flush: horsies.Task[Label, Done, Any]
+    signal_child: horsies.DurableFunction[Label, ChildSignalOut, Any]
+    signal_parent: horsies.DurableFunction[Label, ChildSignalOut, Any]
 
     def child_definition(self, form: ChildForm) -> horsies.DurableFunction[Label, Done, object] | horsies.Graph[Label, Done]:
         match form:
@@ -146,10 +159,50 @@ def program(mode: Mode) -> Program:
                         raise AssertionError(f'{value.label}: the waited graph child gave an unexpected outcome')
         return horsies.Ok(Imported(label=value.label))
 
-    definitions = horsies.Definitions(tasks=(child_step, flush), workflows=(import_job, child_durable, child_graph))
+    @horsies.durable_function(
+        'sig05_signal_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+    )
+    async def signal_child(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
+        match await ctx.wait_first(Nudge.arrival(), until=ACCEPT_WINDOW):
+            case horsies.First(horsies.SignalReceived(payload=Nudge(note=note))):
+                return horsies.Ok(ChildSignalOut(note=note))
+            case horsies.TimeReached():
+                raise RuntimeError(f'{value.label}: no signal came to the child')
+            case _:
+                raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
+
+    @horsies.durable_function(
+        'sig05_signal_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
+    )
+    async def signal_parent(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
+        pending = await ctx.start_child(signal_child, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+        match await ctx.wait_first(Nudge.arrival(), until=ACCEPT_WINDOW):
+            case horsies.First(horsies.SignalReceived(payload=Nudge(note=note))):
+                pass
+            case horsies.TimeReached():
+                raise RuntimeError(f'{value.label}: no signal came to the parent')
+            case _:
+                raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
+        match await ctx.signal(pending.run, Nudge(note=f'forwarded:{note}')):
+            case horsies.Signaled():
+                pass
+            case horsies.NotSignaled() as failure:
+                return failure
+        match await ctx.wait_all(pending):
+            case (horsies.Completed(child_out),):
+                return horsies.Ok(child_out)
+            case (horsies.NotCompleted() as failure,):
+                return failure
+            case _:
+                raise AssertionError(f'{value.label}: wait_all gave an unexpected outcome')
+
+    definitions = horsies.Definitions(
+        tasks=(child_step, flush), workflows=(import_job, child_durable, child_graph, signal_child, signal_parent)
+    )
     return Program(
         mode=mode, definitions=definitions, import_job=import_job, child_durable=child_durable,
-        child_graph=child_graph, child_step=child_step, flush=flush,
+        child_graph=child_graph, child_step=child_step, flush=flush, signal_child=signal_child,
+        signal_parent=signal_parent,
     )
 
 

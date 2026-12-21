@@ -206,20 +206,34 @@ async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_
 
 
 RETURNS_THAT_DO_NOT_FIT = [
-    pytest.param(apps.wrong_type_async, id='wrong-type-shared-async'),
-    pytest.param(apps.wrong_type_thread, id='wrong-type-shared-thread'),
-    pytest.param(apps.wrong_type_isolated, id='wrong-type-isolated'),
-    pytest.param(apps.nan_async, id='nan-shared-async'),
-    pytest.param(apps.nan_thread, id='nan-shared-thread'),
-    pytest.param(apps.nan_isolated, id='nan-isolated'),
+    pytest.param(
+        apps.wrong_type_async,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-shared-async',
+    ),
+    pytest.param(
+        apps.wrong_type_thread,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-shared-thread',
+    ),
+    pytest.param(
+        apps.wrong_type_isolated,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-isolated',
+    ),
+    pytest.param(apps.nan_async, None, id='nan-shared-async'),
+    pytest.param(apps.nan_thread, None, id='nan-shared-thread'),
+    pytest.param(apps.nan_isolated, None, id='nan-isolated'),
 ]
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('task', RETURNS_THAT_DO_NOT_FIT)
+@pytest.mark.parametrize(('task', 'detail'), RETURNS_THAT_DO_NOT_FIT)
 async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
-    db_url: str, task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never]
+    db_url: str,
+    task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never],
+    detail: str | None,
 ) -> None:
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:
@@ -232,6 +246,8 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    if detail is not None:
+        assert ended.reason.detail == detail, ended.reason.detail
     assert neighbour_end == horsies.Completed('next')
 
 
