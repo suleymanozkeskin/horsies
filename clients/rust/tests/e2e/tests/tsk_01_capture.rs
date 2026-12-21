@@ -72,6 +72,7 @@ async fn check_attempts(
     busy: usize,
 ) -> Vec<AttemptFacts> {
     let facts = invariants::attempts(app, run).await;
+    // guarantee: R1
     assert_eq!(facts.len(), attempt_count(case), "{case}: {facts:?}");
     let ended: Vec<_> = facts
         .iter()
@@ -79,6 +80,7 @@ async fn check_attempts(
         .collect();
     for (index, attempt) in ended.iter().take(busy).enumerate() {
         match &attempt.end {
+            // guarantee: R3
             AttemptEnd::Failed { error, .. } => assert_eq!(
                 error.code,
                 BUSY_CODE,
@@ -93,6 +95,7 @@ async fn check_attempts(
         let current = &ended[number - 1];
         let previous_end = invariants::attempt_end_time(&previous.end);
         let waited = current.claimed_at - previous_end;
+        // guarantee: R4
         assert!(
             waited >= delay_before(number),
             "{case}: attempt {number} began {waited} after attempt {}",
@@ -103,6 +106,7 @@ async fn check_attempts(
     if case == "not_listed" {
         match &last.end {
             AttemptEnd::Failed { error, .. } => {
+                // guarantee: C11
                 assert_eq!(error.code, "TSK01_CARD_DECLINED", "{case}: {last:?}")
             }
             other => panic!("{case}: {other:?}"),
@@ -129,10 +133,13 @@ async fn check_output(app: &Client, run: &program::CaptureRef, last_attempt: u32
             Ok(OutputWaitAnswer::OutputRead {
                 attempt, chunks, ..
             }) => {
+                // guarantee: C12
                 assert_eq!(attempt, last_attempt, "after {after:?}: attempt");
                 let numbers: Vec<u32> = chunks.iter().map(|chunk| chunk.number).collect();
+                // guarantee: C13
                 assert_eq!(numbers, vec![1, 2], "after {after:?}: chunk numbers");
                 let data: Vec<Vec<u8>> = chunks.into_iter().map(|chunk| chunk.data).collect();
+                // guarantee: C19
                 assert_eq!(data, expected, "after {after:?}: chunk data");
             }
             other => panic!("after {after:?}: {other:?}"),
@@ -150,6 +157,7 @@ async fn check_output(app: &Client, run: &program::CaptureRef, last_attempt: u32
         .await;
     match done {
         Ok(OutputWaitAnswer::OutputDone { end: done_end }) => {
+            // guarantee: T01p
             assert_eq!(done_end, end, "the output end")
         }
         other => panic!("the output done: {other:?}"),
@@ -313,6 +321,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let timed_out = app.wait(&held_run, Duration::from_millis(200)).await;
+    // guarantee: T02p
     assert!(
         matches!(timed_out, Ok(WaitAnswer::StillOpen(_))),
         "the hold wait: {timed_out:?}"
@@ -323,6 +332,7 @@ async fn scenario(mode: Mode) {
     }
     let held_end = app.wait(&held_run, STEP_BOUND).await;
     match held_end {
+        // guarantee: E19p
         Ok(WaitAnswer::Completed(value)) => assert_eq!(
             value,
             Held {
@@ -338,7 +348,9 @@ async fn scenario(mode: Mode) {
         match *case {
             "recovers" => match ended {
                 Ok(WaitAnswer::Completed(Captured { r#ref, attempt })) => {
+                    // guarantee: E7
                     assert_eq!(r#ref, "recovers");
+                    // guarantee: C3
                     assert_eq!(attempt, 3);
                 }
                 other => panic!("recovers: {other:?}"),

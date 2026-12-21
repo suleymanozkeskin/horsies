@@ -92,6 +92,7 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.release_train, Train(train_id=TRAIN_ID)))
+        # guarantee: W6
         assert isinstance(started, horsies.Started), started
         root = started.run
         children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -123,8 +124,10 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         await live_worker_id(app, second.pid)
         ledger.open_gate(scenario.url, TRAIN_GATE)
         sent = await app.signal(children['build_b'], Go(build='b'))
+        # guarantee: W7
         assert isinstance(sent, horsies.Signaled), sent
         end = await app.wait(root, max_wait=END_BOUND)
+        # guarantee: W9
         assert end == EXPECTED_END, end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
@@ -132,11 +135,16 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         skipped = ('docs', 'announce_docs')
         for node in skipped:
             read = await app.step(root, node, definitions[node])
+            # guarantee: G1
             assert isinstance(read, horsies.Found), read
+            # guarantee: G2
             assert text_of(read.value.outcome) == 'SKIPPED', f'{node}: {read.value.outcome}'
+            # guarantee: G3
             assert isinstance(read.value.facts, horsies.StepSkipped), read.value.facts
+            # guarantee: G11
             assert await inv.step_run_id(app, root, node, definitions[node]) is None
         publish = await app.step(root, 'publish_docs', prog.publish_task)
+        # guarantee: B12
         assert isinstance(publish, horsies.Found) and isinstance(publish.value.facts, horsies.StepSkipped), publish
 
         # outcome_everywhere: each child through wait, state, end event and the parent's node.
@@ -152,6 +160,7 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         reads: list[tuple[Any, object]] = [(root, end)]
         for node, (kind, text) in spec.items():
             waited = await app.wait(children[node], max_wait=timedelta(0))
+            # guarantee: W8
             assert text_of(waited) == text, f'{node}: wait read {waited}'
             state = await app.state(children[node])
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{node}: {state}'

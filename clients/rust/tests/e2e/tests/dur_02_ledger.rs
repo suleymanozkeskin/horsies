@@ -98,6 +98,7 @@ fn check_attempt_end(attempt: &AttemptFacts, expected_code: Option<&str>, subjec
         AttemptFacts::Ended(ended) => match (expected_code, &ended.end) {
             (None, AttemptEnd::Completed { .. }) => {}
             (Some(code), AttemptEnd::Failed { error, .. }) => {
+                // guarantee: D06p
                 assert_eq!(error.code, code, "{subject}: {ended:?}");
             }
             _ => panic!("{subject}: unexpected attempt end {ended:?}"),
@@ -169,6 +170,7 @@ async fn scenario(mode: Mode) {
         .expect("the second worker starts");
     let w2_pid = scenario.workers.pid(w2);
     let id_w2 = live_worker_id(&app, w2_pid).await;
+    // guarantee: D07p
     assert!(
         pids_w1.contains(&sign_starts[0].pid),
         "sign pid not in killed tree"
@@ -196,6 +198,7 @@ async fn scenario(mode: Mode) {
         .expect("the third worker starts");
     let w3_pid = scenario.workers.pid(w3);
     let id_w3 = live_worker_id(&app, w3_pid).await;
+    // guarantee: D08p
     assert!(
         pids_w2.contains(&stamp_starts[0].pid),
         "stamp pid not in killed tree"
@@ -229,10 +232,12 @@ async fn scenario(mode: Mode) {
         .start(selection, "w4", &[])
         .expect("the fourth worker starts");
     let _id_w4 = live_worker_id(&app, scenario.workers.pid(w4)).await;
+    // guarantee: D11p
     assert!(
         pids_w3.contains(&open_starts[0].pid),
         "post_entry pid not in killed tree"
     );
+    // guarantee: O05p
     assert_eq!(
         program::ledger_rows(&url).await,
         Vec::<(String, String, i32)>::new(),
@@ -245,6 +250,7 @@ async fn scenario(mode: Mode) {
     let end = wait_for_end(&app, &run, RECOVERY_BOUND).await;
     let expected = expected_posted();
     match end {
+        // guarantee: O06p
         Ok(actual) => assert_eq!(actual, expected, "post_ledger end"),
         Err(failure) => panic!("post_ledger end: {failure}"),
     }
@@ -268,7 +274,9 @@ async fn scenario(mode: Mode) {
         .filter(|step| step.kind() == StepKind::DatabaseStep)
         .map(|step| step.number())
         .collect();
+    // guarantee: O07p
     assert_eq!(inline_numbers.len(), 5, "{inline_numbers:?}");
+    // guarantee: O08p
     assert_eq!(db_numbers.len(), 4, "{db_numbers:?}");
     let inline_names = ["compute_fee", "quote_fx", "check_limits", "sign", "stamp"];
     let db_names = ["post_entry", "reject_entry", "flaky_entry", "bad_entry"];
@@ -300,10 +308,12 @@ async fn scenario(mode: Mode) {
     )
     .await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
+    // guarantee: O11p
     assert_eq!(
         program::db_step_starts(&url).await,
         expected_db_step_starts()
     );
+    // guarantee: B49
     assert_eq!(program::ledger_rows(&url).await, expected_rows());
     for body in ["compute_fee", "quote_fx", "check_limits", "stamp"] {
         invariants::check_tokens_grow(&url, body, &[]).await;
@@ -324,11 +334,13 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let fee = &attempts["compute_fee"];
+    // guarantee: RR4
     assert_eq!(fee.len(), 3, "{fee:?}");
     check_attempt_end(&fee[0], Some("FEE_SERVICE_BUSY"), "compute_fee 1");
     check_attempt_end(&fee[1], Some("FEE_SERVICE_BUSY"), "compute_fee 2");
     check_attempt_end(&fee[2], None, "compute_fee 3");
     let fx = &attempts["quote_fx"];
+    // guarantee: E16p
     assert_eq!(fx.len(), 2, "{fx:?}");
     check_attempt_end(&fx[0], Some("FX_QUOTE_BUSY"), "quote_fx 1");
     check_attempt_end(&fx[1], None, "quote_fx 2");

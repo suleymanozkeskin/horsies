@@ -94,9 +94,11 @@ async function sendReply(
     },
   );
 
+  // guarantee: R14p
   assert.equal(sent.kind, "SIGNALED", `reply ${text}: ${JSON.stringify(sent)}`);
 
   if (sent.kind === "SIGNALED") {
+    // guarantee: R15p
     assert.equal(sent.sent.delivery, options.delivery, `reply ${text}: delivery ${sent.sent.delivery}, expected ${options.delivery}`);
   }
 }
@@ -124,6 +126,7 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           for (const ticketId of [T1, T2]) {
             const started = await harness.whenRangeOpen(() => app.start(prog.ticket, { ticketId }));
 
+            // guarantee: D24p
             assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
             if (started.kind !== "STARTED") {
@@ -142,6 +145,7 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           const textsT1 = TEXTS[T1];
           const textsT2 = TEXTS[T2];
 
+          // guarantee: D25p
           assert.ok(runT1 !== undefined && runT2 !== undefined && textsT1 !== undefined && textsT2 !== undefined, "missing ticket runs");
 
           // Replies before the first wait opens are buffered: two for T1 in order, and one that carries the match key
@@ -168,7 +172,9 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           const killedChildren = new Set(first.descendants());
 
           await first.killTree();
+          // guarantee: D26p
           assert.equal(first.alive(), false, "the killed worker process is still alive");
+          // guarantee: D01p
           assert.deepEqual(await first.leakedChildren(), [], `children of the killed worker still run: ${JSON.stringify([...killedChildren].sort((a, b) => a - b))}`);
           await sendReply(app, runT1, textsT1[3] ?? "", { matchKey: T1, delivery: delivered });
           await sendReply(app, runT2, textsT2[1] ?? "", { matchKey: T2, delivery: delivered });

@@ -91,6 +91,7 @@ async function placesHeld(app: H.Horsies): Promise<readonly H.RunSummary[]> {
     pageSize: invariants.PAGE_SIZE,
   });
 
+  // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   if (found.kind !== "FOUND") {
@@ -130,12 +131,17 @@ async function checkRefusedStep(
   // The call of step `number` ended FAILED with no run, and its outcome is the refusal.
   const found = await readStep(app, run, number, definition);
 
+  // guarantee: D20p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
+  // guarantee: G08p
   assert.notEqual(found.value, undefined, JSON.stringify(found));
   const facts = (found.value as StepRead["value"])?.facts;
 
+  // guarantee: S1
   assert.ok(facts !== undefined, JSON.stringify(found));
+  // guarantee: W10
   assert.equal(facts.kind, kind, JSON.stringify(facts));
+  // guarantee: S14
   assert.equal(facts.state, "ENDED", JSON.stringify(facts));
 
   if (facts.state === "ENDED") {

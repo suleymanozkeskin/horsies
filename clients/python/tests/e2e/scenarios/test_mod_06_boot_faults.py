@@ -93,7 +93,9 @@ async def check_nothing_claimed(app: horsies.AsyncHorsies, url: str, pair: Pair)
     """The runs of a worker that never booted a child stay as sent: the task run waits with no attempt, the durable run has
     had no wake-up, and no body started."""
     state = await app.state(pair.task)
+    # guarantee: X13
     assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+    # guarantee: L13
     assert state.value.state.code is horsies.TaskRunStateCode.WAITING, state
     assert await inv.attempts(app, pair.task) == (), f'{pair.tag}: the task run was claimed'
     wake_ups = inv.events_of(await inv.history(app, pair.durable), horsies.WakeUpEndedEvent)

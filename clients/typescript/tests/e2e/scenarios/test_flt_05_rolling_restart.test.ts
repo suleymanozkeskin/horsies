@@ -46,9 +46,11 @@ function isHeldKey(key: string): boolean {
 
 function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
   if (!("run" in step)) {
+    // guarantee: L12
     assert.fail(`${subject}: step has no run`);
   }
 
+  // guarantee: D54p
   assert.equal(step.run.kind, "RUN", `${subject}: step has no run: ${JSON.stringify(step)}`);
 
   if (step.run.kind !== "RUN") {
@@ -57,6 +59,7 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
 
   const runId = step.run.run;
 
+  // guarantee: D55p
   assert.equal(runId.kind, "TASK_RUN_ID", `${subject}: run id is not a TaskRunId: ${JSON.stringify(step)}`);
 
   if (runId.kind !== "TASK_RUN_ID") {
@@ -75,6 +78,7 @@ async function stepRefs(
     .filter((step) => step.kind === "TASK")
     .sort((left, right) => left.number - right.number);
 
+  // guarantee: R10
   assert.equal(tasks.length, STEP_ORDER.length, `${String(tasks.length)} task steps: ${JSON.stringify(tasks)}`);
   const refs = new Map<string, H.TaskRunRef<StepIn, StepDone, never>>();
 
@@ -119,6 +123,7 @@ describe("FLT-05 rolling restart", () => {
           // Step 1: the remote drain of A. Its running step is let finish; it claims nothing new; B takes the rest.
           const drained = await app.ops.drainWorker(idA, { reason: "flt05: rolling restart" });
 
+          // guarantee: P4
           assert.equal(drained.kind, "APPLIED", JSON.stringify(drained));
 
           if (drained.kind !== "APPLIED") {

@@ -195,6 +195,7 @@ async fn scenario(mode: Mode) {
                 WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
             })
             .collect();
+        // guarantee: X13
         assert_eq!(live.len(), 1, "live workers: {live:?}");
         (live[0].child_process_count == WORKER_CHILD_PROCESSES).then_some(live)
     };
@@ -207,9 +208,12 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let facts = &live[0];
+    // guarantee: L14
     assert_eq!(facts.pid, worker_pid, "{facts:?}");
+    // guarantee: D62p
     assert_eq!(facts.id, worker_id, "{facts:?}");
     let expected_profile = format!("wrk01-{}", mode.name());
+    // guarantee: D64p
     assert_eq!(
         facts.profile.as_deref(),
         Some(expected_profile.as_str()),

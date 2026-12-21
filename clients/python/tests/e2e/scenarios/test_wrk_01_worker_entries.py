@@ -131,11 +131,13 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         async def read_live_workers_with_children() -> list[horsies.WorkerFacts] | None:
             # The first snapshot of a worker declares its seats before any child process runs.
             health = await app.ops.health()
+            # guarantee: X13
             assert isinstance(health, horsies.Found), health
             live = [
                 facts for facts in health.value.workers
                 if isinstance(facts, horsies.WorkerFacts) and facts.state is horsies.WorkerStateCode.LIVE
             ]
+            # guarantee: L14
             assert len(live) == 1, health
             return live if live[0].child_process_count == WORKER_CHILD_PROCESSES else None
 
@@ -144,7 +146,9 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
             what=f'the live worker of pid {worker.pid} reporting {WORKER_CHILD_PROCESSES} child processes',
         )
         facts = live[0]
+        # guarantee: D62p
         assert facts.pid == worker.pid and facts.id == worker_id, facts
+        # guarantee: D64p
         assert facts.profile == f'wrk01-{mode.value}', facts
         assert (
             facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread

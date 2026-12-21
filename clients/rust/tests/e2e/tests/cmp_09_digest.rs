@@ -100,6 +100,7 @@ async fn scenario_detail(mode: Mode) -> String {
         "the rollup ended",
     )
     .await;
+    // guarantee: D16p
     assert!(
         matches!(
             invariants::wait_now(&app, &root).await,
@@ -125,6 +126,7 @@ async fn scenario_detail(mode: Mode) -> String {
         day: DAY.to_owned(),
     };
     match end {
+        // guarantee: D19p
         Ok(actual) => assert_eq!(actual, expected_digest, "nightly_digest end"),
         Err(failure) => panic!("nightly_digest end: {failure}"),
     }
@@ -142,6 +144,7 @@ async fn scenario_detail(mode: Mode) -> String {
         .iter()
         .map(|step| (step.number(), step.kind()))
         .collect();
+    // guarantee: T08p
     assert_eq!(
         shape,
         vec![
@@ -159,6 +162,7 @@ async fn scenario_detail(mode: Mode) -> String {
     )
     .await;
     let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
+    // guarantee: C18
     assert_eq!(
         rollup_runs,
         vec![RunId::Workflow(rollup.id().clone())],
@@ -177,6 +181,7 @@ async fn scenario_detail(mode: Mode) -> String {
             Ok(WaitAnswer::Completed(done)) => done,
             other => panic!("email {number}: wait read {other:?}"),
         };
+        // guarantee: E7
         assert_eq!(
             done,
             program::Emailed {

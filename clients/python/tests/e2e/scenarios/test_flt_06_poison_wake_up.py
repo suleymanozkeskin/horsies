@@ -40,6 +40,7 @@ UNCERTAIN_ENDS: Final = frozenset({SHARED_CHILD_LOSS, REUSED_CHILD_LOSS})
 
 async def quarantine_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.Quarantine | None:
     state = await app.state(run)
+    # guarantee: D60p
     assert isinstance(state, horsies.Found), state
     held = state.value.state
     return held.quarantine if isinstance(held, horsies.WorkflowRunQuarantined) else None
@@ -64,6 +65,7 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
             return await quarantine_of(app, poison)
 
         held = await wait_until(quarantined, bound=STEP_BOUND, what='the poison run quarantined')
+        # guarantee: G19
         assert held.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, held
 
         # crash_traceable: the limit counts the wake-ups that were certain culprits; each names this worker and SIGKILL.
@@ -71,7 +73,9 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
         wake_ups = inv.events_of(poison_events, horsies.WakeUpEndedEvent)
         ends = [w.ended_how for w in wake_ups]
         counted = Counter(ends)
+        # guarantee: R14
         assert counted[CERTAIN_CULPRIT] == WAKE_UP_CRASH_LIMIT, f'wake-up ends {ends}'
+        # guarantee: D58p
         assert set(ends) <= {CERTAIN_CULPRIT, *UNCERTAIN_ENDS}, f'wake-up ends {ends}'
         for earlier, later in zip(ends, ends[1:], strict=False):
             assert earlier not in UNCERTAIN_ENDS or later is CERTAIN_CULPRIT, (

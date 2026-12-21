@@ -71,10 +71,13 @@ async function queueOf(
 ): Promise<string> {
   const made = await invariants.stepRunId(app, run, number, definition);
 
+  // guarantee: C2
   assert.notEqual(made, undefined, `${run.id.toText()} step ${String(number)} made no run`);
   const state = await app.state(definition.ref(made as H.TaskRunId));
 
+  // guarantee: C4
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
+  // guarantee: D62p
   assert.notEqual(state.value, undefined, JSON.stringify(state));
 
   if (state.kind !== "FOUND" || state.value === undefined) {
@@ -83,6 +86,7 @@ async function queueOf(
 
   const queue = state.value.queue;
 
+  // guarantee: C11
   assert.equal(queue.kind, "ON_QUEUE", JSON.stringify(queue));
 
   if (queue.kind !== "ON_QUEUE") {
@@ -103,6 +107,7 @@ async function assertCompleted(
     | undefined;
 
   if (value?.kind !== "COMPLETED" || value.value === undefined) {
+    // guarantee: D12p
     assert.fail(`${subject}: ${JSON.stringify(outcome)}: ${await helpers.describeRun(app, run)}`);
   }
 

@@ -45,9 +45,13 @@ def is_end_join_not_met(outcome: object) -> bool:  # SAFETY: `outcome` is a valu
 
 
 def assert_end_join_names(outcome: object, expected: tuple[str, ...]) -> None:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+    # guarantee: G1
     assert is_end_join_not_met(outcome), outcome
+    # guarantee: G2
     assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet), outcome
+    # guarantee: G11
     assert outcome.reason.not_completed == expected, outcome.reason
+    # guarantee: C11
     assert outcome.reason.total == len(expected), outcome.reason
 
 
@@ -66,12 +70,14 @@ async def node(
         'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node_id, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
+    # guarantee: C13
     assert isinstance(found, horsies.Found), f'node {node_id}: {found}'
     return found.value
 
 
 async def start_graph(app: horsies.AsyncHorsies, graph: horsies.Graph[GraphIn, object], label: str) -> horsies.AnyGraphRunRef:
     started = await when_range_open(lambda: app.start(graph, GraphIn(label=label)))
+    # guarantee: G13p
     assert isinstance(started, horsies.Started), started
     return started.run
 

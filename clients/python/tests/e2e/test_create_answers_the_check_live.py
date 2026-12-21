@@ -61,6 +61,7 @@ def _definitions(*workflows: horsies.AnyWorkflow, tasks: tuple[horsies.AnyTask, 
 
 def _check_codes(definitions: horsies.Definitions) -> list[str]:
     checked = horsies.check(definitions)
+    # guarantee: K11
     assert isinstance(checked, horsies.Err) and isinstance(checked.error, horsies.InvalidConfig), checked
     return sorted(problem.code.value for problem in checked.error.problems)
 

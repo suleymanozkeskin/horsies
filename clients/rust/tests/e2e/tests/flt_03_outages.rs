@@ -192,13 +192,16 @@ async fn scenario(mode: Mode) {
     tokio::time::sleep(SHORT_OUTAGE).await;
     outage.end().await;
     wait_for_beat_after(&app, first_pid, Utc::now()).await;
+    // guarantee: L4
     assert!(
         scenario.workers.get(first).alive().expect("poll worker"),
         "the worker stopped in a short outage"
     );
     for (key, run) in &first_wave {
         let facts: Vec<AttemptFacts> = invariants::attempts(&app, run).await;
+        // guarantee: L5
         assert_eq!(facts.len(), 1, "{key} after the short outage: {facts:?}");
+        // guarantee: RR5
         assert!(
             matches!(facts[0], AttemptFacts::Open(_)),
             "{key} after the short outage: {facts:?}"
@@ -228,6 +231,7 @@ async fn scenario(mode: Mode) {
         .terminate()
         .expect("the exit status of the stopped worker");
     match exit {
+        // guarantee: W8
         WorkerExit::Code(code) => assert_eq!(
             code, SELF_STOPPED_BY_LIVENESS_EXIT,
             "worker exit code {code}"
@@ -244,6 +248,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .leaked_children()
         .expect("the leaked children");
+    // guarantee: D01p
     assert!(leaked.is_empty(), "child processes still run: {leaked:?}");
     let second = scenario
         .workers
@@ -261,6 +266,7 @@ async fn scenario(mode: Mode) {
         Ok(end) => end,
         Err(failure) => panic!("the region did not complete: {failure}"),
     };
+    // guarantee: C21
     assert_eq!(end, expected_region(), "the region value");
     let expected_text = completed_text(&expected_region());
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &expected_text).await;

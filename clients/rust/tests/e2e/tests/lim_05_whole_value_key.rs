@@ -132,6 +132,7 @@ async fn lim_05_a_whole_value_node_takes_its_limit_key_from_the_upstream_value()
         "the second acme node waits for the place",
     )
     .await;
+    // guarantee: R08p
     assert_eq!(waiting, vec![west_run.clone()]);
 
     // An account of another tenant holds a place of its own.
@@ -144,10 +145,12 @@ async fn lim_05_a_whole_value_node_takes_its_limit_key_from_the_upstream_value()
     )
     .await;
 
+    // guarantee: R09p
     assert_eq!(
         runs_at(&app, LimitRole::HoldsPlace, TENANT).await,
         vec![east_run.clone()]
     );
+    // guarantee: R10p
     assert_eq!(
         runs_at(&app, LimitRole::WaitsForPlace, TENANT).await,
         vec![west_run.clone()]

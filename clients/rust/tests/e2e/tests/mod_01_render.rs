@@ -55,6 +55,7 @@ fn lost_with_the_child(mode: Mode) -> BTreeSet<BodyKey> {
 }
 
 fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, worker: &WorkerId) {
+    // guarantee: R14
     assert_eq!(
         &attempt.worker, worker,
         "{}: ended on {}, the worker is {worker}",
@@ -67,6 +68,7 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
         }
     };
     match &attempt.end {
+        // guarantee: R10
         AttemptEnd::EndedByHorsies { code, .. } => assert_eq!(
             *code,
             horsies::AttemptEndCode::BuiltIn(expected),
@@ -75,6 +77,7 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
         ),
         other => panic!("{}: {other:?}", key.1),
     }
+    // guarantee: X1
     assert_eq!(
         attempt.exit_kind,
         Some(ChildProcessExitKind::OsSignal),
@@ -82,6 +85,7 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
         key.1,
         attempt.exit_kind
     );
+    // guarantee: X2
     assert_eq!(
         attempt.exit_value,
         Some(libc::SIGKILL),
@@ -93,6 +97,7 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
 
 fn check_lost_wake_up_codes(mode: Mode, codes: &[WakeUpEndCode], subject: &str) {
     match mode {
+        // guarantee: R15
         Mode::Isolated => assert!(
             codes.is_empty(),
             "{subject}: an isolated wake-up was lost: {codes:?}"

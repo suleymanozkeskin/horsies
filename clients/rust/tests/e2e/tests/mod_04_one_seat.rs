@@ -55,6 +55,7 @@ async fn scenario(mode: Mode) {
         let _previous = ends.insert(run, end);
     }
     let elapsed = began.elapsed().as_secs_f64();
+    // guarantee: D54p
     assert!(
         elapsed < LINGER.as_secs_f64(),
         "both runs took {elapsed:.1} s, the linger is {:?}",
@@ -62,6 +63,7 @@ async fn scenario(mode: Mode) {
     );
     for run in RUNS {
         let end = ends.get(run).expect("an end");
+        // guarantee: D55p
         assert_eq!(
             end,
             &Chained {
@@ -131,6 +133,7 @@ async fn scenario(mode: Mode) {
     let step_timeout = chrono::Duration::from_std(STEP_TIMEOUT).expect("the step timeout");
     for (key, task_run) in &step_runs {
         let attempts = attempts_of_run(&app, task_run).await;
+        // guarantee: D56p
         assert_eq!(attempts.len(), 1, "{key:?}: {attempts:?}");
         let attempt: &AttemptEnded = &attempts[0];
         match &attempt.end {

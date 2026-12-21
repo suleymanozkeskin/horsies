@@ -69,6 +69,7 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         end = await wait_for_end(app, root, bound=RECOVERED_WORK_BOUND)
 
         # The graph: COMPLETED with the value of F (the end join tolerates the lost nodes), read the same everywhere.
+        # guarantee: G4
         assert end == horsies.Completed(EXPECTED_F), f'{end}: {await describe_run(app, root)}'
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
@@ -77,12 +78,17 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         b = await node_read(app, root, 'B', prog.second)
         e = await node_read(app, root, 'E', prog.after)
         f = await node_read(app, root, 'F', prog.finish)
+        # guarantee: G2
         assert a.outcome == horsies.Completed(StepOut(chain_id=CHAIN, name='A')), a
+        # guarantee: R10
         assert b.outcome == horsies.Completed(StepOut(chain_id=CHAIN, name='B')), b
+        # guarantee: RR4
         assert e.outcome == horsies.Completed(EXPECTED_E), e
+        # guarantee: C4
         assert f.outcome == horsies.Completed(EXPECTED_F), f
         lost_nodes = {node_id: await node_read(app, root, node_id, prog.slow) for node_id in ('C', 'D')}
         for node_id, read in lost_nodes.items():
+            # guarantee: L2
             assert is_lost_with_worker(read.outcome), f'{node_id}: {read.outcome}'
             assert isinstance(read.facts, horsies.StepEnded) and read.facts.end is horsies.RunEndKind.FAILED, read.facts
         for node_id in ('A', 'B', 'C', 'D', 'E', 'F'):

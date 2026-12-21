@@ -144,6 +144,7 @@ function isEndJoinNotMet(outcome: unknown): boolean {
 }
 
 function taskRunRef<T>(definition: { ref(id: H.TaskRunId): T }, runId: H.TaskRunId | H.WorkflowRunId | undefined, subject: string): T {
+  // guarantee: X13
   assert.ok(runId !== undefined, subject);
 
   if (runId === undefined) {
@@ -205,6 +206,7 @@ async function runWorkerCase(
       async () => {
         const health = await app.ops.health();
 
+        // guarantee: L14
         assert.equal(health.kind, "FOUND", JSON.stringify(health));
 
         if (health.kind !== "FOUND") {
@@ -213,6 +215,7 @@ async function runWorkerCase(
 
         const live = harness.liveWorkerFacts(health.value).filter((candidate) => candidate.state === "LIVE");
 
+        // guarantee: D62p
         assert.equal(live.length, 1, JSON.stringify(health));
 
         const found = live[0];
@@ -225,6 +228,7 @@ async function runWorkerCase(
       },
     );
 
+    // guarantee: D64p
     assert.equal(facts.pid, worker.pid, JSON.stringify(facts));
     assert.ok(invariants.isSameId(facts.id, workerId), JSON.stringify(facts));
     assert.equal(facts.profile, `wrk01-${mode}`, JSON.stringify(facts));

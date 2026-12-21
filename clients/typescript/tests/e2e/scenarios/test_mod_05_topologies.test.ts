@@ -53,6 +53,7 @@ async function checkAllCompleted(
   for (const [key, run] of Object.entries(runs)) {
     const end = await helpersH.waitForEnd(app, run, { bound: helpersJ.DEATH_BOUND });
 
+    // guarantee: L14
     assert.deepEqual(end, { kind: "COMPLETED", value: { key } satisfies Done }, `${key}: ${JSON.stringify(end)}`);
     read.push([run, end]);
   }
@@ -83,6 +84,7 @@ describe("MOD-05 worker topologies", () => {
           let worker = workers.start("topologies_isolated_only:isolated", { name: "isolated-only" });
 
           await helpersH.liveWorkerId(app, worker.pid);
+          // guarantee: X2
           assert.deepEqual(
             [...(await helpersJ.childrenModes(app, worker.pid))].sort(),
             ["ISOLATED"],
@@ -103,6 +105,7 @@ describe("MOD-05 worker topologies", () => {
           // serves.
           worker = workers.start("topologies_shared_only:isolated", { name: "shared-only" });
           await helpersH.liveWorkerId(app, worker.pid);
+          // guarantee: B10
           assert.deepEqual(
             [...(await helpersJ.childrenModes(app, worker.pid))].sort(),
             ["SHARED_ASYNC"],
@@ -125,6 +128,7 @@ describe("MOD-05 worker topologies", () => {
               live.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? live.problems.map((problem) => problem.code) : [],
             );
 
+            // guarantee: C4
             assert.ok(!found.has("WAITING_WORK_ON_UNSERVED_ROUTE"), JSON.stringify(live));
           } else {
             // A shared job sent after the isolated ones completes: the worker has claimed again since, and it left then.

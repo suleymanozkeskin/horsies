@@ -440,6 +440,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
+    // guarantee: W6
     assert!(
         !scenario
             .workers
@@ -479,6 +480,7 @@ async fn scenario(mode: Mode) {
         ],
     };
     match end {
+        // guarantee: W7
         Ok(actual) => assert_eq!(actual, expected_end),
         Err(failure) => panic!("release_train end: {failure}"),
     }
@@ -492,11 +494,13 @@ async fn scenario(mode: Mode) {
 
     // The nodes that never ran: the skip chain made no run and no body; the child that is skipped reads SKIPPED.
     for node in ["docs", "announce_docs"] {
+        // guarantee: W9
         assert_eq!(
             node_outcome_text(&app, &root, node).await,
             "SKIPPED",
             "{node}: not skipped"
         );
+        // guarantee: G1
         assert!(
             invariants::step_run_id(&app, &root, StepAddress::Node(node))
                 .await
@@ -511,6 +515,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("docs: {reason}"),
     };
+    // guarantee: G2
     assert!(
         matches!(docs_state.facts, StepFacts::Skipped(_)),
         "docs: {:?}",
@@ -527,6 +532,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("announce_docs: {reason}"),
     };
+    // guarantee: G3
     assert!(
         matches!(announce_state.facts, StepFacts::Skipped(_)),
         "announce_docs: {:?}",
@@ -543,6 +549,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("publish_docs: {reason}"),
     };
+    // guarantee: G11
     assert!(
         matches!(publish.facts, StepFacts::Skipped(_)),
         "publish_docs: {:?}",
@@ -553,12 +560,14 @@ async fn scenario(mode: Mode) {
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
     for spec in &CHILD_SPEC {
         let child = &children[spec.name];
+        // guarantee: B12
         assert_eq!(
             child.wait_text(&app).await,
             spec.text,
             "{}: wait text",
             spec.name
         );
+        // guarantee: W8
         assert_eq!(
             child.state_end(&app).await,
             spec.end,

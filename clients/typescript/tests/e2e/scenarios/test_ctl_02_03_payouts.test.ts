@@ -437,6 +437,7 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
             await checkCancelledChildren(app, prog, batch);
             const causes = await invariants.stateCauses(app, batch.root);
 
+            // guarantee: W3
             assert.ok(causes.includes("ENDING_BY_OPERATOR_CANCEL"), `${batch.label}: ${JSON.stringify(causes)}`);
           }
 
@@ -495,11 +496,15 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
             for (const role of ["cancel", "waited"] as const) {
               const child = batch.children[role];
 
+              // guarantee: W4
               assert.ok(child !== undefined, `no ${batch.label}/${role}`);
               const found = await (app.step as any).call(app, child, payoutStep(batch), prog.payout);
 
+              // guarantee: R31p
               assert.equal(found.kind, "FOUND", JSON.stringify(found));
+              // guarantee: R32p
               assert.equal((found as any).value.facts.state, "ENDED", JSON.stringify((found as any).value.facts));
+              // guarantee: D18p
               assert.equal((found as any).value.facts.end, "CANCELLED", `${batch.label} ${role}`);
             }
           }
@@ -508,9 +513,11 @@ describe("CTL-02 durable parents under pause and both cancel policies", () => {
             for (const role of ROLES) {
               const child = batch.children[role];
 
+              // guarantee: D66p
               assert.ok(child !== undefined, `no ${batch.label}/${role}`);
               const found = await (app.step as any).call(app, child, payoutStep(batch), prog.payout);
 
+              // guarantee: G20
               assert.equal(found.kind, "FOUND", JSON.stringify(found));
               assert.equal((found as any).value.facts.state, "ENDED", JSON.stringify((found as any).value.facts));
               assert.equal((found as any).value.facts.end, "COMPLETED", `${batch.label} ${role}`);
@@ -556,14 +563,17 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
             await invariants.checkWorkflowNotCompleted(app, batch.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
             const event = await invariants.endEvent(app, batch.root);
 
+            // guarantee: R42p
             assert.equal(event.ended.end, "FAILED", JSON.stringify(event));
 
             if (event.ended.end === "FAILED") {
+              // guarantee: R52p
               assert.equal(event.ended.cause, "FAILED_BY_OPERATOR", JSON.stringify(event));
             }
 
             const causes = await invariants.stateCauses(app, batch.root);
 
+            // guarantee: R32p
             assert.ok(causes.includes("ENDING_BY_OPERATOR_FAIL"), `${batch.label}: ${JSON.stringify(causes)}`);
           }
 
@@ -571,9 +581,11 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
             await invariants.checkWorkflowNotCompleted(app, batch.root, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
             const event = await invariants.endEvent(app, batch.root);
 
+            // guarantee: W3
             assert.equal(event.ended.end, "DEADLINE_PASSED", JSON.stringify(event));
 
             if (event.ended.end === "DEADLINE_PASSED") {
+              // guarantee: D18p
               assert.equal(event.ended.cause, "WORKFLOW_RUN_DEADLINE_PASSED", JSON.stringify(event));
             }
 

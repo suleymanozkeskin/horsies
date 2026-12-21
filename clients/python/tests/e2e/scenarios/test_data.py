@@ -212,6 +212,7 @@ def check_echo_types(echo: EchoOut) -> None:
         ('unique', echo.unique, EXPECTED_ECHO.unique),
         ('contact', echo.contact, EXPECTED_ECHO.contact),
     ):
+        # guarantee: K4
         assert types_equal(read, expected), f'{name}: read {read!r} ({type(read).__name__}), expected {expected!r}'
     for name, read, expected in (
         ('customer_full', echo.customer_full, EXPECTED_ECHO.customer_full),
@@ -220,6 +221,7 @@ def check_echo_types(echo: EchoOut) -> None:
         read_fields = vars(read)
         for field, expected_value in vars(expected).items():
             read_value = read_fields[field]
+            # guarantee: T03p
             assert types_equal(read_value, expected_value), f'{name}.{field}: {read_value!r}, expected {expected_value!r}'
 
 
@@ -241,13 +243,17 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
 
         # Records through the caller, a graph, two child durable functions, eleven steps and a report task.
         started = await when_range_open(lambda: app.start(prog.customer_import, IMPORT_IN))
+        # guarantee: W2
         assert isinstance(started, horsies.Started), started
         end = await app.wait(started.run, max_wait=RUN_BOUND)
+        # guarantee: E5
         assert end == horsies.Completed(EXPECTED_REPORT), end
+        # guarantee: G23
         assert isinstance(end, horsies.Completed)
         check_echo_types(end.value.echoed)
         await inv.check_workflow_end(app, started.run, horsies.RunEndKind.COMPLETED, end)
         read_input = await app.input(started.run)
+        # guarantee: SC15
         assert isinstance(read_input, horsies.Found) and types_equal(read_input.value, IMPORT_IN), read_input
 
         # The same records at each level that carries them: the graph node, the child run, the step's task run.

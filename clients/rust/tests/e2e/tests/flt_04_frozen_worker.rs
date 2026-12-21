@@ -125,6 +125,7 @@ async fn scenario(mode: Mode) {
     .await;
     let w1_pids = worker_tree_pids(scenario.workers.get(w1));
     let starts_w1 = wait_starts(&url, 0, &w1_pids, "six import bodies of W1 at the gate").await;
+    // guarantee: L3
     assert_eq!(starts_w1.len(), ITEMS.len(), "{starts_w1:?}");
 
     let w2 = scenario
@@ -147,10 +148,12 @@ async fn scenario(mode: Mode) {
         "six retried import bodies of W2 at the gate",
     )
     .await;
+    // guarantee: L16
     assert!(
         stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
         "W1 was declared dead before its death span"
     );
+    // guarantee: RR5
     assert!(
         process_is_stopped(scenario.workers.pid(w1)),
         "W1 was not frozen at the recovery"
@@ -164,7 +167,9 @@ async fn scenario(mode: Mode) {
         .iter()
         .map(|start| start.key.clone())
         .collect();
+    // guarantee: C20
     assert_eq!(first_keys, expected_keys, "{starts_both:?}");
+    // guarantee: E1
     assert_eq!(second_keys, expected_keys, "{starts_both:?}");
 
     ledger::open_gate(&url, IMPORT_GATE)
@@ -175,6 +180,7 @@ async fn scenario(mode: Mode) {
         Err(failure) => panic!("the import did not complete: {failure}"),
     };
     let expected = Batched { count: ITEMS.len() };
+    // guarantee: L1
     assert_eq!(end, expected, "the import value");
     let expected_text = completed_text(&expected);
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &expected_text).await;
@@ -195,9 +201,11 @@ async fn scenario(mode: Mode) {
     let mut ledger_runs = Vec::new();
     for (key, run) in &step_runs {
         let facts = invariants::attempts(&app, run).await;
+        // guarantee: L6
         assert_eq!(facts.len(), 2, "{key}: {facts:?}");
         match &facts[0] {
             AttemptFacts::Ended(ended) => {
+                // guarantee: L9
                 assert_eq!(ended.worker, w1_id, "{key}: {:?}", ended);
                 match &ended.end {
                     AttemptEnd::EndedByHorsies { code, ended_by, .. } => {

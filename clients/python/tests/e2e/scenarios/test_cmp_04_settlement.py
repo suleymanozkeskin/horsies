@@ -95,6 +95,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.settle_accounts, Accounts(batch_id=BATCH_ID)))
+        # guarantee: W2
         assert isinstance(started, horsies.Started), started
         root = started.run
         children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -116,7 +117,9 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         await wait_until(waiting, bound=STEP_BOUND, what='a4 waiting for its signal and the parent waiting for the children')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         ledger_at_kill = {s.key: s.pid for s in ledger.body_starts(scenario.url, 'ledger') if s.key in ('l1', 'l2')}
+        # guarantee: R48p
         assert set(ledger_at_kill) == {'l1', 'l2'}, f'l1 and l2 must stand at their gates at the kill: {ledger_at_kill}'
+        # guarantee: D18p
         assert all(pid in killed_pids for pid in ledger_at_kill.values()), (ledger_at_kill, killed_pids)
         first.kill_tree()
 
@@ -127,13 +130,16 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             applied = await command(
                 children[name], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=f'settlement: {call} {name}'
             )
+            # guarantee: W8
             assert isinstance(applied, horsies.Applied), f'{call} {name}: {applied}'
         # The late children end by their deadline (shorter than the recovery); only then does a1 get its gate.
         for name in ('a5', 'l3'):
             late = await app.wait(children[name], max_wait=END_BOUND)
+            # guarantee: D13p
             assert end_text(late) == SPEC[name][1], f'{name}: {late}'
         ledger.open_gate(scenario.url, gate_name('settle', 'a1'))
         end = await app.wait(root, max_wait=END_BOUND)
+        # guarantee: D57p
         assert end == horsies.Completed(SPEC_SETTLEMENT), end
 
         # outcome_everywhere: each child's wait, state, end event, the parent's step and the entry that the record step
@@ -142,6 +148,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         for name, child in children.items():
             kind, text = SPEC[name]
             waited = await app.wait(child, max_wait=timedelta(0))
+            # guarantee: R52p
             assert end_text(waited) == text, f'{name}: wait read {waited}'
             state = await app.state(child)
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{name}: {state}'

@@ -54,10 +54,13 @@ function endedRun(found: unknown, subject: string): H.TaskRunId {
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
+  // guarantee: D45p
   assert.equal(read.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
   const facts = read.value?.facts;
 
+  // guarantee: D46p
   assert.ok(facts !== undefined && facts.state === "ENDED", `${subject}: ${JSON.stringify(facts)}`);
+  // guarantee: D47p
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts.run)}`);
 
   if (facts.run.kind !== "RUN") {
@@ -82,6 +85,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             app.start(prog.meterV1, { customer: CUSTOMER, billed: 0, cents: 0 })
           );
 
+          // guarantee: D49p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -103,6 +107,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
               { dedupKey: `u${String(number)}` },
             );
 
+            // guarantee: D50p
             assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
 
             if (sent.kind !== "SIGNALED") {
@@ -110,6 +115,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             }
 
             deliveries.push(sent.sent.delivery);
+            // guarantee: D51p
             assert.ok(
               sent.sent.delivery === "DELIVERED" || sent.sent.delivery === "BUFFERED",
               JSON.stringify(sent),
@@ -119,6 +125,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           for (const number of REPEATED_KEYS) {
             const cents = CENTS_OF_USAGE[number];
 
+            // guarantee: R33p
             assert.ok(cents !== undefined, `no cents of ${String(number)}`);
 
             const again = await app.signal(
@@ -128,9 +135,11 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
               { dedupKey: `u${String(number)}` },
             );
 
+            // guarantee: D03p
             assert.equal(again.kind, "SIGNALED", JSON.stringify(again));
 
             if (again.kind === "SIGNALED") {
+              // guarantee: D48p
               assert.equal(again.sent.delivery, "DUPLICATE", JSON.stringify(again));
             }
           }
@@ -151,7 +160,9 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const firstTry = await ledger.bodyStarts(url, "checkpoint");
           const firstPids = pidsOf(first);
 
+          // guarantee: D53p
           assert.equal(firstTry.length, 1, JSON.stringify(firstTry));
+          // guarantee: X02p
           assert.ok(firstTry[0] !== undefined && firstPids.has(firstTry[0].pid), JSON.stringify(firstTry));
 
           const billedBeforeRoll = new Set(

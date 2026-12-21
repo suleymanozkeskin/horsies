@@ -40,6 +40,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
     async with open_app(prog.definitions, url) as app:
         await wait_for_workers(app, 1)
         started = await when_range_open(lambda: app.start(prog.walk, Walk(label='deep', level=0)))
+        # guarantee: W5
         assert isinstance(started, horsies.Started), started
         deep = started.run
         await wait_ended(app, deep)
@@ -49,6 +50,7 @@ async def test_cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an
         walk_runs = [deep]
         for _ in range(TREE_DEPTH_LIMIT):
             child = await inv.step_run_id(app, walk_runs[-1], 2, prog.walk)
+            # guarantee: R28p
             assert child is not None, f'level {len(walk_runs) - 1} made no child'
             walk_runs.append(prog.walk.ref(child))
         assert len(walk_runs) == TREE_DEPTH_LIMIT + 1

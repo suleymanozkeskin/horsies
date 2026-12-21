@@ -45,6 +45,7 @@ async function waitRunsEnded(app: H.Horsies): Promise<void> {
           pageSize: invariants.PAGE_SIZE,
         });
 
+        // guarantee: T05p
         assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
         if (found.kind === "FOUND" && found.value.items.length > 0) {
@@ -54,12 +55,14 @@ async function waitRunsEnded(app: H.Horsies): Promise<void> {
 
       const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: invariants.PAGE_SIZE });
 
+      // guarantee: T06p
       assert.equal(live.kind, "FOUND", JSON.stringify(live));
 
       const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), {
         pageSize: invariants.PAGE_SIZE,
       });
 
+      // guarantee: T07p
       assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
 
       if (live.kind !== "FOUND" || waiting.kind !== "FOUND") {
@@ -92,6 +95,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         const syncBefore = await helpers_g.firesOf(app, "sync");
         const syncFirst = syncBefore[0];
 
+        // guarantee: T08p
         assert.ok(syncFirst !== undefined, JSON.stringify(syncBefore));
         void (await first.terminate());
         const downSince = await helpers_g.databaseTime(app);
@@ -122,6 +126,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           SYNC_CATCH_UP,
           { subject: "sync" },
         );
+        // guarantee: SC9
         assert.ok(downSince.getTime() >= syncFirst.fireTime.getTime(), JSON.stringify({ downSince, syncFirst }));
 
         // A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
@@ -141,6 +146,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
               return undefined;
             }
 
+            // guarantee: D20p
             assert.fail(`the holder start gave ${JSON.stringify(started)}`);
           },
           { bound: STEP_BOUND, what: "the holder taking the only quota place" },
@@ -168,6 +174,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           pageSize: invariants.PAGE_SIZE,
         });
 
+        // guarantee: R27p
         assert.equal(places.kind, "FOUND", JSON.stringify(places));
 
         if (places.kind === "FOUND") {
@@ -181,6 +188,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         await ledger.openGate(url, "quota_hold");
         const holderEnd = await app.wait(held.run, { maxWait: STEP_BOUND });
 
+        // guarantee: SC8
         assert.deepEqual(holderEnd, { kind: "COMPLETED", value: { label: "holder" } }, JSON.stringify(holderEnd));
 
         const quotaFired = (await helpers_g.historyOf(app, "quota")).filter(
@@ -193,6 +201,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
           (entry) => entry.fireTime.getTime() === refusal.fireTime.getTime(),
         );
 
+        // guarantee: E18p
         assert.equal(sameTime.length, 1, JSON.stringify(sameTime));
         assert.equal(sameTime[0]?.kind, "FIRE_REFUSED", JSON.stringify(sameTime));
 

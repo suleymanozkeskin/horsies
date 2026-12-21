@@ -59,9 +59,11 @@ async function waitMade(
 
 function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId | H.WorkflowRunId {
   if (!("run" in step)) {
+    // guarantee: L4
     assert.fail(`${subject}: step has no run`);
   }
 
+  // guarantee: L5
   assert.equal(step.run.kind, "RUN", `${subject}: step has no run: ${JSON.stringify(step)}`);
 
   if (step.run.kind !== "RUN") {
@@ -109,7 +111,9 @@ async function regionRuns(
   const tasks = facts.filter((step) => step.kind === "TASK");
   const children = facts.filter((step) => step.kind === "CHILD");
 
+  // guarantee: RR5
   assert.equal(tasks.length, 1, `region steps: ${JSON.stringify(facts)}`);
+  // guarantee: W8
   assert.equal(children.length, 2, `region steps: ${JSON.stringify(facts)}`);
 
   const taskStep = helpersH.must(tasks[0], "missing region task step");
@@ -167,12 +171,14 @@ describe("FLT-03 outages", () => {
             await sleepMs(SHORT_OUTAGE_MS);
             await outage.end();
             await helpersI.waitForBeatAfter(app, first.pid, new Date());
+            // guarantee: D01p
             assert.ok(first.alive(), `the worker stopped in an outage of ${String(SHORT_OUTAGE_MS)} ms: ${first.logTail()}`);
 
             for (const key of FIRST_WAVE_KEYS) {
               const run = helpersH.must(firstWave.get(key), `missing ${key}`);
               const facts = await invariants.attempts(app, run);
 
+              // guarantee: C21
               assert.equal(facts.length, 1, `${key} after the short outage: ${JSON.stringify(facts)}`);
               assert.equal(helpersH.must(facts[0], `${key}: no attempt`).kind, "OPEN", `${key}: ${JSON.stringify(facts)}`);
               const state = await app.state(run);

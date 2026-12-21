@@ -95,16 +95,22 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         await wait_for_workers(app, 1)
         # An id range is open once a worker booted; a held start must not meet ID_RANGE_NOT_OPEN.
         probe = await when_range_open(lambda: app.start(prog.invoice, OrderRef(order_id='probe')))
+        # guarantee: R07p
         assert isinstance(probe, horsies.Started), probe
         url = scenario.url
         committed = await place_order(app, prog, url, 'o1', commit=True)
         rolled_back = await place_order(app, prog, url, 'o2', commit=False)
 
         # The commit: the send is visible at commit; every held call is applied after it, in order.
+        # guarantee: O15p
         assert isinstance(committed.sent, horsies.SentOnCommit), committed.sent
+        # guarantee: O16p
         assert isinstance(committed.started, horsies.StartHeld), committed.started
+        # guarantee: O22p
         assert isinstance(committed.signalled, horsies.SignalHeld), committed.signalled
+        # guarantee: P8-3
         assert isinstance(committed.invoiced, horsies.StartHeld), committed.invoiced
+        # guarantee: S21
         assert isinstance(committed.keyed, horsies.SendHeld), committed.keyed
         started = await answer_of(app, committed.started.call, wanted=horsies.Started, what='o1: the held start applied')
         assert started.run == committed.started.run and not started.already_started, started
@@ -300,6 +306,7 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             await live_worker_id(app, setup.pid)
             setup.terminate()
             installed = await app.ops.install_outbox(storefront.SALES_DATABASE)
+            # guarantee: O17p
             assert isinstance(installed, horsies.OutboxInstalled), installed
 
             # Phase 1: the poll relay applies a durable checkout start, then blocks before its row delete.
@@ -320,14 +327,18 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
 
             await wait_until(c00_found, bound=STEP_BOUND, what='c00: the poll relay created its checkout run')
             first_end = await app.wait(first[0].started.run, max_wait=STEP_BOUND)
+            # guarantee: O18p
             assert first_end == horsies.Completed(storefront.Done(effect='checkout', cart_id='c00')), first_end
+            # guarantee: O19p
             assert _outbox_count(app_db_url) == 30, 'the applied rows were not deleted: the trigger holds the delete'
             for held in first[1:]:
                 pending = await app.call_answer(held.started.call)
+                # guarantee: O21p
                 assert isinstance(pending, horsies.CallNotYetApplied), pending
 
             # The kill lands after the apply commit and before the delete: the outbox rows stay.
             poll.kill_tree()
+            # guarantee: O16p
             assert not poll.alive(), 'the poll worker is dead'
             assert _outbox_count(app_db_url) == 30, 'the killed worker deleted no outbox row'
             _release_outbox_deletes(app_db_url)

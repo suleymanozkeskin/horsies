@@ -147,6 +147,7 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     let waited = app.wait(run, OPEN_PROBE).await;
     match waited {
         Ok(WaitAnswer::StillOpen(open)) => {
+            // guarantee: G1
             assert_eq!(open.state, WorkflowRunStateCode::Active)
         }
         other => panic!("a wait on an open graph read {other:?}"),
@@ -154,6 +155,7 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     let state = app.state(run).await.expect("state of the dag");
     match state.state {
         WorkflowRunStatus::Open(open) => {
+            // guarantee: G2
             assert_eq!(open.code, horsies::WorkflowRunOpenCode::Active)
         }
         other => panic!("state {other}"),
@@ -166,13 +168,16 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     listed.sort();
     let mut expected: Vec<String> = all_dag_nodes().into_iter().map(str::to_owned).collect();
     expected.sort();
+    // guarantee: G3
     assert_eq!(listed, expected);
     for step in &steps {
         match step {
             StepFacts::Open(open) => {
                 if open.node.as_deref() == Some("fetch") {
+                    // guarantee: G4
                     assert_eq!(open.state, StepOpenCode::Started, "{step}");
                 } else {
+                    // guarantee: G11
                     assert!(
                         matches!(open.run, OpenStepRun::StepRunNotMadeYet),
                         "node {:?} has a run before its parents ended: {step}",
@@ -190,8 +195,10 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
         .filter(|key| key.starts_with(&format!("{DAG}:")))
         .collect();
     let expected_started: BTreeSet<String> = [key_of(DAG, "fetch")].into_iter().collect();
+    // guarantee: E7
     assert_eq!(started, expected_started);
     let pending = read_pair(app, run, "merge").await;
+    // guarantee: G17
     assert!(
         matches!(pending.facts, StepFacts::Open(_)),
         "{:?}",

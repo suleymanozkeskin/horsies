@@ -117,7 +117,9 @@ function checkFirstAttemptEnd(
   attempt: H.AttemptEnded,
   worker: H.WorkerId,
 ): void {
+  // guarantee: R14
   assert.ok(invariants.isSameId(attempt.worker, worker), `${key}: ended on ${attempt.worker.toText()}, the worker is ${worker.toText()}`);
+  // guarantee: R10
   assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(attempt)}`);
 
   if (attempt.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
@@ -128,8 +130,11 @@ function checkFirstAttemptEnd(
     ? "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
     : "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS";
 
+  // guarantee: X1
   assert.equal(attempt.end.code, code, `${key}: ended ${attempt.end.code}, expected ${code}`);
+  // guarantee: X2
   assert.equal(attempt.exitKind, "OS_SIGNAL", `${key}: exit kind ${String(attempt.exitKind)}`);
+  // guarantee: R15
   assert.equal(attempt.exitValue, SIGKILL_NUMBER, `${key}: exit value ${String(attempt.exitValue)}`);
 }
 

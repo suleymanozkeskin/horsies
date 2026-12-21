@@ -43,6 +43,7 @@ def is_cancelled_by_ending(outcome: object) -> bool:  # SAFETY: `outcome` is a v
 async def wait_ending(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, subject: str) -> None:
     async def read() -> bool | None:
         state = await app.state(run)
+        # guarantee: G9
         assert isinstance(state, horsies.Found), state
         return True if state.value.state == horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING) else None
 
@@ -68,6 +69,7 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
             applied = await app.cancel(
                 run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='flt02: let the node finish'
             )
+            # guarantee: G4
             assert isinstance(applied, horsies.Applied), applied
         for subject, run in (('drain_retried', retried), ('drain_default', default)):
             await wait_ending(app, run, subject=subject)
@@ -81,12 +83,14 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
 
         # Both runs end CANCELLED by the operator, read the same on every surface.
         for subject, run in (('drain_retried', retried), ('drain_default', default)):
+            # guarantee: R10
             assert is_cancelled_by_operator(ends[subject]), f'{subject}: {ends[subject]}: {await describe_run(app, run)}'
             await inv.check_end_reads(app, run, horsies.RunEndKind.CANCELLED, is_cancelled_by_operator, subject=subject)
 
         # The nodes: the retried node ends cancelled (its retry is not begun), the default node ends failed as lost.
         retried_read = await node_read(app, retried, 'node', prog.retried_node)
         default_read = await node_read(app, default, 'node', prog.default_node)
+        # guarantee: R31p
         assert is_cancelled_by_ending(retried_read.outcome), retried_read
         assert isinstance(retried_read.facts, horsies.StepEnded) and retried_read.facts.end is horsies.RunEndKind.CANCELLED
         assert is_lost_with_worker(default_read.outcome), default_read

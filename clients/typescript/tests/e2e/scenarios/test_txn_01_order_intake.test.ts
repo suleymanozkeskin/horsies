@@ -40,6 +40,7 @@ function requireKind<O extends { readonly kind: string }, K extends O["kind"]>(
   subject: string,
 ): Extract<O, { readonly kind: K }> {
   if (outcome.kind !== kind) {
+    // guarantee: R07p
     assert.fail(`${subject}: ${JSON.stringify(outcome)}`);
   }
 
@@ -99,6 +100,7 @@ async function placeOrder(
         return undefined;
       });
 
+      // guarantee: O15p
       assert.equal(outcome.kind, "COMMITTED", JSON.stringify(outcome));
     } else {
       const rollback = new Error("rollback the order transaction");
@@ -118,9 +120,11 @@ async function placeOrder(
         rolledBack = error === rollback;
       }
 
+      // guarantee: O16p
       assert.ok(rolledBack, `o2: the transaction rollback did not happen: ${String(caught)}`);
     }
 
+    // guarantee: O22p
     assert.ok(raw !== undefined, `${orderId}: the transaction body made no calls`);
 
     if (raw === undefined) {
@@ -155,6 +159,7 @@ async function assertRolledBackCall(
 ): Promise<void> {
   const answer = await read();
 
+  // guarantee: P8-3
   assert.equal(answer.kind, "CALL_NOT_COMMITTED", `o2: a held call of the rolled back transaction (${label}): ${JSON.stringify(answer)}`);
 }
 
@@ -162,6 +167,7 @@ async function assertNoRun(app: H.Horsies, run: unknown, subject: string): Promi
   const readState = app.state as unknown as (run: unknown) => Promise<{ readonly kind: string }>;
   const state = await readState.call(app, run);
 
+  // guarantee: S21
   assert.notEqual(state.kind, "FOUND", `${subject}: a run exists after the rollback: ${JSON.stringify(state)}`);
 }
 

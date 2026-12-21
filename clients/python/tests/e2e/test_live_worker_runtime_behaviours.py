@@ -41,9 +41,12 @@ async def test_live_worker_fencing_token_monotonic_and_task_timeout(db_url: str,
 
             # 1. Fencing token increases across retry attempts.
             sent = await send_ready(app, fencing_retry_task, str(tok_log))
+            # guarantee: C19
             assert isinstance(sent, horsies.Sent), sent
             out = await app.wait(sent.run, max_wait=timedelta(seconds=15))
+            # guarantee: O3
             assert isinstance(out, horsies.Completed), out
+            # guarantee: O05p
             assert out.value['attempt'] == 2
             lines = [line.strip() for line in tok_log.read_text(encoding='utf-8').splitlines() if line.strip()]
             assert len(lines) == 2, lines

@@ -26,6 +26,7 @@ type Role = "HOLDS_PLACE" | "WAITS_FOR_PLACE";
 async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]> {
   const found = await app.limits.listRuns(TENANT_NAME, { role, key, pageSize: invariants.PAGE_SIZE });
 
+  // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   return found.kind === "FOUND" ? found.value.items.map((item) => item.run.toText()) : [];
@@ -69,6 +70,7 @@ async function runMode(mode: Mode): Promise<void> {
       // The sent run takes the one place of its key.
       const sent = await harness.whenRangeOpen(() => app.send(prog.work, { tenant: KEY, ref: "sent" }));
 
+      // guarantee: R09p
       assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
       if (sent.kind !== "SENT") {
@@ -80,6 +82,7 @@ async function runMode(mode: Mode): Promise<void> {
       // The durable step of the same key value waits for the place.
       const stepFlow = await app.start(prog.stepFlow, { tenant: KEY, ref: "step" });
 
+      // guarantee: R10p
       assert.equal(stepFlow.kind, "STARTED", JSON.stringify(stepFlow));
 
       if (stepFlow.kind !== "STARTED") {

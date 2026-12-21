@@ -127,6 +127,7 @@ async fn expect_completed_end<T: PartialEq + std::fmt::Debug>(
     subject: &str,
 ) {
     match result {
+        // guarantee: W1
         Ok(found) => assert_eq!(&found, expected, "{subject}"),
         Err(failure) => panic!("{subject}: the run did not complete: {failure}"),
     }
@@ -220,6 +221,7 @@ async fn scenario(mode: Mode) {
         .collect();
     for body in ["schema", "seed"] {
         for key in service_keys() {
+            // guarantee: W11
             assert!(
                 at_kill.contains(&body_key(body, key)),
                 "the body {body} {key} was not running in the killed worker: {at_kill:?}"
@@ -271,6 +273,7 @@ async fn scenario(mode: Mode) {
         .step(&root, 3u32, program::provision_definition())
         .await
         .expect("the provision step of the root");
+    // guarantee: D02p
     assert!(
         matches!(&root_node.outcome, Some(Ok(found)) if *found == expected_provision()),
         "{root_node:?}"
@@ -298,6 +301,7 @@ async fn scenario(mode: Mode) {
             )
             .await
             .expect("the service node");
+        // guarantee: D57p
         assert!(
             matches!(&node.outcome, Some(Ok(found)) if *found == expected_service(name)),
             "{node:?}"
@@ -306,28 +310,33 @@ async fn scenario(mode: Mode) {
             .step(service, 4u32, program::migrate_definition())
             .await
             .expect("the migrate step of the service");
+        // guarantee: T08p
         assert!(
             matches!(&step.outcome, Some(Ok(found)) if *found == expected_migrate(name)),
             "{step:?}"
         );
     }
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
+    // guarantee: W8
     assert_eq!(
         invariants::read_text(&fresh, &root).await,
         completed_text(&expected_root()),
         "a fresh app read the root"
     );
+    // guarantee: D15p
     assert_eq!(
         invariants::read_text(&fresh, &provision).await,
         completed_text(&expected_provision()),
         "a fresh app read the graph"
     );
     for ((name, service), (_, migrate)) in services.iter().zip(&migrates) {
+        // guarantee: D21p
         assert_eq!(
             invariants::read_text(&fresh, service).await,
             completed_text(&expected_service(name)),
             "a fresh app read {name}"
         );
+        // guarantee: D28p
         assert_eq!(
             invariants::read_text(&fresh, migrate).await,
             completed_text(&expected_migrate(name)),

@@ -71,6 +71,7 @@ async def run_names(
     app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: timedelta
 ) -> tuple[horsies.AnyDurableRunRef, horsies.DurableWaitOutcome[object, object]]:
     started = await when_range_open(lambda: app.start(prog.failure_catalogue, CatalogueIn(names=names)))
+    # guarantee: B07
     assert isinstance(started, horsies.Started), started
     end = await wait_for_end(app, started.run, bound=bound)
     return started.run, end
@@ -81,21 +82,29 @@ async def check_steps(
 ) -> dict[tuple[str, str], int]:
     """The attempts and the step reads of each step of `run`; gives the body starts that the steps make."""
     task_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
+    # guarantee: RR2
     assert len(task_numbers) == len(names), task_numbers
     starts: dict[tuple[str, str], int] = {}
     for number, name in zip(task_numbers, names, strict=True):
         ref = (await task_run_refs(app, run, prog.tasks[name], [number]))[0]
         attempts = await inv.attempts(app, ref)
+        # guarantee: E5
         assert len(attempts) == EXPECTED_ATTEMPTS[name], f'{name}: {len(attempts)} attempts: {attempts}'
+        # guarantee: E6
         assert all(isinstance(a, horsies.AttemptEnded) for a in attempts), (name, attempts)
         end_code = expected_end(name, mode)
         for attempt in attempts:
+            # guarantee: K1
             assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
             if name in ('exhausts', 'blocked_by_deadline'):
+                # guarantee: T04p
                 assert isinstance(attempt.end, horsies.AttemptFailed), (name, attempt)
+                # guarantee: D35p
                 assert attempt.end.error.code == f'DUR06_{end_code}', (name, attempt)
             else:
+                # guarantee: C13
                 assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
+                # guarantee: R1
                 assert attempt.end.code == end_code, (name, attempt)
         starts[(name, 'step')] = EXPECTED_ATTEMPTS[name]
         found = await app.step(run, number, prog.tasks[name])

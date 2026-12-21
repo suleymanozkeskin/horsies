@@ -132,6 +132,7 @@ where
     R::EndReason: Reason,
 {
     match outcome {
+        // guarantee: R08p
         Err(WaitError::NotCompleted(failure)) => assert_eq!(
             Reason::code(&failure.reason),
             code,
@@ -208,12 +209,15 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .map(|start| start.key)
         .collect();
+    // guarantee: R09p
     assert_eq!(
         keys,
         ["u1".to_owned(), "u2".to_owned()].into_iter().collect(),
         "the unload bodies at their gates"
     );
+    // guarantee: R10p
     assert_eq!(place_of(&app, &unloads[0]).await, LimitPlace::HoldsPlace);
+    // guarantee: R12p
     assert_eq!(place_of(&app, &unloads[2]).await, LimitPlace::WaitsForPlace);
 
     // limit_where set_max_open|caller_send: a live bound of three lets the next waiting unload begin at once.
@@ -223,7 +227,9 @@ async fn scenario(mode: Mode) {
         .await;
     match raised {
         SetMaxOpenOutcome::MaxOpenChanged(changed) => {
+            // guarantee: C11
             assert_eq!(changed.max_open, DOCK_RAISED_MAX_OPEN);
+            // guarantee: R33p
             assert_eq!(changed.holders_above, 0);
         }
         other => panic!("set_max_open: {other:?}"),

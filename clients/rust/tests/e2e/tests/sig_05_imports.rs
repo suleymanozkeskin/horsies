@@ -218,6 +218,7 @@ async fn scenario(mode: Mode) {
         .await;
     match again {
         EndRequestOutcome::EarlierEndRequestKept { window_ends_at } => {
+            // guarantee: P8-7
             assert_eq!(window_ends_at, windows["JD"])
         }
         other => panic!("JD second request_end: {other:?}"),
@@ -271,8 +272,10 @@ async fn scenario(mode: Mode) {
                 .iter()
                 .filter(|row| matches!(row.event, WorkflowRunEvent::EndRequested { .. }))
                 .count();
+            // guarantee: D36p
             assert_eq!(requests, 1, "{job}: end requests recorded");
             let causes = invariants::state_causes(&app, root).await;
+            // guarantee: R32p
             assert_eq!(
                 causes
                     .iter()
@@ -292,6 +295,7 @@ async fn scenario(mode: Mode) {
             stage: "child".to_owned(),
             label: child_label(job, "keep"),
         };
+        // guarantee: D18p
         assert_eq!(
             keep.read_text(&app).await,
             completed_text(&expected_done),
@@ -315,6 +319,7 @@ async fn scenario(mode: Mode) {
         };
         match definition {
             StepFacts::Released(released) => {
+                // guarantee: D16p
                 assert_eq!(&released.child, keep.id(), "{job}: released child")
             }
             other => panic!("{job}: keep step facts {other}"),
@@ -352,6 +357,7 @@ async fn scenario(mode: Mode) {
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
     for (job, _, _) in JOBS {
         let keep = &kids[job]["keep"];
+        // guarantee: X07p
         assert_eq!(
             keep.read_text(&fresh).await,
             keep.read_text(&app).await,

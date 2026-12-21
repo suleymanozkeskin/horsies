@@ -122,6 +122,7 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.Any
 
 async def signal_order(app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
+    # guarantee: E09p
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
 
 
@@ -146,13 +147,17 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             tracer = TracerProvider().get_tracer('obs03-test')
             with tracer.start_as_current_span('obs03-start') as sending:
                 started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
+                # guarantee: O16
                 assert isinstance(started, horsies.Started), started
                 root = started.run
                 root_trace = f'{sending.get_span_context().trace_id:032x}'
                 root_span_id = f'{sending.get_span_context().span_id:016x}'
             state = await app.state(root)
+            # guarantee: O5
             assert isinstance(state, horsies.Found), state
+            # guarantee: E15
             assert state.value.trace_id is not None
+            # guarantee: E14p
             assert uuid.UUID(state.value.trace_id).int == int(root_trace, 16), (state.value.trace_id, root_trace)
             orders = await order_runs(app, prog, root)
             for order_id in APPROVED_ORDERS:

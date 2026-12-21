@@ -132,6 +132,7 @@ async fn scenario(mode: Mode) {
     .await;
     let waiting = wait_waiting(&app, 3, "the recorded send waits for the place of the key").await;
     match wait_for_end(&app, &send_flow, STEP_BOUND).await {
+        // guarantee: R08p
         Ok(actual) => assert_eq!(
             actual,
             FlowOut {
@@ -147,10 +148,12 @@ async fn scenario(mode: Mode) {
     })
     .await;
     wait_began(&url, "other", "the run of another key at its gate").await;
+    // guarantee: R09p
     assert_eq!(
         runs_at(&app, LimitRole::HoldsPlace, OTHER_KEY).await.len(),
         1
     );
+    // guarantee: R10p
     assert_eq!(
         runs_at(&app, LimitRole::HoldsPlace, KEY).await,
         vec![sent_run.id().to_string()]
