@@ -13,7 +13,12 @@ use super::{
     MAX_REQUEST_BODY_BYTES,
 };
 use crate::operations::wire::families::sends::test_support::client_on;
+use crate::test_support::own_process::OwnProcess;
 use crate::test_support::TestDatabase;
+
+/// The module runs in a process of its own: a client call is refused in a process that an in-process child host
+/// test marked as one that runs task bodies.
+const OWN_PROCESS: OwnProcess = OwnProcess::of_module("web::tests", "wt_");
 
 /// A URL whose server never answers: nothing listens on port 1.
 const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
@@ -59,6 +64,9 @@ async fn answer(
 
 #[test]
 fn a_read_route_needs_the_view_verdict_and_the_page_needs_none() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     for path in [
         "/api/tasks",
         "/api/tasks/0190a3c0-0000-7000-8000-000000000001",
@@ -84,6 +92,9 @@ fn a_read_route_needs_the_view_verdict_and_the_page_needs_none() {
 
 #[test]
 fn an_action_route_needs_the_act_verdict_only_while_actions_are_enabled() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let path = "/api/tasks/0190a3c0-0000-7000-8000-000000000001/cancel";
     assert_eq!(
         route_access(Actions::Enabled, &Method::POST, path).need,
@@ -97,6 +108,9 @@ fn an_action_route_needs_the_act_verdict_only_while_actions_are_enabled() {
 
 #[tokio::test]
 async fn a_refused_view_answers_403_before_any_database_read() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let refused = AccessGrant {
         view: Verdict::Refused,
@@ -111,6 +125,9 @@ async fn a_refused_view_answers_403_before_any_database_read() {
 
 #[tokio::test]
 async fn the_policy_refusal_answers_without_a_handler() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let refused = AccessGrant {
         view: Verdict::Refused,
         act: Verdict::NotAsked,
@@ -129,6 +146,9 @@ async fn the_policy_refusal_answers_without_a_handler() {
 
 #[tokio::test]
 async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_again() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
 
     let (first, first_body) = answer(&handler, get_request("/api/tasks"), ALLOWED).await;
@@ -148,6 +168,9 @@ async fn a_read_on_an_unreachable_database_answers_503_and_each_request_asks_aga
 
 #[tokio::test]
 async fn the_meta_route_answers_a_failed_connect_with_its_own_code() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let grant = AccessGrant {
         view: Verdict::Allowed,
@@ -182,6 +205,9 @@ const DATABASE_READ_ROUTES: [&str; 13] = [
 
 #[tokio::test]
 async fn a_database_failure_that_may_clear_is_503_on_every_route_kind() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
 
     let mut answers = Vec::new();
@@ -211,6 +237,9 @@ async fn a_database_failure_that_may_clear_is_503_on_every_route_kind() {
 
 #[tokio::test]
 async fn an_unknown_api_path_answers_404_with_its_own_code() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let public = AccessGrant {
         view: Verdict::NotAsked,
@@ -225,6 +254,9 @@ async fn an_unknown_api_path_answers_404_with_its_own_code() {
 
 #[tokio::test]
 async fn the_page_is_served_with_no_verdict_and_names_its_mount() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let public = AccessGrant {
         view: Verdict::NotAsked,
@@ -257,6 +289,9 @@ const CANCEL_BODY: &str = r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#;
 
 #[tokio::test]
 async fn action_guard_order_and_intent_check() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let both = AccessGrant {
         view: Verdict::Allowed,
@@ -316,6 +351,9 @@ async fn action_guard_order_and_intent_check() {
 
 #[tokio::test]
 async fn an_action_is_refused_while_actions_are_disabled() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Disabled);
     let view_only = AccessGrant {
         view: Verdict::Allowed,
@@ -351,6 +389,9 @@ async fn a_grant_that_skips_a_needed_verdict_is_a_defect() {
 
 #[tokio::test]
 async fn a_refused_act_on_the_meta_route_is_not_a_refusal() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let refused_act = AccessGrant {
         view: Verdict::Allowed,
         act: Verdict::Refused,
@@ -383,6 +424,9 @@ fn body_of_length(length: usize) -> String {
 
 #[tokio::test]
 async fn a_body_over_the_bound_is_refused_after_the_verdicts() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let (path, _body) = ACTION_ROUTES[2];
     let over = body_of_length(MAX_REQUEST_BODY_BYTES + 1);
@@ -414,6 +458,9 @@ async fn a_body_over_the_bound_is_refused_after_the_verdicts() {
 
 #[tokio::test]
 async fn a_body_over_the_bound_with_an_unknown_key_is_413_on_every_action_route() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_on(UNREACHABLE_URL, Actions::Enabled);
     let over = body_of_length(MAX_REQUEST_BODY_BYTES + 1);
 
@@ -449,6 +496,9 @@ const PUBLIC: AccessGrant = AccessGrant {
 
 #[tokio::test]
 async fn a_built_asset_is_served_with_its_bytes() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
 
     let parts = handler.handle(get_request("/assets/app.js"), PUBLIC).await;
@@ -465,6 +515,9 @@ async fn a_built_asset_is_served_with_its_bytes() {
 
 #[tokio::test]
 async fn a_path_that_leaves_the_asset_folder_gets_the_page_and_never_a_file() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let handler = handler_with_assets(UNREACHABLE_URL, MemoryAssets::standard());
 
     for path in [
@@ -486,6 +539,9 @@ async fn a_path_that_leaves_the_asset_folder_gets_the_page_and_never_a_file() {
 
 #[tokio::test]
 async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
     let database = TestDatabase::create().await;
     let handler = handler_with_assets(database.url(), MemoryAssets::empty());
 
@@ -496,4 +552,9 @@ async fn a_missing_embedded_index_is_a_factual_503_while_the_api_still_answers()
     assert_eq!(page_body["code"], "ASSETS_MISSING");
     assert_eq!(page_body["detail"], ASSETS_MISSING_DETAIL);
     assert_eq!(api_status, StatusCode::OK, "{api_body}");
+}
+
+#[test]
+fn the_handler_tests_run_in_a_process_of_their_own() {
+    OWN_PROCESS.run_module();
 }
