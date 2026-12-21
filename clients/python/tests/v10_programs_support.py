@@ -253,33 +253,33 @@ def install_all_fake_clients(*, database_url: str | None = None) -> InstalledFak
 
     qs_clients = importlib.import_module('quick_start.clients')
     if not hasattr(qs_clients, 'mailer'):
-        qs_clients.mailer = FakeQuickStartMailer()
+        setattr(qs_clients, 'mailer', FakeQuickStartMailer())
 
     ks_clients = importlib.import_module('keyed_send.clients')
     if not hasattr(ks_clients, 'report_store'):
-        ks_clients.report_store = FakeReportStore()
+        setattr(ks_clients, 'report_store', FakeReportStore())
 
     do_clients = importlib.import_module('durable_order.clients')
     if not hasattr(do_clients, 'inventory_client'):
-        do_clients.inventory_client = FakeInventoryClient()
+        setattr(do_clients, 'inventory_client', FakeInventoryClient())
     if not hasattr(do_clients, 'shipping_client'):
-        do_clients.shipping_client = FakeShippingClient()
+        setattr(do_clients, 'shipping_client', FakeShippingClient())
     if not hasattr(do_clients, 'payment_client'):
-        do_clients.payment_client = FakePaymentClient()
+        setattr(do_clients, 'payment_client', FakePaymentClient())
 
     gf_clients = importlib.import_module('graph_fanout.clients')
     if not hasattr(gf_clients, 'file_processor'):
-        gf_clients.file_processor = FakeFileProcessor()
+        setattr(gf_clients, 'file_processor', FakeFileProcessor())
 
     ab_clients = importlib.import_module('billing.clients')
     if not hasattr(ab_clients, 'stripe_client'):
-        ab_clients.stripe_client = FakeStripeClient()
+        setattr(ab_clients, 'stripe_client', FakeStripeClient())
     if not hasattr(ab_clients, 'mailer'):
-        ab_clients.mailer = FakeBillingMailer()
+        setattr(ab_clients, 'mailer', FakeBillingMailer())
     if not hasattr(ab_clients, 'metrics'):
-        ab_clients.metrics = FakeBillingMetrics()
+        setattr(ab_clients, 'metrics', FakeBillingMetrics())
     if not hasattr(ab_clients, 'ledger_client'):
-        ab_clients.ledger_client = FakeLedgerClient()
+        setattr(ab_clients, 'ledger_client', FakeLedgerClient())
 
     return InstalledFakeClients(
         quick_start_mailer=qs_clients.mailer,

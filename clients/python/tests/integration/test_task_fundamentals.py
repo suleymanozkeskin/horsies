@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol, cast
 
 import pydantic
 import pytest
@@ -18,6 +19,10 @@ Q_SLOW = horsies.Queue('slow', priority=5)
 class DataErr(horsies.Error, code='DATA_ERR'):
     detail_text: str
     extra: dict[str, int]
+
+
+class _CodedError(Protocol):
+    __horsies_error_code__: str
 
 
 class RetryableErr(horsies.Error, code='RETRYABLE_ERR'):
@@ -273,7 +278,7 @@ async def _send_and_run[In, T, E](
     return await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
 
-async def _attempts(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptOpen | horsies.AttemptEnded, ...]:
+async def _attempts(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptFacts, ...]:
     found = await rt.app.attempts(run)
     assert isinstance(found, horsies.Found), found
     return found.value
@@ -294,6 +299,7 @@ async def test_a_task_receives_and_returns_int_float_str_bool_and_none(db_url: s
     value = Scalars(whole=-7, fraction=2.5, text='héllo "quoted"', flag=True, nothing=None)
     async with await _open(db_url) as rt:
         out = await _send_and_run(rt, _scalars, value)
+    assert isinstance(out, horsies.Completed), out
     assert out == horsies.Completed(value)
     assert isinstance(out.value.whole, int) and isinstance(out.value.fraction, float)
     assert out.value.flag is True and out.value.nothing is None
@@ -348,7 +354,8 @@ async def test_an_explicit_error_result_keeps_its_code_and_its_fields(db_url: st
         out = await _send_and_run(rt, _data_error, 'disk full')
     assert out == DataErr(detail_text='disk full', extra={'a': 1})
     assert isinstance(out, DataErr), out
-    assert out.__horsies_error_code__ == 'DATA_ERR'
+    # SAFETY: the error decorator sets `__horsies_error_code__` on the error class; the protocol lets the test read it
+    assert cast('_CodedError', out).__horsies_error_code__ == 'DATA_ERR'
 
 
 @pytest.mark.integration
@@ -362,6 +369,7 @@ async def test_an_uncaught_exception_fails_the_task_as_unhandled_exception(db_ur
         attempts = await _attempts(rt, sent.run)
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
     assert out.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert out.reason.detail is not None
     assert 'ValueError' in out.reason.detail and 'bad value x' in out.reason.detail
     assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded)
     assert isinstance(attempts[0].end, horsies.AttemptEndedByHorsies)

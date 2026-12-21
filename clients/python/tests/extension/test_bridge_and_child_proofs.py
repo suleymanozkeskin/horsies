@@ -14,7 +14,6 @@ import asyncio
 import contextvars
 import os
 import pathlib
-import signal
 import subprocess
 import sys
 import threading
@@ -94,7 +93,6 @@ def test_proof_2_child_signal_disposition_and_exec_reset() -> None:
     """Proof 2: child ignores SIGINT, uses no-op handler for SIGTERM, and exec'd grandchild dies on SIGTERM."""
     script = """
 import os
-import signal
 import subprocess
 import sys
 import time

@@ -139,6 +139,7 @@ async def test_the_health_report_gives_a_draining_child_its_running_drain_clock_
     deadline = datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc)
     async with await _open(db_url) as rt:
         with psycopg.connect(db_url, autocommit=True) as connection:
+            # SAFETY: the test writes a raw snapshot row with the SQL text and parameters of the core table
             connection.execute(_SNAPSHOT_WITH_TWO_CHILDREN, (started, deadline))  # pyright: ignore[reportArgumentType]
         workers = await _workers(rt)
     serving, draining = workers[111].child_processes
@@ -155,6 +156,7 @@ async def test_the_database_refuses_a_draining_child_without_a_drain_clock(db_ur
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
             with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_child_drain_clocks'):
+                # SAFETY: the test writes a raw snapshot row with the SQL text of the core table
                 connection.execute(  # pyright: ignore[reportArgumentType]
                     _SNAPSHOT_WITH_TWO_CHILDREN.replace('ARRAY[%s]::timestamptz[], ARRAY[%s]::timestamptz[]', "'{}', '{}'")
                 )
