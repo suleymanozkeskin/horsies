@@ -69,13 +69,13 @@ def execution_mode_matches_marker(
             assert_never(unreachable)
 
 L2_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses'
+    'website/src/content/docs/workers/heartbeats-recovery.md#the-reaper'
 )
 L4_FAIL_CLOSED_DOC_REF: Final = (
-    'website/src/content/docs/workers/worker-architecture.md#what-it-handles'
+    'website/src/content/docs/workers/worker-architecture.md#the-process-tree'
 )
 L5_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#the-run-lease-of-a-child'
+    'website/src/content/docs/workers/heartbeats-recovery.md#the-watchdog'
 )
 
 FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5})
@@ -2397,7 +2397,7 @@ def decide_l40_verdict(obs: L40Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 L44_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
+    'website/src/content/docs/workers/heartbeats-recovery.md#example-a-worker-dies-and-another-finishes-the-run'
 )
 L44_HARNESS_KILL_EXIT_CODE: Final = 137
 
@@ -2776,7 +2776,7 @@ def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 L45_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats'
+    'website/src/content/docs/workers/worker-architecture.md#where-the-time-limits-live'
 )
 
 # The burn outlasts the fail-closed window W by this margin, so a false

@@ -284,7 +284,7 @@ id = "L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -295,7 +295,7 @@ id = "L37-rust-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -306,7 +306,7 @@ id = "L37-ts-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
