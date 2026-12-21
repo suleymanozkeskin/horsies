@@ -25,7 +25,7 @@ use crate::broker::outbox::{
     DeferredVerb, HeldWrite, HeldWriteError, OutboxError, RunDefinition,
     CALLER_COMMAND_PAYLOAD_MAXIMUM,
 };
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{RetentionKind, WorkflowForm};
 use crate::broker::repeat::{
     read_deadline, read_due, read_trace, write_deadline, write_due, write_len_prefixed,
     write_trace, BinaryReader, TextFormKind,
@@ -50,11 +50,25 @@ const _: () = assert!(
 );
 
 /// The retention of an outbox item: the call's retention name, resolved to its
-/// class id at the relay.
+/// class id at the relay, or `NotSet` when the call named none (the relay then
+/// takes the target's registered retention class).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutboxRetention {
     Days(i16),
     Forever,
+    NotSet,
+}
+
+impl OutboxRetention {
+    /// The retention class kind of an explicit retention, or `None` when the
+    /// call named none.
+    pub(crate) fn kind(self) -> Option<RetentionKind> {
+        match self {
+            Self::Days(days) => Some(RetentionKind::Period { days }),
+            Self::Forever => Some(RetentionKind::Forever),
+            Self::NotSet => None,
+        }
+    }
 }
 
 /// The stored idempotency key of an outbox item. `key_digest` is present when
@@ -264,6 +278,7 @@ fn write_retention(buf: &mut Vec<u8>, retention: OutboxRetention) {
             buf.extend_from_slice(&days.to_be_bytes());
         }
         OutboxRetention::Forever => buf.push(2),
+        OutboxRetention::NotSet => buf.push(3),
     }
 }
 
@@ -277,6 +292,7 @@ fn read_retention(reader: &mut BinaryReader<'_>) -> Result<OutboxRetention, Outb
             .map(OutboxRetention::Days)
             .map_err(|_| malformed("bad retention days")),
         2 => Ok(OutboxRetention::Forever),
+        3 => Ok(OutboxRetention::NotSet),
         _ => Err(malformed("bad retention tag")),
     }
 }

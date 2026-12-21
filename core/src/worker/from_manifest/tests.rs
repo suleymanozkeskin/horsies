@@ -137,7 +137,7 @@ pub(super) fn definitions() -> AppDefinitions {
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                retention: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             },
             options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
             published_value_names: Vec::new(),

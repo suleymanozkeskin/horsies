@@ -769,14 +769,18 @@ mod widened_for_tests {
                 queue_name,
                 execution_mode,
                 run_limit,
-                retention: _,
+                retention,
             } => DeclaredTaskPlacement::Queued {
                 queue_name: Some(queue_name.clone()),
                 execution_mode: *execution_mode,
                 run_limit: run_limit.clone(),
                 cancel_grace: DeclaredCancelGrace::NotSet,
                 on_stop_request: DeclaredOnStopRequest::NotSet,
-                retention: Some(widened_default_retention()),
+                retention: Some(
+                    (*retention)
+                        .map(retention_of)
+                        .unwrap_or_else(widened_default_retention),
+                ),
             },
             TaskPlacement::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
         };
@@ -812,7 +816,12 @@ mod widened_for_tests {
             wake_up_priority: Some(version.wake_up_priority.into()),
             execution_mode: version.execution_mode,
             run_limit: version.run_limit.clone(),
-            retention: Some(widened_default_retention()),
+            retention: Some(
+                version
+                    .retention
+                    .map(retention_of)
+                    .unwrap_or_else(widened_default_retention),
+            ),
             run_deadline: match version.run_deadline {
                 crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))

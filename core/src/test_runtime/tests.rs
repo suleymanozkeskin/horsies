@@ -86,7 +86,7 @@ fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
             queue_name: "default".to_owned(),
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         TaskKind::DatabaseStep => TaskPlacement::DatabaseStep,
     };
@@ -105,7 +105,7 @@ fn blocking_task() -> TaskDeclaration {
             queue_name: "default".to_owned(),
             execution_mode: ExecutionMode::SharedThread,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         ..task(BLOCKING, TaskKind::Queued)
     }
@@ -128,7 +128,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
         run_hooks: Vec::new(),
         step_definitions: form_steps,
         signals: Vec::new(),
-        retention: None,
+        retention: Some(RetentionKind::Period { days: 14 }),
     }
 }
 

@@ -3795,3 +3795,67 @@ async fn registration_and_takeover_refuse_missing_or_unregistered_retention_clas
 
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class() {
+    let db = TestDatabase::create().await;
+    let mut admin = db.connect().await;
+
+    let class_30 = RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 30 },
+    };
+    let mut first = empty_request("wf-ret-first");
+    first.queues.push(uncapped_queue("default", 50));
+    first
+        .workflows
+        .push(simple_workflow("wf.ret", WorkflowForm::DurableFunction));
+    first.retention_classes.push(class_30);
+    first.workflow_versions.push(simple_version(
+        "wf.ret",
+        1,
+        "default",
+        ExecutionMode::SharedAsync,
+    ));
+    let first_ids = register_worker(&mut admin, &first).await.unwrap();
+    let version_id = first_ids.workflow_versions[&("wf.ret".to_owned(), 1)];
+    let first_class = first_ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: RetentionKind::Period { days: 14 },
+    }];
+    let stored_before: i16 = admin
+        .query_one(
+            "SELECT retention_class_id FROM horsies.horsies_workflow_versions \
+             WHERE workflow_version_id = $1",
+            &[&version_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_before, first_class);
+
+    let mut second = empty_request("wf-ret-second");
+    second.queues.push(uncapped_queue("default", 50));
+    second
+        .workflows
+        .push(simple_workflow("wf.ret", WorkflowForm::DurableFunction));
+    second.retention_classes.push(class_30);
+    let mut version = simple_version("wf.ret", 1, "default", ExecutionMode::SharedAsync);
+    version.retention = Some(RetentionKind::Period { days: 30 });
+    second.workflow_versions.push(version);
+    let second_ids = register_worker(&mut admin, &second).await.unwrap();
+    let new_class = second_ids.retention_classes[&class_30];
+    assert_ne!(new_class, first_class);
+    let stored_after: i16 = admin
+        .query_one(
+            "SELECT retention_class_id FROM horsies.horsies_workflow_versions \
+             WHERE workflow_version_id = $1",
+            &[&version_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_after, new_class);
+
+    db.drop().await;
+}

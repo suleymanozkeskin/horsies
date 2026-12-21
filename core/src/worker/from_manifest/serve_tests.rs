@@ -648,7 +648,7 @@ fn shared_thread_definitions() -> AppDefinitions {
         queue_name: "default".to_owned(),
         execution_mode: ExecutionMode::SharedThread,
         run_limit: None,
-        retention: None,
+        retention: Some(crate::broker::registries::RetentionKind::Period { days: 14 }),
     };
     defs.tasks[0].options =
         TaskOptionsSpec::from_encoded(br#"{"timeout_micros":30000000}"#.to_vec());

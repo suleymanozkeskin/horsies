@@ -245,7 +245,7 @@ fn probe_registration() -> RegistrationRequest {
                 queue_name: "default".to_owned(),
                 execution_mode: ExecutionMode::Isolated,
                 run_limit: None,
-                retention: None,
+                retention: Some(RetentionKind::Forever),
             },
             options: TaskOptionsSpec::from_encoded(b"opts:pgbouncer_probe_task".to_vec()),
             published_value_names: vec![],

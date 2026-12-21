@@ -3298,6 +3298,12 @@ async fn register_worker_in_tx(
             .stored()
             .map_err(|cause| RegistrationError::InvalidDeclaration(cause.to_string()))?;
         let signal_name_ids = version_signal_name_ids(tx, wv, workflow_id, workflow_form).await?;
+        let retention_class_id = resolve_declared_retention_class(
+            &format!("workflow `{}` version {}", wv.workflow_name, wv.version),
+            RetentionFamily::Workflow,
+            wv.retention,
+            &ids.retention_classes,
+        )?;
 
         let existing = tx
             .query_opt(
@@ -3350,6 +3356,13 @@ async fn register_worker_in_tx(
                         signal_name_ids: signal_name_ids.clone(),
                     },
                 )?;
+                tx.execute(
+                    "UPDATE horsies.horsies_workflow_versions \
+                     SET retention_class_id = $2 \
+                     WHERE workflow_version_id = $1",
+                    &[&workflow_version_id, &retention_class_id],
+                )
+                .await?;
 
                 RegisteredVersionPass1 {
                     workflow_version_id,
@@ -3361,12 +3374,6 @@ async fn register_worker_in_tx(
             None => {
                 let new_id =
                     next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
-                let retention_class_id = resolve_declared_retention_class(
-                    &format!("workflow `{}` version {}", wv.workflow_name, wv.version),
-                    RetentionFamily::Workflow,
-                    wv.retention,
-                    &ids.retention_classes,
-                )?;
                 tx.execute(
                     "INSERT INTO horsies.horsies_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \

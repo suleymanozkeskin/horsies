@@ -124,23 +124,22 @@ fn queue_declaration<'a>(
         .ok_or_else(|| invalid_name(field, "queue is not in this app's definitions"))
 }
 
-fn retention_of(retention: RetentionWire) -> OutboxRetention {
+fn explicit_retention(retention: RetentionWire) -> (OutboxRetention, RetentionKind) {
     match retention {
-        RetentionWire::Days(days) => OutboxRetention::Days(days.0),
-        RetentionWire::Forever => OutboxRetention::Forever,
+        RetentionWire::Days(days) => (
+            OutboxRetention::Days(days.0),
+            RetentionKind::Period { days: days.0 },
+        ),
+        RetentionWire::Forever => (OutboxRetention::Forever, RetentionKind::Forever),
     }
 }
 
 fn check_retention(
     defs: &AppDefinitions,
     family: RetentionFamily,
-    retention: OutboxRetention,
+    kind: RetentionKind,
     field: CallField,
 ) -> Result<(), Failure> {
-    let kind = match retention {
-        OutboxRetention::Days(days) => RetentionKind::Period { days },
-        OutboxRetention::Forever => RetentionKind::Forever,
-    };
     let wanted = RetentionClassDeclaration { family, kind };
     defs.retention_classes
         .contains(&wanted)
@@ -152,23 +151,12 @@ fn resolve_outbox_retention(
     defs: &AppDefinitions,
     family: RetentionFamily,
     explicit: Option<RetentionWire>,
-    declared_default: Option<RetentionKind>,
-    owner: &str,
 ) -> Result<OutboxRetention, Failure> {
-    let retention = match explicit {
-        Some(wire) => retention_of(wire),
-        None => match declared_default {
-            Some(RetentionKind::Period { days }) => OutboxRetention::Days(days),
-            Some(RetentionKind::Forever) => OutboxRetention::Forever,
-            None => {
-                return Err(Failure::refused(
-                    RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
-                    &format!("{owner} has no registered retention class"),
-                ));
-            }
-        },
+    let Some(wire) = explicit else {
+        return Ok(OutboxRetention::NotSet);
     };
-    check_retention(defs, family, retention, CallField::Retention)?;
+    let (retention, kind) = explicit_retention(wire);
+    check_retention(defs, family, kind, CallField::Retention)?;
     Ok(retention)
 }
 
@@ -294,7 +282,6 @@ fn raw_task_item(
     let task = task_declaration(defs, task_name)?;
     let TaskPlacement::Queued {
         queue_name: default_queue,
-        retention: declared_retention,
         ..
     } = &task.placement
     else {
@@ -305,13 +292,7 @@ fn raw_task_item(
     if let Some(queue) = queue_override.as_deref() {
         let _queue = queue_declaration(defs, queue, CallField::Task)?;
     }
-    let retention = resolve_outbox_retention(
-        defs,
-        RetentionFamily::Task,
-        item.retention,
-        *declared_retention,
-        &format!("task {task_name}"),
-    )?;
+    let retention = resolve_outbox_retention(defs, RetentionFamily::Task, item.retention)?;
     let declared_run_limit = item
         .run_limit
         .as_ref()
@@ -470,18 +451,8 @@ fn raw_start_item(
     trace: Option<&crate::workflow_engine::start::WorkflowStartTrace>,
     creating_run: Option<Uuid>,
 ) -> Result<(WorkflowStartItem, OutboxRetention), Failure> {
-    let declared = workflow_version_declaration(defs, target)?;
-    let retention = resolve_outbox_retention(
-        defs,
-        RetentionFamily::Workflow,
-        item.retention,
-        declared.retention,
-        &format!(
-            "workflow {} version {}",
-            target.name.as_str(),
-            target.version.0
-        ),
-    )?;
+    let _declared = workflow_version_declaration(defs, target)?;
+    let retention = resolve_outbox_retention(defs, RetentionFamily::Workflow, item.retention)?;
     let declared_run_limit = item
         .run_limit
         .as_ref()

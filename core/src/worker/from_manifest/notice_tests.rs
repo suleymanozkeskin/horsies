@@ -54,7 +54,9 @@ use crate::broker::queue_pauses::{
     pause_queue, resume_queue, QueuePauseOutcome, QueuePauseRequest, QueueResumeOutcome,
     QueueResumeRequest,
 };
-use crate::broker::registries::{ExecutionMode, TaskKind, TaskOptionsSpec, TaskPlacement};
+use crate::broker::registries::{
+    ExecutionMode, RetentionKind, TaskKind, TaskOptionsSpec, TaskPlacement,
+};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::RunEndKind;
 use crate::client::{Connected, FaultSeam};
@@ -168,7 +170,7 @@ fn task_on(name: &str, queue: &str) -> TaskDeclaration {
             queue_name: queue.to_owned(),
             execution_mode: ExecutionMode::Isolated,
             run_limit: None,
-            retention: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
         },
         options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
         published_value_names: Vec::new(),

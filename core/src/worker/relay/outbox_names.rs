@@ -20,14 +20,14 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::call_names::{
     decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_start_batch,
     decode_outbox_task_rerun, decode_outbox_task_send, decode_outbox_task_send_batch,
-    decode_outbox_workflow_rerun, OutboxOnce, OutboxRetention, OutboxStartItem, OutboxTaskItem,
-    OutboxTaskRerun, OutboxWorkflowRerun,
+    decode_outbox_workflow_rerun, OutboxOnce, OutboxStartItem, OutboxTaskItem, OutboxTaskRerun,
+    OutboxWorkflowRerun,
 };
 use crate::broker::outbox::{
     decode_outbox_signal_payload, CallRefusedAtApply, CallerCommandKind, HeldCallOrigin,
     HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
-use crate::broker::registries::RetentionFamily;
+use crate::broker::registries::{RetentionFamily, RetentionKind};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
@@ -48,6 +48,7 @@ use crate::core::value_codec::{
 use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::resolve::{
     max_attempts_of_options, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
+    WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
@@ -115,14 +116,14 @@ async fn retention_class_id(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     family: RetentionFamily,
-    retention: OutboxRetention,
+    kind: RetentionKind,
     index: u32,
     deadline: WorkDeadline,
 ) -> Result<i16, ResolveError> {
     let family_code = family.as_i16();
-    let (statement, kind_code, days) = match retention {
-        OutboxRetention::Days(days) => (&PERIOD_CLASS, 1_i16, Some(days)),
-        OutboxRetention::Forever => (&FOREVER_CLASS, 2_i16, None),
+    let (statement, kind_code, days) = match kind {
+        RetentionKind::Period { days } => (&PERIOD_CLASS, 1_i16, Some(days)),
+        RetentionKind::Forever => (&FOREVER_CLASS, 2_i16, None),
     };
     let bound = match days.as_ref() {
         Some(days) => statement
@@ -144,6 +145,30 @@ async fn retention_class_id(
         return Err(deploy(index, DeployCode::RetentionClassNotRegistered));
     };
     column(&row, statement, "retention_class_id")
+        .map_err(|error| ResolveError::Database(BrokerError::from(error)))
+}
+
+async fn workflow_default_retention_class_id(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_name: &str,
+    version: i16,
+    index: u32,
+    deadline: WorkDeadline,
+) -> Result<i16, ResolveError> {
+    let name_text = workflow_name.to_owned();
+    let bound = WORKFLOW_DEFAULT_RETENTION
+        .bind()
+        .value(&name_text)
+        .value(&version)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let Some(row) = first_row(rows) else {
+        return Err(deploy(index, DeployCode::WorkflowVersionNotRegistered));
+    };
+    column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
         .map_err(|error| ResolveError::Database(BrokerError::from(error)))
 }
 
@@ -174,13 +199,19 @@ fn decode_input(
     decode_stored_bytes(codec, stored, &context).map_err(|error| codec_refusal(&error, index))
 }
 
+struct TaskDefaults {
+    queue_priority: i16,
+    max_attempts: i16,
+    retention_class_id: Option<i16>,
+}
+
 async fn read_task_defaults(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_name: &str,
     item_index: u32,
     deadline: WorkDeadline,
-) -> Result<(i16, i16), ResolveError> {
+) -> Result<TaskDefaults, ResolveError> {
     let task_text = task_name.to_owned();
     let rows = query_in(
         tx,
@@ -195,15 +226,21 @@ async fn read_task_defaults(
     };
     let queue_priority: Option<i16> = column(&row, &TASK_DEFAULTS, "queue_priority")
         .map_err(|error| ResolveError::Database(BrokerError::from(error)))?;
-    let Some(task_queue_priority) = queue_priority else {
+    let Some(queue_priority) = queue_priority else {
         return Err(deploy(item_index, DeployCode::TaskNotRegistered));
     };
     let options: Vec<u8> = column(&row, &TASK_DEFAULTS, "task_options")
         .map_err(|error| ResolveError::Database(BrokerError::from(error)))?;
+    let retention_class_id: Option<i16> = column(&row, &TASK_DEFAULTS, "retention_class_id")
+        .map_err(|error| ResolveError::Database(BrokerError::from(error)))?;
     let Ok(max_attempts) = max_attempts_of_options(&options) else {
         panic!("a stored task options row of {task_name} does not read")
     };
-    Ok((task_queue_priority, max_attempts))
+    Ok(TaskDefaults {
+        queue_priority,
+        max_attempts,
+        retention_class_id,
+    })
 }
 
 async fn resolve_task_priority(
@@ -245,19 +282,19 @@ async fn resolve_task_item(
     deadline: WorkDeadline,
 ) -> Result<PreparedTaskSend, ResolveError> {
     let item_index = index_of(index);
-    let (task_queue_priority, max_attempts) =
-        read_task_defaults(tx, log, &item.task_name, item_index, deadline).await?;
+    let defaults = read_task_defaults(tx, log, &item.task_name, item_index, deadline).await?;
     let priority =
-        resolve_task_priority(tx, log, item, task_queue_priority, item_index, deadline).await?;
-    let retention_class_id = retention_class_id(
-        tx,
-        log,
-        RetentionFamily::Task,
-        item.retention,
-        item_index,
-        deadline,
-    )
-    .await?;
+        resolve_task_priority(tx, log, item, defaults.queue_priority, item_index, deadline).await?;
+    let retention_class_id = match item.retention.kind() {
+        Some(kind) => {
+            retention_class_id(tx, log, RetentionFamily::Task, kind, item_index, deadline).await?
+        }
+        None => match defaults.retention_class_id {
+            Some(class_id) => class_id,
+            None => panic!("queued task {} has no retention_class_id", item.task_name),
+        },
+    };
+    let max_attempts = defaults.max_attempts;
     let root = value_tree_root(None, None, item.task_run_id);
     let plain = decode_input(
         codec,
@@ -311,15 +348,30 @@ async fn resolve_start_item(
     deadline: WorkDeadline,
 ) -> Result<PreparedWorkflowStart, ResolveError> {
     let item_index = index_of(index);
-    let retention_class_id = retention_class_id(
-        tx,
-        log,
-        RetentionFamily::Workflow,
-        item.retention,
-        item_index,
-        deadline,
-    )
-    .await?;
+    let retention_class_id = match item.retention.kind() {
+        Some(kind) => {
+            retention_class_id(
+                tx,
+                log,
+                RetentionFamily::Workflow,
+                kind,
+                item_index,
+                deadline,
+            )
+            .await?
+        }
+        None => {
+            workflow_default_retention_class_id(
+                tx,
+                log,
+                &item.workflow_name,
+                item.version,
+                item_index,
+                deadline,
+            )
+            .await?
+        }
+    };
     let root = CodecRoot::workflow_run(item.workflow_run_id);
     let plain = decode_input(
         codec,

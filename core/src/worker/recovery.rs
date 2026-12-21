@@ -1551,7 +1551,7 @@ mod dead_worker_releaser_tests {
                 run_hooks: vec![],
                 step_definitions: vec![],
                 signals: vec![],
-                retention: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             }],
             code_schedules: vec![],
             cluster_settings: ClusterSettingsDeclaration {

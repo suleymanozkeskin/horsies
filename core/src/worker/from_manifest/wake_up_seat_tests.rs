@@ -101,7 +101,7 @@ pub(super) fn app_definitions(
                 queue_name: "default".to_owned(),
                 execution_mode: mode,
                 run_limit: None,
-                retention: None,
+                retention: Some(RetentionKind::Period { days: 14 }),
             },
             options: TaskOptionsSpec::from_encoded(options_of(mode).to_vec()),
             published_value_names: Vec::new(),
@@ -149,7 +149,7 @@ fn version_of(workflow: Workflow) -> WorkflowVersionDeclaration {
         run_hooks: Vec::new(),
         step_definitions: workflow.steps,
         signals: Vec::new(),
-        retention: None,
+        retention: Some(RetentionKind::Period { days: 14 }),
     }
 }
 
