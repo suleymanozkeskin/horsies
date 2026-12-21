@@ -21,6 +21,7 @@ pub struct PingInput {
 
 pub struct Ping;
 
+#[horsies::task]
 impl Task for Ping {
     const NAME: &'static str = "ping";
     type Input = PingInput;
@@ -284,7 +285,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject` and `detail`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`, `PANIC_STRATEGY_IS_ABORT`.
-- Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. The body scan of `#[horsies::workflow]` runs at compile time.
+- Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions they own; the body scan of `#[horsies::workflow]` runs at compile time.
 - `app.ops().check_live().await` reads the database: connection budget, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
@@ -320,6 +321,7 @@ use horsies::{BuiltInCode, CallName, CrashPoint, PROCESS_LOSS_CODES, Retry, Send
 
 pub struct Square;
 
+#[horsies::task]
 impl Task for Square {
     const NAME: &'static str = "square";
     type Input = PingInput;

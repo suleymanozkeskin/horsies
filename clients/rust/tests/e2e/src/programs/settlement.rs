@@ -167,6 +167,7 @@ macro_rules! async_program {
 
             pub struct SettleStep;
 
+            #[horsies::task]
             impl Task for SettleStep {
                 const NAME: &'static str = "cmp04_settle";
                 type Input = Label;
@@ -204,6 +205,7 @@ macro_rules! async_program {
 
             pub struct LedgerStep;
 
+            #[horsies::task]
             impl Task for LedgerStep {
                 const NAME: &'static str = "cmp04_ledger";
                 type Input = Label;
@@ -241,6 +243,7 @@ macro_rules! async_program {
 
             pub struct FlakyStep;
 
+            #[horsies::task]
             impl Task for FlakyStep {
                 const NAME: &'static str = "cmp04_flaky";
                 type Input = Label;
@@ -473,6 +476,7 @@ pub mod shared_thread {
 
     pub struct SettleStep;
 
+    #[horsies::task]
     impl BlockingTask for SettleStep {
         const NAME: &'static str = "cmp04_settle";
         type Input = Label;
@@ -510,6 +514,7 @@ pub mod shared_thread {
 
     pub struct LedgerStep;
 
+    #[horsies::task]
     impl BlockingTask for LedgerStep {
         const NAME: &'static str = "cmp04_ledger";
         type Input = Label;
@@ -547,6 +552,7 @@ pub mod shared_thread {
 
     pub struct FlakyStep;
 
+    #[horsies::task]
     impl BlockingTask for FlakyStep {
         const NAME: &'static str = "cmp04_flaky";
         type Input = Label;

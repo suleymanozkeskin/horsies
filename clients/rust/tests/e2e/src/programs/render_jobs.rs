@@ -127,6 +127,7 @@ macro_rules! async_program {
 
             pub struct RenderPage;
 
+            #[horsies::task]
             impl Task for RenderPage {
                 const NAME: &'static str = "mod01_render_page";
                 type Input = PageIn;
@@ -158,6 +159,7 @@ macro_rules! async_program {
 
             pub struct RenderNode;
 
+            #[horsies::task]
             impl Task for RenderNode {
                 const NAME: &'static str = "mod01_render_node";
                 type Input = NodeIn;
@@ -291,6 +293,7 @@ pub mod shared_thread {
 
     pub struct RenderPage;
 
+    #[horsies::task]
     impl BlockingTask for RenderPage {
         const NAME: &'static str = "mod01_render_page";
         type Input = PageIn;
@@ -319,6 +322,7 @@ pub mod shared_thread {
 
     pub struct RenderNode;
 
+    #[horsies::task]
     impl BlockingTask for RenderNode {
         const NAME: &'static str = "mod01_render_node";
         type Input = NodeIn;

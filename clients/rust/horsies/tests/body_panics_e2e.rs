@@ -61,6 +61,7 @@ fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
 
 struct DefectBody;
 
+#[horsies::task]
 impl Task for DefectBody {
     const NAME: &'static str = "panic_defect_body";
     type Input = String;

@@ -1,188 +1,83 @@
 ---
 title: Configuring Horsies
-summary: Move the app into its own file, define the four queues of the Acme shop, register tasks with discover, and connect through PgBouncer.
+summary: Build the client from Definitions and Config, define queues and retention, and choose the worker process groups of the app.
 related: [getting-started, 02-producing-tasks, ../configuration/app-config, ../workers/worker-setup]
-tags: [rust, quickstart, configuration, queues, AppConfig]
+tags: [rust, quickstart, configuration, queues, Config, Definitions, Worker]
 ---
 
 # Configuring Horsies
 
-This page continues the package of [Getting Started](/horsies/rust/quick-start/getting-started/). It moves the app into its own file and gives the app four queues. The next pages add the tasks of a clothing shop, Acme Clothing.
+The settings of a Rust app are two values: `Definitions` lists the tasks, workflows and code schedules, and `Config`
+holds the database, the worker and the other settings. `Client::create(definitions, config)` checks both without I/O
+and gives a client.
 
-## Prerequisites
-
-- The package of Getting Started.
-- PostgreSQL 16 to 18.
-- Rust 1.91+.
-
-## The File Layout
-
-From this page on, the package has one file for each part of the app:
-
-```text
-src/
-  lib.rs            the modules of the package
-  app.rs            build_app: the config and the registrations
-  domain.rs         the code enum and the result types (page 2)
-  tasks/
-    mod.rs
-    notify.rs       send_welcome_email, then the notification tasks
-    orders.rs       the order tasks (page 2)
-  workflows/        one file for each workflow (page 3)
-  main.rs           the worker
-  bin/send.rs       a sender
-```
-
-The task `send_welcome_email` moves from `src/lib.rs` to `src/tasks/notify.rs`. Each later page adds files to this layout and renames none.
-
-## Move the First Task
-
-In `src/tasks/notify.rs`:
+## Definitions and Config
 
 ```rust
-use horsies::{task, CustomErrorCode, Horsies, HorsiesError, TaskError};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, CustomErrorCode)]
-pub enum WelcomeCode {
-    InvalidEmail, // INVALID_EMAIL
-}
-
-#[task("send_welcome_email", queue = "notifications")]
-pub async fn send_welcome_email(email: String) -> Result<String, TaskError<WelcomeCode>> {
-    if !email.contains('@') {
-        return Err(TaskError::custom(WelcomeCode::InvalidEmail, "the address has no @"));
-    }
-    Ok(format!("sent to {email}"))
-}
-
-pub fn register(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _send_welcome_email = send_welcome_email::register(app)?;
-    Ok(())
-}
-```
-
-- The task has a new attribute: `queue = "notifications"`. The next section explains why.
-- `register` is the registrar of this module. It registers each task of the module on the app.
-
-In `src/tasks/mod.rs`:
-
-<!-- rust-check: skip partial -- the module files of the example package are not part of the check -->
-```rust
-pub mod notify;
-```
-
-In `src/lib.rs`, replace the code of Getting Started with:
-
-<!-- rust-check: skip partial -- the module files of the example package are not part of the check -->
-```rust
-pub mod app;
-pub mod tasks;
-```
-
-## The App with Custom Queues
-
-In `src/app.rs`:
-
-<!-- rust-check: skip partial -- the tasks module of the example package is not part of the check -->
-```rust
-use std::collections::BTreeMap;
+use std::time::Duration;
 
 use horsies::{
-    AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, HorsiesError, IsolatedChildren, QueueMode,
-    WorkerProfile,
+    Cap, Client, Config, Database, Definitions, Execution, InvalidConfig, Queue, Retention, Task,
+    SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
 
-use crate::tasks;
+pub const PAYMENTS: Queue = Queue::new("payments", 10);
+pub const NOTIFICATIONS: Queue = Queue::new("notifications", 30).cap(Cap::AtMost(4));
 
-const DATABASE_URL: &str = "postgresql://user:password@localhost:5432/mydb";
-
-fn queue(name: &str, priority: u32, max_concurrency: u32) -> CustomQueueConfig {
-    CustomQueueConfig {
-        name: name.to_owned(),
-        priority,
-        max_concurrency: Some(max_concurrency),
-    }
+pub fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<SendWelcomeEmail>()
+        .default_retention(Retention::days(7))
 }
 
-pub fn build_app() -> Result<Horsies, HorsiesError> {
-    let profile = WorkerProfile {
-        isolated: IsolatedChildren::new(2).into(),
-        ..WorkerProfile::default()
-    };
-    let config = AppConfig {
-        queue_mode: QueueMode::Custom,
-        custom_queues: Some(vec![
-            queue("payments", 1, 4),
-            queue("fulfillment", 10, 8),
-            queue("notifications", 50, 6),
-            queue("analytics", 90, 4),
-        ]),
-        worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    let mut app = Horsies::new(config)?;
-    app.discover([tasks::notify::register])?;
-    Ok(app)
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 2,
+        seats_per_process: 32,
+        max_drain_time: Duration::from_secs(30),
+    });
+    let worker = Worker::new("main-worker")
+        .shared_async(processes)
+        .workflows(WorkflowPolicy::new(3));
+    let config = Config::new(Database::new(database_url)).worker(worker);
+    Client::create(definitions(), config)
 }
 ```
 
-`priority` is a number from 1 to 100. The worker claims a task of priority 1 before a task of priority 100. `max_concurrency` is the most tasks of the queue that run at one time.
+- `Definitions::new().task::<T>()` adds a queued task. `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)` add the other kinds. A definition that another definition uses must be listed (`DEFINITION_NOT_LISTED`).
+- `Definitions::default_retention(Retention::days(7))` sets the retention of every definition that chose none. The default is 7 days.
+- `Client::create` checks the config and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem in `invalid.problems`. A client with no `worker` only sends, reads and commands; a client with a `worker` can also `serve()`.
+- `Database::new(url)` accepts builder calls including `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)` and `.pooler_session_url(url)` for a direct listener session URL behind a transaction pooler.
+- `app.close().await` closes the connections. There is no close on drop.
 
-| Queue | Priority | Use |
-|-------|----------|-----|
-| `payments` | 1 | Authorize, capture and refund |
-| `fulfillment` | 10 | Validate, reserve, pick and pack |
-| `notifications` | 50 | Emails and text messages |
-| `analytics` | 90 | Reports and audits, which can wait |
+## Queues and Retention
 
-In `Custom` queue mode, every task names its queue. `register` refuses a task with no queue (`HRS-200`) and a task with an unknown queue (`HRS-103`). In `Default` queue mode, a task that names a queue is refused. See [App Config](/horsies/rust/configuration/app-config/#queues).
+A task names its queue in its spec with `.queue(PAYMENTS)`. A queue has a name and a priority from 1 (highest) to 100;
+`.cap(Cap::AtMost(n))` bounds the work claimed or running at once on it. `Queue::DEFAULT` is the default: name
+`default`, priority 50, no cap.
 
-Update the imports of the two binaries:
+Retention is set per definition with `Retention::days(n)` (1 to 18,250) or `Retention::forever()`. A task spec can
+also set `.publish(PROGRESS)` for a named published value and `.run_limit(limit)` for an open-run bound. See
+[Defining Tasks](/horsies/rust/tasks/defining-tasks/).
 
-- `src/main.rs`: `getting_started::app::build_app()` in place of `getting_started::build_app()`.
-- `src/bin/send.rs`: `use getting_started::app::build_app;` and `use getting_started::tasks::notify::{send_welcome_email, WelcomeCode};`.
+## Workers
 
-## Task Discovery
+The worker process groups are chosen by `Config::worker(worker)`:
 
-`app.discover(registrars)` calls each registrar function with the app, in order. It stops at the first refusal.
+| Group | Runs | Settings |
+|---|---|---|
+| `SharedAsyncProcesses` | `Execution::Shared` with `impl Task` | `SharedProcessSpec { count, seats_per_process, max_drain_time }` |
+| `SharedThreadProcesses` | `Execution::Shared` with `impl BlockingTask` | `SharedProcessSpec { count, seats_per_process, max_drain_time }` |
+| `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)` |
 
-<!-- rust-check: skip partial -- a line of build_app above, with the module of the next page -->
-```rust
-app.discover([tasks::notify::register, tasks::orders::register])?;
-```
+`Worker::new(name).shared_async(..)` adds a shared async group; `.shared_thread(..)` and `.isolated(..)` add the
+other groups. A worker needs a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). When
+`Definitions` holds a workflow, the worker also needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))`.
 
-The second line of the block is the app of the next page, which adds the module `orders`.
+Other `Config` calls are `.scheduler(..)`, `.telemetry(..)`, `.app_database(..)`, `.value_codec(..)`,
+`.refuse_sends_and_starts()` and `.give_up_after(duration)`. A `duration` is `std::time::Duration`; all lengths are
+whole microseconds. See [App Config](/horsies/rust/configuration/app-config/) for the full reference.
 
-- A Rust app has no module paths to import. The tasks are compiled into the binary, so `discover` only calls the registrars that you list.
-- A task that no registrar registers does not exist for the app. A send of it is refused with `ValidationFailed`, and a worker that claims it has no body to run.
-- Each process builds the app with `build_app`: the producer, the worker, and each child of the worker.
+## The Next Step
 
-## PgBouncer and Transaction Pooling
-
-A transaction-pooled PgBouncer URL serves the ordinary statements. Schema setup and `LISTEN`/`NOTIFY` need a second URL, which is direct or session-pooled.
-
-```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, HorsiesError, PostgresConfig};
-
-pub fn build_pooled_app(pooled_url: &str, direct_url: &str) -> Result<Horsies, HorsiesError> {
-    let config = AppConfig {
-        database: PostgresConfig::from_pgbouncer_urls(pooled_url, direct_url),
-        ..AppConfig::from_database_url(pooled_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    Ok(Horsies::new(config)?)
-}
-```
-
-- `from_pgbouncer_urls` sets `pgbouncer_transaction_mode` and the session URL.
-- A worker does not support a PgBouncer-only URL, because `LISTEN` needs a persistent session.
-- A managed provider can show a pooled and a direct connection string. Read the current URLs and ports in the dashboard of the provider.
-
-See [App Config](/horsies/rust/configuration/app-config/) for `PostgresConfig` and the pool size.
-
-## Run the Worker
-
-```bash
-cargo run --bin getting-started -- worker --profile default --log-level INFO
-```
-
-The profile `default` runs two isolated children. See [Worker Setup](/horsies/rust/workers/worker-setup/).
+Continue with [Producing Tasks](/horsies/rust/quick-start/02-producing-tasks/).

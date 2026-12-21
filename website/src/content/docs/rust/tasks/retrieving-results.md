@@ -1,114 +1,99 @@
 ---
 title: Retrieving Results
-summary: Read a task's outcome as Result<TaskOutcome<T, E>, ReadError>, read its info, and read by task id on the app.
-related: [sending-tasks, errors, ../../concepts/task-lifecycle]
-tags: [rust, result, TaskHandle, TaskOutcome, ReadError, WaitLimit, TaskInfo]
+summary: Wait for a task run with Client::wait, read its outcome with WaitAnswer and WaitError, read its state, input, attempts, history, output and published values.
+related: [sending-tasks, errors, ../configuration/app-config, ../../concepts/task-lifecycle]
+tags: [rust, result, TaskRunRef, WaitAnswer, WaitError, RunOutcome, TaskRunState]
 ---
 
 # Retrieving Results
 
-A read of a task's result returns `Result<TaskOutcome<T, E>, ReadError>`. The outer error is the read failing: the wait limit passed, the task is not held, the stored data does not read, the database failed. The inner value is what the task ended with.
+Every call that sends a task gives a typed `TaskRunRef<Input, Output, Error>` in its `Sent` answer. `Client::wait`
+waits for the run to end, up to a maximum wait, and gives the end of the run:
 
-## Read the Outcome
+| Answer | Meaning |
+|---|---|
+| `Ok(WaitAnswer::Completed(value))` | The run ended with this value of type `Output`. |
+| `Ok(WaitAnswer::StillOpen(open))` | The maximum wait passed and the run is open. This is not a failure. |
+| `Err(WaitError::Failed(error))` | The task ended with its declared error, as itself. |
+| `Err(WaitError::NotCompleted(failure))` | The run ended with no value and no declared error. `failure.reason` is a `TaskRunEndReason`. |
+| `Err(WaitError::NotRead(reason))` | The read itself failed; `reason.code()` names the cause. |
+
+`Duration::ZERO` reads the current answer once and does not wait.
+
+## Wait for a Result
 
 ```rust
 use std::time::Duration;
 
-use horsies::{ReadError, TaskHandle, TaskOutcome, WaitLimit};
+use horsies::{Client, TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
 
-async fn print_outcome(handle: &TaskHandle<String, std::convert::Infallible>) -> Result<(), ReadError> {
-    match handle.get(WaitLimit::Within(Duration::from_secs(30))).await? {
-        TaskOutcome::Succeeded(order_id) => println!("validated {order_id}"),
-        TaskOutcome::Failed(error) => println!("failed with {}", error.code().as_str()),
+pub async fn wait_for_receipt(
+    app: &Client,
+    run: &TaskRunRef<String, (), horsies::NoError>,
+) -> String {
+    match app.wait(run, Duration::from_secs(10)).await {
+        Ok(WaitAnswer::Completed(())) => "done".to_owned(),
+        Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
+        Err(WaitError::Failed(error)) => format!("task failed: {}", error.code()),
+        Err(WaitError::NotCompleted(failure)) => match failure.reason {
+            TaskRunEndReason::SystemFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::FailedOutcomeReturned(returned) => {
+                format!("returned a failed outcome: {}", returned.code())
+            }
+            TaskRunEndReason::Cancelled(cancelled) => format!("cancelled: {}", cancelled.code()),
+            TaskRunEndReason::DeadlinePassed(passed) => format!("deadline passed: {}", passed.code()),
+        },
+        Err(WaitError::NotRead(reason)) => format!("could not read: {}", reason.code()),
     }
-    Ok(())
 }
 ```
 
-`TaskHandle::get(wait)` waits while the task has not finished, up to `wait`:
+A declared error of the task comes back as itself in `WaitError::Failed`, not wrapped. The compiler checks the match. `WaitError` implements `std::error::Error`, so `?` passes a failure on. A task body does not wait for another run: `attempt.app()` has no waits; compose tasks with a workflow instead.
 
-| `WaitLimit` | Wait |
-|-------------|------|
-| `WaitLimit::NoLimit` | Until the task ends |
-| `WaitLimit::Within(duration)` | Up to `duration`. A zero `duration` reads once and does not wait |
+## Read One Run
 
-The read checks the limit first. A `Within` limit above `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms, about 49.7 days) is `ReadError::InvalidInput`. This check comes before a kept read, before `WaitInsideTask` and before `AsyncContext`. No statement runs, and the handle keeps nothing.
+| Call | Gives |
+|---|---|
+| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, operation key and limit place. A workflow run adds `allowed_commands`. |
+| `app.input(&run)` | `Ok(input)`, typed from the run ref. |
+| `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
+| `app.history(&run, PageRequest::first(n))` | The events of the run with UTC times, in order. |
+| `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
+| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts. |
+| `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the run ref from an id alone. |
+| `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
 
-`TaskOutcome<T, E>`:
-
-| Variant | The task |
-|---------|----------|
-| `Succeeded(T)` | Returned this value |
-| `Failed(TaskError<E>)` | Returned this error, or the library recorded it: a built-in code such as `TASK_CANCELLED`, `TASK_EXPIRED`, `TASK_TIMEOUT` or `WORKER_CRASHED` |
-
-## ReadError
-
-| Variant | Code | When | A later read |
-|---------|------|------|--------------|
-| `WaitTimeout { task_id, status }` | `WAIT_TIMEOUT` | The task had not finished when the limit passed | May find it finished |
-| `TaskNotFound { task_id, reason }` | `TASK_NOT_FOUND` | Neither the live table nor the history holds the task. `reason` is a `TaskAbsenceReason`; see below. A handle built by id can race the commit of its send | May find it |
-| `ResultNotAvailable { task_id, status }` | `RESULT_NOT_AVAILABLE` | The task reached a terminal status and stored no result | Kept: returns the same |
-| `ResultDeserializationError { task_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored result does not read as the result of this task's types; `cause` names no value | Kept: returns the same |
-| `UnknownCustomCode { task_id, stored_code, code_type }` | `UNKNOWN_CUSTOM_CODE` | The stored error has a custom code that `E` does not name; `stored_code` is the stored text | Kept: returns the same |
-| `InvalidInput { task_id, cause }` | `INVALID_INPUT` | The `Within` limit is above `MAX_WAIT_LIMIT_MS`. `cause` is `WaitLimitRefused`. Nothing was read | Refuses the same limit again. A limit within the bound reads |
-| `WaitInsideTask { message }` | `WAIT_INSIDE_TASK` | A result wait in a process that runs task bodies. Nothing was read. Compose the tasks with a workflow | – |
-| `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking read on a thread where a tokio runtime is current. Nothing was read. See [Blocking API](/horsies/rust/tasks/blocking-api/#on-a-runtime-thread) | – |
-| `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the code of the failed operation, and `retryable` is the classification of the cause | May succeed |
-
-`ReadError::code()` returns the built-in code of the failure.
-
-`TaskAbsenceReason` tells why the task is held nowhere:
-
-| Variant | Meaning |
-|---------|---------|
-| `PredatesRetainedHistory` | The task id's UUIDv7 time is before the end of a history leaf that retention removed: retention can have removed the task |
-| `WithinRetainedHistory` | No removed leaf can have held the task: it did not exist, or its leaf was removed out of band |
-| `NotClassified` | The id is not a UUIDv7, so it carries no time |
-
-The handle keeps its first final read: an outcome, `ResultNotAvailable`, `ResultDeserializationError` and `UnknownCustomCode`. A later `get` returns it with no read. Clones of a handle share one task and one kept read.
-
-## Task Info
+A task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`; or `TaskRunStatus::Ended(RunEnded { end })`. `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such as `OPEN RUNNING` or `ENDED COMPLETED`.
 
 ```rust
-use horsies::{ReadError, TaskHandle, TaskInfoParts};
+use horsies::{AttemptFacts, Client, PageRequest, TaskRunRef};
 
-async fn print_attempts(handle: &TaskHandle<String, std::convert::Infallible>) -> Result<(), ReadError> {
-    let parts = TaskInfoParts { result: false, failed_reason: true, attempts: true };
-    let info = handle.info(parts).await?;
-    println!("{info:?}");
+pub async fn print_history(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> Result<(), String> {
+    let state = app.state(run).await.map_err(|reason| reason.to_string())?;
+    println!("{} {}", state.task_name, state.state);
+    let attempts: Vec<AttemptFacts> = app.attempts(run).await.map_err(|reason| reason.to_string())?;
+    println!("{} attempt(s)", attempts.len());
+    let history = app.history(run, PageRequest::first(20)).await.map_err(|reason| reason.to_string())?;
+    println!("{} event(s)", history.items.len());
     Ok(())
 }
 ```
 
-`info(parts)` returns the task's `TaskInfo`: its status and times, plus the parts asked for in `TaskInfoParts`:
+## Wait for Other Changes
 
-| Field | Reads |
-|-------|-------|
-| `result` | The stored result of a terminal task, as a `ResultSlot<TaskResult<JsonText>>` (below) |
-| `failed_reason` | The failed reason of a failed task |
-| `attempts` | Every attempt of the task, newest first |
+That are not the end of a run:
 
-`TaskInfo::result` is a `ResultSlot` with three variants:
+| Call | Waits for |
+|---|---|
+| `app.wait_change(&run, max_wait)` and `app.wait_change_after(&run, &token, max_wait)` | A change of the state of a workflow run. |
+| `app.wait_published(&run, VALUE, max_wait)` and `app.wait_published_after(..)` | A newer published value of the run. |
+| `app.wait_reply(&signaled, max_wait)` | The reply of a signal that has a reply type. Gives `ReplyWaitAnswer::Replied(value)` or a wait answer. |
+| `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. |
 
-| Variant | Meaning |
-|---------|---------|
-| `ResultSlot::NotRequested` | `TaskInfoParts::result` was `false` |
-| `ResultSlot::NotStored` | `TaskInfoParts::result` was `true`, and the task stored no result. A live task has none |
-| `ResultSlot::Stored(result)` | `TaskInfoParts::result` was `true`, and the task stored a result: a `TaskResult<JsonText>`, the value as its stored text (`decode::<T>()` reads it with the task's type), or the stored error |
+A pause never ends a wait. `Duration::ZERO` reads the current answer once.
 
-The info is not kept: a status changes. Its errors are `TaskNotFound` and `DatabaseError`.
+## Read Reasons
 
-## Reads by Task Id
+A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`, and a read returns its answer directly. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/horsies/tasks/errors/).
 
-The app reads a task that another process sent:
-
-| Method | Returns |
-|--------|---------|
-| `app.task_handle::<T, E>(task_id)` | A `TaskHandle<T, E>` of the task. Starts nothing |
-| `app.get_result::<T, E>(task_id, wait)` | `Result<TaskOutcome<T, E>, ReadError>`, as `TaskHandle::get`. Nothing is kept between calls |
-| `app.get_raw_result(task_id, wait)` | `Result<StoredResult, ReadError>`: the stored result, read with no types |
-| `app.get_task_info(task_id, parts)` | `Result<TaskInfo, ReadError>`: the live row or the history record, attempts newest first |
-
-`StoredResult` has `task_id`, `task_name`, `status` (the terminal status) and `envelope_json`: the stored result envelope as JSON text, `{"__h_task_result__": true, "ok": <value>, "err": <error>}`. It is for tools that read results without the task's types. `get_raw_result` returns `InvalidInput` and `WaitInsideTask` (both before any statement), `TaskNotFound`, `WaitTimeout`, `ResultNotAvailable` and `DatabaseError`. `get_result` and `get_raw_result` check the limit first, as `TaskHandle::get` does.
-
-In a worker child a read goes through the child's producer handle, as a send does.
+A read of a run that is not held gives a reason whose code is `TASK_NOT_FOUND`. A run that has not ended answers `StillOpen` on a wait or stays open in a state read. A stored value that does not read as the requested type gives a reason whose code is `RESULT_DESERIALIZATION_ERROR`; a stored custom error code that the requested error type does not name gives `UNKNOWN_CUSTOM_CODE`.

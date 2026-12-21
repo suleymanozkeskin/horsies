@@ -93,6 +93,7 @@ macro_rules! gated_stage {
     ($module:ident, $struct:ident, name = $name:literal, stage = $stage:literal, $execution:expr, retry = $retry:expr) => {
         pub struct $struct;
 
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;

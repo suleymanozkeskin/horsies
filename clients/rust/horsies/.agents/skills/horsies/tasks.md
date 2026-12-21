@@ -38,6 +38,7 @@ pub const PAYMENTS: Queue = Queue::new("payments", 10);
 
 pub struct ChargeCard;
 
+#[horsies::task]
 impl Task for ChargeCard {
     const NAME: &'static str = "charge_card";
     type Input = ChargeInput;
@@ -63,7 +64,8 @@ impl Task for ChargeCard {
 
 Rules of a definition:
 
-- A task is a unit struct with `impl Task for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
+- A task is a unit struct with `#[horsies::task]` on `impl Task for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
+  The attribute is required: an impl without it does not compile (missing `TASK_ATTRIBUTE`). It denies `unused_must_use` on the body `run`.
 - A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>`: one typed input value.
 - A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure.
 - A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`.
@@ -103,6 +105,7 @@ use horsies::{BlockingTask, BlockingTaskSpec, NoError, OnStopRequest};
 
 pub struct ResizeImage;
 
+#[horsies::task]
 impl BlockingTask for ResizeImage {
     const NAME: &'static str = "resize_image";
     type Input = ChargeInput;
@@ -120,6 +123,7 @@ impl BlockingTask for ResizeImage {
 
 pub struct RenderReport;
 
+#[horsies::task]
 impl Task for RenderReport {
     const NAME: &'static str = "render_report";
     type Input = ChargeInput;
@@ -158,6 +162,7 @@ use horsies::{PROCESS_LOSS_CODES, Retry};
 
 pub struct SyncLedger;
 
+#[horsies::task]
 impl Task for SyncLedger {
     const NAME: &'static str = "sync_ledger";
     type Input = ChargeInput;
@@ -188,7 +193,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
-  `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[horsies::workflow]` denies `unused_must_use` on the `run` and `build` bodies it owns; for a task body set `unused_must_use = "deny"` in `[lints.rust]`).
+  `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[horsies::task]` denies `unused_must_use` on the task body `run`, and `#[horsies::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 - `attempt.operation_key()` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
@@ -210,6 +215,7 @@ pub fn account_of(input: &ChargeInput) -> String {
 
 pub struct SyncAccount;
 
+#[horsies::task]
 impl Task for SyncAccount {
     const NAME: &'static str = "sync_account";
     type Input = ChargeInput;
@@ -263,6 +269,7 @@ pub const PROGRESS: PublishedValue<u32> = PublishedValue::new("progress");
 
 pub struct ImportRows;
 
+#[horsies::task]
 impl Task for ImportRows {
     const NAME: &'static str = "import_rows";
     type Input = ChargeInput;
@@ -435,7 +442,7 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 - `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `ChargeCard::parse_lost_send(text)` reads it back, typed for `app.repeat`.
 - A write outcome is `#[must_use]`. A body may return the reason of a `NotSent` or the maybe of a keyed call with `Err(value.into())`: the attempt then fails with `FailedOutcomeReturned`, and the retry policy decides.
   The `Maybe` of an unkeyed call has no conversion into `AttemptStop`: it does not compile.
-- There is no run-time check for a dropped outcome. The compiler checks it: set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
+- There is no run-time check for a dropped outcome. The compiler checks it: `#[horsies::task]` denies `unused_must_use` on the task body. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
   `let _ = outcome;` is the one deliberate discard. Do not discard a `Maybe`.
 
 ## Cancel, rerun, commands
@@ -547,6 +554,7 @@ use horsies::{Definitions, SendOutcome, TestRuntime, TestSettings, WaitAnswer};
 
 pub struct FlakyTotal;
 
+#[horsies::task]
 impl Task for FlakyTotal {
     const NAME: &'static str = "flaky_total";
     type Input = ChargeInput;

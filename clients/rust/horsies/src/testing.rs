@@ -556,6 +556,7 @@ mod tests {
 
     struct Echo;
 
+    #[crate::task]
     impl Task for Echo {
         const NAME: &'static str = "echo";
         type Input = u32;

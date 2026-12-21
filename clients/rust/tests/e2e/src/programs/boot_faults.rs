@@ -139,6 +139,7 @@ macro_rules! async_program {
 
             pub struct BootTask;
 
+            #[horsies::task]
             impl Task for BootTask {
                 const NAME: &'static str = "mod06_boot_task";
                 type Input = Job;

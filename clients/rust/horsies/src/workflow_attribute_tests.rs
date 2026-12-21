@@ -12,6 +12,7 @@ const NEW_FLOW: Patch = Patch::new("new-flow");
 
 struct Charge;
 
+#[crate::task]
 impl Task for Charge {
     const NAME: &'static str = "charge";
     type Input = u32;

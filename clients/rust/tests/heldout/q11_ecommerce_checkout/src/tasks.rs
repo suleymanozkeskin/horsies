@@ -75,6 +75,7 @@ fn shipping_error(err: ShippingClientError) -> ShippingError {
 
 pub struct ReserveStock;
 
+#[horsies::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "shop.reserve_stock";
     type Input = ReserveStockInput;
@@ -107,6 +108,7 @@ impl Task for ReserveStock {
 
 pub struct RequestPayment;
 
+#[horsies::task]
 impl Task for RequestPayment {
     const NAME: &'static str = "shop.request_payment";
     type Input = RequestPaymentInput;
@@ -144,6 +146,7 @@ impl Task for RequestPayment {
 
 pub struct ReleaseStock;
 
+#[horsies::task]
 impl Task for ReleaseStock {
     const NAME: &'static str = "shop.release_stock";
     type Input = ReleaseStockInput;
@@ -180,6 +183,7 @@ impl Task for ReleaseStock {
 
 pub struct ShipOrder;
 
+#[horsies::task]
 impl Task for ShipOrder {
     const NAME: &'static str = "shop.ship_order";
     type Input = ShipOrderInput;

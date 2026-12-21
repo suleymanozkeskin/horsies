@@ -60,6 +60,7 @@ impl Drop for ScratchDatabase {
 
 struct PausedStepTask;
 
+#[horsies::task]
 impl Task for PausedStepTask {
     const NAME: &'static str = "pause_call_task";
     type Input = i64;

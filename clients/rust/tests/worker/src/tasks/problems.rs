@@ -31,6 +31,7 @@ const PING_OF_8: Signal<String, Infallible> = Signal::new(SIGNAL_NAME, 8);
 const PING_OF_16: Signal<String, Infallible> = Signal::new(SIGNAL_NAME, 16);
 
 pub struct NamedTwiceFirst;
+#[horsies::task]
 impl Task for NamedTwiceFirst {
     const NAME: &'static str = NAMED_TWICE;
     type Input = ();
@@ -47,6 +48,7 @@ impl Task for NamedTwiceFirst {
 }
 
 pub struct NamedTwiceSecond;
+#[horsies::task]
 impl Task for NamedTwiceSecond {
     const NAME: &'static str = NAMED_TWICE;
     type Input = ();

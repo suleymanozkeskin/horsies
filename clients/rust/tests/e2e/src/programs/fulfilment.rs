@@ -261,6 +261,7 @@ macro_rules! async_plan {
 
             pub struct PriceBatch;
 
+            #[horsies::task]
             impl Task for PriceBatch {
                 const NAME: &'static str = "cmp01_price_batch";
                 type Input = PriceIn;
@@ -306,6 +307,7 @@ macro_rules! async_plan {
 
             pub struct PackItem;
 
+            #[horsies::task]
             impl Task for PackItem {
                 const NAME: &'static str = "cmp01_pack_item";
                 type Input = PackItemIn;
@@ -597,6 +599,7 @@ pub mod shared_thread {
 
     pub struct PriceBatch;
 
+    #[horsies::task]
     impl BlockingTask for PriceBatch {
         const NAME: &'static str = "cmp01_price_batch";
         type Input = PriceIn;
@@ -642,6 +645,7 @@ pub mod shared_thread {
 
     pub struct PackItem;
 
+    #[horsies::task]
     impl BlockingTask for PackItem {
         const NAME: &'static str = "cmp01_pack_item";
         type Input = PackItemIn;
@@ -917,6 +921,7 @@ pub mod mixed {
 
     pub struct PriceBatch;
 
+    #[horsies::task]
     impl Task for PriceBatch {
         const NAME: &'static str = "cmp01_price_batch";
         type Input = PriceIn;
@@ -962,6 +967,7 @@ pub mod mixed {
 
     pub struct PackItem;
 
+    #[horsies::task]
     impl Task for PackItem {
         const NAME: &'static str = "cmp01_pack_item";
         type Input = PackItemIn;

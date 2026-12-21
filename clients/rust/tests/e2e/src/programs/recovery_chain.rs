@@ -132,6 +132,7 @@ macro_rules! async_program {
 
             pub struct Slow;
 
+            #[horsies::task]
             impl Task for Slow {
                 const NAME: &'static str = "flt01_slow";
                 type Input = Label;
@@ -154,6 +155,7 @@ macro_rules! async_program {
 
             pub struct AfterTask;
 
+            #[horsies::task]
             impl Task for AfterTask {
                 const NAME: &'static str = "flt01_after";
                 type Input = AfterIn;
@@ -180,6 +182,7 @@ macro_rules! async_program {
 
             pub struct Finish;
 
+            #[horsies::task]
             impl Task for Finish {
                 const NAME: &'static str = "flt01_finish";
                 type Input = FinalIn;

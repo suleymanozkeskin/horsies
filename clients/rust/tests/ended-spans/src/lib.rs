@@ -29,6 +29,7 @@ const RUN_DEADLINE: Duration = Duration::from_secs(300);
 
 pub struct HoldUntilTimeout;
 
+#[horsies::task]
 impl Task for HoldUntilTimeout {
     const NAME: &'static str = "span_hold_until_timeout";
     type Input = ();
@@ -48,6 +49,7 @@ impl Task for HoldUntilTimeout {
 /// An isolated task that completes.
 pub struct IsolatedValue;
 
+#[horsies::task]
 impl Task for IsolatedValue {
     const NAME: &'static str = "span_isolated_value";
     type Input = u32;
@@ -66,6 +68,7 @@ impl Task for IsolatedValue {
 /// A shared task that completes.
 pub struct SharedValue;
 
+#[horsies::task]
 impl Task for SharedValue {
     const NAME: &'static str = "span_shared_value";
     type Input = u32;
@@ -91,6 +94,7 @@ pub enum SpanError {
 /// An isolated task that fails with a declared error.
 pub struct IsolatedRejects;
 
+#[horsies::task]
 impl Task for IsolatedRejects {
     const NAME: &'static str = "span_isolated_rejects";
     type Input = u32;
@@ -111,6 +115,7 @@ impl Task for IsolatedRejects {
 /// A shared task that outlives its timeout: its child ends the attempt at the deadline.
 pub struct SharedHolds;
 
+#[horsies::task]
 impl Task for SharedHolds {
     const NAME: &'static str = "span_shared_holds";
     type Input = u32;

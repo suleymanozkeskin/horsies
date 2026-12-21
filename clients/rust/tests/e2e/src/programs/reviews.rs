@@ -76,6 +76,7 @@ macro_rules! include_holds_async {
     (yes) => {
         pub struct HoldKilled;
 
+        #[horsies::task]
         impl Task for HoldKilled {
             const NAME: &'static str = "ctl04_hold_killed";
             type Input = Label;
@@ -111,6 +112,7 @@ macro_rules! include_holds_async {
 
         pub struct HoldLeft;
 
+        #[horsies::task]
         impl Task for HoldLeft {
             const NAME: &'static str = "ctl04_hold_left";
             type Input = Label;
@@ -187,6 +189,7 @@ macro_rules! async_program {
 
             pub struct Score;
 
+            #[horsies::task]
             impl Task for Score {
                 const NAME: &'static str = "ctl04_score";
                 type Input = Label;
@@ -226,6 +229,7 @@ macro_rules! async_program {
 
             pub struct NotifyAnalyst;
 
+            #[horsies::task]
             impl Task for NotifyAnalyst {
                 const NAME: &'static str = "ctl04_notify_analyst";
                 type Input = Label;
@@ -350,6 +354,7 @@ pub mod shared_thread {
 
     pub struct Score;
 
+    #[horsies::task]
     impl BlockingTask for Score {
         const NAME: &'static str = "ctl04_score";
         type Input = Label;
@@ -389,6 +394,7 @@ pub mod shared_thread {
 
     pub struct NotifyAnalyst;
 
+    #[horsies::task]
     impl BlockingTask for NotifyAnalyst {
         const NAME: &'static str = "ctl04_notify_analyst";
         type Input = Label;

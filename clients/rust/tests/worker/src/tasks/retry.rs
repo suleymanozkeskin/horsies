@@ -20,6 +20,7 @@ pub enum RetryCode {
 }
 
 pub struct RetryExhausted;
+#[horsies::task]
 impl Task for RetryExhausted {
     const NAME: &'static str = "e2e_retry_exhausted";
     type Input = ();
@@ -41,6 +42,7 @@ impl Task for RetryExhausted {
 }
 
 pub struct RetrySuccess;
+#[horsies::task]
 impl Task for RetrySuccess {
     const NAME: &'static str = "e2e_retry_success";
     type Input = TokenInput;
@@ -69,6 +71,7 @@ impl Task for RetrySuccess {
 }
 
 pub struct Exponential;
+#[horsies::task]
 impl Task for Exponential {
     const NAME: &'static str = "e2e_exponential";
     type Input = ();
@@ -93,6 +96,7 @@ impl Task for Exponential {
 }
 
 pub struct RetryErrorCode;
+#[horsies::task]
 impl Task for RetryErrorCode {
     const NAME: &'static str = "e2e_retry_error_code";
     type Input = ();
@@ -114,6 +118,7 @@ impl Task for RetryErrorCode {
 }
 
 pub struct RetryOtherCode;
+#[horsies::task]
 impl Task for RetryOtherCode {
     const NAME: &'static str = "e2e_retry_other_code";
     type Input = ();
@@ -135,6 +140,7 @@ impl Task for RetryOtherCode {
 }
 
 pub struct RetryLongInterval;
+#[horsies::task]
 impl Task for RetryLongInterval {
     const NAME: &'static str = "e2e_retry_long_interval";
     type Input = ();

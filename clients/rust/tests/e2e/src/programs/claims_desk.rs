@@ -67,6 +67,7 @@ macro_rules! gated_claim_task {
     ($struct:ident, $name:literal, $stage:literal, $execution:expr, $cooperative:expr) => {
         pub struct $struct;
 
+        #[horsies::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -225,6 +226,7 @@ pub mod shared_thread {
         ($struct:ident, $name:literal, $stage:literal) => {
             pub struct $struct;
 
+            #[horsies::task]
             impl BlockingTask for $struct {
                 const NAME: &'static str = $name;
                 type Input = Label;

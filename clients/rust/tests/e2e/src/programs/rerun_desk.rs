@@ -63,6 +63,7 @@ async fn starts_before(reference: &str) -> usize {
 }
 
 pub struct PayOut;
+#[horsies::task]
 impl Task for PayOut {
     const NAME: &'static str = "txn03_pay_out";
     type Input = PayoutIn;

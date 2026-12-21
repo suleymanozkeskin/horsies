@@ -78,6 +78,7 @@ macro_rules! async_program {
             );
 
             pub struct Held;
+            #[horsies::task]
             impl Task for Held {
                 const NAME: &'static str = "flt05_held";
                 type Input = StepIn;
@@ -171,6 +172,7 @@ pub mod shared_thread {
     );
 
     pub struct Held;
+    #[horsies::task]
     impl BlockingTask for Held {
         const NAME: &'static str = "flt05_held";
         type Input = StepIn;

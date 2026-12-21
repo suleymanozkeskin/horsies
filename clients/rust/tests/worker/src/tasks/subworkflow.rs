@@ -19,6 +19,7 @@ pub struct ChildDoubleInput {
 }
 
 pub struct ChildDoubleTask;
+#[horsies::task]
 impl Task for ChildDoubleTask {
     const NAME: &'static str = "e2e_subwf_child_double";
     type Input = ChildDoubleInput;

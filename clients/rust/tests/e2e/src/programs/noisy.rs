@@ -123,6 +123,7 @@ macro_rules! async_program {
 
             pub struct HeldStep;
 
+            #[horsies::task]
             impl Task for HeldStep {
                 const NAME: &'static str = "mod02_held_step";
                 type Input = Hold;
@@ -141,6 +142,7 @@ macro_rules! async_program {
 
             pub struct HeldInline;
 
+            #[horsies::task]
             impl Task for HeldInline {
                 const NAME: &'static str = "mod02_held_inline";
                 type Input = Hold;
@@ -159,6 +161,7 @@ macro_rules! async_program {
 
             pub struct Culprit;
 
+            #[horsies::task]
             impl Task for Culprit {
                 const NAME: &'static str = "mod02_culprit";
                 type Input = Spoil;
@@ -247,6 +250,7 @@ pub mod shared_thread {
 
     pub struct HeldStep;
 
+    #[horsies::task]
     impl BlockingTask for HeldStep {
         const NAME: &'static str = "mod02_held_step";
         type Input = Hold;
@@ -265,6 +269,7 @@ pub mod shared_thread {
 
     pub struct HeldInline;
 
+    #[horsies::task]
     impl BlockingTask for HeldInline {
         const NAME: &'static str = "mod02_held_inline";
         type Input = Hold;
@@ -283,6 +288,7 @@ pub mod shared_thread {
 
     pub struct Culprit;
 
+    #[horsies::task]
     impl BlockingTask for Culprit {
         const NAME: &'static str = "mod02_culprit";
         type Input = Spoil;

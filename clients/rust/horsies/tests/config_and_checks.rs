@@ -42,6 +42,7 @@ struct KeyedIn {
 }
 
 struct GoodTask;
+#[horsies::task]
 impl Task for GoodTask {
     const NAME: &'static str = "good_task";
     type Input = KeyedIn;
@@ -61,6 +62,7 @@ impl Task for GoodTask {
 }
 
 struct GoodTaskDupName;
+#[horsies::task]
 impl Task for GoodTaskDupName {
     const NAME: &'static str = "good_task";
     type Input = ();
@@ -79,6 +81,7 @@ impl Task for GoodTaskDupName {
 }
 
 struct HighQueueTask;
+#[horsies::task]
 impl Task for HighQueueTask {
     const NAME: &'static str = "high_queue_task";
     type Input = ();
@@ -97,6 +100,7 @@ impl Task for HighQueueTask {
 }
 
 struct ConflictPrioTask;
+#[horsies::task]
 impl Task for ConflictPrioTask {
     const NAME: &'static str = "conflict_prio_task";
     type Input = ();
@@ -115,6 +119,7 @@ impl Task for ConflictPrioTask {
 }
 
 struct ConflictCapTask;
+#[horsies::task]
 impl Task for ConflictCapTask {
     const NAME: &'static str = "conflict_cap_task";
     type Input = ();
@@ -133,6 +138,7 @@ impl Task for ConflictCapTask {
 }
 
 struct ZeroPrioTask;
+#[horsies::task]
 impl Task for ZeroPrioTask {
     const NAME: &'static str = "zero_prio_task";
     type Input = ();
@@ -151,6 +157,7 @@ impl Task for ZeroPrioTask {
 }
 
 struct OverPrioTask;
+#[horsies::task]
 impl Task for OverPrioTask {
     const NAME: &'static str = "over_prio_task";
     type Input = ();
@@ -169,6 +176,7 @@ impl Task for OverPrioTask {
 }
 
 struct ZeroCapTask;
+#[horsies::task]
 impl Task for ZeroCapTask {
     const NAME: &'static str = "zero_cap_task";
     type Input = ();
@@ -187,6 +195,7 @@ impl Task for ZeroCapTask {
 }
 
 struct EmptyRetryCodesTask;
+#[horsies::task]
 impl Task for EmptyRetryCodesTask {
     const NAME: &'static str = "empty_retry_codes_task";
     type Input = ();
@@ -205,6 +214,7 @@ impl Task for EmptyRetryCodesTask {
 }
 
 struct DuplicateRetryCodeTask;
+#[horsies::task]
 impl Task for DuplicateRetryCodeTask {
     const NAME: &'static str = "dup_retry_code_task";
     type Input = ();
@@ -227,6 +237,7 @@ impl Task for DuplicateRetryCodeTask {
 }
 
 struct RetryOnUnhandledMaybeOutcomeTask;
+#[horsies::task]
 impl Task for RetryOnUnhandledMaybeOutcomeTask {
     const NAME: &'static str = "retry_on_unhandled_maybe_outcome_task";
     type Input = ();
@@ -248,6 +259,7 @@ impl Task for RetryOnUnhandledMaybeOutcomeTask {
 }
 
 struct UnknownRetryCodeTask;
+#[horsies::task]
 impl Task for UnknownRetryCodeTask {
     const NAME: &'static str = "unknown_retry_code_task";
     type Input = ();
@@ -284,6 +296,7 @@ impl DatabaseStepTask for DbStepTask {
 
 /// A task that names only what a definition must name: it uses every default.
 struct AllDefaultsTask;
+#[horsies::task]
 impl Task for AllDefaultsTask {
     const NAME: &'static str = "all_defaults_task";
     type Input = ();
@@ -318,6 +331,7 @@ impl DurableFunction for AllDefaultsDurable {
 }
 
 struct HookConsumer;
+#[horsies::task]
 impl Task for HookConsumer {
     const NAME: &'static str = "hook_consumer";
     type Input = RunEndHookInput<(), (), NoError>;
@@ -673,6 +687,7 @@ bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
 });
 
 struct OneAttemptRetryTask;
+#[horsies::task]
 impl Task for OneAttemptRetryTask {
     const NAME: &'static str = "one_attempt_retry_task";
     type Input = ();
@@ -691,6 +706,7 @@ impl Task for OneAttemptRetryTask {
 }
 
 struct OverMostAttemptsRetryTask;
+#[horsies::task]
 impl Task for OverMostAttemptsRetryTask {
     const NAME: &'static str = "over_most_attempts_retry_task";
     type Input = ();
@@ -1480,6 +1496,7 @@ fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_giv
 macro_rules! unknown_retry_code_task {
     ($name:ident, $text:literal) => {
         struct $name;
+        #[horsies::task]
         impl Task for $name {
             const NAME: &'static str = $text;
             type Input = ();
@@ -1509,6 +1526,7 @@ unknown_retry_code_task!(MidTask, "mid");
 macro_rules! isolated_grace_task {
     ($name:ident, $text:literal, $grace:expr) => {
         struct $name;
+        #[horsies::task]
         impl Task for $name {
             const NAME: &'static str = $text;
             type Input = ();
@@ -1555,6 +1573,7 @@ isolated_grace_task!(
 );
 
 struct BlockingSharedWithGraceTask;
+#[horsies::task]
 impl BlockingTask for BlockingSharedWithGraceTask {
     const NAME: &'static str = "blocking_shared_with_grace";
     type Input = ();
@@ -1757,6 +1776,7 @@ enum NamesABuiltInCode {
 }
 
 struct NamesABuiltInCodeTask;
+#[horsies::task]
 impl Task for NamesABuiltInCodeTask {
     const NAME: &'static str = "names_a_built_in_code";
     type Input = ();
@@ -1843,6 +1863,7 @@ fn refused_at_check_and_create(definitions: fn() -> Definitions) -> (Vec<Listed>
 macro_rules! isolated_task {
     ($name:ident, $text:literal, $timeout:expr, $retry:expr, $retention:expr) => {
         struct $name;
+        #[horsies::task]
         impl Task for $name {
             const NAME: &'static str = $text;
             type Input = ();
@@ -1866,6 +1887,7 @@ const LIMIT_ABOVE_32_BITS: RunLimit =
     RunLimit::new("limit_above_32_bits", 3_000_000_000, WhenFull::Refuse);
 
 struct LimitAbove32BitsTask;
+#[horsies::task]
 impl Task for LimitAbove32BitsTask {
     const NAME: &'static str = "limit_above_32_bits_task";
     type Input = ();
@@ -2372,6 +2394,7 @@ const SHARED_LIMIT_OF_THREE: RunLimit = RunLimit::new("shared_limit", 3, WhenFul
 macro_rules! limited_task {
     ($name:ident, $text:literal, $limit:expr) => {
         struct $name;
+        #[horsies::task]
         impl Task for $name {
             const NAME: &'static str = $text;
             type Input = ();
@@ -2723,6 +2746,7 @@ fn a_default_retention_of_the_definitions_is_the_retention_that_check_lists() {
 }
 
 struct IsolatedDefaultGraceTask;
+#[horsies::task]
 impl Task for IsolatedDefaultGraceTask {
     const NAME: &'static str = "isolated_default_grace_task";
     type Input = ();
@@ -2737,6 +2761,7 @@ impl Task for IsolatedDefaultGraceTask {
 }
 
 struct IsolatedLeaveToBodyTask;
+#[horsies::task]
 impl Task for IsolatedLeaveToBodyTask {
     const NAME: &'static str = "isolated_leave_to_body_task";
     type Input = ();

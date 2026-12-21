@@ -24,6 +24,7 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// A task that names only what a definition must name: `check` prints every default that it uses.
 struct Ping;
 
+#[horsies::task]
 impl Task for Ping {
     const NAME: &'static str = "cli_e2e_ping";
     type Input = ();

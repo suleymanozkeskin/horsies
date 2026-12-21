@@ -74,6 +74,7 @@ fn delta_error(err: FleetClientError) -> DeltaError {
 /// Fast I/O-bound fleet task running on shared async seats.
 pub struct SendTelemetryPing;
 
+#[horsies::task]
 impl Task for SendTelemetryPing {
     const NAME: &'static str = "iot.send_telemetry_ping";
     type Input = TelemetryPingInput;
@@ -114,6 +115,7 @@ impl Task for SendTelemetryPing {
 /// retry unless the policy opts into it.
 pub struct SignFirmwareNative;
 
+#[horsies::task]
 impl BlockingTask for SignFirmwareNative {
     const NAME: &'static str = "iot.sign_firmware_native";
     type Input = FirmwareSignInput;
@@ -148,6 +150,7 @@ impl BlockingTask for SignFirmwareNative {
 /// newly sent runs use the isolated route declared here.
 pub struct CompressFirmwareDelta;
 
+#[horsies::task]
 impl Task for CompressFirmwareDelta {
     const NAME: &'static str = "iot.compress_firmware_delta";
     type Input = DeltaCompressInput;

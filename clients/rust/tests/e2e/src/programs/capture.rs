@@ -111,6 +111,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Capture;
+            #[horsies::task]
             impl Task for Capture {
                 const NAME: &'static str = "tsk01_capture";
                 type Input = CaptureIn;
@@ -161,6 +162,7 @@ macro_rules! async_program {
             }
 
             pub struct CaptureWide;
+            #[horsies::task]
             impl Task for CaptureWide {
                 const NAME: &'static str = "tsk01_capture_wide";
                 type Input = CaptureIn;
@@ -208,6 +210,7 @@ macro_rules! async_program {
             }
 
             pub struct Hold;
+            #[horsies::task]
             impl Task for Hold {
                 const NAME: &'static str = "tsk01_hold";
                 type Input = HoldIn;
@@ -229,6 +232,7 @@ macro_rules! async_program {
             }
 
             pub struct SlowHold;
+            #[horsies::task]
             impl Task for SlowHold {
                 const NAME: &'static str = "tsk01_slow_hold";
                 type Input = HoldIn;
@@ -250,6 +254,7 @@ macro_rules! async_program {
             }
 
             pub struct LateCapture;
+            #[horsies::task]
             impl Task for LateCapture {
                 const NAME: &'static str = "tsk01_late_capture";
                 type Input = HoldIn;
@@ -304,6 +309,7 @@ pub mod shared_thread {
     use super::*;
 
     pub struct Capture;
+    #[horsies::task]
     impl BlockingTask for Capture {
         const NAME: &'static str = "tsk01_capture";
         type Input = CaptureIn;
@@ -349,6 +355,7 @@ pub mod shared_thread {
     }
 
     pub struct CaptureWide;
+    #[horsies::task]
     impl BlockingTask for CaptureWide {
         const NAME: &'static str = "tsk01_capture_wide";
         type Input = CaptureIn;
@@ -391,6 +398,7 @@ pub mod shared_thread {
     }
 
     pub struct Hold;
+    #[horsies::task]
     impl BlockingTask for Hold {
         const NAME: &'static str = "tsk01_hold";
         type Input = HoldIn;
@@ -412,6 +420,7 @@ pub mod shared_thread {
     }
 
     pub struct SlowHold;
+    #[horsies::task]
     impl BlockingTask for SlowHold {
         const NAME: &'static str = "tsk01_slow_hold";
         type Input = HoldIn;
@@ -433,6 +442,7 @@ pub mod shared_thread {
     }
 
     pub struct LateCapture;
+    #[horsies::task]
     impl BlockingTask for LateCapture {
         const NAME: &'static str = "tsk01_late_capture";
         type Input = HoldIn;
