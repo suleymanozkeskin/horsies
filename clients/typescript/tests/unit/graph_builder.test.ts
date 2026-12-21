@@ -23,8 +23,8 @@ import {
   RunLimit,
   valuesOf,
 } from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { buildGraphBlueprintJson, isWholeValueInput } from "../../horsies/src/v9/graph.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { buildGraphBlueprintJson, isWholeValueInput } from "../../horsies/src/engine/graph.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../../horsies/src/_catalog/defaults.ts";
 import type { Origin, WorkNode } from "../../horsies/src/index.ts";
 

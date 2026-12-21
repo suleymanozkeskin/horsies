@@ -126,7 +126,7 @@ The partition manager creates each leaf ahead of time (2 leaf widths ahead) as a
 | 4 | Dropped. The row stays |
 | 5 | Pinned: the range admits no new work and the purge pass deletes its rows |
 
-The Python client writes a retention class of 7 days for a definition that names none:
+A worker registers the effective retention class of each definition. A definition that names none uses `default_retention` (7 days), so it has the 7-day class:
 
 ```sql
 SELECT * FROM horsies.horsies_retention_classes;

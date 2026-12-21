@@ -384,6 +384,8 @@ def program(plan: Plan) -> Program:
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             pack_in = PackIn(order_id=order_id, items=value.order.items, damaged_item=value.order.damaged_item)
             match ctx.run_child(pack_order, pack_in):
                 case horsies.Completed():
@@ -403,6 +405,8 @@ def program(plan: Plan) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
     else:
 
         @horsies.durable_function(
@@ -415,6 +419,8 @@ def program(plan: Plan) -> Program:
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
             pack_in = PackIn(order_id=order_id, items=value.order.items, damaged_item=value.order.damaged_item)
             match await ctx.run_child(pack_order, pack_in):
                 case horsies.Completed():
@@ -434,6 +440,8 @@ def program(plan: Plan) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+                case other:
+                    raise AssertionError(f'unexpected match value: {other!r}')
     check_batch = Batch(batch_id='check', orders=(Order(order_id='check', items=('a',), damaged_item=None),))
 
     @horsies.graph(

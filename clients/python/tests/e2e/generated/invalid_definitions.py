@@ -5,7 +5,7 @@
 
 Each mutation builds the extra definitions with ONE defect. `with_extra(palette, extra)` adds them to the definitions of the
 valid palette, so a refusal is the defect of the extra part alone. The expectation of each comes from the check rule that
-names the code (`core/src/check/rules/`) or from the spec (`R/api/v10/`), as its docstring says.
+names the code (`core/src/check/rules/`) or from the spec (`spec/`), as its docstring says.
 
 An expectation is a `CheckExpectation` of `invalid.py` (the check and create refusals), or one of two more:
 `RefusedByException` (the Python client raises instead of giving a problem) and `AcceptedAgainstSpec` (the spec refuses, the
@@ -265,7 +265,7 @@ def body_reads_randomness() -> Extra:
 
 def body_reads_the_environment() -> Extra:
     async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
-        _ = (ctx, os.environ.get('INV_VARIABLE'))
+        _ = (ctx, os.environ)
         return Ok(value)
 
     return one_workflow(make_workflow('inv_flow', body))
@@ -817,7 +817,7 @@ def _retry_and_name_mutations() -> tuple[DefinitionMutation, ...]:
             retry_on_a_crash_without_the_other_loss_codes,
             check_refuses('CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES'),
         ),
-        # `Retry.fixed` `max_attempts` is 2 to 32,767 (`R/api/v10/capability-table.md` DEF-7).
+        # `Retry.fixed` `max_attempts` is 2 to 32,767 (`spec/capability-table.md` DEF-7).
         _m('retry_with_attempts_below_the_range', retry_with_attempts_below_the_range, check_refuses('VALUE_OUT_OF_BOUND')),
         _m('retry_with_attempts_above_the_range', retry_with_attempts_above_the_range, check_refuses('VALUE_OUT_OF_BOUND')),
         _m('task_name_listed_twice', task_name_listed_twice, check_refuses('TASK_NAME_REPEATED')),

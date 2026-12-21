@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import horsies
 from horsies.core.compile import compile_check_inputs
@@ -19,7 +19,7 @@ from horsies.core.compile import compile_check_inputs
 _QUEUE = horsies.Queue('ue_q', priority=1)
 
 
-def _task_named(name: str) -> horsies.AnyTask:
+def _task_named(name: str) -> horsies.Task[int, int, Never]:
     @horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -43,7 +43,7 @@ _PICKED = (_TASK_ONE, _TASK_TWO)
 
 def _durable(
     name: str, body: Callable[[horsies.AsyncWorkflowContext, int], Awaitable[horsies.WorkflowResult[int]]]
-) -> horsies.AnyWorkflow:
+) -> horsies.DurableFunction[int, int, Never]:
     return horsies.durable_function(
         name,
         version=1,

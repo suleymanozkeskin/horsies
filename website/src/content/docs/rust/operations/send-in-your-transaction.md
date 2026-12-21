@@ -16,6 +16,7 @@ The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::
 
 ## Send in the Caller's Transaction
 
+<!-- rust-check: skip partial -- ChargeCard and ChargeInput are defined in the defining tasks page -->
 ```rust
 use horsies::{Client, Reason};
 
@@ -64,6 +65,7 @@ then writes one outbox row in that transaction; a worker relays the row to the h
 - `RelayWake` is required: `RelayWake::ListenOnDatabaseUrl`, `RelayWake::ListenOnSessionUrl(url)` or `RelayWake::Poll(every)` (at least 100 ms).
 - `AppDatabase::schema(name)` names the schema that holds the outbox table; the default is `public`.
 - `app.ops().install_outbox("billing").await` installs the outbox table and its queue index. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. The schema itself must exist.
+- An outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them.
 - The outbox relay sends the row as a new call after commit. A rollback of the app transaction rolls back its outbox rows with it.
 
 ## Install at Startup

@@ -191,8 +191,6 @@ def _app() -> horsies.AsyncHorsies:
         case horsies.Err(horsies.InvalidConfig() as invalid):
             causes = '; '.join(f'{problem.code.value} {problem.subject.text}: {problem.detail}' for problem in invalid.problems)
             raise RuntimeError(f'the app of OBS-02 is refused: {causes}')
-        case horsies.Err(error):
-            raise RuntimeError(f'the app of OBS-02 is refused: {error}')
 
 
 def _registrar_app() -> horsies.AsyncHorsies:

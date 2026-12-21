@@ -2,7 +2,7 @@
 
 The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
 generator copies each async impl block, drops `async`, and keeps every signature. Run it after an edit of an async
-surface: python3 tools/gen_blocking.py (from api/v10/rust). `--check` writes nothing and exits 1 when the file differs
+surface: python3 tools/gen_blocking.py (from spec/rust). `--check` writes nothing and exits 1 when the file differs
 from the generated text.
 """
 
@@ -57,10 +57,10 @@ pub struct StepConnection {
 
 impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 

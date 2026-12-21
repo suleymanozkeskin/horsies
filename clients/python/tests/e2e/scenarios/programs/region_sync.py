@@ -138,8 +138,6 @@ def program(mode: Mode) -> Program:
                 _, _, horsies.NotCompleted() as failure
             ):
                 return failure
-            case other:
-                raise RuntimeError(f'region_durable: an end that no member has: {other!r}')
 
     @horsies.graph(
         'flt03_region_sync', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,

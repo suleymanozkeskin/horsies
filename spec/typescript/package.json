@@ -1,5 +1,5 @@
 {
-  "name": "horsies-api-v10-typescript",
+  "name": "horsies-api-typescript",
   "private": true,
   "type": "module",
   "devDependencies": {

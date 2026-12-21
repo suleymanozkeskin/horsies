@@ -5613,6 +5613,7 @@ pub enum ScheduleChangeInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
+    TextFormMalformed,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
     InputNotJson,
@@ -5620,7 +5621,7 @@ pub enum ScheduleChangeInvalid {
 
 code_set!(ScheduleChangeInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    DurationOverMaximum, DurationNotWholeMicroseconds, InputNotJson,
+    TextFormMalformed, DurationOverMaximum, DurationNotWholeMicroseconds, InputNotJson,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_change`.
@@ -5807,6 +5808,7 @@ pub enum ScheduleCreateInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
+    TextFormMalformed,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
     InputNotJson,
@@ -5814,7 +5816,7 @@ pub enum ScheduleCreateInvalid {
 
 code_set!(ScheduleCreateInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    DurationOverMaximum, DurationNotWholeMicroseconds, InputNotJson,
+    TextFormMalformed, DurationOverMaximum, DurationNotWholeMicroseconds, InputNotJson,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_create`.

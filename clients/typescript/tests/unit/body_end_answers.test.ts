@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { makeDeclaredError, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/v9/app.ts";
-import { err, ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
+import { encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
+import { err, ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
 
 describe("the answer for the end of a task body", () => {
   it("a value that fits is OK with its bytes", () => {

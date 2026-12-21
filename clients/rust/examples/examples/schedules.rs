@@ -1,102 +1,115 @@
-//! Schedules: the scheduler sends a task on a pattern. A schedule's input is
-//! the task's input value (the `Input` of a `#[task]`, one field per
-//! parameter), written as its stored text; the check decodes it with the
-//! task's input type before the scheduler starts.
+//! Schedules: the scheduler sends a task on a pattern. A code schedule is a
+//! `Schedule` value in `Definitions`; its call carries the task input.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example schedules -- check
-//! cargo run -p horsies-examples --example schedules -- scheduler
-//! cargo run -p horsies-examples --example schedules -- worker --profile default
+//! cargo run -p horsies-examples --example schedules -- worker
+//! cargo run -p horsies-examples --example schedules -- demo
 //! ```
 //!
-//! `demo` runs the same check in code and prints the schedules.
+//! `demo` runs the static check in code and prints the schedules.
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use chrono_tz::Tz;
 use horsies::{
-    task, AppConfig, Horsies, HorsiesError, HourlySchedule, IntervalSchedule, JsonText,
-    JsonTextRefused, ScheduleConfig, SchedulePattern, TaskError, TaskSchedule,
+    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Schedule,
+    SchedulePattern, Scheduler, Task, TaskSpec,
 };
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
-};
+use horsies_examples::{database_url, isolated_worker, main_of, DemoFuture};
 
-#[task("record_heartbeat")]
-async fn record_heartbeat(source: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("heartbeat from {source}"))
-}
+pub struct RecordHeartbeat;
 
-#[task("compact_logs")]
-async fn compact_logs(keep_days: u32) -> Result<u32, TaskError<Infallible>> {
-    Ok(keep_days)
-}
+#[horsies::task]
+impl Task for RecordHeartbeat {
+    const NAME: &'static str = "record_heartbeat";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
 
-fn schedules() -> Result<ScheduleConfig, JsonTextRefused> {
-    Ok(ScheduleConfig::new(vec![
-        TaskSchedule::new(
-            "heartbeat-every-10s",
-            "record_heartbeat",
-            SchedulePattern::Interval(IntervalSchedule {
-                every: Duration::from_secs(10),
-            }),
-        )
-        .input(&record_heartbeat::Input {
-            source: "scheduler".to_owned(),
-        })?,
-        TaskSchedule::new(
-            "compact-hourly",
-            "compact_logs",
-            SchedulePattern::Hourly(HourlySchedule {
-                minute: 5,
-                second: 0,
-            }),
-        )
-        .input(&compact_logs::Input { keep_days: 7 })?,
-    ]))
-}
-
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let schedule = schedules()
-        .map_err(|refused| HorsiesError::new(format!("a schedule input is refused: {refused}")))?;
-    let config = AppConfig {
-        schedule: Some(schedule),
-        worker_profiles: BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]),
-        ..AppConfig::from_database_url(
-            database_url(),
-            horsies::OutageTolerance::none(),
-            horsies::KeyHorizon::from_days(1)?,
-        )
-    };
-    let mut app = Horsies::new(config)?;
-    let _record_heartbeat = record_heartbeat::register(&mut app)?;
-    let _compact_logs = compact_logs::register(&mut app)?;
-    Ok(app)
-}
-
-async fn demo(app: Horsies) -> DemoResult {
-    let passed = app.check()?;
-    println!("{passed}");
-    for schedule in app
-        .config()
-        .schedule
-        .iter()
-        .flat_map(|config| &config.schedules)
-    {
-        let input = schedule.input.as_ref().map_or("no input", JsonText::get);
-        println!(
-            "{} sends {} with {input}",
-            schedule.name, schedule.task_name
-        );
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
     }
-    Ok(())
+
+    async fn run(_attempt: Attempt, source: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("heartbeat from {source}"))
+    }
 }
 
-fn main() -> ExitCode {
+pub struct CompactLogs;
+
+#[horsies::task]
+impl Task for CompactLogs {
+    const NAME: &'static str = "compact_logs";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, keep_days: u32) -> Result<u32, AttemptStop<NoError>> {
+        Ok(keep_days)
+    }
+}
+
+fn heartbeat_schedule() -> Schedule {
+    Schedule::new(
+        "heartbeat-every-10s",
+        RecordHeartbeat::call("scheduler".to_owned()),
+        SchedulePattern::interval(Duration::from_secs(10)),
+        Tz::UTC,
+        1,
+    )
+}
+
+fn compact_schedule() -> Schedule {
+    Schedule::new(
+        "compact-hourly",
+        CompactLogs::call(7),
+        SchedulePattern::hourly(5, 0),
+        Tz::UTC,
+        1,
+    )
+}
+
+fn definitions() -> Definitions {
+    Definitions::new()
+        .task::<RecordHeartbeat>()
+        .task::<CompactLogs>()
+        .schedule(heartbeat_schedule())
+        .schedule(compact_schedule())
+}
+
+fn build_app() -> Result<Client, String> {
+    let config = Config::new(Database::new(database_url()))
+        .worker(isolated_worker())
+        .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)));
+    Client::create(definitions(), config).map_err(|error| error.to_string())
+}
+
+fn demo(_app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        let definitions = definitions();
+        let passed = horsies::check(&definitions).map_err(|error| error.to_string())?;
+        println!("{passed}");
+        println!(
+            "{} sends record_heartbeat with \"scheduler\"",
+            heartbeat_schedule().name()
+        );
+        println!("{} sends compact_logs with 7", compact_schedule().name());
+        Ok(())
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

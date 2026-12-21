@@ -72,6 +72,21 @@ fn stopped_blocking(attempt: &blocking::Attempt) -> bool {
     matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
 }
 
+macro_rules! waits_on_holds_async {
+    (yes, $spec:expr) => {
+        $spec
+            .waits_on(NotifyAnalyst::definition())
+            .waits_on(Score::definition())
+            .waits_on(HoldKilled::definition())
+            .waits_on(HoldLeft::definition())
+    };
+    (no, $spec:expr) => {
+        $spec
+            .waits_on(NotifyAnalyst::definition())
+            .waits_on(Score::definition())
+    };
+}
+
 macro_rules! include_holds_async {
     (yes) => {
         pub struct HoldKilled;
@@ -299,8 +314,11 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).end_hook(
-                        EndHook::task::<Archived, NoError>(ArchiveCase::definition(), None),
+                    waits_on_holds_async!(
+                        $holds,
+                        DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).end_hook(
+                            EndHook::task::<Archived, NoError>(ArchiveCase::definition(), None),
+                        )
                     )
                 }
 

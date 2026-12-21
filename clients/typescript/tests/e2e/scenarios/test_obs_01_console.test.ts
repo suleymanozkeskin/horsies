@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../../horsies/src/v9/bridge.ts";
+import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
@@ -43,7 +43,7 @@ const PAGES_BEFORE_STOP = 3;
 const ENDED_EVENTS = new Set(["TaskRunEndedEvent", "WorkflowRunEndedEvent"]);
 
 const BATCH: Batch = {
-  batchId: "b1",
+  batchId: "b1:batch",
   orders: [
     { orderId: "o1", items: ["a", "b", "c"], damagedItem: undefined },
     { orderId: "o2", items: ["d", "e"], damagedItem: undefined },
@@ -100,7 +100,7 @@ async function signalOrder(
   run: H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>,
   orderId: string,
 ): Promise<void> {
-  const sent = await app.signal(run, Approved, { approver: "ops" }, { matchKey: orderId });
+  const sent = await app.signal(run, Approved, { approver: "ops:approver" }, { matchKey: orderId });
 
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
@@ -536,7 +536,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       for (const item of whole) {
         assert.ok(
-          !eventContainsNeedle(item.event, ["b1", "ops"]),
+          !eventContainsNeedle(item.event, ["b1:batch", "ops:approver"]),
           `an event carries a payload at ${item.position.toText()}: ${JSON.stringify(item.event)}`,
         );
         const names = new Set(Object.keys(item.event));
@@ -604,7 +604,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       const topOrder = await helpersH.startWorkflow(app, prog.fulfilOrder, {
         order: EXTRA_ORDER,
-        prices: { batchId: "b1", unitCents: 100 },
+        prices: { batchId: "b1:batch", unitCents: 100 },
       });
 
       assert.deepEqual(await helpersH.waitForEnd(app, topTask, { bound: END_BOUND }), { kind: "ITEM_DAMAGED", item: "z" });

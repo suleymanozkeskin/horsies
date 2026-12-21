@@ -31,7 +31,7 @@ class Seen:
 
 @dataclass(frozen=True)
 class ErrorText:
-    outcome: horsies.NodeOutcome[int, FlowError]
+    outcome: horsies.NodeOutcome[int, FlowError] | horsies.GraphChildNodeOutcome[int]
 
 
 @horsies.task(

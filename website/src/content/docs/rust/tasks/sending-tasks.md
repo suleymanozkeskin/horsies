@@ -64,7 +64,7 @@ The options are builder calls on the call:
 | `.deadline(deadline)` | The latest time at which an attempt may begin: `Deadline::first_attempt_start_by(until)` or `Deadline::every_attempt_start_by(until)`. |
 | `.priority(n)` | The priority of the run, 1 (highest) to 100. No call: the queue's priority. |
 | `.queue(queue)` | The queue of this send. No call: the task's queue. |
-| `.retention(retention)` | The retention of the run: `Retention::days(n)` or `Retention::forever()`. No call: the task's retention. |
+| `.retention(retention)` | The retention of the run: `Retention::days(n)` or `Retention::forever()`. No call: the client carries none and the core uses the registered task definition's retention class. |
 
 ```rust
 use std::time::Duration;

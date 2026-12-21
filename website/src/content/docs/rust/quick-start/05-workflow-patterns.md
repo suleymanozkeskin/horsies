@@ -18,9 +18,27 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError,
-    NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
+    NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
+
+pub struct CheckStock;
+
+#[horsies::task]
+impl Task for CheckStock {
+    const NAME: &'static str = "check_stock";
+    type Input = String;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: String) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.len() as i64)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SizesInput {
@@ -44,8 +62,8 @@ impl Task for SumSizes {
         let mut total = 0;
         for outcome in input.sizes {
             match outcome.into_inner() {
-                Ok(size) => total += size,
-                Err(StepError::NotCompleted(_)) => {}
+                NodeOutcome::Completed(size) => total += size,
+                NodeOutcome::Failed(_) | NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {}
             }
         }
         Ok(total)
@@ -91,6 +109,7 @@ impl Graph for TotalSizes {
 
 ## Loop and Signal with a Durable Function
 
+<!-- rust-check: skip partial -- SendReminder is defined in the sending tasks page -->
 ```rust
 use std::time::Duration;
 
@@ -142,6 +161,7 @@ impl DurableFunction for CollectionFlow {
 
 ## Parallel Steps
 
+<!-- rust-check: skip partial -- CheckStock, ReserveStock and TimeoutError are illustrative definitions -->
 ```rust
 use horsies::{DurableFunctionSpec, FirstOf1, RunStop, WorkflowContext};
 

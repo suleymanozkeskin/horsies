@@ -83,7 +83,7 @@ pub async fn send_greeting(app: &Client) -> String {
     match app.wait(&run, Duration::from_secs(30)).await {
         Ok(WaitAnswer::Completed(greeting)) => greeting,
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
-        Err(WaitError::Failed(error)) => format!("greet failed: {}", error.code()),
+        Err(WaitError::Failed(_)) => "greet failed".to_owned(),
         Err(WaitError::NotCompleted(failure)) => format!("greet ended without a value: {}", failure.reason),
         Err(WaitError::NotRead(reason)) => format!("wait failed: {}", reason.code()),
     }

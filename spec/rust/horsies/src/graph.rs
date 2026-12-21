@@ -23,7 +23,7 @@ pub struct NodeValue<T> {
 impl<T> NodeValue<T> {
     /// The real value, in the body of the later node.
     pub fn into_inner(self) -> T {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -45,7 +45,7 @@ impl<T, E, N> NodeOutcomeValue<T, E, N> {
     /// The real outcome, in the body of the later node. A stand-in has no outcome: using it outside a node input is a
     /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
     pub fn into_inner(self) -> NodeOutcome<T, E, N> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -71,11 +71,11 @@ impl<T, E, N> WorkNode<T, E, N> {
     /// A stand-in for the node's value, only for a field of another node's input. The later node must wait for
     /// this node to complete.
     pub fn value(&self) -> NodeValue<T> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcomeValue<T, E, N> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -91,11 +91,11 @@ pub struct SignalWaitNode<P> {
 impl<P> SignalWaitNode<P> {
     /// A stand-in for the signal's payload, only for a field of another node's input.
     pub fn value(&self) -> NodeValue<P> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcomeValue<P, crate::definitions::NoError, NodeEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -108,7 +108,7 @@ pub struct SleepNode {
 impl SleepNode {
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -121,7 +121,7 @@ pub struct JoinNode {
 impl JoinNode {
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -163,25 +163,25 @@ pub trait OutcomeNode: Node {
 impl<T, E, N> OutcomeNode for WorkNode<T, E, N> {
     type Outcome = NodeOutcomeValue<T, E, N>;
     fn outcome(&self) -> Self::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 impl<P> OutcomeNode for SignalWaitNode<P> {
     type Outcome = NodeOutcomeValue<P, crate::definitions::NoError, NodeEndReason>;
     fn outcome(&self) -> Self::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 impl OutcomeNode for SleepNode {
     type Outcome = NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason>;
     fn outcome(&self) -> Self::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 impl OutcomeNode for JoinNode {
     type Outcome = NodeOutcomeValue<(), crate::definitions::NoError, NodeEndReason>;
     fn outcome(&self) -> Self::Outcome {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -216,25 +216,25 @@ macro_rules! join_member_builders {
     ($name:ident) => {
         impl $name {
             pub fn completed(self, node: &impl Node) -> $name {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn ended(self, node: &impl Node) -> $name {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn all_completed<T, E, N>(self, nodes: &[WorkNode<T, E, N>]) -> $name {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             pub fn all_ended<T, E, N>(self, nodes: &[WorkNode<T, E, N>]) -> $name {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
             /// A nested join as one member.
             pub fn join(self, join: impl Into<Join>) -> $name {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
         impl From<$name> for Join {
             fn from(join: $name) -> Join {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     };
@@ -246,31 +246,31 @@ join_member_builders!(QuorumOf);
 
 impl AllOf {
     pub fn new() -> AllOf {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl AnyOf {
     pub fn new() -> AnyOf {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 impl QuorumOf {
     pub fn new(min_completed: usize) -> QuorumOf {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
 /// Stand-ins for the outcomes of `nodes`, in order, only for a field of another node's input.
 pub fn outcomes_of<N: OutcomeNode>(nodes: &[N]) -> Vec<N::Outcome> {
-    unimplemented!("API v10 design crate")
+    unimplemented!("API design crate")
 }
 
 /// Stand-ins for the values of `nodes`, in order (the later node waits for every node to complete), only for a field
 /// of another node's input.
 pub fn values_of<T, E, N>(nodes: &[WorkNode<T, E, N>]) -> Vec<NodeValue<T>> {
-    unimplemented!("API v10 design crate")
+    unimplemented!("API design crate")
 }
 
 /// The end rule of a graph: its output node and its end join.
@@ -299,7 +299,7 @@ impl GraphBuilder {
         node_id: impl Into<String>,
         call: TaskCall<In, T, E>,
     ) -> WorkNode<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `task`, with 1 to 8 end hooks that start when the node ends.
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -308,7 +308,7 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A node that runs when `waits_for` holds; a node whose join can no longer hold ends `NodeSkipped`.
     pub fn task_after<In: Value, T: Value, E: HorsiesError>(
@@ -317,7 +317,7 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         waits_for: impl Into<Join>,
     ) -> WorkNode<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `task_after`, with 1 to 8 end hooks.
     pub fn task_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -327,11 +327,11 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// A node that runs a child workflow (a durable function or a graph).
     pub fn child<S: StartCall>(&mut self, node_id: impl Into<String>, call: S) -> ChildNode<S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `child`, with 1 to 8 end hooks.
     pub fn child_with_end_hooks<S: StartCall>(
@@ -340,7 +340,7 @@ impl GraphBuilder {
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> ChildNode<S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn child_after<S: StartCall>(
         &mut self,
@@ -348,7 +348,7 @@ impl GraphBuilder {
         call: S,
         waits_for: impl Into<Join>,
     ) -> ChildNode<S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `child_after`, with 1 to 8 end hooks.
     pub fn child_after_with_end_hooks<S: StartCall>(
@@ -358,7 +358,7 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> ChildNode<S> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits for a signal with no reply (`Signal<P, Infallible>`), or fails `SignalWaitTimedOut` when `until` passes.
     pub fn signal_wait<P>(
@@ -367,7 +367,7 @@ impl GraphBuilder {
         arrival: WaitMember<SignalReceived<P, Infallible>>,
         until: impl TimeBound,
     ) -> SignalWaitNode<P> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     pub fn signal_wait_after<P>(
         &mut self,
@@ -376,11 +376,11 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SignalWaitNode<P> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Waits until `until` (a `Duration` counts from when this node becomes ready; an instant is absolute).
     pub fn sleep(&mut self, node_id: impl Into<String>, until: impl TimeBound) -> SleepNode {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// As `sleep`, from when `waits_for` holds.
     pub fn sleep_after(
@@ -389,28 +389,28 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SleepNode {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Names a reusable join as a node (it runs no work; it completes when `join` holds).
     pub fn join(&mut self, node_id: impl Into<String>, join: impl Into<Join>) -> JoinNode {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The node's value is published under `value` when the node completes.
     pub fn publish_as<T, E, N>(&mut self, node: &WorkNode<T, E, N>, value: PublishedValue<T>) {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`. `output`
     /// may be any node: a work node or signal wait gives its value (`GraphEnd<T>`), and a sleep or join node, which
     /// has no value, gives `GraphEnd<()>` (the core refuses such an end rule).
     pub fn end<N: Node>(&mut self, output: &N, completes_when: impl Into<Join>) -> GraphEnd<N::Output> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// The top-level origin of this run's lineage.
     pub fn root_origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }

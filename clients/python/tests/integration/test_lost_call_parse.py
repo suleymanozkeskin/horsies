@@ -8,6 +8,7 @@ import hashlib
 import time
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Never, cast
 
 import pytest
 
@@ -216,7 +217,8 @@ async def test_a_lost_start_batch_reads_back_every_run_with_its_workflow(db_url:
 @pytest.mark.asyncio
 async def test_a_lost_signal_reads_back_as_maybe_signaled(db_url: str) -> None:
     async with await _open_rt(db_url) as rt:
-        started = _lost(await rt.app.start(_flow, 1), horsies.Started)
+        # SAFETY: `app.start` of the durable function gives a `Started` carrying its durable run ref
+        started = cast('horsies.Started[horsies.DurableRunRef[int, int, Never]]', _lost(await rt.app.start(_flow, 1), horsies.Started))
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
         lost = _lost(await rt.app.signal(started.run, _Approve(reviewer='a')), horsies.MaybeSignaled)
         read = _lost(_parsed(lost.to_text()), horsies.MaybeSignaled)

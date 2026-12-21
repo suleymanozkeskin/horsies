@@ -6,7 +6,7 @@ import asyncio
 import json
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Never, cast
 
 import opentelemetry.metrics as otel_metrics
 import pytest
@@ -46,7 +46,7 @@ from horsies._catalog import producer_metrics as cat_pm
 from horsies.core import telemetry as tel_mod
 
 
-def _make_defs() -> tuple[Any, Any]:
+def _make_defs() -> tuple[horsies.Task[int, int, Never], horsies.DurableFunction[int, int, Never]]:
     q = Queue('payments', priority=1)
 
     @horsies.task(
@@ -198,6 +198,9 @@ def _install_reader(monkeypatch: pytest.MonkeyPatch) -> tuple[InMemoryMetricRead
     return reader, provider
 
 
+type _MetricAttributes = dict[str, object]  # SAFETY: OTel attribute maps have text keys and scalar attribute values that the helper reads
+
+
 def _metrics_by_name(reader: InMemoryMetricReader) -> dict[str, Metric]:
     data = reader.get_metrics_data()
     if data is None:
@@ -210,22 +213,22 @@ def _metrics_by_name(reader: InMemoryMetricReader) -> dict[str, Metric]:
     return out
 
 
-def _counter_points(metrics: dict[str, Metric], name: str) -> list[tuple[dict[str, object], int | float]]:
+def _counter_points(metrics: dict[str, Metric], name: str) -> list[tuple[_MetricAttributes, int | float]]:
     metric = metrics[name]
-    points: list[tuple[dict[str, object], int | float]] = []
+    points: list[tuple[_MetricAttributes, int | float]] = []
     for dp in metric.data.data_points:
         assert isinstance(dp, NumberDataPoint)
-        attrs = dict(dp.attributes or {})
+        attrs: _MetricAttributes = {str(key): value for key, value in (dp.attributes or {}).items()}
         points.append((attrs, dp.value))
     return points
 
 
-def _hist_points(metrics: dict[str, Metric], name: str) -> list[tuple[dict[str, object], HistogramDataPoint]]:
+def _hist_points(metrics: dict[str, Metric], name: str) -> list[tuple[_MetricAttributes, HistogramDataPoint]]:
     metric = metrics[name]
-    points: list[tuple[dict[str, object], HistogramDataPoint]] = []
+    points: list[tuple[_MetricAttributes, HistogramDataPoint]] = []
     for dp in metric.data.data_points:
         assert isinstance(dp, HistogramDataPoint)
-        attrs = dict(dp.attributes or {})
+        attrs: _MetricAttributes = {str(key): value for key, value in (dp.attributes or {}).items()}
         points.append((attrs, dp))
     return points
 
@@ -235,8 +238,17 @@ def test_direct_producer_metrics_uses_catalog_label_sets(monkeypatch: pytest.Mon
     try:
         pm = tel_mod.ProducerMetrics()
         t0 = pm.start_timer()
-        pm.record_task_send('charge', 'payments', Sent(run=object(), already_sent=False), t0)  # type: ignore[arg-type]
-        pm.record_workflow_start('order', Started(run=object(), already_started=False), t0)  # type: ignore[arg-type]
+        pm.record_task_send(
+            'charge',
+            'payments',
+            Sent(run=horsies.TaskRunRef.of_id(horsies.TaskRunId(uuid.uuid4())), already_sent=False),
+            t0,
+        )
+        pm.record_workflow_start(
+            'order',
+            Started(run=horsies.DurableRunRef.of_id(horsies.WorkflowRunId(uuid.uuid4())), already_started=False),
+            t0,
+        )
 
         metrics = _metrics_by_name(reader)
         assert _counter_points(metrics, cat_pm.TASK_SENT_NAME) == [
@@ -279,42 +291,43 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
     run_id = uuid.uuid4()
     try:
         async def scenario() -> None:
-            ok_app = AsyncNoWaitApp(_FakeAsyncWire(_send_replayed_reply(run_id)))  # type: ignore[arg-type]
+            ok_app = AsyncNoWaitApp(_FakeAsyncWire(_send_replayed_reply(run_id)))
             assert isinstance(await ok_app.send(charge, 1), Sent)
 
             # Queue override appears in both counter and histogram labels.
             assert isinstance(await ok_app.send(charge, 2, queue=Queue('express', priority=1)), Sent)
 
             # Refused before DB (non-serializable input).
-            assert isinstance(await ok_app.send(charge, object()), NotSent)  # type: ignore[arg-type]
+            # SAFETY: the test passes a non-serializable object as the task's int input on purpose; the call refuses it before encoding.
+            assert isinstance(await ok_app.send(charge, cast('int', object())), NotSent)
 
             # Refused by core (RUN_LIMIT_FULL).
-            limit_app = AsyncNoWaitApp(_FakeAsyncWire(_run_limit_full_reply()))  # type: ignore[arg-type]
+            limit_app = AsyncNoWaitApp(_FakeAsyncWire(_run_limit_full_reply()))
             assert isinstance(await limit_app.send(charge, 4), NotSent)
 
             # Key conflict on keyed send.
-            conflict_app = AsyncNoWaitApp(_FakeAsyncWire(_key_conflict_reply(run_id)))  # type: ignore[arg-type]
+            conflict_app = AsyncNoWaitApp(_FakeAsyncWire(_key_conflict_reply(run_id)))
             assert isinstance(await conflict_app.send_keyed(charge, 5, key=Once.forever('k1')), KeyConflict)
 
             # Lost reply on send.
-            lost_app = AsyncNoWaitApp(_FakeAsyncWire(_lost_reply(run_id)))  # type: ignore[arg-type]
+            lost_app = AsyncNoWaitApp(_FakeAsyncWire(_lost_reply(run_id)))
             assert isinstance(await lost_app.send(charge, 6), MaybeSent)
 
             # Batch send.
-            batch_app = AsyncNoWaitApp(_FakeAsyncWire(_send_batch_replayed_reply([run_id])))  # type: ignore[arg-type]
+            batch_app = AsyncNoWaitApp(_FakeAsyncWire(_send_batch_replayed_reply([run_id])))
             assert isinstance(await batch_app.send_batch(charge, [horsies.SendItem(1)]), BatchSent)
 
             # Start ok, refused, lost reply, batch start.
-            start_ok_app = AsyncNoWaitApp(_FakeAsyncWire(_start_replayed_reply(run_id)))  # type: ignore[arg-type]
+            start_ok_app = AsyncNoWaitApp(_FakeAsyncWire(_start_replayed_reply(run_id)))
             assert isinstance(await start_ok_app.start(order, 1), Started)
 
-            start_refused_app = AsyncNoWaitApp(_FakeAsyncWire(_run_limit_full_reply('START')))  # type: ignore[arg-type]
+            start_refused_app = AsyncNoWaitApp(_FakeAsyncWire(_run_limit_full_reply('START')))
             assert isinstance(await start_refused_app.start(order, 2), NotStarted)
 
-            start_lost_app = AsyncNoWaitApp(_FakeAsyncWire(_lost_start_reply(run_id)))  # type: ignore[arg-type]
+            start_lost_app = AsyncNoWaitApp(_FakeAsyncWire(_lost_start_reply(run_id)))
             assert isinstance(await start_lost_app.start(order, 3), MaybeStarted)
 
-            start_batch_app = AsyncNoWaitApp(_FakeAsyncWire(_start_batch_replayed_reply([run_id])))  # type: ignore[arg-type]
+            start_batch_app = AsyncNoWaitApp(_FakeAsyncWire(_start_batch_replayed_reply([run_id])))
             assert isinstance(await start_batch_app.start_batch(order, [horsies.StartItem(1)]), BatchStarted)
 
         asyncio.run(scenario())
@@ -356,11 +369,12 @@ def test_blocking_send_and_start_record_producer_metrics(monkeypatch: pytest.Mon
     charge, order = _make_defs()
     run_id = uuid.uuid4()
     try:
-        send_app = NoWaitApp(_FakeBlockingWire(_send_replayed_reply(run_id)))  # type: ignore[arg-type]
+        send_app = NoWaitApp(_FakeBlockingWire(_send_replayed_reply(run_id)))
         assert isinstance(send_app.send(charge, 1), Sent)
-        assert isinstance(send_app.send(charge, object()), NotSent)  # type: ignore[arg-type]
+        # SAFETY: the test passes a non-serializable object as the task's int input on purpose; the call refuses it before encoding.
+        assert isinstance(send_app.send(charge, cast('int', object())), NotSent)
 
-        start_app = NoWaitApp(_FakeBlockingWire(_start_replayed_reply(run_id)))  # type: ignore[arg-type]
+        start_app = NoWaitApp(_FakeBlockingWire(_start_replayed_reply(run_id)))
         assert isinstance(start_app.start(order, 1), Started)
 
         metrics = _metrics_by_name(reader)

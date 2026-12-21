@@ -8,7 +8,7 @@ tags: [concepts, outcomes, reasons, Sent, NotSent, MaybeSent, retry]
 
 # Outcomes
 
-No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies raises `HorsiesDefect`, with the subject and the cause.
+No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies raises `HorsiesDefect`, with the subject and the cause. A library defect that ends a process prints its subject and cause.
 
 ## The Three Facts of a Write
 

@@ -958,7 +958,7 @@ impl WorkerTotals {
             }
             None => {
                 tracing::error!(
-                    worker = %facts.worker_id,
+                    worker_id = %facts.worker_id,
                     "a worker snapshot holds a negative occupant count; its in-use counts are \
                      not counted"
                 );

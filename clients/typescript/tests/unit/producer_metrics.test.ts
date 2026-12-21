@@ -29,11 +29,11 @@ import {
   WORKFLOW_STARTED_NAME,
 } from "../../horsies/src/_catalog/producer_metrics.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { createHorsiesApp } from "../../horsies/src/v9/app.ts";
-import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/v9/bridge.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
+import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/engine/bridge.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 
 requireDevAddon();
 

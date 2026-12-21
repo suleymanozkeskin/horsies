@@ -138,6 +138,7 @@ fn begin_on_ready(
     let begin = move || -> AttemptBeginFuture {
         Box::pin(async move {
             let id = confirmation.read.claimed.task_run_id;
+            let attempt_number = confirmation.read.claimed.attempt;
             paths.coordinator.release_held_claim(id);
             match paths
                 .coordinator
@@ -156,6 +157,7 @@ fn begin_on_ready(
                 Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write }) => {
                     tracing::info!(
                         task_run_id = %id,
+                        attempt = i64::from(attempt_number),
                         write = ?write,
                         "the fresh-process confirmation was stopped before its launch"
                     );
@@ -164,6 +166,7 @@ fn begin_on_ready(
                 Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
                     tracing::info!(
                         task_run_id = %id,
+                        attempt = i64::from(attempt_number),
                         outcome = ?outcome,
                         "the fresh-process confirmation of the attempt has nothing to run"
                     );
@@ -172,6 +175,7 @@ fn begin_on_ready(
                 Err(error) => {
                     tracing::warn!(
                         task_run_id = %id,
+                        attempt = i64::from(attempt_number),
                         %error,
                         "the begin of the fresh-process confirmation failed ({error}); its entry \
                          is left to its claim lease"
@@ -265,6 +269,7 @@ async fn release_unbegun(
     cause: NotRunCause,
 ) {
     let id = confirmation.read.claimed.task_run_id;
+    let attempt_number = confirmation.read.claimed.attempt;
     match paths
         .coordinator
         .release_unbegun_attempt_confirmation(confirmation)
@@ -272,6 +277,7 @@ async fn release_unbegun(
     {
         Ok(released) => tracing::info!(
             task_run_id = %id,
+            attempt = i64::from(attempt_number),
             cause = ?cause,
             released = ?released,
             "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its \
@@ -279,6 +285,7 @@ async fn release_unbegun(
         ),
         Err(error) => tracing::warn!(
             task_run_id = %id,
+            attempt = i64::from(attempt_number),
             cause = ?cause,
             %error,
             "the claim of a fresh-process confirmation that reached no child was not released \

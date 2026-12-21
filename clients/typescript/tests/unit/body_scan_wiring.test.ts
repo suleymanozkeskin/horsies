@@ -7,12 +7,12 @@ import { describe, it } from "node:test";
 
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import type { ParseProgram } from "../../horsies/src/check/body_scan.ts";
-import { check } from "../../horsies/src/v9/app.ts";
-import { Definitions, defineDurableFunction, implement } from "../../horsies/src/v9/definitions.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { check } from "../../horsies/src/engine/app.ts";
+import { Definitions, defineDurableFunction, implement } from "../../horsies/src/engine/definitions.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 
 const parseProgram: ParseProgram = parseWithAcorn;
 

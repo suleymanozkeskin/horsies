@@ -1806,7 +1806,7 @@ fn a_declared_error_code_that_is_a_built_in_code_is_refused_by_check() {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Declared numbers: the core's check owns the bound of every number, and a number outside it is one problem with the
-// core's text. The bounds are the spec's (`api/v10/model/definitions.toml`); the text is the check's form
+// core's text. The bounds are the spec's (`spec/model/definitions.toml`); the text is the check's form
 // "`<field>` is <number>; the bound is <minimum>..=<maximum>".
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -2160,7 +2160,7 @@ fn a_segment_limit_outside_its_bound_is_one_core_problem_at_check_and_create() {
 // ---------------------------------------------------------------------------------------------------------------------
 // One cause, one code: the core's check owns every repeated name, the workflow merge, every duration and every
 // schedule pattern; this client sends each declaration as given and reports none of these problems itself. The
-// expected problems are the core's: its codes (spec `api/v10/model/catalog.toml`), its subjects and its texts
+// expected problems are the core's: its codes (spec `spec/model/catalog.toml`), its subjects and its texts
 // (`core/src/check/rules/names.rs`, `parse.rs`, `parse_task.rs`, `core/src/worker/scheduler/calculator.rs`), in the
 // order of the catalog, then subject.
 // ---------------------------------------------------------------------------------------------------------------------

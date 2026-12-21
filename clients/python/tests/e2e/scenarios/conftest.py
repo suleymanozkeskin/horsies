@@ -10,7 +10,7 @@ import pytest
 
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.harness import Workers
+from tests.e2e.scenarios.harness import IDLE_IN_TRANSACTION_SESSION_TIMEOUT, Workers
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class Scenario:
 @pytest.fixture
 def scenario(tmp_path: pathlib.Path) -> Iterator[Scenario]:
     """pytest shows the printed worker log tails only when the test fails."""
-    admin_url, name, url = create_temp_database()
+    admin_url, name, url = create_temp_database(idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT)
     ledger.install(url)
     workers = Workers(url, tmp_path, extra_env={})
     try:

@@ -1,53 +1,74 @@
-//! The smallest horsies app: one task, one worker profile, and a demo that
-//! sends the task and reads its result.
+//! The smallest horsies app: one task, one worker, and a demo that sends the
+//! task and reads its result.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example quick_start -- worker --profile default
+//! cargo run -p horsies-examples --example quick_start -- worker
 //! cargo run -p horsies-examples --example quick_start -- demo
 //! ```
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{task, AppConfig, Horsies, HorsiesError, TaskError, TaskOutcome, WaitLimit};
-use horsies_examples::{
-    app_refused, database_url, isolated_profile, main_of, DemoResult, DEFAULT_PROFILE,
+use horsies::{
+    Attempt, AttemptStop, Client, Definitions, Execution, NoError, SendOutcome, Task, TaskSpec,
+    WaitAnswer, WaitError,
 };
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
 
-/// Stored input: `{"name": "world"}`.
-#[task("greet")]
-async fn greet(name: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("hello, {name}"))
-}
+/// The task `greet`: its input is the name.
+pub struct Greet;
 
-/// Every process builds the same app: the demo, the worker and each child.
-fn build_app() -> Result<Horsies, HorsiesError> {
-    let mut config = AppConfig::from_database_url(
-        database_url(),
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1)?,
-    );
-    config.worker_profiles = BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]);
-    let mut app = Horsies::new(config)?;
-    let _greet = greet::register(&mut app)?;
-    Ok(app)
-}
+#[horsies::task]
+impl Task for Greet {
+    const NAME: &'static str = "greet";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
 
-async fn demo(app: Horsies) -> DemoResult {
-    let handle = greet::send(&app, "world".to_owned()).await?;
-    let limit = WaitLimit::Within(Duration::from_secs(30));
-    match handle.get(limit).await? {
-        TaskOutcome::Succeeded(greeting) => println!("{greeting}"),
-        TaskOutcome::Failed(error) => println!("greet failed: {error}"),
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
     }
-    Ok(())
+
+    async fn run(_attempt: Attempt, name: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("hello, {name}"))
+    }
 }
 
-fn main() -> ExitCode {
+fn definitions() -> Definitions {
+    Definitions::new().task::<Greet>()
+}
+
+fn build_app() -> Result<Client, String> {
+    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+}
+
+fn demo(app: &Client) -> DemoFuture<'_> {
+    Box::pin(async move {
+        let run = match app.send(Greet::call("world".to_owned())).await {
+            SendOutcome::Sent(sent) => sent.run,
+            SendOutcome::NotSent(reason) => return Err(format!("not sent: {reason:?}").into()),
+            SendOutcome::MaybeSent(maybe) => return Err(format!("maybe sent: {maybe:?}").into()),
+        };
+        match app.wait(&run, Duration::from_secs(30)).await {
+            Ok(WaitAnswer::Completed(greeting)) => println!("{greeting}"),
+            Ok(WaitAnswer::StillOpen(open)) => println!("still open: {}", open.state),
+            Err(WaitError::Failed(_)) => println!("greet failed"),
+            Err(WaitError::NotCompleted(failure)) => {
+                println!("greet ended without a value: {}", failure.reason)
+            }
+            Err(WaitError::NotRead(reason)) => println!("wait failed: {reason:?}"),
+        }
+        Ok(())
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
     match build_app() {
-        Ok(app) => main_of(app, demo),
-        Err(error) => app_refused(&error),
+        Ok(app) => main_of(app, demo).await,
+        Err(error) => {
+            eprintln!("the app config is refused: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

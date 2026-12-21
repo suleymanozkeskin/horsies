@@ -91,8 +91,8 @@ impl Graph for FulfilOrder {
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, NoError, RunDeadline, RunStop, Signal,
-    WorkflowContext,
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError, RunDeadline, RunStop,
+    Signal, WorkflowContext,
 };
 
 pub const APPROVAL: Signal<(), ()> = Signal::new("approval", 5);
@@ -114,7 +114,10 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<NoError>> {
         let receipt = ctx.run_step(ReserveStock::call(input)).await?;
-        ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(600)).await?;
+        match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(600)).await {
+            FirstOf1::First(_approval) => {}
+            FirstOf1::TimeReached(_) => {}
+        }
         Ok(receipt)
     }
 }

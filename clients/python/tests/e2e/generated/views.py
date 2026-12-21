@@ -52,6 +52,7 @@ def view_of_outcome(outcome: object) -> JsonObject:  # SAFETY: `outcome` is a va
         case GenError(error_code=code):
             return {'class': 'declared_error', 'code': code}
         case horsies.EncodedError(data=data) if outcome.code == GEN_ERROR_CODE:
+            assert isinstance(data, horsies.EncodedValue), data
             return {'class': 'declared_error', 'code': _error_code_of_text(data.text)}
         case _:
             return unmodelled(outcome)

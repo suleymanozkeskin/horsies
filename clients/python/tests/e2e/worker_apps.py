@@ -8,11 +8,12 @@ import os
 import pathlib
 import time
 from dataclasses import dataclass
+from typing import cast
 from datetime import timedelta
 
 import horsies
 from tests import environment
-from tests.v10_programs_support import install_all_fake_clients
+from tests.spec_programs_support import install_all_fake_clients
 
 _CTX_TAG: contextvars.ContextVar[str] = contextvars.ContextVar('horsies_e2e_ctx_tag', default='unset')
 
@@ -179,7 +180,7 @@ def _build_repair_app() -> horsies.AsyncHorsies:
     return _unwrap_app(horsies.AsyncHorsies.create(REPAIR_DEFS, database=_db(), worker=worker))
 
 
-def _build_v10_program_app(name: str) -> horsies.AsyncHorsies:
+def _build_spec_program_app(name: str) -> horsies.AsyncHorsies:
     db_url = environment.app_database_url()
     install_all_fake_clients(database_url=db_url)
     match name:
@@ -335,12 +336,16 @@ async def e2e_db_target_task(attempt: horsies.AsyncAttempt, val: int) -> horsies
 )
 async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[dict[str, object]]:
     rows = await tx.connection.execute('SELECT $1::int + 7', (x,))
-    assert isinstance(rows, list) and len(rows) == 1
-    computed = int(rows[0][0])  # type: ignore[arg-type]  # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
+    # SAFETY: the executed SELECT on a plain connection returns its rows as a list of tuples
+    rows_list = cast('list[tuple[object, ...]]', rows)
+    assert len(rows_list) == 1
+    # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
+    computed = int(cast('int', rows_list[0][0]))
     sent = await tx.send(e2e_db_target_task, computed)
     assert isinstance(sent, horsies.SentOnCommit), sent
     sent_text = sent.run.id.to_text()
-    return horsies.Ok({'computed': computed, 'sent_task_id': sent_text})
+    result: dict[str, object] = {'computed': computed, 'sent_task_id': sent_text}  # SAFETY: the result maps computed and sent id keys to an int and a str
+    return horsies.Ok(result)
 
 
 @horsies.durable_function(
@@ -401,6 +406,6 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
         case 'notice_app':
             return _build_extra_runtime_app(with_notice_file=True)
         case 'quick_start_app' | 'keyed_send_app' | 'durable_order_app' | 'graph_fanout_app' | 'acme_billing_app':
-            return _build_v10_program_app(name)
+            return _build_spec_program_app(name)
         case _:
             raise AttributeError(name)

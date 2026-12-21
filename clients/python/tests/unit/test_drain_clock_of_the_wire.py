@@ -9,6 +9,7 @@ import pytest
 
 import horsies
 from horsies._catalog import wire_ops as wo
+# SAFETY: the test pins the private drain clock helper; no public name exposes it
 from horsies.core.wire_reads import _drain_clock  # pyright: ignore[reportPrivateUsage]
 
 _STARTED = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)

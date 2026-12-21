@@ -300,20 +300,20 @@ fn codes_of_class(class: &str) -> Vec<crate::refusal::RefusalCode> {
 
 /// The operations of v10 that have no v9 refusal union: their exact refusal
 /// set is the v10 call profile, not a union of whole v9 classes.
-const OPERATIONS_WITHOUT_V9_UNION: [&str; 1] = ["InstallOutbox"];
+const OPERATIONS_WITHOUT_EXPECTED_UNION: [&str; 1] = ["InstallOutbox"];
 
 /// The classes of the refusal union of `rust_type` in v9. `Repeat` holds the
 /// fixed part of v9 `repeat` and the refusal `R` of every repeatable call:
 /// the `RepeatOf*` entries.
-fn v9_classes_of(rust_type: &str) -> Vec<&'static str> {
-    use crate::operations::wire::v9_unions::V9_UNIONS;
-    let held: BTreeMap<&str, &[&str]> = V9_UNIONS.iter().copied().collect();
+fn expected_classes_of(rust_type: &str) -> Vec<&'static str> {
+    use crate::operations::wire::expected_unions::EXPECTED_UNIONS;
+    let held: BTreeMap<&str, &[&str]> = EXPECTED_UNIONS.iter().copied().collect();
     let own = held
         .get(rust_type)
         .unwrap_or_else(|| panic!("{rust_type} has no v9 union"));
     let mut classes: Vec<&'static str> = own.to_vec();
     if rust_type == "Repeat" {
-        for (name, repeated) in V9_UNIONS {
+        for (name, repeated) in EXPECTED_UNIONS {
             if name.starts_with("RepeatOf") {
                 classes.extend(repeated.iter().copied());
             }
@@ -326,13 +326,13 @@ fn v9_classes_of(rust_type: &str) -> Vec<&'static str> {
 const CLASS_GROUPS: [&str; 3] = ["InvalidCall", "DeployError", "TransientError"];
 
 #[test]
-fn the_refusal_set_of_every_operation_equals_its_v9_union() {
+fn the_refusal_set_of_every_operation_equals_its_expected_union() {
     use crate::operations::refusal_sets::INVALID_CALL_CODES;
     for schema in OPERATION_SCHEMAS {
-        if OPERATIONS_WITHOUT_V9_UNION.contains(&schema.rust_type) {
+        if OPERATIONS_WITHOUT_EXPECTED_UNION.contains(&schema.rust_type) {
             continue;
         }
-        let classes = v9_classes_of(schema.rust_type);
+        let classes = expected_classes_of(schema.rust_type);
         let held: HashSet<_> = schema.refusals.iter().copied().collect();
         // A domain class is one code: the set holds exactly the codes of the
         // domain classes of the union.

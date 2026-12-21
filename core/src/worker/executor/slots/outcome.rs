@@ -597,7 +597,7 @@ enum ReleaseStep {
 /// Log a failed release of the claim of `task` at its `send`-th send.
 fn log_release_failure(task: &ClaimedTask, send: u32, err: &BrokerError, after: &str) {
     tracing::warn!(
-        task_id = %task.task_id,
+        task_run_id = %task.task_id,
         attempt = task.retry.attempt().get(),
         send,
         error = %err,
@@ -619,28 +619,28 @@ pub(crate) fn settlement_of(
         HeldEndWrite::Written(outcome) => map_item_outcome(&outcome, completed_requested),
         HeldEndWrite::Refused { error, sends, left } => {
             tracing::error!(
-                %task_id, attempt, sends, ?left, error = %error,
+                task_run_id = %task_id, attempt, sends, ?left, error = %error,
                 "the end write of task run {task_id} was refused ({error}); the row waits for recovery",
             );
             Settlement::WriteFailed
         }
         HeldEndWrite::ReachedSelfStop { stop, sends, left } => {
             tracing::error!(
-                %task_id, attempt, sends, ?left, cause = %stop,
+                task_run_id = %task_id, attempt, sends, ?left, cause = %stop,
                 "the end of task run {task_id} was not written within self_stop_after; the worker stops ({stop})",
             );
             Settlement::EndWriteSpanEnded(left)
         }
         HeldEndWrite::BatcherClosed { sends, left } => {
             tracing::warn!(
-                %task_id, attempt, sends, ?left,
+                task_run_id = %task_id, attempt, sends, ?left,
                 "the end batcher closed before the end of task run {task_id} was written; the row waits for recovery",
             );
             Settlement::EndBatcherClosed(left)
         }
         HeldEndWrite::StoreAtBound(stop) => {
             tracing::error!(
-                %task_id, attempt, cause = %stop,
+                task_run_id = %task_id, attempt, cause = %stop,
                 "the end of task run {task_id} was not held; the worker stops ({stop})",
             );
             Settlement::HeldEndsAtBound

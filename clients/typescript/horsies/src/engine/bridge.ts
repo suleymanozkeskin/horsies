@@ -1,0 +1,785 @@
+// Typed native addon bridge wrapper: loads the addon once (respecting the
+// main-thread rule), unwraps NativeEnvelope<T> into values or HorsiesDefect,
+// and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
+
+import { loadAddon } from "../native/load.ts";
+import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
+import { HorsiesDefect } from "./results.ts";
+
+export interface NativeWireReply {
+  readonly answered: boolean;
+  readonly meta: Uint8Array;
+  readonly values: Uint8Array;
+}
+
+export interface NativeCheckProblem {
+  readonly code: string;
+  readonly severity: string;
+  readonly subject: string;
+  readonly detail: string;
+}
+
+/** The name of a code schedule and the text of its pattern, as the core parses it. */
+export interface NativeSchedulePatternText {
+  readonly name: string;
+  readonly text: string;
+}
+
+export interface NativeTextOutcome {
+  readonly ok: boolean;
+  readonly value?: string | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** The runs that a lost call text names and what they are runs of; `form` says which of the other fields are set. */
+export interface NativeLostCallRunsOutcome {
+  readonly ok: boolean;
+  readonly form?: string | null;
+  readonly runs?: readonly string[] | null;
+  readonly taskName?: string | null;
+  readonly workflowName?: string | null;
+  readonly workflowVersion?: number | null;
+  readonly workflowForm?: string | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** The facts of a held call text: its verb and what its runs are; `form` says which of the other fields are set. */
+export interface NativeDeferredCallOutcome {
+  readonly ok: boolean;
+  readonly verb?: string | null;
+  readonly form?: string | null;
+  readonly taskName?: string | null;
+  readonly workflowName?: string | null;
+  readonly workflowVersion?: number | null;
+  readonly workflowForm?: string | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** The name of a held verb on the wire from the core. */
+export type DeferredVerbName =
+  | "TASK_SEND"
+  | "TASK_SEND_KEYED"
+  | "TASK_SEND_BATCH"
+  | "TASK_SEND_BATCH_KEYED"
+  | "TASK_RERUN"
+  | "TASK_RERUN_KEYED"
+  | "WORKFLOW_START"
+  | "WORKFLOW_START_KEYED"
+  | "WORKFLOW_START_BATCH"
+  | "WORKFLOW_START_BATCH_KEYED"
+  | "WORKFLOW_RERUN"
+  | "WORKFLOW_RERUN_KEYED"
+  | "SIGNAL"
+  | "SIGNAL_OR_START";
+
+export interface NativeQuarantineId {
+  readonly ok: boolean;
+  readonly eventSeq?: bigint | null;
+  readonly workflowRunId?: string | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface NativeWorkerId {
+  readonly ok: boolean;
+  readonly value?: number | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface NativeFeedPosition {
+  readonly ok: boolean;
+  readonly kind?: string | null;
+  readonly group?: bigint | null;
+  readonly index?: number | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface NativeFireTimesOutcome {
+  readonly ok: boolean;
+  readonly timesUs?: ReadonlyArray<bigint> | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface NativeCheckOutcome {
+  readonly ok: boolean;
+  readonly definitions?: number | null;
+  readonly buildersRun?: number | null;
+  /** The findings of a check that passed; none for a check that failed. */
+  readonly findings?: ReadonlyArray<NativeCheckProblem> | null;
+  /** The defaults that each definition uses, of a check that passed; none for a check that failed. */
+  readonly defaults?: ReadonlyArray<NativeDefinitionDefaults> | null;
+  readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
+}
+
+/** One default that a definition uses: the wire text of its option and its value as `check` prints it. */
+export interface NativeUsedDefault {
+  readonly option: string;
+  readonly value: string;
+}
+
+/** The defaults that one definition uses: the text of its subject, and at least one default. */
+export interface NativeDefinitionDefaults {
+  readonly subject: string;
+  readonly used: ReadonlyArray<NativeUsedDefault>;
+}
+
+export interface NativeResetOutcome {
+  readonly kind: string;
+  readonly previous?: string | null;
+  readonly current?: string | null;
+  readonly stored?: string | null;
+  readonly message?: string | null;
+}
+
+export interface NativeAttemptMeta {
+  readonly taskRunId: string;
+  readonly taskName: string;
+  readonly attempt: number;
+  readonly maxAttempts?: number | null;
+  readonly operationKey: string;
+  readonly workflowRunId?: string | null;
+  readonly workerId?: number | null;
+  readonly retentionClassId?: number | null;
+  readonly fencingToken?: bigint | null;
+  readonly originJson?: string | null;
+  readonly rootOriginJson?: string | null;
+}
+
+export interface NativeStopRequested {
+  readonly cause?: string | null;
+  readonly requestedAtUs?: bigint | null;
+}
+
+export interface NativeDurableContextMeta {
+  readonly input: Uint8Array;
+  readonly originJson: string;
+  readonly rootOriginJson: string;
+}
+
+export interface NativeStepParam {
+  readonly kind: string;
+  readonly textValue?: string | null;
+  readonly bytesValue?: Uint8Array | null;
+  readonly intValue?: bigint | null;
+  readonly floatValue?: number | null;
+  readonly boolValue?: boolean | null;
+}
+
+export interface NativeStepCell {
+  readonly kind: string;
+  readonly textValue?: string | null;
+  readonly bytesValue?: Uint8Array | null;
+  readonly intValue?: bigint | null;
+  readonly floatValue?: number | null;
+  readonly boolValue?: boolean | null;
+}
+
+export interface NativeStepOutcome {
+  readonly kind: string;
+  readonly rows?: ReadonlyArray<ReadonlyArray<NativeStepCell>> | null;
+  readonly failure?: string | null;
+  readonly sqlstate?: string | null;
+  readonly refusal?: string | null;
+  readonly message?: string | null;
+}
+
+export interface NativeCallerParam {
+  readonly kind: string;
+  readonly boolValue?: boolean | null;
+  readonly intValue?: bigint | null;
+  readonly textValue?: string | null;
+  readonly bytesValue?: Uint8Array | null;
+  readonly intArray?: ReadonlyArray<bigint> | null;
+  readonly textArray?: ReadonlyArray<string> | null;
+  readonly bytesArray?: ReadonlyArray<Uint8Array> | null;
+}
+
+export interface NativeCallerColumn {
+  readonly name: string;
+  readonly valueType: string;
+}
+
+export interface NativeCallerStatement {
+  readonly name: string;
+  readonly sql: string;
+  readonly parameters: ReadonlyArray<NativeCallerParam>;
+  readonly columns: ReadonlyArray<NativeCallerColumn>;
+  readonly "shape": string;
+  readonly rowBound: number;
+}
+
+export interface NativeCallerCell {
+  readonly isNull: boolean;
+  readonly boolValue?: boolean | null;
+  readonly intValue?: bigint | null;
+  readonly textValue?: string | null;
+  readonly bytesValue?: Uint8Array | null;
+  readonly intArray?: ReadonlyArray<bigint> | null;
+  readonly textArray?: ReadonlyArray<string> | null;
+  readonly bytesArray?: ReadonlyArray<Uint8Array> | null;
+}
+
+export interface NativeCallerAnswer {
+  readonly ok: boolean;
+  readonly rowsAffected?: bigint | null;
+  readonly rows?: ReadonlyArray<ReadonlyArray<NativeCallerCell>> | null;
+  readonly sqlstate?: string | null;
+  readonly lostConnection?: boolean | null;
+  readonly message?: string | null;
+}
+
+export interface NativeTaskInvocation {
+  readonly taskName: string;
+  readonly attempt: NativeCoreAttempt;
+  readonly input: Uint8Array;
+  /** The token of the host-held work of the run of this body; absent or null outside a run. */
+  readonly runWorkToken?: bigint | null | undefined;
+}
+
+export interface NativeDbStepInvocation {
+  readonly taskName: string;
+  readonly tx: NativeCoreStepTx;
+  readonly input: Uint8Array;
+}
+
+export interface NativeTaskAnswer {
+  readonly kind: string;
+  readonly output?: Uint8Array | null;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly errorData?: Uint8Array | null;
+  readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
+  readonly call?: string | null;
+  readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
+}
+
+export interface NativeDurableInvocation {
+  readonly workflowName: string;
+  readonly version: number;
+  readonly context: NativeCoreDurableContext;
+}
+
+export interface NativeDurableAnswer {
+  readonly kind: string;
+  readonly output?: Uint8Array | null;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly errorData?: Uint8Array | null;
+  readonly carry?: Uint8Array | null;
+  readonly targetVersion?: number | null;
+  readonly commandId?: string | null;
+  readonly errorType?: string | null;
+  readonly message?: string | null;
+  /** The call and the outcome kind of a failed body end (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`,
+   * `FAILED_OUTCOME_RETURNED`). */
+  readonly call?: string | null;
+  readonly outcome?: string | null;
+  /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
+  readonly reasonCode?: string | null;
+}
+
+export interface NativeGraphInvocation {
+  readonly workflowName: string;
+  readonly version: number;
+  readonly input: Uint8Array;
+  readonly originJson: string;
+  readonly rootOriginJson: string;
+}
+
+export interface NativeGraphAnswer {
+  readonly ok: boolean;
+  readonly blueprintJson?: string | null;
+  readonly errorType?: string | null;
+  readonly message?: string | null;
+}
+
+export interface NativeChildHookInvocation {
+  readonly hookName: string;
+  readonly processKind: string;
+}
+
+export interface NativeChildHookAnswer {
+  readonly ok: boolean;
+  readonly cause?: string | null;
+}
+
+export interface NativeCodecArg {
+  readonly op: string;
+  readonly data: Uint8Array;
+  readonly role: string;
+  readonly root: string;
+}
+
+export interface NativeCodecAnswer {
+  readonly erased: boolean;
+  readonly data?: Uint8Array | null;
+}
+
+export interface NativeTypeCheckArg {
+  readonly ownerKey: string;
+  readonly stored: Uint8Array;
+}
+
+export interface NativeTypeCheckAnswer {
+  readonly ok: boolean;
+  readonly detail?: string | null;
+}
+
+export interface NativeNoticeInvocation {
+  readonly handlerName: string;
+  readonly eventJson: string;
+}
+
+export interface NativeNoticeAnswer {
+  readonly ok: boolean;
+  readonly message?: string | null;
+}
+
+export interface NativeHostCallbacks {
+  readonly taskBody?: (callId: bigint, arg: NativeTaskInvocation) => void;
+  readonly dbStepBody?: (callId: bigint, arg: NativeDbStepInvocation) => void;
+  readonly durableBody?: (callId: bigint, arg: NativeDurableInvocation) => void;
+  readonly graphBuilder?: (callId: bigint, arg: NativeGraphInvocation) => void;
+  readonly childStartHook?: (callId: bigint, arg: NativeChildHookInvocation) => void;
+  readonly valueCodec?: (callId: bigint, arg: NativeCodecArg) => void;
+  readonly typeCheck?: (callId: bigint, arg: NativeTypeCheckArg) => void;
+}
+
+export interface NativeCoreAttempt {
+  metadata(): NativeEnvelope<NativeAttemptMeta>;
+  stopRequest(): NativeEnvelope<NativeStopRequested | null>;
+  runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
+}
+
+export interface NativeCoreDurableContext {
+  metadata(): NativeEnvelope<NativeDurableContextMeta>;
+  dispatchWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
+  segmentStepsLeft(): NativeEnvelope<NativeWireReply>;
+  newSegment(meta: Uint8Array, values: Uint8Array): NativeEnvelope<NativeWireReply>;
+}
+
+export interface NativeCoreStepTx {
+  executeStatement(
+    sql: string,
+    params: ReadonlyArray<NativeStepParam>,
+  ): Promise<NativeEnvelope<NativeStepOutcome>>;
+  runCallerWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
+}
+
+export interface NativeCoreStopSignal {
+  cancel(): NativeEnvelope<undefined>;
+  isCancelled(): NativeEnvelope<boolean>;
+}
+
+export interface NativeServeOutcome {
+  readonly ok: boolean;
+  readonly cause?: string | null;
+  readonly stoppedAtUs?: bigint | null;
+  readonly refusalMeta?: Uint8Array | null;
+}
+
+export interface NativeCoreClient {
+  runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
+  runCallerWire(
+    meta: Uint8Array,
+    values: Uint8Array,
+    executeStatement: (callId: bigint, arg: NativeCallerStatement) => void,
+  ): Promise<NativeEnvelope<NativeWireReply>>;
+  registerNoticeHandler(
+    name: string,
+    handler: (callId: bigint, arg: NativeNoticeInvocation) => void,
+  ): NativeEnvelope<undefined>;
+  serve(stopSignal: NativeCoreStopSignal): Promise<NativeEnvelope<NativeServeOutcome>>;
+  close(): Promise<NativeEnvelope<string>>;
+}
+
+export interface NativeClientCreateOutcome {
+  readonly ok: boolean;
+  readonly client?: NativeCoreClient | null;
+  readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
+}
+
+export interface NativeReplayQuarantineGroup {
+  readonly workflowName: string;
+  readonly workflowVersion: number;
+  readonly firstDifference: string;
+  readonly runs: ReadonlyArray<string>;
+  readonly total: number;
+}
+
+export interface NativeReplayCouldNotTestGroup {
+  readonly workflowName: string;
+  readonly workflowVersion: number;
+  readonly step?: number | null;
+  readonly reason: string;
+  readonly runs: ReadonlyArray<string>;
+  readonly total: number;
+}
+
+export interface NativeReplayOutcome {
+  readonly ok: boolean;
+  readonly tested?: number | null;
+  readonly notTested?: number | null;
+  readonly groups?: ReadonlyArray<NativeReplayQuarantineGroup> | null;
+  readonly couldNotTest?: ReadonlyArray<NativeReplayCouldNotTestGroup> | null;
+  readonly refusalMeta?: Uint8Array | null;
+}
+
+export interface NativeCoreTestRuntime {
+  app(): NativeEnvelope<NativeCoreClient>;
+  runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
+  crashAt(point: string): NativeEnvelope<undefined>;
+  loseNextReply(call: string): NativeEnvelope<undefined>;
+  loseReplyUntilGiveUp(call: string): NativeEnvelope<undefined>;
+  withBody(
+    taskName: string,
+    body: (callId: bigint, arg: NativeTaskInvocation) => void,
+  ): NativeEnvelope<undefined>;
+  withDatabaseStepBody(
+    taskName: string,
+    body: (callId: bigint, arg: NativeDbStepInvocation) => void,
+  ): NativeEnvelope<undefined>;
+  replayTest(maxRuns: number): Promise<NativeEnvelope<NativeReplayOutcome>>;
+  deploy(
+    deployManifestJson: string,
+    durableBody?: ((callId: bigint, arg: NativeDurableInvocation) => void) | null,
+    graphBuilder?: ((callId: bigint, arg: NativeGraphInvocation) => void) | null,
+  ): NativeEnvelope<undefined>;
+  close(): Promise<NativeEnvelope<undefined>>;
+}
+
+export interface NativeTestRuntimeCreateOutcome {
+  readonly ok: boolean;
+  readonly runtime?: NativeCoreTestRuntime | null;
+  readonly kind?: string | null;
+  readonly problems?: ReadonlyArray<NativeCheckProblem> | null;
+  readonly refusalMeta?: Uint8Array | null;
+}
+
+export interface NativeWebHeader {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface NativeWebRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly rawQuery?: string | null;
+  readonly intentHeader?: string | null;
+  readonly contentType?: string | null;
+  readonly body: Uint8Array;
+  readonly basePath: string;
+  readonly viewVerdict: string;
+  readonly actVerdict: string;
+}
+
+export interface NativeWebResponse {
+  readonly status: number;
+  readonly headers: ReadonlyArray<NativeWebHeader>;
+  readonly body: Uint8Array;
+}
+
+export interface NativeRouteAccess {
+  readonly kind: string;
+}
+
+export interface NativeCoreWebHandler {
+  maxRequestBodyBytes(): NativeEnvelope<number>;
+  routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
+  handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;
+}
+
+export interface NativeChildMode {
+  readonly mode: string;
+  readonly socketFd?: number | null;
+  readonly workerPid?: number | null;
+  readonly error?: string | null;
+}
+
+export interface BridgeAddon {
+  readonly CoreStopSignal: new () => NativeCoreStopSignal;
+  settleCallbackReturned<T>(callId: bigint, value: T): NativeEnvelope<string>;
+  settleCallbackThrew(callId: bigint, name: string, message: string): NativeEnvelope<string>;
+  takeCallback(callId: bigint): NativeEnvelope<string>;
+  createCoreClient(
+    configJson: string,
+    definitionsBundleJson: string,
+    codeManifestJson: string,
+    callbacks?: NativeHostCallbacks | null,
+  ): NativeEnvelope<NativeClientCreateOutcome>;
+  checkDefinitionsStatic(
+    definitionsBundleJson: string,
+    registeredTaskNames: ReadonlyArray<string>,
+    registeredBlockingTaskNames: ReadonlyArray<string>,
+    registeredDbStepNames: ReadonlyArray<string>,
+    registeredDurableKeys: ReadonlyArray<string>,
+    registeredGraphKeys: ReadonlyArray<string>,
+  ): NativeEnvelope<NativeCheckOutcome>;
+  checkExitCodeOfListed(problems: number, findings: number): NativeEnvelope<number>;
+  checkExitCodeOfNotRun(cause: string): NativeEnvelope<number>;
+  checkExitCodeNamed(name: string): NativeEnvelope<number>;
+  renderStaticCheckReport(
+    ok: boolean,
+    definitions: number,
+    buildersRun: number,
+    problems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    defaults: ReadonlyArray<{ readonly subject: string; readonly option: string; readonly value: string }>,
+  ): NativeEnvelope<{
+    readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
+    readonly exitCode: number;
+  }>;
+  renderLiveCheckReport(
+    kind: string,
+    installation: string | null | undefined,
+    staticFindings: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    liveProblems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    errorCode?: string | null | undefined,
+    errorDetail?: string | null | undefined,
+  ): NativeEnvelope<{
+    readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
+    readonly exitCode: number;
+  }>;
+  createTestRuntime(
+    definitionsBundleJson: string,
+    codeManifestJson: string,
+    callbacks: NativeHostCallbacks | null,
+    url: string,
+    wakeUpCrashLimit?: number | null,
+    giveUpAfterMicros?: number | null,
+  ): Promise<NativeEnvelope<NativeTestRuntimeCreateOutcome>>;
+  createWebHandler(
+    client: NativeCoreClient,
+    allowCommands: boolean,
+  ): NativeEnvelope<NativeCoreWebHandler>;
+  parseTaskRunId(text: string): NativeEnvelope<NativeTextOutcome>;
+  formatTaskRunId(uuidText: string): NativeEnvelope<NativeTextOutcome>;
+  parseWorkflowRunId(text: string): NativeEnvelope<NativeTextOutcome>;
+  formatWorkflowRunId(uuidText: string): NativeEnvelope<NativeTextOutcome>;
+  parseQuarantineId(text: string): NativeEnvelope<NativeQuarantineId>;
+  formatQuarantineId(
+    eventSeq: bigint,
+    workflowRunId?: string | null,
+  ): NativeEnvelope<NativeTextOutcome>;
+  parseWorkerId(text: string): NativeEnvelope<NativeWorkerId>;
+  formatWorkerId(value: number): NativeEnvelope<NativeTextOutcome>;
+  parseFeedPosition(text: string): NativeEnvelope<NativeFeedPosition>;
+  formatFeedPosition(
+    kind: string,
+    group: bigint,
+    index: number,
+  ): NativeEnvelope<NativeTextOutcome>;
+  parseChangeToken(text: string): NativeEnvelope<NativeTextOutcome>;
+  parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
+  parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
+  lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
+  lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;
+  scheduleFireTimes(
+    patternJson: string,
+    timeZone: string,
+    startUs: bigint,
+    endUs: bigint,
+    limit: number,
+  ): NativeEnvelope<NativeFireTimesOutcome>;
+  schedulePatternProblems(
+    schedules: ReadonlyArray<NativeSchedulePatternText>,
+  ): NativeEnvelope<ReadonlyArray<NativeCheckProblem>>;
+  parseGraphBlueprintData(text: string): NativeEnvelope<NativeTextOutcome>;
+  storedStepOptions(retryJson: string, timeoutMicros: number): NativeEnvelope<NativeTextOutcome>;
+  baselineSqlFileTexts(): NativeEnvelope<ReadonlyArray<string>>;
+  resetInstallationAsync(
+    databaseConfigJson: string,
+    currentId: string,
+  ): Promise<NativeEnvelope<NativeResetOutcome>>;
+  childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
+  markChildProcess(): NativeEnvelope<undefined>;
+  setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
+  serveChild(
+    socketFd: number,
+    workerPid: number,
+    codeManifestJson: string,
+    callbacks: NativeHostCallbacks | null,
+    noticeHandlerNames: ReadonlyArray<string>,
+    noticeHandlerCallback: ((callId: bigint, arg: NativeNoticeInvocation) => void) | null,
+    flushBoundMs: number,
+    hostname?: string | null,
+  ): Promise<NativeEnvelope<number>>;
+  loopTurned(): NativeEnvelope<undefined>;
+  loopHold(taskId: string): NativeEnvelope<undefined>;
+  loopRelease(): NativeEnvelope<undefined>;
+  setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
+  hostWorkBound(): NativeEnvelope<number>;
+  hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<bigint | null>;
+  hostWorkEnd(runToken: bigint, pieceId: bigint): NativeEnvelope<undefined>;
+  endPathEnter(): NativeEnvelope<undefined>;
+  endPathLeave(): NativeEnvelope<undefined>;
+  userCodeEnter(): NativeEnvelope<undefined>;
+  userCodeLeave(): NativeEnvelope<undefined>;
+  endAtMemoryLimit(boundMb: number, measuredMb: number): never;
+  /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
+  endAtSeatLoss(cause: string): never;
+  /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
+  endAtSeatSetupRefused(cause: string): never;
+}
+
+/** The format of the stderr lines of the core log records, as the addon names it: text, or one JSON object per line. */
+export type NativeLogFormat = "textLogs" | "jsonLogs";
+
+let cachedAddon: BridgeAddon | null = null;
+
+/** Return the loaded native addon, throwing `HorsiesDefect` if unavailable. */
+export function getAddon(): BridgeAddon {
+  if (cachedAddon !== null) {
+    return cachedAddon;
+  }
+
+  // The first load of the process is kept: a test that loaded the dev addon first (`tests/support/dev_addon_preload.ts`) is answered here.
+  const loaded = loadAddon();
+
+  if (loaded.kind !== "loaded") {
+    const cause =
+      loaded.kind === "outsideMainThread"
+        ? `native addon cannot load on worker_threads isolate ${loaded.threadId}`
+        : loaded.kind === "platformUnsupported"
+          ? `unsupported platform ${loaded.host}`
+          : `failed to load native addon: ${loaded.cause}`;
+
+    throw new HorsiesDefect("horsies.native", cause);
+  }
+
+  // SAFETY: verified by bridge/index.d.ts and native declaration tests.
+  cachedAddon = loaded.exports as BridgeAddon;
+
+  return cachedAddon;
+}
+
+function defectFromThrown(thrown: NativeThrown): HorsiesDefect {
+  switch (thrown.code) {
+    case "CORE_STOPPED":
+      return new HorsiesDefect(thrown.subject, `core stopped: ${thrown.cause}`);
+    case "RUNTIME_START_FAILED":
+      return new HorsiesDefect("horsies.runtime", thrown.cause);
+    case "TOO_MANY_PENDING_CALLS":
+      return new HorsiesDefect(thrown.subject, `too many pending calls (bound ${thrown.bound})`);
+    case "FORKED_AFTER_CORE_START":
+      return new HorsiesDefect(
+        "horsies.process",
+        `forked after core start (core pid ${thrown.corePid}, child pid ${thrown.thisPid})`,
+      );
+    case "MANIFEST_REFUSED":
+      return new HorsiesDefect(thrown.fieldPath, thrown.cause);
+    case "PANIC_RULE_FIXED":
+      return new HorsiesDefect("horsies.panic_rule", `panic rule already fixed to ${thrown.current}`);
+    case "CORE_PANIC":
+      return new HorsiesDefect(thrown.subject, thrown.cause);
+    case "CLIENT_DEFECT":
+      return new HorsiesDefect(thrown.subject, thrown.rule);
+  }
+}
+
+/** Unwrap a synchronous `NativeEnvelope<T>`, throwing `HorsiesDefect` on thrown codes. */
+export function unwrapSync<T>(subject: string, call: () => NativeEnvelope<T>): T {
+  let envelope: NativeEnvelope<T>;
+
+  try {
+    envelope = call();
+  } catch (err) {
+    throw new HorsiesDefect(subject, err instanceof Error ? err.message : String(err));
+  }
+
+  if (envelope.kind === "value") {
+    return envelope.value;
+  }
+
+  throw defectFromThrown(envelope.thrown);
+}
+
+/** Unwrap an asynchronous `NativeEnvelope<T>`, throwing `HorsiesDefect` on thrown codes. */
+export async function unwrapAsync<T>(
+  subject: string,
+  call: () => Promise<NativeEnvelope<T>>,
+): Promise<T> {
+  let envelope: NativeEnvelope<T>;
+
+  try {
+    envelope = await call();
+  } catch (err) {
+    throw new HorsiesDefect(subject, err instanceof Error ? err.message : String(err));
+  }
+
+  if (envelope.kind === "value") {
+    return envelope.value;
+  }
+
+  throw defectFromThrown(envelope.thrown);
+}
+
+/**
+ * Wrap a sync or async JS callback so it settles via `settleCallbackReturned`
+ * or `settleCallbackThrew` and never throws into Node-API.
+ */
+export function wrapNativeCallback<Arg, Ans>(
+  fn: (arg: Arg) => Ans | PromiseLike<Ans>,
+): (callId: bigint, arg: Arg) => void {
+  const addon = getAddon();
+
+  return (callId: bigint, arg: Arg): void => {
+    const settleErr = (cause: unknown): void => {
+      const name = cause instanceof Error ? cause.name : "Error";
+      const message = cause instanceof Error ? cause.message : String(cause);
+
+      try {
+        addon.settleCallbackThrew(callId, name, message);
+      } catch {
+        // Never throw into Node-API.
+      }
+    };
+
+    let result: Ans | PromiseLike<Ans>;
+
+    try {
+      result = fn(arg);
+    } catch (cause) {
+      settleErr(cause);
+
+      return;
+    }
+
+    if (
+      result !== null &&
+      typeof result === "object" &&
+      "then" in result &&
+      typeof (/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ result as PromiseLike<Ans>).then === "function"
+    ) {
+      Promise.resolve(result).then(
+        (value) => {
+          try {
+            addon.settleCallbackReturned(callId, value);
+          } catch (cause) {
+            settleErr(cause);
+          }
+        },
+        (cause: unknown) => {
+          settleErr(cause);
+        },
+      );
+
+      return;
+    }
+
+    try {
+      addon.settleCallbackReturned(callId, /* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ result as Ans);
+    } catch (cause) {
+      settleErr(cause);
+    }
+  };
+}

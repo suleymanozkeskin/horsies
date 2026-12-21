@@ -1,5 +1,5 @@
 // The public types of the horsies TypeScript client, API v10. This file holds the type declarations of the frozen
-// surface `api/v10/typescript/horsies.d.ts`, one for one. A value of the surface (a function, a constant) is
+// surface `spec/typescript/horsies.d.ts`, one for one. A value of the surface (a function, a constant) is
 // implemented in a sibling module; its type is the `<Name>Api` alias here.
 
 export const brand: unique symbol = Symbol("horsies.brand");
@@ -7339,7 +7339,7 @@ export type ScheduleCreateDeploy =
 export type ScheduleCreateInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_NOT_UTF8" | "INPUT_NOT_JSON";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED" | "INPUT_NOT_JSON";
 export type ScheduleCreateFaults =
   | TransientError<ScheduleCreateTransient> | DeployError<ScheduleCreateDeploy> | InvalidCall<ScheduleCreateInvalid>;
 
@@ -7368,7 +7368,7 @@ export type ScheduleChangeDeploy =
 export type ScheduleChangeInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_NOT_UTF8" | "INPUT_NOT_JSON";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED" | "INPUT_NOT_JSON";
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 

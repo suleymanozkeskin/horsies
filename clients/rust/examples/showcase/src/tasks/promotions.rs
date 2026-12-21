@@ -8,7 +8,8 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use horsies::{task, Horsies, HorsiesError, TaskError, TaskFunction, TaskRuntime};
+use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
+use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     AcmeCode, CacheWarm, LoyaltyPoints, OrderLine, PricePush, PriceUpdate, PromotionOutcome,
@@ -16,27 +17,19 @@ use crate::domain::{
 };
 use crate::{simulate, tuning};
 
-use super::{runtime, task_store};
-
-/// The functions of the promotion tasks that the scenarios send through.
-pub struct PromotionTasks {
-    pub apply_promotions: TaskFunction<apply_promotions::Input, PromotionOutcome, AcmeCode>,
-    pub compute_loyalty_points:
-        TaskFunction<compute_loyalty_points::Input, LoyaltyPoints, AcmeCode>,
-    pub update_price: TaskFunction<update_price::Input, PriceUpdate, AcmeCode>,
-}
+use super::{
+    crash_retry, runtime, task_store, ISOLATED_TASK_TIMEOUT, QUEUE_ANALYTICS, QUEUE_FULFILLMENT,
+    SHARED_TASK_TIMEOUT,
+};
 
 /// The task error of a size code that no size has.
-pub fn map_size_code_error(size_code: &str) -> TaskError<AcmeCode> {
-    TaskError::custom(
-        AcmeCode::DataCorruption,
-        format!("unknown promotion size code {size_code}"),
-    )
-    .with_data(serde_json::json!({ "size_code": size_code }))
+pub fn map_size_code_error(size_code: &str) -> AcmeCode {
+    let _ = size_code;
+    AcmeCode::DataCorruption
 }
 
 /// The price multiplier of a size code, in percent.
-fn size_multiplier(size_code: &str) -> Result<i32, TaskError<AcmeCode>> {
+fn size_multiplier(size_code: &str) -> Result<i32, AcmeCode> {
     match size_code {
         "XS" => Ok(90),
         "S" => Ok(95),
@@ -92,7 +85,7 @@ fn bundle_pricing_bug(order_id: &str) {
 ///
 /// Errors: `DATA_CORRUPTION` for the orders that the size-code bug rate
 /// draws. Panics for the orders that the bundle bug rate draws.
-pub fn promotion_outcome(order_id: &str) -> Result<PromotionOutcome, TaskError<AcmeCode>> {
+pub fn promotion_outcome(order_id: &str) -> Result<PromotionOutcome, AcmeCode> {
     bundle_pricing_bug(order_id);
     if simulate::draw(
         tuning::PROMOTION_SIZE_CODE_BUG_RATE,
@@ -114,10 +107,7 @@ pub fn promotion_outcome(order_id: &str) -> Result<PromotionOutcome, TaskError<A
 ///
 /// Errors: `LOYALTY_ENGINE_BUG` for the customers that the engine bug rate
 /// draws: the engine panics, and this function catches the panic.
-pub fn loyalty_points(
-    customer_id: &str,
-    order_id: &str,
-) -> Result<LoyaltyPoints, TaskError<AcmeCode>> {
+pub fn loyalty_points(customer_id: &str, order_id: &str) -> Result<LoyaltyPoints, AcmeCode> {
     let computation = catch_unwind(AssertUnwindSafe(|| {
         if simulate::draw(
             tuning::LOYALTY_ENGINE_BUG_RATE,
@@ -137,14 +127,7 @@ pub fn loyalty_points(
             tier: "standard".to_owned(),
         }
     }));
-    computation.map_err(|panic| {
-        let detail = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("loyalty engine panic");
-        TaskError::custom(AcmeCode::LoyaltyEngineBug, detail)
-    })
+    computation.map_err(|_panic| AcmeCode::LoyaltyEngineBug)
 }
 
 /// The list price of `sku` in the demo catalog's range.
@@ -157,168 +140,254 @@ fn list_price_cents(sku: &str) -> i32 {
     i32::try_from(price).unwrap_or(tuning::MAX_PRICE_CENTS)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyPromotionsInput {
+    pub order_id: String,
+}
+
 /// Apply the promotions of an order. A refused promotion fails the order
 /// and releases its reservations.
-#[task(
-    "apply_promotions",
-    queue = "fulfillment",
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn apply_promotions(
-    rt: TaskRuntime,
-    order_id: String,
-) -> Result<PromotionOutcome, TaskError<AcmeCode>> {
-    let refused = match promotion_outcome(&order_id) {
-        Ok(outcome) => return Ok(outcome),
-        Err(refused) => refused,
-    };
-    match task_store(&rt).await {
-        Ok(store) => runtime::compensate_failed_order(&store, &order_id).await,
-        Err(unavailable) => {
-            eprintln!("order {order_id} was not compensated: {unavailable}");
-        }
+pub struct ApplyPromotions;
+
+#[horsies::task]
+impl Task for ApplyPromotions {
+    const NAME: &'static str = "apply_promotions";
+    type Input = ApplyPromotionsInput;
+    type Output = PromotionOutcome;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, ISOLATED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
     }
-    Err(refused)
+
+    async fn run(
+        _attempt: Attempt,
+        input: ApplyPromotionsInput,
+    ) -> Result<PromotionOutcome, AttemptStop<AcmeCode>> {
+        let refused = match promotion_outcome(&input.order_id) {
+            Ok(outcome) => return Ok(outcome),
+            Err(refused) => refused,
+        };
+        match task_store().await {
+            Ok(store) => runtime::compensate_failed_order(&store, &input.order_id).await,
+            Err(unavailable) => {
+                eprintln!(
+                    "order {} was not compensated: {unavailable:?}",
+                    input.order_id
+                );
+            }
+        }
+        Err(refused.into())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputeLoyaltyPointsInput {
+    pub customer_id: String,
+    pub order_id: String,
 }
 
 /// Compute the loyalty points of an order.
-#[task(
-    "compute_loyalty_points",
-    queue = "analytics",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn compute_loyalty_points(
-    customer_id: String,
-    order_id: String,
-) -> Result<LoyaltyPoints, TaskError<AcmeCode>> {
-    loyalty_points(&customer_id, &order_id)
+pub struct ComputeLoyaltyPoints;
+
+#[horsies::task]
+impl Task for ComputeLoyaltyPoints {
+    const NAME: &'static str = "compute_loyalty_points";
+    type Input = ComputeLoyaltyPointsInput;
+    type Output = LoyaltyPoints;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: ComputeLoyaltyPointsInput,
+    ) -> Result<LoyaltyPoints, AttemptStop<AcmeCode>> {
+        Ok(loyalty_points(&input.customer_id, &input.order_id)?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishCdnInput {
+    pub campaign_id: String,
+    pub sku: String,
 }
 
 /// Push a campaign price to the CDN.
-#[task(
-    "publish_cdn",
-    queue = "fulfillment",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn publish_cdn(
-    campaign_id: String,
-    sku: String,
-) -> Result<PricePush, TaskError<AcmeCode>> {
-    Ok(PricePush {
-        price_cents: list_price_cents(&sku),
-        sku,
-        target: format!("cdn:{campaign_id}"),
-    })
+pub struct PublishCdn;
+
+#[horsies::task]
+impl Task for PublishCdn {
+    const NAME: &'static str = "publish_cdn";
+    type Input = PublishCdnInput;
+    type Output = PricePush;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: PublishCdnInput,
+    ) -> Result<PricePush, AttemptStop<AcmeCode>> {
+        Ok(PricePush {
+            price_cents: list_price_cents(&input.sku),
+            sku: input.sku,
+            target: format!("cdn:{}", input.campaign_id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishOriginInput {
+    pub campaign_id: String,
+    pub sku: String,
 }
 
 /// Push a campaign price to the origin.
-#[task(
-    "publish_origin",
-    queue = "fulfillment",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn publish_origin(
-    campaign_id: String,
-    sku: String,
-) -> Result<PricePush, TaskError<AcmeCode>> {
-    Ok(PricePush {
-        price_cents: list_price_cents(&sku),
-        sku,
-        target: format!("origin:{campaign_id}"),
-    })
+pub struct PublishOrigin;
+
+#[horsies::task]
+impl Task for PublishOrigin {
+    const NAME: &'static str = "publish_origin";
+    type Input = PublishOriginInput;
+    type Output = PricePush;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: PublishOriginInput,
+    ) -> Result<PricePush, AttemptStop<AcmeCode>> {
+        Ok(PricePush {
+            price_cents: list_price_cents(&input.sku),
+            sku: input.sku,
+            target: format!("origin:{}", input.campaign_id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrewarmSearchInput {
+    pub campaign_id: String,
 }
 
 /// Warm the search index of a campaign.
-#[task(
-    "prewarm_search",
-    queue = "analytics",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn prewarm_search(campaign_id: String) -> Result<SearchPrewarm, TaskError<AcmeCode>> {
-    let documents = simulate::integer(100, 5_000, &[&campaign_id, "documents"]);
-    Ok(SearchPrewarm {
-        documents: i32::try_from(documents).unwrap_or(i32::MAX),
-        index_name: format!("products-{campaign_id}"),
-    })
+pub struct PrewarmSearch;
+
+#[horsies::task]
+impl Task for PrewarmSearch {
+    const NAME: &'static str = "prewarm_search";
+    type Input = PrewarmSearchInput;
+    type Output = SearchPrewarm;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: PrewarmSearchInput,
+    ) -> Result<SearchPrewarm, AttemptStop<AcmeCode>> {
+        let documents = simulate::integer(100, 5_000, &[&input.campaign_id, "documents"]);
+        Ok(SearchPrewarm {
+            documents: i32::try_from(documents).unwrap_or(i32::MAX),
+            index_name: format!("products-{}", input.campaign_id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarmCacheEdgeInput {
+    pub campaign_id: String,
 }
 
 /// Warm the edge cache of a campaign.
-#[task(
-    "warm_cache_edge",
-    queue = "fulfillment",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn warm_cache_edge(campaign_id: String) -> Result<CacheWarm, TaskError<AcmeCode>> {
-    let keys_warmed = simulate::integer(50, 2_000, &[&campaign_id, "keys"]);
-    Ok(CacheWarm {
-        target: campaign_id,
-        keys_warmed: i32::try_from(keys_warmed).unwrap_or(i32::MAX),
-    })
+pub struct WarmCacheEdge;
+
+#[horsies::task]
+impl Task for WarmCacheEdge {
+    const NAME: &'static str = "warm_cache_edge";
+    type Input = WarmCacheEdgeInput;
+    type Output = CacheWarm;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: WarmCacheEdgeInput,
+    ) -> Result<CacheWarm, AttemptStop<AcmeCode>> {
+        let keys_warmed = simulate::integer(50, 2_000, &[&input.campaign_id, "keys"]);
+        Ok(CacheWarm {
+            target: input.campaign_id,
+            keys_warmed: i32::try_from(keys_warmed).unwrap_or(i32::MAX),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePriceInput {
+    pub sku: String,
+    pub campaign_id: String,
 }
 
 /// Mark a SKU down by the flash-sale discount.
-#[task(
-    "update_price",
-    queue = "analytics",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn update_price(
-    sku: String,
-    campaign_id: String,
-) -> Result<PriceUpdate, TaskError<AcmeCode>> {
-    let was_cents = list_price_cents(&sku);
-    let discount = match campaign_id.is_empty() {
-        true => 0,
-        false => tuning::FLASH_SALE_DISCOUNT_PERCENT,
-    };
-    Ok(PriceUpdate {
-        sku,
-        was_cents,
-        now_cents: was_cents * (100 - discount) / 100,
-    })
-}
+pub struct UpdatePrice;
 
-/// Register the promotion tasks on `app`.
-///
-/// Errors: the first registration refusal.
-pub fn register(app: &mut Horsies) -> Result<PromotionTasks, HorsiesError> {
-    let apply_promotions = apply_promotions::register(app)?;
-    let compute_loyalty_points = compute_loyalty_points::register(app)?;
-    let _publish_cdn = publish_cdn::register(app)?;
-    let _publish_origin = publish_origin::register(app)?;
-    let _prewarm_search = prewarm_search::register(app)?;
-    let _warm_cache_edge = warm_cache_edge::register(app)?;
-    let update_price = update_price::register(app)?;
-    Ok(PromotionTasks {
-        apply_promotions,
-        compute_loyalty_points,
-        update_price,
-    })
+#[horsies::task]
+impl Task for UpdatePrice {
+    const NAME: &'static str = "update_price";
+    type Input = UpdatePriceInput;
+    type Output = PriceUpdate;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: UpdatePriceInput,
+    ) -> Result<PriceUpdate, AttemptStop<AcmeCode>> {
+        let was_cents = list_price_cents(&input.sku);
+        let discount = match input.campaign_id.is_empty() {
+            true => 0,
+            false => tuning::FLASH_SALE_DISCOUNT_PERCENT,
+        };
+        Ok(PriceUpdate {
+            sku: input.sku,
+            was_cents,
+            now_cents: was_cents * (100 - discount) / 100,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use horsies::TaskErrorCode;
-
     use super::*;
 
     fn id_for(rate: f64, label: &str) -> String {
@@ -330,10 +399,7 @@ mod tests {
 
     #[test]
     fn size_mapping_is_data_corruption() {
-        assert_eq!(
-            map_size_code_error("XXL").code(),
-            &TaskErrorCode::Custom(AcmeCode::DataCorruption)
-        );
+        assert_eq!(map_size_code_error("XXL"), AcmeCode::DataCorruption);
     }
 
     #[test]
@@ -346,20 +412,14 @@ mod tests {
             })
             .expect("seeded population contains a non-panicking size-code draw");
         let error = promotion_outcome(&order_id).expect_err("size-code draw");
-        assert_eq!(
-            error.code(),
-            &TaskErrorCode::Custom(AcmeCode::DataCorruption)
-        );
+        assert_eq!(error, AcmeCode::DataCorruption);
     }
 
     #[test]
     fn loyalty_panic_is_task_owned_loyalty_code() {
         let customer_id = id_for(tuning::LOYALTY_ENGINE_BUG_RATE, "lifetime-bug");
         let error = loyalty_points(&customer_id, "order").expect_err("bug draw");
-        assert_eq!(
-            error.code(),
-            &TaskErrorCode::Custom(AcmeCode::LoyaltyEngineBug)
-        );
+        assert_eq!(error, AcmeCode::LoyaltyEngineBug);
     }
 
     #[test]

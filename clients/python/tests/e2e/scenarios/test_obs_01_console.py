@@ -59,9 +59,9 @@ async def read_all(
         after = window.last_position
 
 
-PAYLOAD_TEXTS: Final = ('b1', 'ops')
-"""Texts of the payloads of the program (the batch id `b1` and the approver `ops` of `test_composition`); no feed event may
-hold one."""
+PAYLOAD_TEXTS: Final = ('b1:batch', 'ops:approver')
+"""Texts of the payloads of the program (the batch id `b1:batch` and the approver `ops:approver` of `test_composition`); no
+feed event may hold one. The colon cannot occur in a base64url run id, so an id cannot match a payload marker."""
 EVENT_DEPTH_BOUND: Final = 8
 """Engine tuning: the deepest nesting of an event value that `carries_text` walks (an event nests a run, an origin and
 its run id, about three levels); a deeper value fails the walk loud instead of growing without end."""
@@ -170,7 +170,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         sent = await app.send(prog.pack_item, PackItemIn(order_id='t1', item='z', damaged=True))
         assert isinstance(sent, horsies.Sent), sent
         top_task = sent.run
-        started = await app.start(prog.fulfil_order, OrderIn(order=EXTRA_ORDER, prices=Prices(batch_id='b1', unit_cents=100)))
+        started = await app.start(prog.fulfil_order, OrderIn(order=EXTRA_ORDER, prices=Prices(batch_id='b1:batch', unit_cents=100)))
         assert isinstance(started, horsies.Started), started
         top_order = started.run
         assert await app.wait(top_task, max_wait=END_BOUND) == ItemDamaged(item='z')

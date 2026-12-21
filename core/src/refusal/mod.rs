@@ -28,9 +28,9 @@ pub mod subject;
 pub mod text;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod expected_lists;
 #[cfg(test)]
-mod v9_lists;
+pub(crate) mod tests;
 
 pub use call_field::CallField;
 pub use code::RefusalCode;

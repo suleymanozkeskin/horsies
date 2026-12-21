@@ -741,18 +741,18 @@ impl PatternData {
         hour: u8,
         minute: u8,
     ) -> PatternData {
-        use crate::definitions::Weekday as V9;
+        use crate::definitions::Weekday as ClientWeekday;
         use horsies_core::definitions::Weekday as Core;
         let weekdays = days
             .iter()
             .map(|day| match day {
-                V9::Monday => Core::Monday,
-                V9::Tuesday => Core::Tuesday,
-                V9::Wednesday => Core::Wednesday,
-                V9::Thursday => Core::Thursday,
-                V9::Friday => Core::Friday,
-                V9::Saturday => Core::Saturday,
-                V9::Sunday => Core::Sunday,
+                ClientWeekday::Monday => Core::Monday,
+                ClientWeekday::Tuesday => Core::Tuesday,
+                ClientWeekday::Wednesday => Core::Wednesday,
+                ClientWeekday::Thursday => Core::Thursday,
+                ClientWeekday::Friday => Core::Friday,
+                ClientWeekday::Saturday => Core::Saturday,
+                ClientWeekday::Sunday => Core::Sunday,
             })
             .collect();
         PatternData::document(time_of_day(hour, minute).map(|time| {

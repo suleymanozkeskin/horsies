@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { Definitions, defineTask, implement, Queue } from "../../horsies/src/v9/definitions.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h, unionSchema } from "../../horsies/src/v9/schema.ts";
-import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
-import type { Schema } from "../../horsies/src/v9/types.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { Definitions, defineTask, implement, Queue } from "../../horsies/src/engine/definitions.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h, unionSchema } from "../../horsies/src/engine/schema.ts";
+import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import type { Schema } from "../../horsies/src/engine/types.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 
 const defaultQueue = Queue("default", { priority: 1 });
 

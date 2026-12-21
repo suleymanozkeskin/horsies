@@ -16,11 +16,11 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@open
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineGraph, defineTask, implement, Retention, AllOf } from "../../horsies/src/index.ts";
-import { err, ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
+import { err, ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
 import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
-import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

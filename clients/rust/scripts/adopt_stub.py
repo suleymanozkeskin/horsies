@@ -43,7 +43,7 @@ for f in FILES:
     text[f]=s
 # --- lib.rs
 rep('lib','''            pub fn text(self) -> &'static str {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
 
@@ -55,7 +55,7 @@ rep('lib','''            pub fn text(self) -> &'static str {
         impl std::fmt::Display for $name {''')
 rep('lib','''        impl From<$name> for crate::code_sets::ReasonCode {
             fn from(code: $name) -> crate::code_sets::ReasonCode {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     )*};
@@ -120,7 +120,7 @@ rep('lib','#![allow(unused_variables, dead_code)]','''#![allow(unused_variables,
 )]''')
 # --- reasons.rs
 rep('reasons','''    pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -235,11 +235,11 @@ rep('definitions','''pub struct Deadline {
 impl Deadline {
     /// Only the first attempt must begin by `start_by`.
     pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Every attempt, retries too, must begin by `start_by`.
     pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }''','''pub struct Deadline {
     every_attempt: bool,
@@ -265,11 +265,11 @@ impl Deadline {
     }
 }''')
 rep('definitions','''    pub fn keep(key: impl Into<String>, length: Duration) -> Once {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Keeps the key with no end after its run ends.
     pub fn forever(key: impl Into<String>) -> Once {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }''','''    pub fn keep(key: impl Into<String>, length: Duration) -> Once {
         Once { key: key.into(), keep: Some(length) }
     }
@@ -339,7 +339,7 @@ impl<C> ConnectionRef<'_, C> {
 /// The caller's own transaction on the horsies database. An unkeyed send''')
 rep('client','''    /// Wraps the caller's connection to the separate app database `app_database`''','''    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
     pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
     pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
@@ -347,7 +347,7 @@ rep('client','''    /// Wraps the caller's connection to the separate app databa
         connection: C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
     /// Wraps the caller's connection to the separate app database `app_database`''')
 # --- context.rs

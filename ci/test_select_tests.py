@@ -1,0 +1,150 @@
+"""Unit tests of ci/select_tests.py against the repository map."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CI_DIR = Path(__file__).resolve().parent
+if str(CI_DIR) not in sys.path:
+    sys.path.insert(0, str(CI_DIR))
+
+import select_tests  # noqa: E402
+
+MAP_PATH = CI_DIR / "test-map.toml"
+QUARANTINE_PATH = CI_DIR / "quarantine.toml"
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.test_map = select_tests.load_test_map(MAP_PATH)
+        self.quarantine = select_tests.load_quarantine(QUARANTINE_PATH)
+
+    def select(self, *paths: str, quarantine: tuple[select_tests.QuarantineEntry, ...] | None = None) -> select_tests.Selection:
+        entries = self.quarantine if quarantine is None else quarantine
+        return select_tests.select_groups(self.test_map, entries, list(paths))
+
+    def names(self, selection: select_tests.Selection) -> list[str]:
+        return [group.name for group in selection.groups]
+
+    def test_every_selection_contains_the_smoke_set(self) -> None:
+        selection = self.select("core/src/broker/claims/take.rs")
+        for name in self.test_map.smoke:
+            self.assertIn(name, self.names(selection))
+
+    def test_smoke_set_has_each_mode_of_each_client_and_one_fault_row(self) -> None:
+        expected = {
+            f"smoke-{client}-{mode}"
+            for client in ("python", "typescript", "rust")
+            for mode in ("isolated", "shared-async", "shared-thread")
+        } | {"smoke-fault-lost-begin-reply"}
+        self.assertEqual(set(self.test_map.smoke), expected)
+
+    def test_core_claims_change_selects_the_claims_group_and_no_fallback(self) -> None:
+        selection = self.select("core/src/broker/claims/take.rs")
+        names = self.names(selection)
+        self.assertIn("core-claims", names)
+        self.assertNotIn("core-broker", names)
+        self.assertNotIn("fallback", names)
+        command = next(group.command for group in selection.groups if group.name == "core-claims")
+        self.assertIn("broker::claims::tests", command)
+
+    def test_python_client_change_selects_python_unit_and_typing(self) -> None:
+        selection = self.select("clients/python/horsies/core/run_limit_key.py")
+        names = self.names(selection)
+        self.assertIn("python-unit", names)
+        self.assertIn("python-typing", names)
+        self.assertNotIn("fallback", names)
+
+    def test_spec_change_selects_spec_rules(self) -> None:
+        selection = self.select("spec/model/catalog.toml")
+        names = self.names(selection)
+        self.assertIn("spec-rules", names)
+        self.assertNotIn("fallback", names)
+        command = next(group.command for group in selection.groups if group.name == "spec-rules")
+        self.assertIn("spec/tools/test_check_parity_rules.py", command)
+
+    def test_docs_only_change_selects_docs_python_and_no_code_group(self) -> None:
+        selection = self.select("website/src/content/docs/concepts/architecture.md")
+        names = self.names(selection)
+        self.assertIn("docs-python", names)
+        self.assertNotIn("docs-rust", names)
+        self.assertNotIn("docs-typescript", names)
+        self.assertNotIn("fallback", names)
+
+    def test_path_that_no_rule_covers_selects_the_named_fallback_group(self) -> None:
+        selection = self.select("notes/unmapped-input.bin")
+        names = self.names(selection)
+        self.assertIn("fallback", names)
+        self.assertEqual(selection.fallback_paths, ("notes/unmapped-input.bin",))
+        command = next(group.command for group in selection.groups if group.name == "fallback")
+        self.assertIn("public_surface", command)
+
+    def test_empty_changed_paths_select_the_fallback_group(self) -> None:
+        selection = self.select()
+        self.assertIn("fallback", self.names(selection))
+        self.assertEqual(selection.fallback_paths, ("",))
+
+    def test_rust_external_crate_change_selects_its_check_group_and_no_fallback(self) -> None:
+        cases = {
+            "clients/rust/examples/examples/basic_tasks.rs": "rust-examples-check",
+            "clients/rust/examples/showcase/src/app.rs": "rust-showcase-check",
+            "clients/rust/tests/docs-check/tests/app_state.rs": "docs-rust",
+            "clients/rust/horsies/.agents/skills/horsies/tasks.md": "docs-rust",
+            "tools/end-path-bench/rust/src/main.rs": "rust-end-path-bench-check",
+            "website/src/content/docs/rust/index.mdx": "docs-rust",
+        }
+        for path, group in cases.items():
+            with self.subTest(path=path):
+                selection = self.select(path)
+                names = self.names(selection)
+                self.assertIn(group, names)
+                self.assertNotIn("fallback", names)
+
+    def load_quarantine_text(self, text: str) -> tuple[select_tests.QuarantineEntry, ...]:
+        with tempfile.TemporaryDirectory(prefix="select-tests-") as folder:
+            path = Path(folder) / "quarantine.toml"
+            path.write_text(text, encoding="utf-8")
+            return select_tests.load_quarantine(path)
+
+    def test_quarantined_pytest_test_is_left_out_of_its_group(self) -> None:
+        quarantine = self.load_quarantine_text(
+            'version = 1\n'
+            'entries = [{ test = "clients/python/tests/unit/test_codec.py::test_codec_decode_strict_rejections", owner = "the codec fix", date = "2026-12-21", evidence = "report.md" }]\n'
+        )
+        selection = self.select("clients/python/tests/unit/test_codec.py", quarantine=quarantine)
+        command = next(group.command for group in selection.groups if group.name == "python-unit")
+        self.assertIn("--deselect", command)
+        self.assertIn("test_codec_decode_strict_rejections", command)
+
+    def test_quarantined_cargo_test_is_left_out_of_its_group(self) -> None:
+        quarantine = self.load_quarantine_text(
+            'version = 1\n'
+            'entries = [{ test = "broker::claims::tests::one_claim_test", owner = "the claim fix", date = "2026-12-21", evidence = "run id" }]\n'
+        )
+        selection = self.select("core/src/broker/claims/take.rs", quarantine=quarantine)
+        command = next(group.command for group in selection.groups if group.name == "core-claims")
+        self.assertIn("--skip broker::claims::tests::one_claim_test", command)
+
+    def test_quarantined_bun_test_is_left_out_of_its_group(self) -> None:
+        quarantine = self.load_quarantine_text(
+            'version = 1\n'
+            'entries = [{ test = "clients/typescript/tests/unit/ctx_v10.test.ts::one title", owner = "the context fix", date = "2026-12-21", evidence = "report.md" }]\n'
+        )
+        selection = self.select("clients/typescript/tests/unit/ctx_v10.test.ts", quarantine=quarantine)
+        command = next(group.command for group in selection.groups if group.name == "typescript-unit")
+        self.assertIn("--test-name-pattern", command)
+        self.assertIn("one title", command)
+
+    def test_invalid_quarantine_date_is_rejected(self) -> None:
+        with self.assertRaises(select_tests.SelectionError):
+            self.load_quarantine_text(
+                'version = 1\n'
+                'entries = [{ test = "some::test", owner = "owner", date = "21-12-2026", evidence = "log" }]\n'
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

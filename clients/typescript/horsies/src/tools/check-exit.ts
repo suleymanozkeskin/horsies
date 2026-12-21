@@ -2,7 +2,7 @@
 // gives its number; this file holds no number of its own. It loads the native addon, so the command loads it only after
 // the commands that need no addon (`get-docs`, `skills`, `--version`) have run.
 
-import { getAddon, unwrapSync } from "../v9/bridge.ts";
+import { getAddon, unwrapSync } from "../engine/bridge.ts";
 
 /** The variants of the core set that the command names by text. */
 type CheckExitName = "PASSED" | "APP_IMPORT_RAISED" | "USAGE_INVALID";

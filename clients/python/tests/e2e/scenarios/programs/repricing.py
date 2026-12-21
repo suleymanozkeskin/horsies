@@ -173,8 +173,6 @@ def program(mode: Mode) -> Program:
                     for outcome in outcomes:
                         if not isinstance(outcome, horsies.Completed):
                             return outcome
-                case other:
-                    raise AssertionError(f'wait_all_list gave {other}')
             open_probes = [
                 ctx.start_step(probe, ProbeIn(region=region, hold=region >= PROBES_NEEDED)) for region in range(PROBE_REGIONS)
             ]
@@ -200,8 +198,6 @@ def program(mode: Mode) -> Program:
                     for outcome in outcomes:
                         if not isinstance(outcome, horsies.Completed):
                             return outcome
-                case other:
-                    raise AssertionError(f'wait_all_list gave {other}')
             open_probes = [
                 await ctx.start_step(probe, ProbeIn(region=region, hold=region >= PROBES_NEEDED))
                 for region in range(PROBE_REGIONS)

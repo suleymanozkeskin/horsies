@@ -4,7 +4,7 @@
   // reads the brand of the v10 outcome types.
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "paths": { "horsies": ["./horsies-v10.d.ts"] }
+    "paths": { "horsies": ["./horsies.d.ts"] }
   },
   "include": ["*.ts"],
   "exclude": []

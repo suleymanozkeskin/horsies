@@ -35,6 +35,8 @@ from typing import Any, Final
 import psycopg
 from psycopg import sql
 
+from faults.tier1.harness.db import set_database_idle_timeout
+
 UNDER_TEST_VENV: Final = Path('/opt/venv')
 RELEASE_LINE_VENV_ROOT: Final = Path('/opt/release-line')
 WORKER_APP_LOCATOR: Final = 'faults.tier1.app.release_line_app:app'
@@ -139,6 +141,7 @@ def create_row_database(server_url: str, *, name: str) -> RowDatabase:
     with psycopg.connect(admin_url, autocommit=True) as conn:
         conn.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(name)))
         conn.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+    set_database_idle_timeout(admin_url, name)
     return RowDatabase(name=name, server_url=server_url)
 
 

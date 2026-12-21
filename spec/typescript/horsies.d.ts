@@ -1,5 +1,5 @@
 // horsies public API v10, TypeScript client (async only). A projection of the language-neutral model in
-// `api/v10/model/`; `api/v10/tools/check_parity.py` compares the two.
+// `spec/model/`; `spec/tools/check_parity.py` compares the two.
 //
 // The shape:
 // - No call throws. A call gives its outcome as a value. Only a defect of the code throws `HorsiesDefect`.
@@ -7476,7 +7476,7 @@ export type ScheduleCreateDeploy =
 export type ScheduleCreateInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED";
 export type ScheduleCreateFaults =
   | TransientError<ScheduleCreateTransient> | DeployError<ScheduleCreateDeploy> | InvalidCall<ScheduleCreateInvalid>;
 
@@ -7505,7 +7505,7 @@ export type ScheduleChangeDeploy =
 export type ScheduleChangeInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED";
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 

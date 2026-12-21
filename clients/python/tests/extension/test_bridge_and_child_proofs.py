@@ -14,7 +14,6 @@ import asyncio
 import contextvars
 import os
 import pathlib
-import signal
 import subprocess
 import sys
 import threading

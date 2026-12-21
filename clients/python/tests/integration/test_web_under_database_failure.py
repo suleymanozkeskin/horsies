@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from tests.integration.test_web_ui_routes import PAUSE_BODY, Web, _open, _web
+from tests.integration.test_web_ui_routes import PAUSE_BODY, Web, open_runtime, web_app
+from tests.json_support import json_object
 
 UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_web_unreachable?sslmode=disable'
 """Nothing listens on port 1."""
@@ -82,7 +83,7 @@ class CuttableProxy:
 
 
 @contextlib.asynccontextmanager
-async def _proxy_to(db_url: str) -> AsyncIterator[tuple[CuttableProxy, str]]:
+async def _proxy_to(db_url: str) -> AsyncGenerator[tuple[CuttableProxy, str]]:
     parts = urlsplit(db_url)
     assert parts.hostname is not None and parts.port is not None, db_url
     proxy = CuttableProxy(parts.hostname, parts.port)
@@ -110,7 +111,7 @@ async def _answers(web: Web, *, commands: bool) -> list[tuple[str, int, Any]]:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_every_route_kind_of_the_web_app_answers_503_database_unavailable_while_the_database_does_not_answer() -> None:
-    app, web = await _web(UNREACHABLE_URL, allow_commands=True)
+    app, web = await web_app(UNREACHABLE_URL, allow_commands=True)
     async with app:
         answers = await _answers(web, commands=True)
     refused = [(path, status, body) for path, status, body in answers if status != 503 or body['code'] != 'DATABASE_UNAVAILABLE']
@@ -122,9 +123,9 @@ async def test_every_route_kind_of_the_web_app_answers_503_database_unavailable_
 async def test_a_database_that_is_cut_and_returns_gives_503_while_it_is_cut_and_200_at_the_first_request_after_it_returns(
     db_url: str,
 ) -> None:
-    async with await _open(db_url):  # the schema stays installed while the runtime is open
+    async with await open_runtime(db_url):  # the schema stays installed while the runtime is open
         async with _proxy_to(db_url) as (proxy, through_url):
-            app, web = await _web(through_url, allow_commands=True)
+            app, web = await web_app(through_url, allow_commands=True)
             async with app:
                 warm_status, _ = await web.get('/api/tasks')
                 await proxy.cut()
@@ -143,4 +144,5 @@ async def test_a_database_that_is_cut_and_returns_gives_503_while_it_is_cut_and_
     ]
     assert refused == [], refused
     assert back_status == 200, back
-    assert meta_status == 200 and meta['schema']['state'] == 'MATCH', meta
+    meta_object = json_object(meta)
+    assert meta_status == 200 and json_object(meta_object['schema'])['state'] == 'MATCH', meta

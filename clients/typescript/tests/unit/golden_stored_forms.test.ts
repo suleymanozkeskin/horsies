@@ -25,16 +25,16 @@ import { describe, it } from "node:test";
 
 import { QuarantineReason } from "../../horsies/src/_catalog/catalog.ts";
 import { defineError } from "../../horsies/src/index.ts";
-import { keysInTextOrder, parseJsonText } from "../../horsies/src/v9/json_text.ts";
+import { keysInTextOrder, parseJsonText } from "../../horsies/src/engine/json_text.ts";
 import {
   fromWireJsonValue,
   h,
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
-} from "../../horsies/src/v9/schema.ts";
-import { isInstant } from "../../horsies/src/v9/value_kinds.ts";
+} from "../../horsies/src/engine/schema.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import type { Schema } from "../../horsies/src/api/types.ts";
-import { decodeFeedEventRaw } from "../../horsies/src/v9/subsurfaces.ts";
+import { decodeFeedEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
 
 const FIXTURES = new URL("../../../../core/tests/fixtures/", import.meta.url);
 

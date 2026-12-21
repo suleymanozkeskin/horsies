@@ -12,7 +12,7 @@ import {
   SEAT_MARKER_KEY,
   SEAT_PROTOCOL_VERSION,
   SEAT_TARGET_KEY,
-} from "../../horsies/src/v9/seat_marker.ts";
+} from "../../horsies/src/engine/seat_marker.ts";
 import {
   attachSeatStopCell,
   clearSeatStopCell,
@@ -22,8 +22,8 @@ import {
   readSeatStopCell,
   writeSeatStopDefect,
   writeSeatStopRequested,
-} from "../../horsies/src/v9/seat_protocol.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+} from "../../horsies/src/engine/seat_protocol.ts";
+import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
 
 describe("the seat marker of workerData", () => {
   test("is undefined without a marker and names the marker of a seat worker", () => {

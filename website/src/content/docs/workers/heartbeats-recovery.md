@@ -16,6 +16,8 @@ Each worker writes one row in the database with a beat counter and a time. A ded
 
 A beat that finds no live row for the worker means that a reaper already declared the worker dead. The worker then kills its child processes and stops itself.
 
+An end write takes its deadline from one `beat_interval`, or the end-write span that is left when that is shorter; there is no fixed end-write deadline. A shorter `beat_interval` therefore also cancels a stalled end write sooner.
+
 ## The Watchdog
 
 A thread of the worker process, independent of its async runtime, watches the time since the last confirmed beat on the monotonic clock of the machine. When that time reaches `self_stop_after` (default 120 s):
@@ -24,7 +26,9 @@ A thread of the worker process, independent of its async runtime, watches the ti
 2. It kills every child process that holds work.
 3. It ends the process with the exit code 5.
 
-Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) therefore leaves no child that still runs code after the reaper acts.
+Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. An isolated-child scenario measured 7 to 9 ms in that window. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
+
+A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. `horsies check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/).
 
 ## The Reaper
 

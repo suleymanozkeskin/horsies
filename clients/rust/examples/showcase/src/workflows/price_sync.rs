@@ -1,57 +1,62 @@
 //! The price sync: publish a price to the CDN and the origin, then warm the
 //! edge cache.
 
-use horsies::{HorsiesError, WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpecBuilder};
+use std::time::Duration;
+
+use horsies::Task;
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::CacheWarm;
-use crate::tasks::promotions::{publish_cdn, publish_origin, warm_cache_edge};
+use crate::tasks::promotions::{
+    PublishCdn, PublishCdnInput, PublishOrigin, PublishOriginInput, WarmCacheEdge,
+    WarmCacheEdgeInput,
+};
 
-/// The campaign that the definition publishes.
+/// The campaign that the graph publishes.
 pub const CAMPAIGN_ID: &str = "SYNC-CHECK";
-/// The SKU that the definition publishes.
+/// The SKU that the graph publishes.
 pub const SKU: &str = "ACME-SKU-0001";
 
-/// The price sync workflow. Its result is the edge cache warm-up.
+/// The price sync workflow. Its output is the edge cache warm-up.
 pub struct PriceSync;
 
-impl WorkflowDefinition for PriceSync {
+#[horsies::workflow]
+impl Graph for PriceSync {
+    const NAME: &'static str = "price_sync";
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = CacheWarm;
-    type Parameters = ();
 
-    fn name() -> &'static str {
-        "price_sync"
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(3_600)),
+            (),
+        )
     }
 
-    fn definition_key() -> &'static str {
-        "acme.price_sync.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let cdn = builder.task(
-            publish_cdn::node()
-                .node_id("publish_cdn")
-                .set(publish_cdn::fields::campaign_id(), CAMPAIGN_ID.to_owned())?
-                .set(publish_cdn::fields::sku(), SKU.to_owned())?,
-        )?;
-        let origin = builder.task(
-            publish_origin::node()
-                .node_id("publish_origin")
-                .set(
-                    publish_origin::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .set(publish_origin::fields::sku(), SKU.to_owned())?,
-        )?;
-        let warm = builder.task(
-            warm_cache_edge::node()
-                .node_id("warm_cache_edge")
-                .set(
-                    warm_cache_edge::fields::campaign_id(),
-                    CAMPAIGN_ID.to_owned(),
-                )?
-                .waits_for(cdn)
-                .waits_for(origin),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(warm))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<CacheWarm> {
+        let cdn = g.task(
+            "publish_cdn",
+            PublishCdn::call(PublishCdnInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+                sku: SKU.to_owned(),
+            }),
+        );
+        let origin = g.task(
+            "publish_origin",
+            PublishOrigin::call(PublishOriginInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+                sku: SKU.to_owned(),
+            }),
+        );
+        let warm = g.task_after(
+            "warm_cache_edge",
+            WarmCacheEdge::call(WarmCacheEdgeInput {
+                campaign_id: CAMPAIGN_ID.to_owned(),
+            }),
+            AllOf::new().completed(&cdn).completed(&origin),
+        );
+        g.end(&warm, AllOf::new().completed(&warm))
     }
 }

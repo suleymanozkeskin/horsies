@@ -4,7 +4,9 @@ with the same failure. A union therefore picks the record whose fields the value
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 import pydantic
 import pytest
@@ -157,9 +159,12 @@ class RenamedByNameModel(pydantic.BaseModel):
 @pytest.mark.parametrize(
     ('value', 'expected'),
     [
-        pytest.param({'register_year': 2001}, RenamedModel(register_year=2001), id='old-name-in-alias-choices'),
-        pytest.param({'registration_year': 2001, 'Label': 'x'}, RenamedModel(register_year=2001, Label='x'), id='alias'),
-        pytest.param({'registration_year': 1, 'address': {'city': 'Ulm'}}, RenamedModel(register_year=1, address={'city': 'Ulm'}), id='alias-path'),
+        # SAFETY: `register_year` is an alias choice of the model field; pyright reads field names only.
+        pytest.param({'register_year': 2001}, cast('Callable[..., RenamedModel]', RenamedModel)(register_year=2001), id='old-name-in-alias-choices'),
+        # SAFETY: `Label` is the alias of the model field; pyright reads field names only.
+        pytest.param({'registration_year': 2001, 'Label': 'x'}, cast('Callable[..., RenamedModel]', RenamedModel)(register_year=2001, Label='x'), id='alias'),
+        # SAFETY: `address` is an alias path of the model field; pyright reads field names only.
+        pytest.param({'registration_year': 1, 'address': {'city': 'Ulm'}}, cast('Callable[..., RenamedModel]', RenamedModel)(register_year=1, address={'city': 'Ulm'}), id='alias-path'),
     ],
 )
 def test_a_pydantic_decoder_reads_a_key_that_a_validation_alias_names(value: object, expected: RenamedModel) -> None:  # SAFETY: the cases give values of different types
@@ -175,4 +180,5 @@ def test_a_field_name_that_the_model_does_not_read_beside_its_alias_is_refused_a
     assert refused.error.path == 'label'
     taken = decode_parsed({'label': 'x'}, RenamedByNameModel)
     assert isinstance(taken, Ok), taken
-    assert taken.value == RenamedByNameModel(label='x')
+    # SAFETY: `label` is the alias of the model field; pyright reads field names only.
+    assert taken.value == cast('Callable[..., RenamedByNameModel]', RenamedByNameModel)(label='x')

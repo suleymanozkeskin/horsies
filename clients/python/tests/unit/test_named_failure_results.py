@@ -11,7 +11,7 @@ from types import ModuleType
 
 import pytest
 
-from horsies.core import docs_fetcher, telemetry
+from horsies.core import docs_fetcher
 from horsies.core.worker import child_launch, child_main
 from horsies.core.docs_fetcher import GitReady, GitUnavailable
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them

@@ -110,7 +110,7 @@ def render() -> str:
         f"pub(crate) fn reason_code_to_core(value: {client}) -> Option<{core}> {{\n    match value {{\n" + "\n".join(arms_to) + "\n    }\n}\n"
     )
     out.append(
-        "/// The reason code of a core code. `None` for a code that the API model does not list (a v9 code that has no\n"
+        "/// The reason code of a core code. `None` for a code that the API model does not list (a code that has no\n"
         "/// reason of its own).\n"
         f"pub(crate) fn reason_code_of_core(value: {core}) -> Option<{client}> {{\n    match value {{\n" + "\n".join(arms_from) + "\n    }\n}\n"
     )

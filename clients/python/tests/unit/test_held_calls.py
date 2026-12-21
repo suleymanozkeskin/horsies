@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import typing
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -34,7 +34,7 @@ _SUBJECT = ReasonSubject(call=CallName.CALL_ANSWER, target=None)
 
 
 def _task_ref(run: uuid.UUID) -> TaskRunRef[Any, Any, Any]:
-    return TaskRunRef(TaskRunId._from_uuid(run), 'pay', None)
+    return TaskRunRef(TaskRunId(run), 'pay', None)
 
 
 def _apply(verb: HeldVerb, pre_assigned: tuple[uuid.UUID, ...] = (_RUN_A,)) -> HeldApply:
@@ -103,7 +103,8 @@ def test_a_verb_of_the_core_that_the_client_does_not_know_is_a_defect_that_names
 def test_an_applied_send_gives_sent_of_the_run_with_the_definition_of_the_call() -> None:
     answer = _apply(HeldVerb.TASK_SEND).applied(wo.CallAnswerAnsAppliedOutcomeTaskSent(run=_RUN_A))
     assert isinstance(answer, horsies.Sent) and not answer.already_sent
-    assert answer.run.id == TaskRunId._from_uuid(_RUN_A) and answer.run.task_name == 'pay'
+    assert isinstance(answer.run, horsies.TaskRunRef)
+    assert answer.run.id == TaskRunId(_RUN_A) and answer.run.task_name == 'pay'
 
 
 def test_a_key_replay_is_a_sent_of_a_keyed_send_and_a_defect_of_an_unkeyed_one() -> None:
@@ -123,8 +124,8 @@ def test_an_applied_send_batch_gives_the_runs_in_call_order_with_their_replay_fl
     answer = _apply(HeldVerb.TASK_SEND_BATCH_KEYED, (_RUN_A, _RUN_B)).applied(applied)
     assert isinstance(answer, horsies.BatchSent)
     assert [(sent.run.id, sent.already_sent) for sent in answer.answers] == [
-        (TaskRunId._from_uuid(_RUN_A), False),
-        (TaskRunId._from_uuid(_RUN_B), True),
+        (TaskRunId(_RUN_A), False),
+        (TaskRunId(_RUN_B), True),
     ]
 
 
@@ -182,13 +183,15 @@ def test_an_applied_workflow_rerun_gives_rerun() -> None:
 
 def test_an_applied_workflow_rerun_reads_the_located_form_of_the_answer() -> None:
     forms: list[str] = []
-    apply = HeldApply(
-        HeldVerb.WORKFLOW_RERUN,
-        lambda run: TaskRunRef(TaskRunId._from_uuid(run), 'pay', None),
-        (_RUN_A,),
-        typing.Never,
-        form_ref=lambda run, form: (forms.append(form), TaskRunRef(TaskRunId._from_uuid(run), 'pay', None))[1],
-    )
+
+    def _ref_of(run: uuid.UUID) -> TaskRunRef[Any, Any, Any]:
+        return TaskRunRef(TaskRunId(run), 'pay', None)
+
+    def _ref_of_form(run: uuid.UUID, form: Literal['GRAPH', 'DURABLE_FUNCTION']) -> TaskRunRef[Any, Any, Any]:
+        forms.append(form)
+        return TaskRunRef(TaskRunId(run), 'pay', None)
+
+    apply = HeldApply(HeldVerb.WORKFLOW_RERUN, _ref_of, (_RUN_A,), typing.Never, form_ref=_ref_of_form)
     applied = wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied(
         run=_RUN_A,
         source=_RUN_B,
@@ -280,9 +283,9 @@ def test_a_stored_refusal_gives_the_not_outcome_of_the_verb() -> None:
 
 
 def test_a_key_conflict_of_a_keyed_verb_gives_key_conflict_with_the_run_of_the_key() -> None:
-    conflict = KeyConflictWire(existing=TaskRunId._from_uuid(_RUN_B), subject=_SUBJECT, detail='key')
+    conflict = KeyConflictWire(existing=TaskRunId(_RUN_B), subject=_SUBJECT, detail='key')
     answer = _apply(HeldVerb.TASK_SEND_KEYED).refused(conflict)
-    assert isinstance(answer, horsies.KeyConflict) and answer.run.id == TaskRunId._from_uuid(_RUN_B)
+    assert isinstance(answer, horsies.KeyConflict) and answer.run.id == TaskRunId(_RUN_B)
     with pytest.raises(horsies.HorsiesDefect, match='key conflict'):
         _apply(HeldVerb.TASK_SEND).refused(conflict)
     with pytest.raises(horsies.HorsiesDefect, match='key conflict'):
@@ -292,7 +295,7 @@ def test_a_key_conflict_of_a_keyed_verb_gives_key_conflict_with_the_run_of_the_k
 def test_a_record_that_retention_swept_gives_the_maybe_outcome_with_the_pre_assigned_runs() -> None:
     unknowable = horsies.OutcomeUnknowable(run_ids=(), subject=_SUBJECT, detail='swept')
     sent = _apply(HeldVerb.TASK_SEND).refused(unknowable)
-    assert isinstance(sent, horsies.MaybeSent) and sent.run.id == TaskRunId._from_uuid(_RUN_A)
+    assert isinstance(sent, horsies.MaybeSent) and sent.run.id == TaskRunId(_RUN_A)
     batch = _apply(HeldVerb.TASK_SEND_BATCH, (_RUN_A, _RUN_B)).refused(unknowable)
     assert isinstance(batch, horsies.MaybeBatchSent) and len(batch.runs) == 2
     signal = _apply(HeldVerb.SIGNAL, ()).refused(unknowable)
@@ -301,10 +304,10 @@ def test_a_record_that_retention_swept_gives_the_maybe_outcome_with_the_pre_assi
 
 def test_a_record_that_retention_swept_names_the_runs_of_the_refusal_before_the_pre_assigned_ones() -> None:
     unknowable = horsies.OutcomeUnknowable(
-        run_ids=(TaskRunId._from_uuid(_RUN_B),), subject=_SUBJECT, detail='swept'
+        run_ids=(TaskRunId(_RUN_B),), subject=_SUBJECT, detail='swept'
     )
     sent = _apply(HeldVerb.TASK_SEND).refused(unknowable)
-    assert isinstance(sent, horsies.MaybeSent) and sent.run.id == TaskRunId._from_uuid(_RUN_B)
+    assert isinstance(sent, horsies.MaybeSent) and sent.run.id == TaskRunId(_RUN_B)
 
 
 def test_a_maybe_outcome_with_no_run_to_name_is_a_defect() -> None:
@@ -341,9 +344,10 @@ def test_a_text_that_is_no_held_call_is_an_invalid_call_not_a_defect() -> None:
 
 def test_the_apply_of_a_workflow_call_makes_workflow_refs_of_the_definition() -> None:
     def ref_of(run: uuid.UUID) -> horsies.DurableRunRef[object, object, object]:
-        return horsies.DurableRunRef(WorkflowRunId._from_uuid(run), 'flow', 3, None)
+        return horsies.DurableRunRef(WorkflowRunId(run), 'flow', 3, None)
 
     apply = HeldApply(HeldVerb.WORKFLOW_START, ref_of, (_RUN_A,), typing.Never)
     answer = apply.applied(wo.CallAnswerAnsAppliedOutcomeWorkflowStarted(run=_RUN_A))
+    assert isinstance(answer, horsies.Started)
     assert isinstance(answer.run, horsies.DurableRunRef)
     assert (answer.run.workflow_name, answer.run.workflow_version) == ('flow', 3)

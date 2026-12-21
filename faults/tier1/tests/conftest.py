@@ -33,6 +33,7 @@ from faults.tier1.harness.db import (
     ensure_external_tables,
     ensure_hog_backends_cleared,
     reset_server_tcp_keepalives,
+    set_current_database_idle_timeout,
     truncate_all,
     wait_for_app_connection,
     wait_postgres,
@@ -849,6 +850,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
 
     _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    set_current_database_idle_timeout(direct_db_url)
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')

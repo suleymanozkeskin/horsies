@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -169,8 +169,12 @@ async def _sum_outcomes_task(attempt: horsies.AsyncAttempt, data: _OutcomeSumIn)
 )
 async def _db_step_add(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[int]:
     rows = await tx.connection.execute('SELECT $1::int + 100', (x,))
-    assert isinstance(rows, list) and len(rows) == 1
-    return horsies.Ok(int(rows[0][0]))  # type: ignore[arg-type]  # SAFETY: the one row of `SELECT $1::int + 100` holds one int column
+    # SAFETY: the executed SELECT on a plain connection returns its rows as a list of tuples
+    rows_list = cast('list[tuple[object, ...]]', rows)
+    assert len(rows_list) == 1
+    # SAFETY: the one row of `SELECT $1::int + 100` holds one int column
+    value = cast('int', rows_list[0][0])
+    return horsies.Ok(int(value))
 
 
 @horsies.durable_function(
@@ -267,7 +271,9 @@ async def _db_step_caller_ops(
     tx: horsies.AsyncCallerTransaction, data: _DbTxCallIn
 ) -> horsies.TaskResult[_DbTxCallOut, _PermErr]:
     rows = await tx.connection.execute('SELECT 1', ())
-    assert isinstance(rows, list) and len(rows) == 1
+    # SAFETY: the executed SELECT on a plain connection returns its rows as a list with one row
+    rows_list = cast('list[tuple[object, ...]]', rows)
+    assert len(rows_list) == 1
     sent = await tx.send(_double_task, 17)
     assert isinstance(sent, horsies.SentOnCommit), f'tx.send failed: {sent}'
     sent_id = sent.run.id.to_text()
@@ -766,7 +772,8 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
                     raise RuntimeError('force rollback')
         assert rolled_back is not None
         await _idle(rt)
-        answer2 = await rt.app.call_answer(rolled_back.call)
+        # SAFETY: the held call of the rolled-back transaction is the held start answer that `StartHeld` carries
+        answer2 = await rt.app.call_answer(cast('horsies.StartHeld[horsies.GraphRunRef[int, int]]', rolled_back).call)
         assert isinstance(answer2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer2
 
 

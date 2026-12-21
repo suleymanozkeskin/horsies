@@ -509,8 +509,8 @@ pub mod t36 {
     }
 }
 
-#[cfg(feature = "v9_01_retry_code_of_another_task")]
-pub mod v9_01 {
+#[cfg(feature = "retry_code_of_another_task")]
+pub mod retry_code_of_another_task {
     use crate::fixtures::*;
     use horsies::Retry;
     use std::time::Duration;
@@ -520,8 +520,8 @@ pub mod v9_01 {
     }
 }
 
-#[cfg(feature = "v9_02_end_hook_input_mismatch")]
-pub mod v9_02 {
+#[cfg(feature = "end_hook_input_mismatch")]
+pub mod end_hook_input_mismatch {
     use crate::fixtures::*;
     use horsies::{DurableFunctionSpec, EndHook, Task};
     use std::time::Duration;
@@ -531,8 +531,8 @@ pub mod v9_02 {
     }
 }
 
-#[cfg(feature = "v9_03_run_limit_key_of_another_input")]
-pub mod v9_03 {
+#[cfg(feature = "run_limit_key_of_another_input")]
+pub mod run_limit_key_of_another_input {
     use crate::fixtures::*;
     use horsies::TaskSpec;
     /// The key function of a run limit takes the definition's own input (E0277).
@@ -541,8 +541,8 @@ pub mod v9_03 {
     }
 }
 
-#[cfg(feature = "v9_04_reply_to_signal_without_reply")]
-pub mod v9_04 {
+#[cfg(feature = "reply_to_signal_without_reply")]
+pub mod reply_to_signal_without_reply {
     use crate::fixtures::*;
     use horsies::{SignalReceived, WorkflowContext};
     use std::convert::Infallible;
@@ -552,8 +552,8 @@ pub mod v9_04 {
     }
 }
 
-#[cfg(feature = "v9_05_wait_reply_of_signal_without_reply")]
-pub mod v9_05 {
+#[cfg(feature = "wait_reply_of_signal_without_reply")]
+pub mod wait_reply_of_signal_without_reply {
     use horsies::{Client, Signaled};
     use std::convert::Infallible;
     use std::time::Duration;
@@ -563,8 +563,8 @@ pub mod v9_05 {
     }
 }
 
-#[cfg(feature = "v9_06_graph_signal_with_reply")]
-pub mod v9_06 {
+#[cfg(feature = "graph_signal_with_reply")]
+pub mod graph_signal_with_reply {
     use crate::fixtures::*;
     use horsies::GraphSpec;
     /// A graph signal takes no reply (E0308).
@@ -573,8 +573,8 @@ pub mod v9_06 {
     }
 }
 
-#[cfg(feature = "v9_07_end_request_as_graph_signal")]
-pub mod v9_07 {
+#[cfg(feature = "end_request_as_graph_signal")]
+pub mod end_request_as_graph_signal {
     use crate::fixtures::*;
     use horsies::{EndRequest, GraphSpec};
     /// The end request is not a signal: a graph cannot declare it (E0308).
@@ -583,8 +583,8 @@ pub mod v9_07 {
     }
 }
 
-#[cfg(feature = "v9_09_unkeyed_send_matched_with_key_conflict")]
-pub mod v9_09 {
+#[cfg(feature = "unkeyed_send_matched_with_key_conflict")]
+pub mod unkeyed_send_matched_with_key_conflict {
     use crate::fixtures::*;
     use horsies::{Client, KeyedSendOutcome, Task};
     /// A send with no key never answers `KeyConflict`: its outcome is `SendOutcome`, not `KeyedSendOutcome` (E0308).
@@ -593,8 +593,8 @@ pub mod v9_09 {
     }
 }
 
-#[cfg(feature = "v9_10_send_of_another_input")]
-pub mod v9_10 {
+#[cfg(feature = "send_of_another_input")]
+pub mod send_of_another_input {
     use crate::fixtures::*;
     use horsies::{Task, TaskCall};
     /// A call takes the task's own input type (E0308).
@@ -603,8 +603,8 @@ pub mod v9_10 {
     }
 }
 
-#[cfg(feature = "v9_11_published_value_of_another_type")]
-pub mod v9_11 {
+#[cfg(feature = "published_value_of_another_type")]
+pub mod published_value_of_another_type {
     use crate::fixtures::*;
     use horsies::Attempt;
     /// A published value takes its declared type (E0308).
@@ -613,8 +613,8 @@ pub mod v9_11 {
     }
 }
 
-#[cfg(feature = "v9_12_reply_of_another_type")]
-pub mod v9_12 {
+#[cfg(feature = "reply_of_another_type")]
+pub mod reply_of_another_type {
     use crate::fixtures::*;
     use horsies::{SignalReceived, WorkflowContext};
     /// A reply has the signal's reply type (E0308).
@@ -623,8 +623,8 @@ pub mod v9_12 {
     }
 }
 
-#[cfg(feature = "v9_13_sealed_reason")]
-pub mod v9_13 {
+#[cfg(feature = "sealed_reason")]
+pub mod sealed_reason {
     use horsies::{ReasonSubject, RunNotFound};
     /// Only horsies makes a reason (E0639).
     pub fn case(subject: ReasonSubject) -> RunNotFound {
@@ -632,8 +632,8 @@ pub mod v9_13 {
     }
 }
 
-#[cfg(feature = "v9_14_sealed_end_run_cancelled")]
-pub mod v9_14 {
+#[cfg(feature = "sealed_end_run_cancelled")]
+pub mod sealed_end_run_cancelled {
     use horsies::EndRunCancelled;
     /// Only a received end request makes the cancelled end (E0451).
     pub fn case(requested_at: horsies::Timestamp) -> EndRunCancelled {
@@ -641,8 +641,8 @@ pub mod v9_14 {
     }
 }
 
-#[cfg(feature = "v9_15_sealed_id")]
-pub mod v9_15 {
+#[cfg(feature = "sealed_id")]
+pub mod sealed_id {
     use horsies::TaskRunId;
     /// An id comes from an answer or from `parse` (E0451).
     pub fn case(text: String) -> TaskRunId {
@@ -650,8 +650,8 @@ pub mod v9_15 {
     }
 }
 
-#[cfg(feature = "v9_16_wait_first_of_nine_members")]
-pub mod v9_16 {
+#[cfg(feature = "wait_first_of_nine_members")]
+pub mod wait_first_of_nine_members {
     use crate::fixtures::*;
     use horsies::WorkflowContext;
     use std::time::Duration;
@@ -662,8 +662,8 @@ pub mod v9_16 {
     }
 }
 
-#[cfg(feature = "v9_17_task_call_as_wait_member")]
-pub mod v9_17 {
+#[cfg(feature = "task_call_as_wait_member")]
+pub mod task_call_as_wait_member {
     use crate::fixtures::*;
     use horsies::{Task, WorkflowContext};
     use std::time::Duration;
@@ -673,8 +673,8 @@ pub mod v9_17 {
     }
 }
 
-#[cfg(feature = "v9_18_task_wait_match_forgets_not_read")]
-pub mod v9_18 {
+#[cfg(feature = "task_wait_match_forgets_not_read")]
+pub mod task_wait_match_forgets_not_read {
     use crate::fixtures::*;
     use horsies::{TaskRunEndReason, WaitError};
     /// A match on a wait names every failed fact (E0004).
@@ -686,8 +686,8 @@ pub mod v9_18 {
     }
 }
 
-#[cfg(feature = "v9_20_task_cancel_with_running_steps")]
-pub mod v9_20 {
+#[cfg(feature = "task_cancel_with_running_steps")]
+pub mod task_cancel_with_running_steps {
     use crate::fixtures::*;
     use horsies::{Client, RunningSteps, TaskRunRef};
     /// A task run cancel takes a `CancelScope`; `RunningSteps` is for a workflow run (E0308).
@@ -696,8 +696,8 @@ pub mod v9_20 {
     }
 }
 
-#[cfg(feature = "v9_21_request_end_of_task_run")]
-pub mod v9_21 {
+#[cfg(feature = "request_end_of_task_run")]
+pub mod request_end_of_task_run {
     use crate::fixtures::*;
     use horsies::{Client, TaskRunRef};
     use std::time::Duration;
@@ -707,8 +707,8 @@ pub mod v9_21 {
     }
 }
 
-#[cfg(feature = "v9_22_error_code_repeated")]
-pub mod v9_22 {
+#[cfg(feature = "error_code_repeated")]
+pub mod error_code_repeated {
     use horsies::HorsiesError;
     /// No two variants share a code (derive error).
     #[derive(HorsiesError)]
@@ -720,8 +720,8 @@ pub mod v9_22 {
     }
 }
 
-#[cfg(feature = "v9_23_error_code_text_invalid")]
-pub mod v9_23 {
+#[cfg(feature = "error_code_text_invalid")]
+pub mod error_code_text_invalid {
     use horsies::HorsiesError;
     /// A code is A-Z first, then A-Z, 0-9 or _ (derive error).
     #[derive(HorsiesError)]
@@ -731,8 +731,8 @@ pub mod v9_23 {
     }
 }
 
-#[cfg(feature = "v9_24_error_code_missing")]
-pub mod v9_24 {
+#[cfg(feature = "error_code_missing")]
+pub mod error_code_missing {
     use horsies::HorsiesError;
     /// Every variant names its code (derive error).
     #[derive(HorsiesError)]
@@ -741,8 +741,8 @@ pub mod v9_24 {
     }
 }
 
-#[cfg(feature = "v9_25_graph_end_hook_with_declared_error")]
-pub mod v9_25 {
+#[cfg(feature = "graph_end_hook_with_declared_error")]
+pub mod graph_end_hook_with_declared_error {
     use crate::fixtures::*;
     use horsies::{EndHook, GraphSpec, Task};
     use std::time::Duration;
@@ -752,8 +752,8 @@ pub mod v9_25 {
     }
 }
 
-#[cfg(feature = "v9_26_once_without_keep")]
-pub mod v9_26 {
+#[cfg(feature = "once_without_keep")]
+pub mod once_without_keep {
     use horsies::Once;
     /// A key declares its keep length (E0061).
     pub fn case() -> Once {
@@ -761,15 +761,15 @@ pub mod v9_26 {
     }
 }
 
-#[cfg(feature = "v9_27_run_limit_without_when_full")]
-pub mod v9_27 {
+#[cfg(feature = "run_limit_without_when_full")]
+pub mod run_limit_without_when_full {
     use horsies::RunLimit;
     /// A run limit declares `WhenFull::Wait` or `WhenFull::Refuse` (E0061).
     pub const CASE: RunLimit = RunLimit::new("x", 1);
 }
 
-#[cfg(feature = "v9_28_call_not_committed_as_failure")]
-pub mod v9_28 {
+#[cfg(feature = "call_not_committed_as_failure")]
+pub mod call_not_committed_as_failure {
     use crate::fixtures::*;
     use horsies::CallAnswerReadReason;
     /// "Not committed" is an answer of `call_answer` (`CallAnswer::CallNotCommitted`), not a reason of its read (E0599).
@@ -778,8 +778,8 @@ pub mod v9_28 {
     }
 }
 
-#[cfg(feature = "v9_29_not_published_as_failure")]
-pub mod v9_29 {
+#[cfg(feature = "not_published_as_failure")]
+pub mod not_published_as_failure {
     use horsies::ValueReadReason;
     /// "Not published yet" is an answer (`PublishedAnswer::NotPublishedYet`), not a reason (E0599).
     pub fn case(reason: ValueReadReason) {
@@ -787,8 +787,8 @@ pub mod v9_29 {
     }
 }
 
-#[cfg(feature = "v9_30_end_join_on_task_wait")]
-pub mod v9_30 {
+#[cfg(feature = "end_join_on_task_wait")]
+pub mod end_join_on_task_wait {
     use crate::fixtures::*;
     use horsies::{TaskRunEndReason, WaitError};
     /// Only a graph run ends `EndJoinNotMet`: the reasons of a task run end have none (E0599).
@@ -799,8 +799,8 @@ pub mod v9_30 {
     }
 }
 
-#[cfg(feature = "v9_31_task_spec_without_timeout")]
-pub mod v9_31 {
+#[cfg(feature = "task_spec_without_timeout")]
+pub mod task_spec_without_timeout {
     use crate::fixtures::*;
     use horsies::{Execution, TaskSpec};
     /// A task declares its timeout (E0061).
@@ -809,8 +809,8 @@ pub mod v9_31 {
     }
 }
 
-#[cfg(feature = "v9_32_defect_in_reason_set")]
-pub mod v9_32 {
+#[cfg(feature = "defect_in_reason_set")]
+pub mod defect_in_reason_set {
     use horsies::SendReason;
     /// A programmer defect is a panic, never a reason (E0599).
     pub fn case(reason: SendReason) {
@@ -818,8 +818,8 @@ pub mod v9_32 {
     }
 }
 
-#[cfg(feature = "v9_33_signal_payload_of_another_signal")]
-pub mod v9_33 {
+#[cfg(feature = "signal_payload_of_another_signal")]
+pub mod signal_payload_of_another_signal {
     use crate::fixtures::*;
     use horsies::SignalCall;
     /// A signal takes its own payload type (E0308).
@@ -828,8 +828,8 @@ pub mod v9_33 {
     }
 }
 
-#[cfg(feature = "v9_34_own_wait_member")]
-pub mod v9_34 {
+#[cfg(feature = "own_wait_member")]
+pub mod own_wait_member {
     use horsies::AnyWaitMember;
     /// The wait members are sealed: a program cannot add one (E0277).
     pub struct Mine;
@@ -838,8 +838,8 @@ pub mod v9_34 {
     }
 }
 
-#[cfg(feature = "v9_35_workflow_registered_as_task")]
-pub mod v9_35 {
+#[cfg(feature = "workflow_registered_as_task")]
+pub mod workflow_registered_as_task {
     use crate::fixtures::*;
     use horsies::Definitions;
     /// The registry takes each definition by its kind (E0277).
@@ -848,8 +848,8 @@ pub mod v9_35 {
     }
 }
 
-#[cfg(feature = "v9_36_repeat_of_an_answer")]
-pub mod v9_36 {
+#[cfg(feature = "repeat_of_an_answer")]
+pub mod repeat_of_an_answer {
     use crate::fixtures::*;
     use horsies::{Client, Sent, TaskRunRef};
     /// Only a lost write is repaired by `repeat` (E0277).
@@ -858,8 +858,8 @@ pub mod v9_36 {
     }
 }
 
-#[cfg(feature = "v9_39_blocking_body_as_async")]
-pub mod v9_39 {
+#[cfg(feature = "blocking_body_as_async")]
+pub mod blocking_body_as_async {
     use crate::fixtures::*;
     use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, blocking};
     use std::time::Duration;
@@ -880,8 +880,8 @@ pub mod v9_39 {
     }
 }
 
-#[cfg(feature = "v9_40_database_step_call_as_step")]
-pub mod v9_40 {
+#[cfg(feature = "database_step_call_as_step")]
+pub mod database_step_call_as_step {
     use crate::fixtures::*;
     use horsies::{DatabaseStepTask, WorkflowContext};
     /// A database step task runs only as a database step (E0308).
@@ -890,8 +890,8 @@ pub mod v9_40 {
     }
 }
 
-#[cfg(feature = "v9_41_task_call_as_database_step")]
-pub mod v9_41 {
+#[cfg(feature = "task_call_as_database_step")]
+pub mod task_call_as_database_step {
     use crate::fixtures::*;
     use horsies::{Task, WorkflowContext};
     /// A database step runs only a database step task (E0308).
@@ -900,8 +900,8 @@ pub mod v9_41 {
     }
 }
 
-#[cfg(feature = "v9_42_step_end_hook_input_mismatch")]
-pub mod v9_42 {
+#[cfg(feature = "step_end_hook_input_mismatch")]
+pub mod step_end_hook_input_mismatch {
     use crate::fixtures::*;
     use horsies::{EndHook, Task, WorkflowContext};
     use std::time::Duration;
@@ -912,8 +912,8 @@ pub mod v9_42 {
     }
 }
 
-#[cfg(feature = "v9_43_graph_signal_wait_with_reply")]
-pub mod v9_43 {
+#[cfg(feature = "graph_signal_wait_with_reply")]
+pub mod graph_signal_wait_with_reply {
     use crate::fixtures::*;
     use horsies::GraphBuilder;
     use std::time::Duration;
@@ -923,8 +923,8 @@ pub mod v9_43 {
     }
 }
 
-#[cfg(feature = "v9_44_graph_signal_wait_of_end_request")]
-pub mod v9_44 {
+#[cfg(feature = "graph_signal_wait_of_end_request")]
+pub mod graph_signal_wait_of_end_request {
     use horsies::{EndRequest, GraphBuilder};
     use std::time::Duration;
     /// The end request is not a graph signal wait (E0308).
@@ -933,8 +933,8 @@ pub mod v9_44 {
     }
 }
 
-#[cfg(feature = "v9_45_wait_all_of_an_arrival")]
-pub mod v9_45 {
+#[cfg(feature = "wait_all_of_an_arrival")]
+pub mod wait_all_of_an_arrival {
     use crate::fixtures::*;
     use horsies::WorkflowContext;
     /// `wait_all` takes only pending steps and children (E0277).
@@ -943,8 +943,8 @@ pub mod v9_45 {
     }
 }
 
-#[cfg(feature = "v9_46_wait_all_of_nine")]
-pub mod v9_46 {
+#[cfg(feature = "wait_all_of_nine")]
+pub mod wait_all_of_nine {
     use crate::fixtures::*;
     use horsies::{Task, WorkflowContext};
     /// `wait_all` takes at most 8 members; `wait_all_list` takes more (E0277).
@@ -954,8 +954,8 @@ pub mod v9_46 {
     }
 }
 
-#[cfg(feature = "v9_47_pause_of_task_run")]
-pub mod v9_47 {
+#[cfg(feature = "pause_of_task_run")]
+pub mod pause_of_task_run {
     use crate::fixtures::*;
     use horsies::{Client, TaskRunRef};
     /// Only a workflow run is paused (E0277).
@@ -964,8 +964,8 @@ pub mod v9_47 {
     }
 }
 
-#[cfg(feature = "v9_48_unblock_with_text")]
-pub mod v9_48 {
+#[cfg(feature = "unblock_with_text")]
+pub mod unblock_with_text {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef};
     /// An unblock names a quarantine by its id, not by text (E0308).
@@ -974,8 +974,8 @@ pub mod v9_48 {
     }
 }
 
-#[cfg(feature = "v9_49_command_match_forgets_command_reason")]
-pub mod v9_49 {
+#[cfg(feature = "command_match_forgets_command_reason")]
+pub mod command_match_forgets_command_reason {
     use horsies::WorkflowCommandReason as N;
     /// A match on a command's reasons names its own reason `CommandNotAllowedInState` (E0004).
     pub fn case(reason: N) -> &'static str {
@@ -988,8 +988,8 @@ pub mod v9_49 {
     }
 }
 
-#[cfg(feature = "v9_50_recorded_command_lost_reply")]
-pub mod v9_50 {
+#[cfg(feature = "recorded_command_lost_reply")]
+pub mod recorded_command_lost_reply {
     use horsies::RecordedWorkflowCommandReason;
     /// A recorded command has no lost reply: a replay gives the recorded answer (E0599).
     pub fn case(reason: RecordedWorkflowCommandReason) {
@@ -997,8 +997,8 @@ pub mod v9_50 {
     }
 }
 
-#[cfg(feature = "v9_51_client_command_on_own_run")]
-pub mod v9_51 {
+#[cfg(feature = "client_command_on_own_run")]
+pub mod client_command_on_own_run {
     use horsies::WorkflowCommandReason;
     /// A command of the client is never on its own run (E0599).
     pub fn case(reason: WorkflowCommandReason) {
@@ -1006,8 +1006,8 @@ pub mod v9_51 {
     }
 }
 
-#[cfg(feature = "v9_52_graph_child_node_reasons")]
-pub mod v9_52 {
+#[cfg(feature = "graph_child_node_reasons")]
+pub mod graph_child_node_reasons {
     use crate::fixtures::*;
     use horsies::{Graph, GraphBuilder, NoError, WorkNode};
     /// A graph child node can end `EndJoinNotMet`: its node reasons are `GraphNodeEndReason`, not the default
@@ -1017,8 +1017,8 @@ pub mod v9_52 {
     }
 }
 
-#[cfg(feature = "v9_53_node_outcome_end_join")]
-pub mod v9_53 {
+#[cfg(feature = "node_outcome_end_join")]
+pub mod node_outcome_end_join {
     use horsies::NodeEndReason;
     /// A task node never ends `EndJoinNotMet` (E0599).
     pub fn case(reason: NodeEndReason) {
@@ -1026,8 +1026,8 @@ pub mod v9_53 {
     }
 }
 
-#[cfg(feature = "v9_54_publish_as_of_another_type")]
-pub mod v9_54 {
+#[cfg(feature = "publish_as_of_another_type")]
+pub mod publish_as_of_another_type {
     use crate::fixtures::*;
     use horsies::{GraphBuilder, Task};
     /// A node publishes its value under a published value of its value type (E0308).
@@ -1037,8 +1037,8 @@ pub mod v9_54 {
     }
 }
 
-#[cfg(feature = "v9_55_change_of_state_of_task_run")]
-pub mod v9_55 {
+#[cfg(feature = "change_of_state_of_task_run")]
+pub mod change_of_state_of_task_run {
     use crate::fixtures::*;
     use horsies::{ChangeOf, TaskRunRef};
     /// `ChangeOf::state` takes only a workflow run: a task run has no state wait (E0277).
@@ -1047,8 +1047,8 @@ pub mod v9_55 {
     }
 }
 
-#[cfg(feature = "v9_56_change_of_reply_without_reply")]
-pub mod v9_56 {
+#[cfg(feature = "change_of_reply_without_reply")]
+pub mod change_of_reply_without_reply {
     use horsies::{ChangeOf, Signaled};
     use std::convert::Infallible;
     /// No reply wait can name a signal with no reply (E0277).
@@ -1057,8 +1057,8 @@ pub mod v9_56 {
     }
 }
 
-#[cfg(feature = "v9_57_key_read_of_another_kind")]
-pub mod v9_57 {
+#[cfg(feature = "key_read_of_another_kind")]
+pub mod key_read_of_another_kind {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, RunForKeyAnswer, RunForKeyReason, Task};
     /// A key read answers a ref of its definition's run kind (E0308).
@@ -1067,8 +1067,8 @@ pub mod v9_57 {
     }
 }
 
-#[cfg(feature = "v9_58_step_read_of_another_type")]
-pub mod v9_58 {
+#[cfg(feature = "step_read_of_another_type")]
+pub mod step_read_of_another_type {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, NodeOutcome, StepState, Task};
     /// A step read is typed by the definition that it names (E0308).
@@ -1077,8 +1077,8 @@ pub mod v9_58 {
     }
 }
 
-#[cfg(feature = "v9_58b_caller_state_wait_of_task_run")]
-pub mod v9_58b {
+#[cfg(feature = "caller_state_wait_of_task_run")]
+pub mod caller_state_wait_of_task_run {
     use crate::fixtures::*;
     use horsies::{Client, TaskRunRef};
     use std::time::Duration;
@@ -1088,8 +1088,8 @@ pub mod v9_58b {
     }
 }
 
-#[cfg(feature = "v9_59_transaction_start_is_held")]
-pub mod v9_59 {
+#[cfg(feature = "transaction_start_is_held")]
+pub mod transaction_start_is_held {
     use crate::fixtures::*;
     use horsies::{Client, DurableFunction, DurableRunRef, Started};
     /// A start in a caller transaction is held (horsies applies it after the commit), never written inline: it
@@ -1100,8 +1100,8 @@ pub mod v9_59 {
     }
 }
 
-#[cfg(feature = "v9_60_by_id_value_decoded")]
-pub mod v9_60 {
+#[cfg(feature = "by_id_value_decoded")]
+pub mod by_id_value_decoded {
     use crate::fixtures::*;
     use horsies::{Client, TaskRunId, TaskRunRef, TaskRunStateCode, WaitAnswer};
     use std::time::Duration;
@@ -1111,8 +1111,8 @@ pub mod v9_60 {
     }
 }
 
-#[cfg(feature = "v9_61_schedule_target_database_step")]
-pub mod v9_61 {
+#[cfg(feature = "schedule_target_database_step")]
+pub mod schedule_target_database_step {
     use crate::fixtures::*;
     use chrono_tz::Tz;
     use horsies::{DatabaseStepTask, Schedule, SchedulePattern};
@@ -1122,8 +1122,8 @@ pub mod v9_61 {
     }
 }
 
-#[cfg(feature = "v9_62_batch_of_two_definitions")]
-pub mod v9_62 {
+#[cfg(feature = "batch_of_two_definitions")]
+pub mod batch_of_two_definitions {
     use crate::fixtures::*;
     use horsies::{Client, Task};
     /// A batch holds calls of one definition (E0308).
@@ -1132,8 +1132,8 @@ pub mod v9_62 {
     }
 }
 
-#[cfg(feature = "v9_63_own_run_ref")]
-pub mod v9_63 {
+#[cfg(feature = "own_run_ref")]
+pub mod own_run_ref {
     use horsies::RunRef;
     /// The run refs are sealed: a program cannot add a target kind (E0277).
     #[derive(Debug, Clone)]
@@ -1164,8 +1164,8 @@ pub mod v9_63 {
     }
 }
 
-#[cfg(feature = "v9_64_time_bound_of_a_number")]
-pub mod v9_64 {
+#[cfg(feature = "time_bound_of_a_number")]
+pub mod time_bound_of_a_number {
     use horsies::WorkflowContext;
     /// A wait bound is a `Duration` or a `Timestamp`, not a number (E0277).
     pub async fn case(ctx: WorkflowContext) {
@@ -1173,8 +1173,8 @@ pub mod v9_64 {
     }
 }
 
-#[cfg(feature = "v9_65_repaired_answer_of_another_call")]
-pub mod v9_65 {
+#[cfg(feature = "repaired_answer_of_another_call")]
+pub mod repaired_answer_of_another_call {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, MaybeSent, StartOutcome, TaskRunRef};
     /// A repair answers with the names of the lost call: a repeat of a send answers `SendOutcome`, not `StartOutcome`
@@ -1184,8 +1184,8 @@ pub mod v9_65 {
     }
 }
 
-#[cfg(feature = "v9_66_output_of_workflow_run")]
-pub mod v9_66 {
+#[cfg(feature = "output_of_workflow_run")]
+pub mod output_of_workflow_run {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef};
     use std::time::Duration;
@@ -1195,8 +1195,8 @@ pub mod v9_66 {
     }
 }
 
-#[cfg(feature = "v9_67_steps_of_task_run")]
-pub mod v9_67 {
+#[cfg(feature = "steps_of_task_run")]
+pub mod steps_of_task_run {
     use crate::fixtures::*;
     use horsies::{Client, PageRequest, TaskRunRef};
     /// Steps belong to a workflow run (E0277).
@@ -1205,8 +1205,8 @@ pub mod v9_67 {
     }
 }
 
-#[cfg(feature = "v9_68_untyped_lost_call_as_typed")]
-pub mod v9_68 {
+#[cfg(feature = "untyped_lost_call_as_typed")]
+pub mod untyped_lost_call_as_typed {
     use crate::fixtures::*;
     use horsies::{InvalidCall, MaybeSent, TaskRunRef};
     /// An untyped stored lost call leaves its values encoded (E0308).
@@ -1215,8 +1215,8 @@ pub mod v9_68 {
     }
 }
 
-#[cfg(feature = "v9_69_end_run_cancelled_without_request")]
-pub mod v9_69 {
+#[cfg(feature = "end_run_cancelled_without_request")]
+pub mod end_run_cancelled_without_request {
     use horsies::{RunStop, TimeReached};
     /// Only a received end request ends the run cancelled (E0599).
     pub fn case(reached: TimeReached) -> RunStop<()> {
@@ -1224,8 +1224,8 @@ pub mod v9_69 {
     }
 }
 
-#[cfg(feature = "v9_70_blocking_task_registered_as_async")]
-pub mod v9_70 {
+#[cfg(feature = "blocking_task_registered_as_async")]
+pub mod blocking_task_registered_as_async {
     use crate::fixtures::*;
     use horsies::Definitions;
     /// A blocking task registers as a blocking task (E0277).
@@ -1234,8 +1234,8 @@ pub mod v9_70 {
     }
 }
 
-#[cfg(feature = "v9_72_run_end_hook_of_step_hook_input")]
-pub mod v9_72 {
+#[cfg(feature = "run_end_hook_of_step_hook_input")]
+pub mod run_end_hook_of_step_hook_input {
     use crate::fixtures::*;
     use horsies::{DurableFunctionSpec, EndHook, Task};
     use std::time::Duration;
@@ -1245,8 +1245,8 @@ pub mod v9_72 {
     }
 }
 
-#[cfg(feature = "v9_73_run_summary_position")]
-pub mod v9_73 {
+#[cfg(feature = "run_summary_position")]
+pub mod run_summary_position {
     use horsies::TaskRunSummary;
     /// A run list gives one feed position per page; a row has none (E0609).
     pub fn case(row: TaskRunSummary) {
@@ -1254,8 +1254,8 @@ pub mod v9_73 {
     }
 }
 
-#[cfg(feature = "v9_74_history_row_position")]
-pub mod v9_74 {
+#[cfg(feature = "history_row_position")]
+pub mod history_row_position {
     use horsies::{HistoryRow, Page};
     /// A history row has no feed position: only the feed gives positions (E0609).
     pub fn case(page: Page<HistoryRow>) {
@@ -1265,8 +1265,8 @@ pub mod v9_74 {
     }
 }
 
-#[cfg(feature = "v9_75_fire_refused_other_code")]
-pub mod v9_75 {
+#[cfg(feature = "fire_refused_other_code")]
+pub mod fire_refused_other_code {
     use horsies::FireRefusalCode;
     /// A refused fire has one of five causes only (E0599).
     pub fn case() -> FireRefusalCode {
@@ -1274,8 +1274,8 @@ pub mod v9_75 {
     }
 }
 
-#[cfg(feature = "v9_76_blocking_database_step_registered_as_async")]
-pub mod v9_76 {
+#[cfg(feature = "blocking_database_step_registered_as_async")]
+pub mod blocking_database_step_registered_as_async {
     use crate::fixtures::*;
     use horsies::Definitions;
     /// A blocking database step task registers as a blocking database step task (E0277).
@@ -1284,8 +1284,8 @@ pub mod v9_76 {
     }
 }
 
-#[cfg(feature = "v9_77_feed_declared_error_has_no_data")]
-pub mod v9_77 {
+#[cfg(feature = "feed_declared_error_has_no_data")]
+pub mod feed_declared_error_has_no_data {
     use horsies::TaskRunEndCause;
     /// A declared error in a feed or history event has its code only, never its data (E0609).
     pub fn case(cause: TaskRunEndCause) -> Option<String> {
@@ -1296,8 +1296,8 @@ pub mod v9_77 {
     }
 }
 
-#[cfg(feature = "v9_78_quarantined_event_has_no_detail")]
-pub mod v9_78 {
+#[cfg(feature = "quarantined_event_has_no_detail")]
+pub mod quarantined_event_has_no_detail {
     use horsies::WorkflowRunEvent;
     /// A quarantined event has no `detail`: read the run's `Quarantine` for it (E0026).
     pub fn case(event: WorkflowRunEvent) -> Option<String> {
@@ -1308,8 +1308,8 @@ pub mod v9_78 {
     }
 }
 
-#[cfg(feature = "v9_79_workflow_end_cause_misses_built_in")]
-pub mod v9_79 {
+#[cfg(feature = "workflow_end_cause_misses_built_in")]
+pub mod workflow_end_cause_misses_built_in {
     use horsies::WorkflowRunEndCause;
     /// A match on a workflow run end cause names `BuiltIn` too (E0004).
     pub fn case(cause: WorkflowRunEndCause) -> &'static str {
@@ -1322,8 +1322,8 @@ pub mod v9_79 {
     }
 }
 
-#[cfg(feature = "v9_80_run_limit_key_code_is_not_deploy_code")]
-pub mod v9_80 {
+#[cfg(feature = "run_limit_key_code_is_not_deploy_code")]
+pub mod run_limit_key_code_is_not_deploy_code {
     use horsies::DeployCode;
     /// A run limit key refusal is an `InvalidCall` code, never a `DeployCode` (E0599).
     pub fn case() -> DeployCode {
@@ -1331,8 +1331,8 @@ pub mod v9_80 {
     }
 }
 
-#[cfg(feature = "v9_81_state_change_cause_misses_quarantine_lift")]
-pub mod v9_81 {
+#[cfg(feature = "state_change_cause_misses_quarantine_lift")]
+pub mod state_change_cause_misses_quarantine_lift {
     use horsies::StateChangeCause as C;
     /// A match on a state change cause names the two quarantine-lift causes too (E0004).
     pub fn case(cause: C) -> &'static str {
@@ -1350,8 +1350,8 @@ pub mod v9_81 {
     }
 }
 
-#[cfg(feature = "v9_82_transaction_call_reason_misses_deploy")]
-pub mod v9_82 {
+#[cfg(feature = "transaction_call_reason_misses_deploy")]
+pub mod transaction_call_reason_misses_deploy {
     use horsies::TransactionSendReason as N;
     /// A match on the reasons of a call in a caller transaction names `DeployError` too (E0004). (v9 named
     /// `TransientError`; v10 has none there: a fault of the caller connection is `CallerTransactionFailed`.)
@@ -1363,8 +1363,8 @@ pub mod v9_82 {
     }
 }
 
-#[cfg(feature = "v9_83_settings_unreadable_is_not_an_invalid_call_code")]
-pub mod v9_83 {
+#[cfg(feature = "settings_unreadable_is_not_an_invalid_call_code")]
+pub mod settings_unreadable_is_not_an_invalid_call_code {
     use horsies::InvalidCallCode;
     /// An unreadable connection setting is a `DeployCode`, never an `InvalidCallCode` (E0599).
     pub fn case() -> InvalidCallCode {
@@ -1372,8 +1372,8 @@ pub mod v9_83 {
     }
 }
 
-#[cfg(feature = "v9_84_signal_or_start_reason_misses_key_kept_forever")]
-pub mod v9_84 {
+#[cfg(feature = "signal_or_start_reason_misses_key_kept_forever")]
+pub mod signal_or_start_reason_misses_key_kept_forever {
     use horsies::SignalOrStartReason as N;
     /// A match on the reasons of `signal_or_start` names `KeyRunEndedKeyKeptForever` too (E0004).
     pub fn case(reason: N) -> &'static str {
@@ -1390,8 +1390,8 @@ pub mod v9_84 {
     }
 }
 
-#[cfg(feature = "v9_85_key_kept_forever_has_no_window_end")]
-pub mod v9_85 {
+#[cfg(feature = "key_kept_forever_has_no_window_end")]
+pub mod key_kept_forever_has_no_window_end {
     use horsies::KeyRunEndedKeyKeptForever as K;
     /// A key kept forever has no window end (E0609).
     pub fn case(kept: &K) -> horsies::Timestamp {
@@ -1399,8 +1399,8 @@ pub mod v9_85 {
     }
 }
 
-#[cfg(feature = "v9_86_step_end_hooks_never_answers_value_erased")]
-pub mod v9_86 {
+#[cfg(feature = "step_end_hooks_never_answers_value_erased")]
+pub mod step_end_hooks_never_answers_value_erased {
     use horsies::DurableStepEndHooksReadReason;
     /// `step_end_hooks` reads no value, so its reasons have no `ValueErased` (E0599).
     pub fn case(reason: DurableStepEndHooksReadReason) {
@@ -1408,8 +1408,8 @@ pub mod v9_86 {
     }
 }
 
-#[cfg(feature = "v9_87_state_wait_never_answers_token_of_another_run")]
-pub mod v9_87 {
+#[cfg(feature = "state_wait_never_answers_token_of_another_run")]
+pub mod state_wait_never_answers_token_of_another_run {
     use horsies::StateWaitReason;
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
     pub fn case(reason: StateWaitReason) {
@@ -1417,8 +1417,8 @@ pub mod v9_87 {
     }
 }
 
-#[cfg(feature = "v9_88_inline_step_call_has_no_deadline")]
-pub mod v9_88 {
+#[cfg(feature = "inline_step_call_has_no_deadline")]
+pub mod inline_step_call_has_no_deadline {
     use crate::fixtures::*;
     use horsies::{Deadline, Task};
     use std::time::Duration;
@@ -1428,8 +1428,8 @@ pub mod v9_88 {
     }
 }
 
-#[cfg(feature = "v9_89_inline_step_call_has_no_priority")]
-pub mod v9_89 {
+#[cfg(feature = "inline_step_call_has_no_priority")]
+pub mod inline_step_call_has_no_priority {
     use crate::fixtures::*;
     use horsies::Task;
     /// An inline step call has no `priority` method (E0599).
@@ -1438,8 +1438,8 @@ pub mod v9_89 {
     }
 }
 
-#[cfg(feature = "v9_90_database_step_has_no_connection_type")]
-pub mod v9_90 {
+#[cfg(feature = "database_step_has_no_connection_type")]
+pub mod database_step_has_no_connection_type {
     use crate::fixtures::*;
     use horsies::{CallerTransaction, DatabaseStepSpec, DatabaseStepTask, NoError};
     use std::time::Duration;
@@ -1460,8 +1460,8 @@ pub mod v9_90 {
     }
 }
 
-#[cfg(feature = "v9_91_keyed_item_in_unkeyed_transaction_batch")]
-pub mod v9_91 {
+#[cfg(feature = "keyed_item_in_unkeyed_transaction_batch")]
+pub mod keyed_item_in_unkeyed_transaction_batch {
     use crate::fixtures::*;
     use horsies::{CallerTransaction, Once, Task};
     use std::time::Duration;

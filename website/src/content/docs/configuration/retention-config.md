@@ -19,13 +19,14 @@ A retention says how long the record of a run is kept: its input, its attempts, 
 
 ## Where It Is Set
 
-From the most specific to the least specific:
+1. The definition: `@horsies.task(..., retention=...)`, `@horsies.durable_function(..., retention=...)`, `@horsies.graph(..., retention=...)`.
+2. The registry: `Definitions(..., default_retention=...)`. The default is 7 days. It is the retention of each definition that names none.
 
-1. The call that makes the run: `app.send(task, input, retention=...)`, `app.start(...)`.
-2. The definition: `@horsies.task(..., retention=...)`, `@horsies.durable_function(..., retention=...)`, `@horsies.graph(..., retention=...)`.
-3. The registry: `Definitions(..., default_retention=...)`. The default is 7 days. It is the retention of each definition that names none.
+The core resolves the retention of a run. A send or start that names no retention (`retention=None` or no `retention=` argument) carries none; the core takes the class of the registered definition: its `retention`, else the `default_retention` of `Definitions`. A call that names a `retention` uses that class for the run. The class must be registered: a registration or call that names a class with no registered worker returns the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 
-A schedule has its own `retention=`. A schedule that names none uses the retention of its target.
+A schedule has its own `retention=`. A schedule that names none uses the retention class of its target.
+
+When a worker registers an existing workflow name and version with another declared `retention`, the stored class of that version becomes the new declared class for new runs. Open runs keep the class they started with.
 
 ```python
 from datetime import timedelta

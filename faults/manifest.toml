@@ -284,7 +284,7 @@ id = "L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -295,7 +295,7 @@ id = "L37-rust-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -306,7 +306,7 @@ id = "L37-ts-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 amber_allowed = true
-doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#the-reaper"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
@@ -2208,7 +2208,7 @@ cell = "send-resend-same-task/bound-rust-ts"
 guarantee = "send-resend-same-task"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/integration/writes_v10.test.ts::loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send"
+id = "clients/typescript/tests/integration/writes.test.ts::loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send"
 requires = ["postgres-createdb"]
 kind = "LINK"
 note = "The send retry is the retry of the shared core under giveUpAfter (not 4 enqueues and waits of 200, 400, 800 ms of 0.8.2): a reply lost until giveUpAfter gives MAYBE_SENT."

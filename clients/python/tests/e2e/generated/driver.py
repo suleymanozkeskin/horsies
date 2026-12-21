@@ -14,7 +14,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 import horsies
 from tests.e2e.generated.bounds import (
@@ -46,7 +46,7 @@ from tests.e2e.generated.case import (
 from tests.e2e.generated.model import DeliveryOutcome
 from tests.e2e.generated.interpreter_support import SendRecord
 from tests.e2e.generated.palette import Palette
-from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight, RunIn
+from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
 from tests.e2e.generated.program_text import run_input, work_input
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
 
@@ -406,7 +406,9 @@ def root_key(case: Case) -> horsies.Once:
     return horsies.Once(f'gen-root-{case.seed}', keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
 
 
-def root_workflow(case: Case, pal: Palette) -> Any:
+def root_workflow(
+    case: Case, pal: Palette
+) -> horsies.DurableFunction[RunIn, RunSummary, GenError] | horsies.Graph[RunIn, NodeValue]:
     """The workflow definition of the root run."""
     match case.program:
         case Durable(version=1):

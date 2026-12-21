@@ -14,6 +14,7 @@ too. See [Definitions](#definitions) and [The Worker](#the-worker).
 
 ## Build the Client
 
+<!-- rust-check: skip partial -- ChargeCard is defined in the Definitions section below -->
 ```rust
 use std::time::Duration;
 
@@ -84,6 +85,7 @@ pub fn definitions() -> Definitions {
 - A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_NOT_LISTED`).
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
+- The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
 
 ## The Worker
 

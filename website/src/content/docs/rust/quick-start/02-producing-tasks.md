@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Client, Execution, HorsiesError, Once, SendOutcome, Task, TaskSpec,
-    KeyedSendOutcome, WaitAnswer, WaitError,
+    KeyedSendOutcome, Reason, WaitAnswer, WaitError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +90,7 @@ pub async fn place_order(app: &Client, order: Order) -> String {
 
 Options are builder calls on the call:
 
+<!-- rust-check: skip partial -- statements of a function body, not a module -->
 ```rust
 use std::time::Duration;
 

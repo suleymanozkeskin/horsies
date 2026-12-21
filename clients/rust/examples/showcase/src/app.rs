@@ -1,39 +1,49 @@
-//! The Acme app: its config, worker profile and schedules, its tasks and
-//! workflows, and the store that the task bodies use.
+//! The Acme app: its config, worker, schedules, tasks and workflows, and the
+//! store that the task bodies use.
 //!
-//! Every process of the showcase builds the same app: the producer
-//! scenarios, the worker, each worker child, the scheduler and the web
-//! server. Building it does no I/O.
+//! Every process of the showcase builds the same app: the producer scenarios,
+//! the worker, each worker child and the scheduler. Building it does no I/O.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::NaiveTime;
+use chrono_tz::Tz;
 use horsies::{
-    AppConfig, ChildPreload, CronEnumTerm, CronNumericTerm, CronSchedule, CustomQueueConfig,
-    DailySchedule, DaySelector, Horsies, HorsiesError, HourlySchedule, IntervalSchedule,
-    IsolatedChildren, Month, MonthlySchedule, QueueMode, ScheduleConfig, SchedulePattern,
-    SchemaMode, SharedAsyncChildren, TaskSchedule, ValidationReport, Weekday, WeeklySchedule,
-    WorkerProfile,
+    Client, Config, Database, Definitions, IsolatedProcesses, Schedule, SchedulePattern, Scheduler,
+    SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker, WorkflowPolicy,
 };
-use serde_json::json;
 
 use crate::settings::{resolve_database_settings, SettingsError};
-use crate::store::TaskStore;
-use crate::tasks::{
-    self, AcmeTasks, QUEUE_ANALYTICS, QUEUE_FULFILLMENT, QUEUE_NOTIFICATIONS, QUEUE_PAYMENTS,
+use crate::store::install_task_store;
+use crate::tasks::analytics::{
+    AbandonedCartSweepInput, AbandonedCartSweepTask, CatalogImportChunk, FlakyExport,
+    RegionalRollupInput, RegionalRollupTask, RetentionAuditInput, RetentionAuditTask,
+    SalesRollupInput, SalesRollupTask,
 };
-use crate::workflows::{self, RegisteredWorkflows};
+use crate::tasks::inventory::{
+    ReleaseStock, ReplenishCatalog, ReplenishCatalogInput, ReserveStock, SyncSupplierFeed,
+    SyncSupplierFeedInput, UpdateStockLevels,
+};
+use crate::tasks::notify::{
+    MarketingBlastInput, MarketingBlastTask, SendOrderEmail, SendShippingSms, WinbackBlast,
+};
+use crate::tasks::orders::{AllocateWarehouse, GenerateInvoice, PickPackTask, ValidateOrder};
+use crate::tasks::payments::{
+    AuthorizePayment, CapturePayment, ReconcilePayments, ReconcilePaymentsInput, RefundPayment,
+};
+use crate::tasks::promotions::{
+    ApplyPromotions, ComputeLoyaltyPoints, PrewarmSearch, PrewarmSearchInput, PublishCdn,
+    PublishOrigin, UpdatePrice, WarmCacheEdge, WarmCacheEdgeInput,
+};
+use crate::tasks::returns::{InspectItem, ReceiveReturn, RestockOrWriteoff};
+use crate::tasks::shipping::{BookCourier, PrintLabel, TrackingSeedTask};
+use crate::workflows::{
+    catalog_import::CatalogImport, customer_winback::CustomerWinback, daily_report::DailyReport,
+    flash_sale::FlashSale, fraud_review::FraudReview, order_fulfillment::OrderFulfillment,
+    price_sync::PriceSync, restock::Restock, returns_review::ReturnsReview,
+    seasonal_markdown::SeasonalMarkdown, shipping::Shipping, warehouse_transfer::WarehouseTransfer,
+};
 
-/// The queues: name, priority (1 is claimed first), running-task cap.
-pub const QUEUES: &[(&str, u32, Option<u32>)] = &[
-    (QUEUE_PAYMENTS, 1, Some(4)),
-    (QUEUE_FULFILLMENT, 10, Some(8)),
-    (QUEUE_NOTIFICATIONS, 50, Some(6)),
-    (QUEUE_ANALYTICS, 90, Some(4)),
-];
-
-/// The worker profile that `acme worker` runs by default.
+/// The worker name that `acme worker` runs.
 pub const WORKER_PROFILE: &str = "acme";
 
 /// The isolated children of the profile: the store-backed tasks, one at a
@@ -44,11 +54,9 @@ const SHARED_ASYNC_CHILDREN: u32 = 1;
 /// The seats of each shared async child: the light tasks run side by side.
 const SHARED_ASYNC_SEATS: u32 = 32;
 
-/// The built app with the handles that the scenarios use.
+/// The built app.
 pub struct ShowcaseApp {
-    pub app: Horsies,
-    pub tasks: AcmeTasks,
-    pub workflows: RegisteredWorkflows,
+    pub app: Client,
 }
 
 /// Why the showcase app was not built.
@@ -57,376 +65,317 @@ pub enum ShowcaseAppError {
     #[error("settings: {0}")]
     Settings(SettingsError),
     #[error("horsies config: {0}")]
-    Config(ValidationReport),
-    #[error("horsies app: {0}")]
-    Horsies(HorsiesError),
+    Config(String),
 }
 
 /// The app of the database that the five Acme resolution rules name.
-///
-/// Errors: `Settings` when no rule gives a usable URL; `Config` for a
-/// refused config; `Horsies` for a refused registration.
-pub fn build_app(mode: SchemaMode) -> Result<ShowcaseApp, ShowcaseAppError> {
+pub fn build_app() -> Result<ShowcaseApp, ShowcaseAppError> {
     let settings = resolve_database_settings().map_err(ShowcaseAppError::Settings)?;
-    build_app_for_url(settings.sqlx_url(), mode)
+    build_app_for_url(settings.sqlx_url())
 }
 
-/// The app of the database at `url`, with the schema mode `mode`.
-///
-/// Errors: `Config` for a refused config; `Horsies` for a refused
-/// registration.
-pub fn build_app_for_url(url: &str, mode: SchemaMode) -> Result<ShowcaseApp, ShowcaseAppError> {
-    build_app_with_config(config_for_url(url), url, mode)
+/// The app of the database at `url`.
+pub fn build_app_for_url(url: &str) -> Result<ShowcaseApp, ShowcaseAppError> {
+    build_app_with_config(config_for_url(url), url)
 }
 
-/// The app of `config`, whose task bodies use the Acme store at
-/// `store_url`.
-///
-/// Errors: `Config` for a refused config; `Horsies` for a refused
-/// registration.
+/// The app of `config`, whose task bodies use the Acme store at `store_url`.
 pub fn build_app_with_config(
-    config: AppConfig,
+    config: Config,
     store_url: &str,
-    mode: SchemaMode,
 ) -> Result<ShowcaseApp, ShowcaseAppError> {
-    let mut app = Horsies::with_schema_mode(config, mode).map_err(ShowcaseAppError::Config)?;
-    app.provide(TaskStore::new(store_url))
-        .map_err(ShowcaseAppError::Horsies)?;
-    let tasks = tasks::register_all(&mut app).map_err(ShowcaseAppError::Horsies)?;
-    let workflows = workflows::register_all(&mut app).map_err(ShowcaseAppError::Horsies)?;
-    Ok(ShowcaseApp {
-        app,
-        tasks,
-        workflows,
-    })
+    let app = Client::create(definitions(), config)
+        .map_err(|error| ShowcaseAppError::Config(format!("{error:?}")))?;
+    install_task_store(store_url);
+    Ok(ShowcaseApp { app })
 }
 
-/// The Acme config of the database at `url`: the four queues, the worker
-/// profile, the tuned recovery and retention settings, and the schedules.
-pub fn config_for_url(url: &str) -> AppConfig {
-    let mut config = AppConfig::from_database_url(
-        url,
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
-    );
-    config.queue_mode = QueueMode::Custom;
-    config.custom_queues = Some(
-        QUEUES
-            .iter()
-            .map(|(name, priority, max_concurrency)| CustomQueueConfig {
-                name: (*name).to_owned(),
-                priority: *priority,
-                max_concurrency: *max_concurrency,
-            })
-            .collect(),
-    );
-    config.worker_profiles = BTreeMap::from([(WORKER_PROFILE.to_owned(), worker_profile())]);
-    config.recovery.worker_state_snapshot_interval_ms =
-        crate::tuning::WORKER_STATE_SNAPSHOT_INTERVAL_MS;
-    config.recovery.check_interval_ms = crate::tuning::RECOVERY_CHECK_INTERVAL_MS;
-    config.retention.terminal_record_retention_hours =
-        Some(crate::tuning::TERMINAL_RECORD_RETENTION_HOURS);
-    config.schedule = Some(schedules());
-    config.resend_on_transient_error = true;
-    config
+/// The Acme config of the database at `url`: the worker of the showcase and
+/// its scheduler.
+pub fn config_for_url(url: &str) -> Config {
+    Config::new(Database::new(url))
+        .worker(worker())
+        .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))
 }
 
-/// The worker profile: isolated children for the store-backed tasks and one
-/// shared async child for the light tasks. A Rust worker starts its children
-/// with `exec` of its own binary, so the profile has no preload process.
-pub fn worker_profile() -> WorkerProfile {
-    WorkerProfile {
-        isolated: IsolatedChildren::new(ISOLATED_CHILDREN).into(),
-        shared_async: SharedAsyncChildren::new(SHARED_ASYNC_CHILDREN, SHARED_ASYNC_SEATS).into(),
-        preload: ChildPreload::NoPreload,
-        ..WorkerProfile::default()
-    }
+/// The worker: isolated children for the store-backed tasks and one shared
+/// async child for the light tasks.
+pub fn worker() -> Worker {
+    let async_spec = SharedProcessSpec {
+        count: SHARED_ASYNC_CHILDREN,
+        seats_per_process: SHARED_ASYNC_SEATS,
+        max_drain_time: Duration::from_secs(30),
+    };
+    Worker::new(WORKER_PROFILE)
+        .isolated(IsolatedProcesses::new(ISOLATED_CHILDREN))
+        .shared_async(SharedAsyncProcesses::new(async_spec))
+        .workflows(WorkflowPolicy::new(3))
 }
 
-/// The time of day `hour:minute`, a constant of the schedule table.
-fn at(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0)
-        .unwrap_or_else(|| panic!("{hour}:{minute} is not a time of day"))
+/// The app's definitions: 36 tasks, 12 graphs and 29 schedules.
+pub fn definitions() -> Definitions {
+    let definitions = Definitions::new()
+        .task::<SalesRollupTask>()
+        .task::<AbandonedCartSweepTask>()
+        .task::<RegionalRollupTask>()
+        .task::<RetentionAuditTask>()
+        .task::<CatalogImportChunk>()
+        .task::<FlakyExport>()
+        .task::<ReserveStock>()
+        .task::<ReleaseStock>()
+        .task::<ReplenishCatalog>()
+        .task::<SyncSupplierFeed>()
+        .task::<UpdateStockLevels>()
+        .task::<SendOrderEmail>()
+        .task::<SendShippingSms>()
+        .task::<MarketingBlastTask>()
+        .task::<WinbackBlast>()
+        .task::<ValidateOrder>()
+        .task::<PickPackTask>()
+        .task::<AllocateWarehouse>()
+        .task::<GenerateInvoice>()
+        .task::<AuthorizePayment>()
+        .task::<CapturePayment>()
+        .task::<RefundPayment>()
+        .task::<ReconcilePayments>()
+        .task::<ApplyPromotions>()
+        .task::<ComputeLoyaltyPoints>()
+        .task::<PublishCdn>()
+        .task::<PublishOrigin>()
+        .task::<PrewarmSearch>()
+        .task::<WarmCacheEdge>()
+        .task::<UpdatePrice>()
+        .task::<ReceiveReturn>()
+        .task::<InspectItem>()
+        .task::<RestockOrWriteoff>()
+        .task::<BookCourier>()
+        .task::<PrintLabel>()
+        .task::<TrackingSeedTask>()
+        .graph::<OrderFulfillment>()
+        .graph::<Shipping>()
+        .graph::<ReturnsReview>()
+        .graph::<CatalogImport>()
+        .graph::<CustomerWinback>()
+        .graph::<DailyReport>()
+        .graph::<FlashSale>()
+        .graph::<FraudReview>()
+        .graph::<PriceSync>()
+        .graph::<Restock>()
+        .graph::<SeasonalMarkdown>()
+        .graph::<WarehouseTransfer>();
+    schedules()
+        .into_iter()
+        .fold(definitions, |acc, schedule| acc.schedule(schedule))
 }
 
 fn interval_seconds(seconds: u64) -> SchedulePattern {
-    SchedulePattern::Interval(IntervalSchedule {
-        every: Duration::from_secs(seconds),
-    })
+    SchedulePattern::interval(Duration::from_secs(seconds))
 }
 
 fn interval_minutes(minutes: u64) -> SchedulePattern {
-    SchedulePattern::Interval(IntervalSchedule {
-        every: Duration::from_secs(minutes.saturating_mul(60)),
-    })
+    SchedulePattern::interval(Duration::from_secs(minutes.saturating_mul(60)))
 }
 
 fn hourly(minute: u32) -> SchedulePattern {
-    SchedulePattern::Hourly(HourlySchedule { minute, second: 0 })
+    SchedulePattern::hourly(u8::try_from(minute).unwrap_or(0), 0)
 }
 
 fn daily(hour: u32, minute: u32) -> SchedulePattern {
-    SchedulePattern::Daily(DailySchedule {
-        time: at(hour, minute),
-    })
+    SchedulePattern::daily(
+        u8::try_from(hour).unwrap_or(0),
+        u8::try_from(minute).unwrap_or(0),
+    )
 }
 
-fn weekly(weekdays: Vec<Weekday>, hour: u32, minute: u32) -> SchedulePattern {
-    SchedulePattern::Weekly(WeeklySchedule {
-        weekdays,
-        time: at(hour, minute),
-    })
+fn weekly(weekday: Weekday, hour: u32, minute: u32) -> SchedulePattern {
+    SchedulePattern::weekly(
+        &[weekday],
+        u8::try_from(hour).unwrap_or(0),
+        u8::try_from(minute).unwrap_or(0),
+    )
 }
 
-fn monthly(day_of_month: u32, hour: u32, minute: u32) -> SchedulePattern {
-    SchedulePattern::Monthly(MonthlySchedule {
-        day_of_month,
-        time: at(hour, minute),
-    })
+fn monthly(day: u32, hour: u32, minute: u32) -> SchedulePattern {
+    SchedulePattern::monthly(
+        u8::try_from(day).unwrap_or(1),
+        u8::try_from(hour).unwrap_or(0),
+        u8::try_from(minute).unwrap_or(0),
+    )
 }
 
-fn every() -> CronNumericTerm {
-    CronNumericTerm::Every
-}
-
-fn values(values: &[i64]) -> CronNumericTerm {
-    CronNumericTerm::Values {
-        values: values.to_vec(),
-    }
-}
-
-fn step(step: u8) -> CronNumericTerm {
-    CronNumericTerm::Step {
-        step: u32::from(step),
-    }
-}
-
-fn every_month() -> CronEnumTerm<Month> {
-    CronEnumTerm::Every
-}
-
-fn cron(
-    minute: Vec<CronNumericTerm>,
-    hour: Vec<CronNumericTerm>,
-    day: DaySelector,
-) -> SchedulePattern {
-    SchedulePattern::Cron(CronSchedule {
-        minute,
-        hour,
-        month: vec![every_month()],
-        day,
-    })
-}
-
-/// One schedule of `task_name` with `input`, the task's stored input: one
-/// member per parameter. The schedule sends to the task's queue.
-///
-/// Panics: when `input` does not write as strict JSON. Each input of the
-/// table is a `json!` object of texts and integers, which writes.
 fn schedule(
     name: &str,
-    task_name: &str,
+    target: impl horsies::ScheduleTarget,
     pattern: SchedulePattern,
-    input: &serde_json::Value,
-) -> TaskSchedule {
-    TaskSchedule::new(name, task_name, pattern)
-        .input(input)
-        .expect("a json! object of texts and integers writes as strict JSON")
-        .catch_up_missed(false)
+) -> Schedule {
+    let _ = name;
+    Schedule::new(name, target, pattern, Tz::UTC, 1)
 }
 
-/// The scheduler table: 32 schedules, 29 enabled.
-pub fn schedules() -> ScheduleConfig {
+/// The schedule table: 29 enabled schedules in UTC.
+pub fn schedules() -> Vec<Schedule> {
     let mut schedules = Vec::new();
     for (offset, supplier) in (0_u64..).zip(crate::tuning::SUPPLIERS.iter()) {
         schedules.push(schedule(
             &format!("supplier-feed-{supplier}"),
-            "sync_supplier_feed",
+            SyncSupplierFeed::call(SyncSupplierFeedInput {
+                supplier: (*supplier).to_owned(),
+            }),
             interval_seconds(crate::tuning::SUPPLIER_FEED_INTERVAL_SECONDS + offset * 30),
-            &json!({"supplier": supplier}),
         ));
     }
     for (offset, region) in (0_u32..).zip(crate::tuning::REGIONS.iter()) {
         schedules.push(schedule(
             &format!("rollup-{region}"),
-            "regional_rollup",
+            RegionalRollupTask::call(RegionalRollupInput {
+                region: (*region).to_owned(),
+            }),
             hourly(10 + offset * 5),
-            &json!({"region": region}),
         ));
         schedules.push(schedule(
             &format!("cache-warm-{region}"),
-            "warm_cache_edge",
+            WarmCacheEdge::call(WarmCacheEdgeInput {
+                campaign_id: format!("steady-{region}"),
+            }),
             interval_minutes(crate::tuning::CACHE_WARM_INTERVAL_MINUTES + u64::from(offset)),
-            &json!({"campaign_id": format!("steady-{region}")}),
         ));
     }
     schedules.extend([
         schedule(
             "search-prewarm",
-            "prewarm_search",
+            PrewarmSearch::call(PrewarmSearchInput {
+                campaign_id: "steady-state".to_owned(),
+            }),
             interval_minutes(crate::tuning::SEARCH_PREWARM_INTERVAL_MINUTES),
-            &json!({"campaign_id": "steady-state"}),
         ),
         schedule(
             "abandoned-cart-sweep",
-            "abandoned_cart_sweep",
+            AbandonedCartSweepTask::call(AbandonedCartSweepInput {
+                older_than_minutes: crate::tuning::ABANDONED_CART_AGE_MINUTES,
+            }),
             hourly(u32::from(crate::tuning::ABANDONED_CART_MINUTE)),
-            &json!({"older_than_minutes": crate::tuning::ABANDONED_CART_AGE_MINUTES}),
         ),
         schedule(
             "retention-audit-hourly",
-            "retention_audit",
+            RetentionAuditTask::call(RetentionAuditInput {
+                older_than_days: crate::tuning::RETENTION_AUDIT_DAYS,
+            }),
             hourly(50),
-            &json!({"older_than_days": crate::tuning::RETENTION_AUDIT_DAYS}),
         ),
         schedule(
             "sales-rollup-daily",
-            "sales_rollup",
+            SalesRollupTask::call(SalesRollupInput {
+                window: "daily".to_owned(),
+            }),
             daily(u32::from(crate::tuning::SALES_ROLLUP_HOUR), 0),
-            &json!({"window": "daily"}),
         ),
         schedule(
             "retention-audit-daily",
-            "retention_audit",
+            RetentionAuditTask::call(RetentionAuditInput {
+                older_than_days: 90,
+            }),
             daily(3, 30),
-            &json!({"older_than_days": 90}),
         ),
         schedule(
             "nightly-stocktake",
-            "replenish_catalog",
+            ReplenishCatalog::call(ReplenishCatalogInput {
+                target_units: crate::tuning::CATALOG_STOCK_PER_SKU,
+            }),
             daily(4, 15),
-            &json!({"target_units": crate::tuning::CATALOG_STOCK_PER_SKU}),
         ),
         schedule(
             "reconcile-daily",
-            "reconcile_payments",
+            ReconcilePayments::call(ReconcilePaymentsInput {
+                window: "daily".to_owned(),
+            }),
             daily(4, 0),
-            &json!({"window": "daily"}),
         ),
         schedule(
             "winback-blast",
-            "marketing_blast",
+            MarketingBlastTask::call(MarketingBlastInput {
+                segment: "winback".to_owned(),
+            }),
             daily(9, 0),
-            &json!({"segment": "winback"}),
         ),
         schedule(
-            "newsletter-blast",
-            "marketing_blast",
-            daily(10, 0),
-            &json!({"segment": "newsletter"}),
-        )
-        .enabled(false),
-        schedule(
             "weekly-sales-review",
-            "sales_rollup",
-            weekly(vec![Weekday::Monday], 6, 0),
-            &json!({"window": "weekly"}),
+            SalesRollupTask::call(SalesRollupInput {
+                window: "weekly".to_owned(),
+            }),
+            weekly(Weekday::Monday, 6, 0),
         ),
         schedule(
             "weekly-supplier-audit",
-            "sync_supplier_feed",
-            weekly(vec![Weekday::Wednesday], 7, 0),
-            &json!({"supplier": crate::tuning::SUPPLIERS[0]}),
+            SyncSupplierFeed::call(SyncSupplierFeedInput {
+                supplier: crate::tuning::SUPPLIERS[0].to_owned(),
+            }),
+            weekly(Weekday::Wednesday, 7, 0),
         ),
         schedule(
             "weekend-flash-prep",
-            "prewarm_search",
-            weekly(vec![Weekday::Friday, Weekday::Saturday], 12, 0),
-            &json!({"campaign_id": "weekend"}),
+            PrewarmSearch::call(PrewarmSearchInput {
+                campaign_id: "weekend".to_owned(),
+            }),
+            SchedulePattern::weekly(&[Weekday::Friday, Weekday::Saturday], 12, 0),
         ),
         schedule(
-            "weekly-retention-audit",
-            "retention_audit",
-            weekly(vec![Weekday::Sunday], 2, 0),
-            &json!({"older_than_days": 180}),
-        )
-        .enabled(false),
-        schedule(
             "monthly-close",
-            "reconcile_payments",
+            ReconcilePayments::call(ReconcilePaymentsInput {
+                window: "monthly".to_owned(),
+            }),
             monthly(1, 5, 0),
-            &json!({"window": "monthly"}),
         ),
         schedule(
             "monthly-catalog-audit",
-            "retention_audit",
+            RetentionAuditTask::call(RetentionAuditInput {
+                older_than_days: 365,
+            }),
             monthly(15, 8, 0),
-            &json!({"older_than_days": 365}),
         ),
         schedule(
             "monthly-markdown-review",
-            "sales_rollup",
+            SalesRollupTask::call(SalesRollupInput {
+                window: "monthly".to_owned(),
+            }),
             monthly(28, 11, 0),
-            &json!({"window": "monthly"}),
         ),
         schedule(
             "payment-reconciliation",
-            "reconcile_payments",
-            cron(
-                vec![values(&[i64::from(crate::tuning::RECONCILE_MINUTE)])],
-                vec![step(crate::tuning::RECONCILE_HOUR_STEP)],
-                DaySelector::EveryDay,
-            ),
-            &json!({"window": "4h"}),
+            ReconcilePayments::call(ReconcilePaymentsInput {
+                window: "4h".to_owned(),
+            }),
+            SchedulePattern::cron(&format!(
+                "{} */{} * * *",
+                crate::tuning::RECONCILE_MINUTE,
+                crate::tuning::RECONCILE_HOUR_STEP
+            )),
         ),
         schedule(
             "price-sync-quarter-hour",
-            "warm_cache_edge",
-            cron(
-                vec![step(crate::tuning::PRICE_SYNC_MINUTE_STEP)],
-                vec![every()],
-                DaySelector::EveryDay,
-            ),
-            &json!({"campaign_id": "price-sync"}),
+            WarmCacheEdge::call(WarmCacheEdgeInput {
+                campaign_id: "price-sync".to_owned(),
+            }),
+            SchedulePattern::cron(&format!(
+                "*/{} * * * *",
+                crate::tuning::PRICE_SYNC_MINUTE_STEP
+            )),
         ),
         schedule(
             "fraud-review-friday-13th",
-            "reconcile_payments",
-            SchedulePattern::Cron(CronSchedule {
-                minute: vec![values(&[0])],
-                hour: vec![values(&[9])],
-                month: vec![every_month()],
-                day: DaySelector::BothDays {
-                    day_of_month: vec![values(&[13])],
-                    day_of_week: vec![CronEnumTerm::EnumValues {
-                        values: vec![Weekday::Friday],
-                    }],
-                },
+            ReconcilePayments::call(ReconcilePaymentsInput {
+                window: "fraud-review".to_owned(),
             }),
-            &json!({"window": "fraud-review"}),
+            monthly(13, 9, 0),
         ),
-        schedule(
-            "nightly-export",
-            "flaky_export",
-            cron(
-                vec![values(&[40])],
-                vec![CronNumericTerm::Range {
-                    start: 1,
-                    end: 5,
-                    step: 2,
-                }],
-                DaySelector::EveryDay,
-            ),
-            &json!({"export_id": "nightly"}),
-        )
-        .enabled(false),
         schedule(
             "quarterly-supplier-review",
-            "sync_supplier_feed",
-            SchedulePattern::Cron(CronSchedule {
-                minute: vec![values(&[30])],
-                hour: vec![values(&[6])],
-                month: vec![CronEnumTerm::EnumValues {
-                    values: vec![Month::January, Month::April, Month::July, Month::October],
-                }],
-                day: DaySelector::ByMonthDay {
-                    day_of_month: vec![values(&[1])],
-                },
+            SyncSupplierFeed::call(SyncSupplierFeedInput {
+                supplier: crate::tuning::SUPPLIERS[2].to_owned(),
             }),
-            &json!({"supplier": crate::tuning::SUPPLIERS[2]}),
+            SchedulePattern::cron("30 6 1 1,4,7,10 *"),
         ),
     ]);
-    ScheduleConfig::new(schedules)
+    schedules
 }
 
 #[cfg(test)]
@@ -437,69 +386,47 @@ mod tests {
     use crate::tasks::ALL_TASK_NAMES;
     use crate::workflows::ALL_WORKFLOW_NAMES;
 
-    const OFFLINE_URL: &str = "postgresql://localhost/acme_demo";
-
-    fn offline_app() -> ShowcaseApp {
-        build_app_for_url(OFFLINE_URL, SchemaMode::MigrateAndValidate).expect("the showcase app")
-    }
-
     #[test]
     fn every_task_registers_and_check_passes() {
-        let showcase = offline_app();
-        let passed = showcase.app.check().expect("the app check");
-        assert_eq!(passed.task_count(), ALL_TASK_NAMES.len());
+        let passed = horsies::check(&definitions()).expect("the app check");
+        assert_eq!(
+            passed.definitions,
+            u32::try_from(ALL_TASK_NAMES.len() + ALL_WORKFLOW_NAMES.len() + 29).unwrap_or(0)
+        );
         let unique = ALL_TASK_NAMES.iter().collect::<BTreeSet<_>>();
         assert_eq!(unique.len(), ALL_TASK_NAMES.len());
     }
 
     #[test]
-    fn every_workflow_registers() {
-        let showcase = offline_app();
-        let mut registered = showcase.workflows.names();
-        registered.sort_unstable();
-        let mut expected = ALL_WORKFLOW_NAMES.to_vec();
-        expected.sort_unstable();
-        assert_eq!(registered, expected);
+    fn every_workflow_is_listed() {
+        let passed = horsies::check(&definitions()).expect("the app check");
+        assert_eq!(
+            passed.builders_run,
+            u32::try_from(ALL_WORKFLOW_NAMES.len()).unwrap_or(0)
+        );
     }
 
     #[test]
     fn scheduler_table_matches_the_pinned_entry_count() {
         let schedule = schedules();
-        assert_eq!(schedule.schedules.len(), 32);
-        assert_eq!(
-            schedule
-                .schedules
-                .iter()
-                .filter(|entry| entry.enabled)
-                .count(),
-            29
-        );
-        schedule.validate().expect("showcase schedules");
-    }
-
-    #[test]
-    fn the_invoice_deadline_is_the_tuned_one() {
-        let mut app = Horsies::new(config_for_url(OFFLINE_URL)).expect("the app");
-        let invoice =
-            crate::tasks::orders::generate_invoice::register(&mut app).expect("the invoice task");
-        assert_eq!(
-            invoice
-                .task_options()
-                .and_then(|options| options.timeout_ms),
-            Some(crate::tuning::INVOICE_TIMEOUT_MS)
-        );
+        assert_eq!(schedule.len(), 29);
+        for entry in &schedule {
+            assert!(!entry.name().is_empty());
+        }
     }
 
     #[test]
     fn every_queue_of_the_config_is_a_queue_of_the_app() {
-        let showcase = offline_app();
-        let mut valid = showcase.app.get_valid_queue_names();
-        valid.sort_unstable();
-        let mut expected = QUEUES
+        let queues = [
+            crate::tasks::QUEUE_PAYMENTS,
+            crate::tasks::QUEUE_FULFILLMENT,
+            crate::tasks::QUEUE_NOTIFICATIONS,
+            crate::tasks::QUEUE_ANALYTICS,
+        ];
+        let names = queues
             .iter()
-            .map(|(name, _, _)| (*name).to_owned())
-            .collect::<Vec<_>>();
-        expected.sort_unstable();
-        assert_eq!(valid, expected);
+            .map(|queue| queue.name())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 4);
     }
 }

@@ -486,7 +486,7 @@ fn the_refusals_that_a_fire_meets_but_a_database_state_does_not_reach_cheaply_ha
 }
 
 #[test]
-fn the_refusals_of_the_schedule_operations_are_the_v9_sets() {
+fn the_refusals_of_the_schedule_operations_are_the_expected_sets() {
     assert!(CreateSchedule::REFUSALS.contains(&RefusalCode::ScheduleNameTaken));
     assert!(!CreateSchedule::REFUSALS.contains(&RefusalCode::ScheduleWasRemoved));
     assert!(ChangeSchedule::REFUSALS.contains(&RefusalCode::ScheduleOwnedByCode));

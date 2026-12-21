@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -33,6 +32,10 @@ class Tenant:
 _LIMIT = horsies.RunLimit('tr_refused_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
 
 
+def _tenant_key(value: Tenant) -> str:
+    return value.tenant
+
+
 @horsies.task(
     'tr_keyed_ok',
     execution=horsies.Execution.SHARED,
@@ -40,14 +43,14 @@ _LIMIT = horsies.RunLimit('tr_refused_limit', initial_max_open=2, when_full=hors
     cancel_grace=timedelta(seconds=1),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
-    run_limit=_LIMIT.per_key(lambda value: value.tenant, field='tenant'),
+    run_limit=_LIMIT.per_key(_tenant_key, field='tenant'),
 )
 async def keyed_ok_task(attempt: horsies.AsyncAttempt, value: Tenant) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
     return horsies.Ok(1)
 
 
-def _minute_schedule(name: str, target: Any, value: Any) -> horsies.Schedule:
+def _minute_schedule(name: str, target: horsies.Task[Tenant, int, FlowError], value: Tenant) -> horsies.Schedule:
     return horsies.Schedule(
         name,
         target,

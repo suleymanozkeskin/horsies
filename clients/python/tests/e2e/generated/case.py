@@ -12,7 +12,7 @@ import json
 import types
 import typing
 from dataclasses import dataclass
-from typing import Any, Final, Literal, TypeAlias, Union, get_args, get_origin, get_type_hints
+from typing import Final, Literal, TypeAlias, Union, get_args, get_origin, get_type_hints
 
 JsonValue: TypeAlias = Union[str, int, bool, None, list['JsonValue'], dict[str, 'JsonValue']]
 
@@ -539,6 +539,123 @@ class CaseTextError(Exception):
     """A case text that does not fit the types. Subject and cause are in the message."""
 
 
+def fields_of(value: object) -> tuple[tuple[str, object], ...]:  # SAFETY: the value is one of the case dataclasses of this module; each arm reads its declared fields.
+    """The field name and value of one case dataclass, in its field order."""
+    match value:
+        case ScriptOk():
+            return ()
+        case ScriptDeclaredError(code=code):
+            return (('code', code),)
+        case ScriptRaises():
+            return ()
+        case Work(path=path, palette_task=palette_task, script=script, hook=hook):
+            return (('path', path), ('palette_task', palette_task), ('script', script), ('hook', hook),)
+        case OnFailContinue():
+            return ()
+        case OnFailReturnErr(code=code):
+            return (('code', code),)
+        case OnFailReturnOutcome():
+            return ()
+        case RunStep(kind=kind, work=work, on_fail=on_fail):
+            return (('kind', kind), ('work', work), ('on_fail', on_fail),)
+        case StartStep(label=label, work=work):
+            return (('label', label), ('work', work),)
+        case StartStepList(label=label, works=works, limit=limit):
+            return (('label', label), ('works', works), ('limit', limit),)
+        case RunChild(child=child, on_fail=on_fail):
+            return (('child', child), ('on_fail', on_fail),)
+        case StartChild(label=label, child=child, at_parent_end=at_parent_end):
+            return (('label', label), ('child', child), ('at_parent_end', at_parent_end),)
+        case PendingMember(label=label):
+            return (('label', label),)
+        case ArrivalMember(label=label, signal=signal, match_key=match_key):
+            return (('label', label), ('signal', signal), ('match_key', match_key),)
+        case WaitFirst(members=members, until=until):
+            return (('members', members), ('until', until),)
+        case WaitAll(labels=labels):
+            return (('labels', labels),)
+        case WaitAllList(label=label):
+            return (('label', label),)
+        case StopSteps(labels=labels):
+            return (('labels', labels),)
+        case Sleep(units=units):
+            return (('units', units),)
+        case Publish(text=text):
+            return (('text', text),)
+        case Read(kind=kind):
+            return (('kind', kind),)
+        case Record(text=text):
+            return (('text', text),)
+        case SendKey(text=text, keep=keep):
+            return (('text', text), ('keep', keep),)
+        case Send(work=work, key=key):
+            return (('work', work), ('key', key),)
+        case StartRun(child=child, key=key):
+            return (('child', child), ('key', key),)
+        case ReturnOk():
+            return ()
+        case ReturnErr(code=code):
+            return (('code', code),)
+        case BodyRaises():
+            return ()
+        case NewSegment(version=version, body=body, ending=ending):
+            return (('version', version), ('body', body), ('ending', ending),)
+        case Durable(path=path, version=version, body=body, ending=ending):
+            return (('path', path), ('version', version), ('body', body), ('ending', ending),)
+        case Ref(node=node, ended=ended):
+            return (('node', node), ('ended', ended),)
+        case AllOf(refs=refs):
+            return (('refs', refs),)
+        case AnyOf(refs=refs):
+            return (('refs', refs),)
+        case QuorumOf(k=k, refs=refs):
+            return (('k', k), ('refs', refs),)
+        case ValueOf(node=node):
+            return (('node', node),)
+        case OutcomeOf(node=node):
+            return (('node', node),)
+        case TaskNode(id=id, work=work, waits_for=waits_for, bind=bind):
+            return (('id', id), ('work', work), ('waits_for', waits_for), ('bind', bind),)
+        case ChildNode(id=id, child=child, waits_for=waits_for):
+            return (('id', id), ('child', child), ('waits_for', waits_for),)
+        case SignalWaitNode(id=id, signal=signal, match_key=match_key, until=until, waits_for=waits_for):
+            return (('id', id), ('signal', signal), ('match_key', match_key), ('until', until), ('waits_for', waits_for),)
+        case SleepNode(id=id, units=units, waits_for=waits_for):
+            return (('id', id), ('units', units), ('waits_for', waits_for),)
+        case JoinNode(id=id, join=join):
+            return (('id', id), ('join', join),)
+        case GraphEnd(output=output, completes_when=completes_when):
+            return (('output', output), ('completes_when', completes_when),)
+        case Graph(path=path, nodes=nodes, end=end):
+            return (('path', path), ('nodes', nodes), ('end', end),)
+        case SendSignal(path=path, signal=signal, payload=payload, match_key=match_key, dedup_key=dedup_key):
+            return (('path', path), ('signal', signal), ('payload', payload), ('match_key', match_key), ('dedup_key', dedup_key),)
+        case CancelRun(path=path, running_steps=running_steps):
+            return (('path', path), ('running_steps', running_steps),)
+        case PauseRun(path=path):
+            return (('path', path),)
+        case ResumeRun(path=path):
+            return (('path', path),)
+        case MoveToVersion(path=path, version=version):
+            return (('path', path), ('version', version),)
+        case RepeatStart(path=path, same_input=same_input):
+            return (('path', path), ('same_input', same_input),)
+        case Event(window=window, kind=kind):
+            return (('window', window), ('kind', kind),)
+        case Fault(step_index=step_index, point=point):
+            return (('step_index', step_index), ('point', point),)
+        case PlainStart():
+            return ()
+        case KeyedStart(lose_first_reply=lose_first_reply):
+            return (('lose_first_reply', lose_first_reply),)
+        case KeyedSendRoot(work=work, key=key, lose_first_reply=lose_first_reply):
+            return (('work', work), ('key', key), ('lose_first_reply', lose_first_reply),)
+        case Case(gen_version=gen_version, seed=seed, runtime=runtime, mode=mode, program=program, events=events, faults=faults, root_start=root_start, root_send=root_send):
+            return (('gen_version', gen_version), ('seed', seed), ('runtime', runtime), ('mode', mode), ('program', program), ('events', events), ('faults', faults), ('root_start', root_start), ('root_send', root_send),)
+        case _:
+            raise AssertionError(f'not a case dataclass: {value!r}')
+
+
 def encode_value(value: object) -> JsonValue:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     """Turns a case value into JSON data. Floats and unknown types are refused."""
     if value is None or isinstance(value, (bool, int, str)):
@@ -548,8 +665,8 @@ def encode_value(value: object) -> JsonValue:  # SAFETY: the value is a case val
         return [encode_value(item) for item in items]
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         out: dict[str, JsonValue] = {'t': type(value).__name__}
-        for field in dataclasses.fields(value):
-            out[field.name] = encode_value(getattr(value, field.name))
+        for name, item in fields_of(value):
+            out[name] = encode_value(item)
         return out
     raise CaseTextError(f'cannot encode a {type(value).__name__}: only int, str, bool, None, tuple and case types')
 
@@ -568,7 +685,7 @@ def _is_union(origin: object) -> bool:  # SAFETY: the value is a case value or J
     return origin is Union or origin is types.UnionType
 
 
-def decode_value(hint: object, data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
+def decode_value(hint: object, data: object, where: str) -> object:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     """Turns JSON data into the value of type `hint`. `where` names the place for the message."""
     origin = get_origin(hint)
     if hint is type(None):
@@ -604,7 +721,7 @@ def decode_value(hint: object, data: object, where: str) -> Any:  # SAFETY: the 
     raise CaseTextError(f'{where}: no decoder for {hint!r}')
 
 
-def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
+def _decode_union(options: tuple[object, ...], data: object, where: str) -> object:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     if data is None and type(None) in options:
         return None
     for plain in (str, int):
@@ -619,7 +736,7 @@ def _decode_union(options: tuple[object, ...], data: object, where: str) -> Any:
     raise CaseTextError(f'{where}: type {record["t"]!r} is not one of {[getattr(o, "__name__", o) for o in options]}')
 
 
-def _decode_dataclass(cls: type, data: object, where: str) -> Any:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
+def _decode_dataclass(cls: type, data: object, where: str) -> object:  # SAFETY: the value is a case value or JSON data of any type; the function checks its type before it reads it
     if not isinstance(data, dict):
         raise CaseTextError(f'{where}: expected an object')
     record = typing.cast('dict[str, object]', data)  # SAFETY: the isinstance check above proves a dict; the keys of a JSON object are text

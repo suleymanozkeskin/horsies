@@ -9,7 +9,7 @@ import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-ho
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
-import { contextTrace, sendTrace } from "../../horsies/src/v9/trace_context.ts";
+import { contextTrace, sendTrace } from "../../horsies/src/engine/trace_context.ts";
 
 function install(): void {
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());

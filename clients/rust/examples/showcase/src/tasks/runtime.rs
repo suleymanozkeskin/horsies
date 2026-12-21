@@ -1,10 +1,9 @@
 //! The store logic of the order, stock, payment and shipping tasks.
 //!
-//! The task functions call these with the store of their worker child; the
-//! tests call them with a store of their own. Each function reads and writes
-//! the `acme_*` tables only, and states its failures as `TaskError<AcmeCode>`.
+//! The task bodies call these with the store of their worker child; the tests
+//! call them with a store of their own. Each function reads and writes the
+//! `acme_*` tables only, and states its failures as `AcmeCode`.
 
-use horsies::TaskError;
 use uuid::Uuid;
 
 use crate::domain::{
@@ -26,22 +25,14 @@ const CAPTURE: &str = "capture";
 ///
 /// Errors: `ORDER_NOT_FOUND` for an unknown order or one without lines;
 /// `STORE_UNAVAILABLE`.
-pub async fn validate(
-    store: &Store,
-    order_id: &str,
-) -> Result<OrderValidation, TaskError<AcmeCode>> {
+pub async fn validate(store: &Store, order_id: &str) -> Result<OrderValidation, AcmeCode> {
     let order = store
         .get_order(order_id)
         .await
         .map_err(|error| store_failure("get_order", error))?
-        .ok_or_else(|| {
-            TaskError::custom(AcmeCode::OrderNotFound, format!("no order {order_id}"))
-        })?;
+        .ok_or(AcmeCode::OrderNotFound)?;
     if order.lines.is_empty() {
-        return Err(TaskError::custom(
-            AcmeCode::OrderNotFound,
-            format!("order {order_id} has no lines"),
-        ));
+        return Err(AcmeCode::OrderNotFound);
     }
     let _updated = store
         .set_order_status(order_id, &ORDER_VALIDATED.to_owned())
@@ -65,34 +56,21 @@ pub async fn reserve(
     line_no: i32,
     sku: &str,
     quantity: i32,
-) -> Result<StockReservation, TaskError<AcmeCode>> {
+) -> Result<StockReservation, AcmeCode> {
     let outcome = store
         .reserve_line(order_id, line_no, sku, quantity)
         .await
         .map_err(|error| store_failure("reserve_line", error))?;
     if !outcome.order_open {
-        return Err(TaskError::custom(
-            AcmeCode::OrderClosed,
-            format!("order {order_id} no longer accepts reservations"),
-        ));
+        return Err(AcmeCode::OrderClosed);
     }
     if !outcome.known_sku {
         compensate_failed_order(store, order_id).await;
-        return Err(TaskError::custom(
-            AcmeCode::UnknownSku,
-            format!("{sku} is not in the catalog"),
-        ));
+        return Err(AcmeCode::UnknownSku);
     }
     if !outcome.reserved {
         compensate_failed_order(store, order_id).await;
-        return Err(TaskError::custom(
-            AcmeCode::InsufficientStock,
-            format!(
-                "{sku} has {} available, needs {quantity}",
-                outcome.available
-            ),
-        )
-        .with_data(serde_json::json!({ "sku": sku, "available": outcome.available })));
+        return Err(AcmeCode::InsufficientStock);
     }
     Ok(StockReservation {
         order_id: order_id.to_owned(),
@@ -114,18 +92,12 @@ pub async fn compensate_failed_order(store: &Store, order_id: &str) {
 /// Put `quantity` units of `sku` back on the shelf.
 ///
 /// Errors: `UNKNOWN_SKU`, `STORE_UNAVAILABLE`.
-pub async fn release(
-    store: &Store,
-    sku: &str,
-    quantity: i32,
-) -> Result<StockRelease, TaskError<AcmeCode>> {
+pub async fn release(store: &Store, sku: &str, quantity: i32) -> Result<StockRelease, AcmeCode> {
     let available_after = store
         .release_line(sku, quantity)
         .await
         .map_err(|error| store_failure("release_line", error))?
-        .ok_or_else(|| {
-            TaskError::custom(AcmeCode::UnknownSku, format!("{sku} is not in the catalog"))
-        })?;
+        .ok_or(AcmeCode::UnknownSku)?;
     Ok(StockRelease {
         sku: sku.to_owned(),
         quantity,
@@ -137,10 +109,7 @@ pub async fn release(
 /// that no live order holds.
 ///
 /// Errors: `STORE_UNAVAILABLE`.
-pub async fn replenish(
-    store: &Store,
-    target_units: i32,
-) -> Result<StocktakeSummary, TaskError<AcmeCode>> {
+pub async fn replenish(store: &Store, target_units: i32) -> Result<StocktakeSummary, AcmeCode> {
     let (topped_up, reservations_cleared) = store
         .nightly_stocktake(target_units, tuning::STOCKTAKE_CEILING_UNITS)
         .await
@@ -162,14 +131,12 @@ pub async fn authorize(
     store: &Store,
     order_id: &str,
     amount_cents: i32,
-) -> Result<PaymentAuthorization, TaskError<AcmeCode>> {
+) -> Result<PaymentAuthorization, AcmeCode> {
     let attempt = store
         .count_authorization_attempt(order_id)
         .await
         .map_err(|error| store_failure("count_authorization_attempt", error))?
-        .ok_or_else(|| {
-            TaskError::custom(AcmeCode::OrderNotFound, format!("no order {order_id}"))
-        })?;
+        .ok_or(AcmeCode::OrderNotFound)?;
     if let Some(payment) = store
         .find_payment(order_id, &AUTHORIZATION.to_owned())
         .await
@@ -186,18 +153,12 @@ pub async fn authorize(
     }
     if simulate::draw(tuning::CARD_DECLINE_RATE, &[order_id, "card"]) {
         compensate_failed_order(store, order_id).await;
-        return Err(TaskError::custom(
-            AcmeCode::CardDeclined,
-            "issuer declined the card",
-        ));
+        return Err(AcmeCode::CardDeclined);
     }
     if simulate::draw(tuning::PSP_UNAVAILABLE_RATE, &[order_id, "psp"])
         && attempt <= tuning::PSP_FAILING_ATTEMPTS
     {
-        return Err(TaskError::custom(
-            AcmeCode::PspUnavailable,
-            format!("provider unavailable on attempt {attempt}"),
-        ));
+        return Err(AcmeCode::PspUnavailable);
     }
     let psp_reference = format!("psp_{}", Uuid::new_v4().simple());
     let payment = store
@@ -209,12 +170,7 @@ pub async fn authorize(
         )
         .await
         .map_err(|error| store_failure("record_payment", error))?
-        .ok_or_else(|| {
-            TaskError::custom(
-                AcmeCode::PspUnavailable,
-                "another attempt recorded the authorization first",
-            )
-        })?;
+        .ok_or(AcmeCode::PspUnavailable)?;
     Ok(PaymentAuthorization {
         order_id: order_id.to_owned(),
         authorization_id: payment.payment_id,
@@ -234,7 +190,7 @@ pub async fn capture(
     store: &Store,
     order_id: &str,
     hold: &PaymentAuthorization,
-) -> Result<PaymentCapture, TaskError<AcmeCode>> {
+) -> Result<PaymentCapture, AcmeCode> {
     let capture = store
         .record_payment(
             order_id,
@@ -244,12 +200,7 @@ pub async fn capture(
         )
         .await
         .map_err(|error| store_failure("record_payment", error))?
-        .ok_or_else(|| {
-            TaskError::custom(
-                AcmeCode::PaymentAlreadyCaptured,
-                format!("order {order_id} is already captured"),
-            )
-        })?;
+        .ok_or(AcmeCode::PaymentAlreadyCaptured)?;
     let _updated = store
         .set_order_status(order_id, &ORDER_CAPTURED.to_owned())
         .await
@@ -266,14 +217,12 @@ pub async fn capture(
 /// Consume the reserved units of each line of `order_id` and mark it packed.
 ///
 /// Errors: `ORDER_NOT_FOUND`, `STORE_UNAVAILABLE`.
-pub async fn pick_and_pack(store: &Store, order_id: &str) -> Result<PickPack, TaskError<AcmeCode>> {
+pub async fn pick_and_pack(store: &Store, order_id: &str) -> Result<PickPack, AcmeCode> {
     let order = store
         .get_order(order_id)
         .await
         .map_err(|error| store_failure("get_order", error))?
-        .ok_or_else(|| {
-            TaskError::custom(AcmeCode::OrderNotFound, format!("no order {order_id}"))
-        })?;
+        .ok_or(AcmeCode::OrderNotFound)?;
     for line in &order.lines {
         let _consumed = store
             .consume_line(order_id, line.line_no, &line.sku, line.quantity)
@@ -296,14 +245,12 @@ pub async fn pick_and_pack(store: &Store, order_id: &str) -> Result<PickPack, Ta
 /// The invoice of `order_id`.
 ///
 /// Errors: `ORDER_NOT_FOUND`, `STORE_UNAVAILABLE`.
-pub async fn invoice(store: &Store, order_id: &str) -> Result<Invoice, TaskError<AcmeCode>> {
+pub async fn invoice(store: &Store, order_id: &str) -> Result<Invoice, AcmeCode> {
     let order = store
         .get_order(order_id)
         .await
         .map_err(|error| store_failure("get_order", error))?
-        .ok_or_else(|| {
-            TaskError::custom(AcmeCode::OrderNotFound, format!("no order {order_id}"))
-        })?;
+        .ok_or(AcmeCode::OrderNotFound)?;
     Ok(Invoice {
         order_id: order_id.to_owned(),
         invoice_number: format!("INV-{}", order.order_id),
@@ -323,7 +270,7 @@ pub async fn book(
     order_id: &str,
     courier: &str,
     express: bool,
-) -> Result<CourierBooking, TaskError<AcmeCode>> {
+) -> Result<CourierBooking, AcmeCode> {
     let attempt = store
         .count_courier_attempt(order_id, courier, express)
         .await
@@ -341,10 +288,7 @@ pub async fn book(
     if simulate::draw(tuning::COURIER_FLAKE_RATE, &[order_id, "courier"])
         && attempt.attempt <= tuning::COURIER_FAILING_ATTEMPTS
     {
-        return Err(TaskError::custom(
-            AcmeCode::CourierUnavailable,
-            format!("{courier} refused attempt {}", attempt.attempt),
-        ));
+        return Err(AcmeCode::CourierUnavailable);
     }
     let courier_prefix = courier.chars().take(3).collect::<String>().to_uppercase();
     let booking_token = Uuid::new_v4().simple().to_string();
@@ -354,10 +298,7 @@ pub async fn book(
         .await
         .map_err(|error| store_failure("set_booking_reference", error))?;
     if !stored {
-        return Err(TaskError::custom(
-            AcmeCode::ShipmentNotFound,
-            format!("order {order_id} has no shipment row"),
-        ));
+        return Err(AcmeCode::ShipmentNotFound);
     }
     Ok(CourierBooking {
         order_id: order_id.to_owned(),
@@ -373,23 +314,15 @@ pub async fn book(
 ///
 /// Errors: `SHIPMENT_NOT_FOUND` for no shipment or no booking;
 /// `STORE_UNAVAILABLE`.
-pub async fn label(store: &Store, order_id: &str) -> Result<ShippingLabel, TaskError<AcmeCode>> {
+pub async fn label(store: &Store, order_id: &str) -> Result<ShippingLabel, AcmeCode> {
     let shipment = store
         .get_shipment(order_id)
         .await
         .map_err(|error| store_failure("get_shipment", error))?
-        .ok_or_else(|| {
-            TaskError::custom(
-                AcmeCode::ShipmentNotFound,
-                format!("order {order_id} has no shipment row"),
-            )
-        })?;
-    let reference = shipment.booking_reference.ok_or_else(|| {
-        TaskError::custom(
-            AcmeCode::ShipmentNotFound,
-            format!("the shipment of order {order_id} has no booking"),
-        )
-    })?;
+        .ok_or(AcmeCode::ShipmentNotFound)?;
+    let reference = shipment
+        .booking_reference
+        .ok_or(AcmeCode::ShipmentNotFound)?;
     let label_url = format!("https://labels.acme.invalid/{reference}.pdf");
     let _updated = store
         .set_label_url(order_id, &label_url)
@@ -410,17 +343,12 @@ pub async fn label(store: &Store, order_id: &str) -> Result<ShippingLabel, TaskE
 /// shipped.
 ///
 /// Errors: `SHIPMENT_NOT_FOUND`, `STORE_UNAVAILABLE`.
-pub async fn track(store: &Store, order_id: &str) -> Result<TrackingSeed, TaskError<AcmeCode>> {
+pub async fn track(store: &Store, order_id: &str) -> Result<TrackingSeed, AcmeCode> {
     let shipment = store
         .get_shipment(order_id)
         .await
         .map_err(|error| store_failure("get_shipment", error))?
-        .ok_or_else(|| {
-            TaskError::custom(
-                AcmeCode::ShipmentNotFound,
-                format!("order {order_id} has no shipment row"),
-            )
-        })?;
+        .ok_or(AcmeCode::ShipmentNotFound)?;
     let tracking_code = format!(
         "ACME{}",
         simulate::integer(10_000_000, 99_999_999, &[order_id, "track"])

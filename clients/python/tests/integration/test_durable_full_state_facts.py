@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -109,22 +110,28 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
 
     task_state = _SEEN.task_state
     assert isinstance(task_state, horsies.Found), task_state
-    assert task_state.value.task_name == 'fs_task'
-    assert task_state.value.queue == horsies.OnQueue('fs_main')
-    assert task_state.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
-    assert task_state.value.sent_at > _EPOCH
-    assert task_state.value.due_at > task_state.value.sent_at
-    assert isinstance(task_state.value.origin, horsies.SentByRun)
+    # SAFETY: the body stored the `ctx.state` answer of the task run; it is a `Found` with a `TaskRunState`
+    task_found = cast('horsies.Found[horsies.TaskRunState]', task_state)
+    assert task_found.value.task_name == 'fs_task'
+    assert task_found.value.queue == horsies.OnQueue('fs_main')
+    assert task_found.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
+    assert task_found.value.sent_at > _EPOCH
+    assert task_found.value.due_at > task_found.value.sent_at
+    assert isinstance(task_found.value.origin, horsies.SentByRun)
 
     workflow_state = _SEEN.workflow_state
     assert isinstance(workflow_state, horsies.Found), workflow_state
-    assert workflow_state.value.workflow_name == 'fs_child'
-    assert workflow_state.value.workflow_version == 1
-    assert workflow_state.value.started_at > _EPOCH
-    assert isinstance(workflow_state.value.origin, horsies.SentByRun)
+    # SAFETY: the body stored the `ctx.state` answer of the durable-function run; it is a `Found` with a `WorkflowRunState`
+    workflow_found = cast('horsies.Found[horsies.WorkflowRunState]', workflow_state)
+    assert workflow_found.value.workflow_name == 'fs_child'
+    assert workflow_found.value.workflow_version == 1
+    assert workflow_found.value.started_at > _EPOCH
+    assert isinstance(workflow_found.value.origin, horsies.SentByRun)
 
     ended = _SEEN.ended
     assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.Cancelled), ended
-    assert ended.reason.ended_at > _EPOCH
-    assert ended.reason.code is horsies.CancelCause.CANCELLED_BY_RUN
+    # SAFETY: the observed end of the stopped child run is `NotCompleted` with a `Cancelled` reason
+    ended_not = cast('horsies.NotCompleted[horsies.Cancelled[horsies.CancelCause]]', ended)
+    assert isinstance(ended_not.reason, horsies.Cancelled), ended_not
+    assert ended_not.reason.ended_at > _EPOCH
+    assert ended_not.reason.code is horsies.CancelCause.CANCELLED_BY_RUN

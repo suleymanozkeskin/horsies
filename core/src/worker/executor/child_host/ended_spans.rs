@@ -192,7 +192,7 @@ fn log_make_panic(task_id: Uuid, text: &str, logged: &AtomicBool) {
     match logged.swap(true, Ordering::Relaxed) {
         true => {}
         false => tracing::error!(
-            task_id = %task_id,
+            task_run_id = %task_id,
             "the span of the attempt of task {task_id} that the worker ended panicked: {text}. \
              This span is not complete. Later panics are not logged.",
         ),

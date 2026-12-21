@@ -36,8 +36,8 @@ import {
   TX_WAIT,
   type EffectInput,
 } from "../support/caller_tx_defs.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
-import { adminDatabaseUrl, testDatabasePrefix } from "../support/pg.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
+import { adminDatabaseUrl, createTestDatabase, testDatabasePrefix } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 
@@ -150,7 +150,7 @@ async function createDatabase(label: string): Promise<{ readonly url: string; re
   await admin.connect();
 
   try {
-    await admin.query(`CREATE DATABASE "${name}"`);
+    await createTestDatabase(admin, name);
   } finally {
     await admin.end();
   }

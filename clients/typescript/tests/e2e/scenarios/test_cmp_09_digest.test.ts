@@ -12,7 +12,7 @@ import { describe, test } from "bun:test";
 import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/v9/ids.ts";
+import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";

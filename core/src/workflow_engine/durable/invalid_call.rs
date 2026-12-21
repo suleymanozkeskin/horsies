@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn each_cause_with_a_v9_code_names_its_code_and_its_argument() {
+    fn each_cause_with_an_invalid_call_code_names_its_code_and_its_argument() {
         let cases = [
             (
                 InvalidDurableCall::SleepNotAboveZero,
@@ -394,7 +394,8 @@ mod tests {
     }
 
     #[test]
-    fn each_signal_wait_and_command_cause_with_a_v9_code_names_its_code_and_its_argument() {
+    fn each_signal_wait_and_command_cause_with_an_invalid_call_code_names_its_code_and_its_argument(
+    ) {
         let cases = [
             (
                 InvalidDurableCall::PublishedValueNotDeclared {
@@ -463,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn each_cause_that_a_v9_code_was_added_for_names_its_code_and_its_argument() {
+    fn each_cause_added_for_a_new_invalid_call_code_names_its_code_and_its_argument() {
         let cases = [
             (
                 InvalidDurableCall::StepHandleNotInSegment {

@@ -412,6 +412,7 @@ async def test_a_task_with_a_deadline_that_is_still_ahead_runs_and_the_graph_com
         assert await end_of(runtime, run) == horsies.Completed(3)
         only = await node_of(runtime, run, 'only', ok_task)
         assert is_completed_step(only.facts)
+        assert isinstance(only.facts, (horsies.StepEnded, horsies.StepOpen)), only.facts
         assert isinstance(only.facts.run, horsies.StepHasRun)
         task_run = only.facts.run.run
         assert isinstance(task_run, horsies.TaskRunId)
@@ -608,6 +609,7 @@ async def test_a_task_that_reads_the_value_of_a_parent_waits_for_that_parent_and
         reader_before = await node_of(runtime, run, 'reader', ok_task)
         assert is_completed_step(fast.facts)
         assert is_open_step(reader_before.facts), reader_before.facts
+        assert isinstance(reader_before.facts, (horsies.StepEnded, horsies.StepOpen)), reader_before.facts
         assert isinstance(reader_before.facts.run, horsies.StepRunNotMadeYet)
         assert isinstance(await runtime.clock.advance(timedelta(minutes=11)), horsies.Ok)
         await run_idle(runtime)

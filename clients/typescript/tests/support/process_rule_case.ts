@@ -4,10 +4,10 @@
 import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
-import { getAddon } from "../../horsies/src/v9/bridge.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { getAddon } from "../../horsies/src/engine/bridge.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
 
 requireDevAddon();
 

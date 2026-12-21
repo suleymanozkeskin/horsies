@@ -23,7 +23,7 @@ import {
   ok,
 } from "../../clients/typescript/horsies/src/index.ts";
 import { loadDevAddon } from "../../clients/typescript/horsies/src/native/dev-addon.ts";
-import { checkChildMode, serveChildProcess } from "../../clients/typescript/horsies/src/v9/child_host.ts";
+import { checkChildMode, serveChildProcess } from "../../clients/typescript/horsies/src/engine/child_host.ts";
 
 const loaded = loadDevAddon(process.env["HORSIES_NATIVE_ADDON_PATH"]);
 

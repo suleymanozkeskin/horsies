@@ -39,7 +39,7 @@ const ENDED_EVENTS: [&str; 2] = ["TaskRunEndedEvent", "WorkflowRunEndedEvent"];
 
 fn batch() -> Batch {
     Batch {
-        batch_id: "b1".to_owned(),
+        batch_id: "b1:batch".to_owned(),
         orders: vec![
             Order {
                 order_id: "o1".to_owned(),
@@ -164,7 +164,7 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
             run,
             fulfilment::APPROVED
                 .with(Approved {
-                    approver: "ops".to_owned(),
+                    approver: "ops:approver".to_owned(),
                 })
                 .match_key(order_id),
         )
@@ -383,7 +383,7 @@ async fn scenario(_mode: Mode) {
     for item in &whole {
         let text = format!("{:?}", item.event);
         assert!(
-            !text.contains("b1") && !text.contains("ops"),
+            !text.contains("b1:batch") && !text.contains("ops:approver"),
             "an event carries a payload: {text}"
         );
     }
@@ -451,7 +451,7 @@ async fn scenario(_mode: Mode) {
             fulfilment::order_input(
                 extra_order(),
                 Prices {
-                    batch_id: "b1".to_owned(),
+                    batch_id: "b1:batch".to_owned(),
                     unit_cents: 100,
                 },
             ),

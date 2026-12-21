@@ -199,6 +199,7 @@ fn trace_of(attempt: &PreparedBegunAttempt) -> RunTrace {
         Ok(_) | Err(_) => {
             tracing::warn!(
                 task_run_id = %attempt.task_run_id,
+                attempt = i64::from(attempt.attempt),
                 "the stored trace carrier of the task run is not one JSON object of texts \
                  within the frame's bound; the attempt runs without it"
             );

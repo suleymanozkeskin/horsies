@@ -5,6 +5,7 @@ sends none and the core takes the registered definition's retention class."""
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
@@ -74,7 +75,7 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-def _class_of_task_run(db_url: str, run_id: object) -> tuple[int, int | None]:
+def _class_of_task_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | None]:
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(
             'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '
@@ -87,7 +88,7 @@ def _class_of_task_run(db_url: str, run_id: object) -> tuple[int, int | None]:
         return (int(row[0]), None if row[1] is None else int(row[1]))
 
 
-def _class_of_workflow_run(db_url: str, run_id: object) -> tuple[int, int | None]:
+def _class_of_workflow_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | None]:
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(
             'SELECT c.kind, c.period_days FROM horsies.horsies_workflow_runs r '

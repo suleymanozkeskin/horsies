@@ -3,7 +3,7 @@
 //!
 //! A Rust worker runs every task body in a child that is its own binary in
 //! child mode, so a test cannot run a worker in its own process: it starts
-//! the `acme` binary, which serves child mode, as the worker.
+//! the `acme` binary, which serves the worker, as the worker.
 
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
@@ -11,7 +11,7 @@
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use acme_showcase::app::{ShowcaseApp, WORKER_PROFILE};
+use acme_showcase::app::ShowcaseApp;
 use acme_showcase::settings::{resolve_database_settings, DatabaseSettings, ACME_URL_VARIABLE};
 use acme_showcase::store::{ensure_database, Store};
 
@@ -24,6 +24,9 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// The looks at a stopping worker before it is killed: 30 s in all.
 const STOP_POLLS: u32 = 300;
+
+/// The looks at a starting worker before it is used.
+const START_POLLS: u32 = 300;
 
 /// The showcase database and its store, when `ACME_DATABASE_URL` is set.
 /// The database tests are opt-in: without the variable they pass with no
@@ -45,25 +48,25 @@ pub struct WorkerProcess {
 }
 
 impl WorkerProcess {
-    /// Installs the schema through the handle of `showcase`
-    /// (`Horsies::install_schema`: the migrations and the coverage pass),
-    /// then starts the worker.
-    /// A worker start that finds the partition coverage gate held by another
-    /// process, with no heartbeat leaf for the present instant, waits with
-    /// its backoff; on a new database the first send of the test would hold
-    /// that gate.
+    /// Starts the worker and waits until it reports its registration.
     pub async fn start(showcase: &ShowcaseApp) -> Self {
-        let _installed = showcase
-            .app
-            .install_schema()
-            .await
-            .expect("the schema installs before the worker starts");
         let child = Command::new(env!("CARGO_BIN_EXE_acme"))
-            .args(["worker", "--profile", WORKER_PROFILE])
+            .args(["worker"])
             .stdin(Stdio::null())
             .spawn()
             .expect("the acme worker starts");
-        Self { child }
+        for _ in 0..START_POLLS {
+            if let Ok(report) = showcase.app.ops().health().await {
+                if !report.workers.is_empty() {
+                    return Self { child };
+                }
+            }
+            tokio::time::sleep(STOP_POLL).await;
+        }
+        panic!(
+            "the acme worker did not register within {} s",
+            START_POLLS / 10
+        );
     }
 }
 

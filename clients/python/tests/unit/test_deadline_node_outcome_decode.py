@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import cast
+from typing import Any, cast
 
 import horsies
 from horsies._catalog import wire_ops as wo
@@ -18,9 +18,12 @@ _NOW = datetime(2026, 12, 19, tzinfo=timezone.utc)
 _RUN = uuid.UUID('00000000-0000-0000-0000-0000000000aa')
 
 
+
+
 def _deadline_system_failure() -> wo.ReadStepAnsOutcomeSystemFailure:
     return wo.ReadStepAnsOutcomeSystemFailure(
-        code=wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code='DEADLINE_PASSED_BEFORE_ATTEMPT')
+        # SAFETY: the generated system-failure code choice lists built-in codes only; the decoder also reads a deadline cause code that a failure names as a system failure
+        code=wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn(code=cast('Any', 'DEADLINE_PASSED_BEFORE_ATTEMPT'))
     )
 
 
@@ -67,7 +70,8 @@ def test_a_failed_step_ans_with_a_deadline_outcome_reads_end_deadline_passed() -
 
 def test_a_failed_list_step_with_a_deadline_outcome_reads_end_deadline_passed() -> None:
     outcome: wo.ReadStepsAnsItemsItemOutcomeSystemFailure = wo.ReadStepsAnsItemsItemOutcomeSystemFailure(
-        code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeBuiltIn(code='DEADLINE_PASSED_BEFORE_ATTEMPT')
+        # SAFETY: the generated system-failure code choice lists built-in codes only; the decoder also reads a deadline cause code that a failure names as a system failure
+        code=wo.ReadStepsAnsItemsItemOutcomeSystemFailureCodeBuiltIn(code=cast('Any', 'DEADLINE_PASSED_BEFORE_ATTEMPT'))
     )
     facts = _step_facts_from_wire(_failed_list_item(outcome))
     assert isinstance(facts, horsies.StepEnded)

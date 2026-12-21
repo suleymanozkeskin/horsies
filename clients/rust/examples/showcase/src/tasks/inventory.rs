@@ -1,143 +1,209 @@
 //! Stock tasks: reservations, releases, the nightly stocktake, and the
 //! supplier feeds that the restock workflow aggregates.
 
-use horsies::{
-    task, Horsies, HorsiesError, NodeKey, TaskError, TaskOutcome, TaskRuntime, WorkflowContext,
-};
+use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use serde::{Deserialize, Serialize};
 
 use crate::domain::{
     AcmeCode, StockRelease, StockReservation, StockUpdate, StocktakeSummary, SupplierFeed,
 };
 use crate::{simulate, tuning};
 
-use super::{payload_len, runtime, task_store};
+use super::{
+    crash_retry, payload_len, supplier_retry, task_store, ISOLATED_TASK_TIMEOUT, QUEUE_ANALYTICS,
+    QUEUE_FULFILLMENT, SHARED_TASK_TIMEOUT,
+};
+
+use super::runtime;
 
 /// The supplier name of the stock update that the restock workflow writes.
 pub const RESTOCK_SOURCE: &str = "restock";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReserveStockInput {
+    pub order_id: String,
+    pub line_no: i32,
+    pub sku: String,
+    pub quantity: i32,
+}
+
 /// Reserve the units of one order line. A refused reservation fails the
 /// order and releases its other reservations.
-#[task(
-    "reserve_stock",
-    queue = "fulfillment",
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn reserve_stock(
-    rt: TaskRuntime,
-    order_id: String,
-    line_no: i32,
-    sku: String,
-    quantity: i32,
-) -> Result<StockReservation, TaskError<AcmeCode>> {
-    let store = task_store(&rt).await?;
-    runtime::reserve(&store, &order_id, line_no, &sku, quantity).await
+pub struct ReserveStock;
+
+#[horsies::task]
+impl Task for ReserveStock {
+    const NAME: &'static str = "reserve_stock";
+    type Input = ReserveStockInput;
+    type Output = StockReservation;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, ISOLATED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: ReserveStockInput,
+    ) -> Result<StockReservation, AttemptStop<AcmeCode>> {
+        let store = task_store().await?;
+        Ok(runtime::reserve(
+            &store,
+            &input.order_id,
+            input.line_no,
+            &input.sku,
+            input.quantity,
+        )
+        .await?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseStockInput {
+    pub sku: String,
+    pub quantity: i32,
 }
 
 /// Put units back on the shelf.
-#[task(
-    "release_stock",
-    queue = "fulfillment",
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn release_stock(
-    rt: TaskRuntime,
-    sku: String,
-    quantity: i32,
-) -> Result<StockRelease, TaskError<AcmeCode>> {
-    let store = task_store(&rt).await?;
-    runtime::release(&store, &sku, quantity).await
+pub struct ReleaseStock;
+
+#[horsies::task]
+impl Task for ReleaseStock {
+    const NAME: &'static str = "release_stock";
+    type Input = ReleaseStockInput;
+    type Output = StockRelease;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, ISOLATED_TASK_TIMEOUT)
+            .queue(QUEUE_FULFILLMENT)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: ReleaseStockInput,
+    ) -> Result<StockRelease, AttemptStop<AcmeCode>> {
+        let store = task_store().await?;
+        Ok(runtime::release(&store, &input.sku, input.quantity).await?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplenishCatalogInput {
+    pub target_units: i32,
 }
 
 /// The nightly stocktake: top every SKU up and clear the reservations that
 /// no live order holds.
-#[task(
-    "replenish_catalog",
-    queue = "analytics",
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"]
-)]
-pub async fn replenish_catalog(
-    rt: TaskRuntime,
-    target_units: i32,
-) -> Result<StocktakeSummary, TaskError<AcmeCode>> {
-    let store = task_store(&rt).await?;
-    runtime::replenish(&store, target_units).await
+pub struct ReplenishCatalog;
+
+#[horsies::task]
+impl Task for ReplenishCatalog {
+    const NAME: &'static str = "replenish_catalog";
+    type Input = ReplenishCatalogInput;
+    type Output = StocktakeSummary;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, ISOLATED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: ReplenishCatalogInput,
+    ) -> Result<StocktakeSummary, AttemptStop<AcmeCode>> {
+        let store = task_store().await?;
+        Ok(runtime::replenish(&store, input.target_units).await?)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncSupplierFeedInput {
+    pub supplier: String,
 }
 
 /// Read the stock feed of one supplier.
-#[task(
-    "sync_supplier_feed",
-    queue = "analytics",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::supplier_retry(),
-    retry_for = ["SUPPLIER_TIMEOUT", "WORKER_CRASHED"]
-)]
-pub async fn sync_supplier_feed(supplier: String) -> Result<SupplierFeed, TaskError<AcmeCode>> {
-    let changed_count = simulate::integer(0, 5, &[&supplier, "changed"]);
-    Ok(SupplierFeed {
-        sku_count: payload_len(tuning::RESTOCK_SKUS_PER_SUPPLIER),
-        changed_count: i32::try_from(changed_count).unwrap_or(i32::MAX),
-        supplier,
-    })
+pub struct SyncSupplierFeed;
+
+#[horsies::task]
+impl Task for SyncSupplierFeed {
+    const NAME: &'static str = "sync_supplier_feed";
+    type Input = SyncSupplierFeedInput;
+    type Output = SupplierFeed;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(supplier_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: SyncSupplierFeedInput,
+    ) -> Result<SupplierFeed, AttemptStop<AcmeCode>> {
+        let changed_count = simulate::integer(0, 5, &[&input.supplier, "changed"]);
+        Ok(SupplierFeed {
+            sku_count: payload_len(tuning::RESTOCK_SKUS_PER_SUPPLIER),
+            changed_count: i32::try_from(changed_count).unwrap_or(i32::MAX),
+            supplier: input.supplier,
+        })
+    }
 }
 
-/// Apply the supplier feeds that the workflow context holds. The restock
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStockLevelsInput {
+    pub feed_node_ids: Vec<String>,
+    pub feeds: Vec<NodeOutcomeValue<SupplierFeed, AcmeCode>>,
+}
+
+/// Apply the supplier feeds that the restock workflow passes. The restock
 /// workflow starts this node when a quorum of feeds completed; a feed that
 /// failed or has not ended is skipped.
-#[task(
-    "update_stock_levels",
-    queue = "analytics",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = crate::tasks::crash_retry(),
-    retry_for = ["WORKER_CRASHED"],
-    workflow_context
-)]
-pub async fn update_stock_levels(
-    feed_node_ids: Vec<String>,
-    workflow_context: Option<WorkflowContext>,
-) -> Result<StockUpdate, TaskError<AcmeCode>> {
-    let context = workflow_context.ok_or_else(|| {
-        TaskError::custom(
-            AcmeCode::NoWorkflowContext,
-            "update_stock_levels runs as a node of the restock workflow",
-        )
-    })?;
-    let mut applied = 0;
-    let mut skipped = 0;
-    for node_id in &feed_node_ids {
-        let key = NodeKey::<SupplierFeed>::new(node_id.clone());
-        match context.result_for::<SupplierFeed, AcmeCode>(&key) {
-            Ok(TaskOutcome::Succeeded(feed)) => applied += feed.changed_count,
-            Ok(TaskOutcome::Failed(_)) | Err(_) => skipped += 1,
-        }
-    }
-    let required = payload_len(tuning::RESTOCK_MIN_SUCCESSFUL_FEEDS.min(feed_node_ids.len()));
-    let reporting = payload_len(feed_node_ids.len()) - skipped;
-    if reporting < required {
-        return Err(TaskError::custom(
-            AcmeCode::QuorumNotMet,
-            format!("{reporting} supplier feeds reported, {required} needed"),
-        ));
-    }
-    Ok(StockUpdate {
-        supplier: RESTOCK_SOURCE.to_owned(),
-        applied,
-        skipped,
-    })
-}
+pub struct UpdateStockLevels;
 
-/// Register the stock tasks on `app`.
-///
-/// Errors: the first registration refusal.
-pub fn register(app: &mut Horsies) -> Result<(), HorsiesError> {
-    let _reserve_stock = reserve_stock::register(app)?;
-    let _release_stock = release_stock::register(app)?;
-    let _replenish_catalog = replenish_catalog::register(app)?;
-    let _sync_supplier_feed = sync_supplier_feed::register(app)?;
-    let _update_stock_levels = update_stock_levels::register(app)?;
-    Ok(())
+#[horsies::task]
+impl Task for UpdateStockLevels {
+    const NAME: &'static str = "update_stock_levels";
+    type Input = UpdateStockLevelsInput;
+    type Output = StockUpdate;
+    type Error = AcmeCode;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, SHARED_TASK_TIMEOUT)
+            .queue(QUEUE_ANALYTICS)
+            .retry(crash_retry())
+    }
+
+    async fn run(
+        _attempt: Attempt,
+        input: UpdateStockLevelsInput,
+    ) -> Result<StockUpdate, AttemptStop<AcmeCode>> {
+        let mut applied = 0;
+        let mut skipped = 0;
+        for outcome in input.feeds {
+            match outcome.into_inner() {
+                NodeOutcome::Completed(feed) => applied += feed.changed_count,
+                NodeOutcome::Failed(_)
+                | NodeOutcome::NotCompleted(_)
+                | NodeOutcome::NodeNotEnded(_) => skipped += 1,
+            }
+        }
+        let required =
+            payload_len(tuning::RESTOCK_MIN_SUCCESSFUL_FEEDS.min(input.feed_node_ids.len()));
+        let reporting = payload_len(input.feed_node_ids.len()) - skipped;
+        if reporting < required {
+            return Err(AcmeCode::QuorumNotMet.into());
+        }
+        Ok(StockUpdate {
+            supplier: RESTOCK_SOURCE.to_owned(),
+            applied,
+            skipped,
+        })
+    }
 }

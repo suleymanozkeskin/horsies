@@ -1,0 +1,796 @@
+# Path map from changed files to the test commands of the fast verification
+# check. `ci/select_tests.py` reads this file, adds the smoke groups and the
+# fallback group when a path has no rule, and applies `ci/quarantine.toml`.
+#
+# A rule matches a changed path with the first matching rule in file order.
+# Its groups are test groups. Each group has one command line that runs from
+# the repository root on the build host, after its setup. `runner` and
+# `targets` let the selector leave quarantined tests out of the command.
+# `timeout_seconds` bounds one command; a timeout is a failing row.
+
+version = 1
+
+[smoke]
+# One e2e scenario per execution mode per client, plus one fault row.
+# MOD-04 one seat is chosen for Python and Rust in all three modes and for
+# TypeScript isolated and shared_async: it runs short 1 s steps on one seat of
+# each mode, has no worker kill or network fault, and has fixed wait bounds of
+# the scenario profile. TypeScript shared_thread uses TSK-01 capture, the
+# only ported TypeScript scenario that runs a shared_thread task; its retry
+# delays and deadlines are fixed, so its time is bounded. The fault row is the
+# lost-begin-reply row of faults/manifest.toml: it injects one connection
+# reset in the core and proves the begin reconciles with no duplicate rows.
+groups = [
+  "smoke-python-isolated",
+  "smoke-python-shared-async",
+  "smoke-python-shared-thread",
+  "smoke-typescript-isolated",
+  "smoke-typescript-shared-async",
+  "smoke-typescript-shared-thread",
+  "smoke-rust-isolated",
+  "smoke-rust-shared-async",
+  "smoke-rust-shared-thread",
+  "smoke-fault-lost-begin-reply",
+]
+
+[fallback]
+# A changed path that no rule below covers selects this named group.
+group = "fallback"
+
+# Core crate modules.
+[[rules]]
+paths = ["core/src/broker/claims/**"]
+groups = ["core-claims"]
+
+[[rules]]
+paths = ["core/src/broker/outbox/**"]
+groups = ["core-broker-outbox"]
+
+[[rules]]
+paths = ["core/src/broker/ops/**"]
+groups = ["core-broker-ops"]
+
+[[rules]]
+paths = ["core/src/broker/migrations/**"]
+groups = ["core-broker-migrations"]
+
+[[rules]]
+paths = ["core/src/broker/schedules/**"]
+groups = ["core-broker-schedules"]
+
+[[rules]]
+paths = ["core/src/broker/partition_maintenance/**"]
+groups = ["core-broker-partitions"]
+
+[[rules]]
+paths = ["core/src/broker/**"]
+groups = ["core-broker"]
+
+[[rules]]
+paths = ["core/src/operations/caller/**"]
+groups = ["core-operations-caller"]
+
+[[rules]]
+paths = ["core/src/operations/sends/**"]
+groups = ["core-operations-sends"]
+
+[[rules]]
+paths = ["core/src/operations/commands/**"]
+groups = ["core-operations-commands"]
+
+[[rules]]
+paths = ["core/src/operations/reads/**"]
+groups = ["core-operations-reads"]
+
+[[rules]]
+paths = ["core/src/operations/wire/**"]
+groups = ["core-operations-wire"]
+
+[[rules]]
+paths = ["core/src/operations/**"]
+groups = ["core-operations"]
+
+[[rules]]
+paths = ["core/src/worker/liveness/fault_tests.rs"]
+groups = ["core-worker-liveness-faults"]
+
+[[rules]]
+paths = ["core/src/worker/liveness/**"]
+groups = ["core-worker-liveness"]
+
+[[rules]]
+paths = ["core/src/worker/executor/supervisor/**"]
+groups = ["core-worker-supervisor"]
+
+[[rules]]
+paths = ["core/src/worker/executor/slots/**"]
+groups = ["core-worker-slots"]
+
+[[rules]]
+paths = ["core/src/worker/executor/**"]
+groups = ["core-worker-executor"]
+
+[[rules]]
+paths = ["core/src/worker/from_manifest/**"]
+groups = ["core-worker-serve"]
+
+[[rules]]
+paths = ["core/src/worker/recovery/**"]
+groups = ["core-worker-recovery"]
+
+[[rules]]
+paths = ["core/src/worker/retry/**"]
+groups = ["core-worker-retry"]
+
+[[rules]]
+paths = ["core/src/worker/scheduler/**"]
+groups = ["core-worker-scheduler"]
+
+[[rules]]
+paths = ["core/src/worker/runner_beats/**"]
+groups = ["core-worker-runner-beats"]
+
+[[rules]]
+paths = ["core/src/worker/worker.rs"]
+groups = ["core-worker-lifecycle"]
+
+[[rules]]
+paths = ["core/src/worker/**"]
+groups = ["core-worker"]
+
+[[rules]]
+paths = ["core/src/workflow_engine/**"]
+groups = ["core-workflow-engine"]
+
+[[rules]]
+paths = ["core/src/client/**"]
+groups = ["core-client"]
+
+[[rules]]
+paths = ["core/src/check/**"]
+groups = ["core-check"]
+
+[[rules]]
+paths = ["core/src/web/**"]
+groups = ["core-web"]
+
+[[rules]]
+paths = ["core/src/telemetry/**"]
+groups = ["core-telemetry"]
+
+[[rules]]
+paths = ["core/src/core/**"]
+groups = ["core-core"]
+
+[[rules]]
+paths = ["core/src/feed/**"]
+groups = ["core-feed"]
+
+[[rules]]
+paths = ["core/src/events/**"]
+groups = ["core-events"]
+
+[[rules]]
+paths = ["core/src/db/**"]
+groups = ["core-db"]
+
+[[rules]]
+paths = ["core/src/host/**"]
+groups = ["core-host"]
+
+[[rules]]
+paths = ["core/src/**", "core/tests/**", "core/Cargo.toml", "core/check-rules/**", "core/derive/**"]
+groups = ["core-contracts"]
+
+# Python client.
+[[rules]]
+paths = ["clients/python/horsies/.agents/skills/**"]
+groups = ["docs-python"]
+
+[[rules]]
+paths = ["clients/python/tests/docs_examples/**"]
+groups = ["docs-python"]
+
+[[rules]]
+paths = ["clients/python/horsies/**"]
+groups = ["python-unit", "python-typing"]
+
+[[rules]]
+paths = ["clients/python/bridge/**", "clients/python/codegen/**"]
+groups = ["python-unit", "python-extension"]
+
+[[rules]]
+paths = ["clients/python/tests/unit/**"]
+groups = ["python-unit"]
+
+[[rules]]
+paths = ["clients/python/tests/typing/**"]
+groups = ["python-typing"]
+
+[[rules]]
+paths = ["clients/python/tests/extension/**"]
+groups = ["python-extension"]
+
+[[rules]]
+paths = ["clients/python/tests/integration/**"]
+groups = ["python-integration"]
+
+[[rules]]
+paths = ["clients/python/tests/e2e/**"]
+groups = ["python-e2e-scenarios"]
+
+[[rules]]
+paths = ["clients/python/**"]
+groups = ["python-unit"]
+
+# TypeScript client.
+[[rules]]
+paths = ["clients/typescript/horsies/.agents/skills/**"]
+groups = ["docs-typescript"]
+
+[[rules]]
+paths = ["clients/typescript/tests/docs-check/**"]
+groups = ["docs-typescript"]
+
+[[rules]]
+paths = ["clients/typescript/horsies/**"]
+groups = ["typescript-unit", "typescript-typing"]
+
+[[rules]]
+paths = ["clients/typescript/bridge/**", "clients/typescript/codegen/**"]
+groups = ["typescript-unit"]
+
+[[rules]]
+paths = ["clients/typescript/eslint-plugin/**"]
+groups = ["typescript-eslint-plugin"]
+
+[[rules]]
+paths = ["clients/typescript/tests/unit/**"]
+groups = ["typescript-unit"]
+
+[[rules]]
+paths = ["clients/typescript/tests/typing/**"]
+groups = ["typescript-typing"]
+
+[[rules]]
+paths = ["clients/typescript/tests/lint/**"]
+groups = ["typescript-lint-tests"]
+
+[[rules]]
+paths = ["clients/typescript/tests/loader/**"]
+groups = ["typescript-loader"]
+
+[[rules]]
+paths = ["clients/typescript/tests/integration/**"]
+groups = ["typescript-integration"]
+
+[[rules]]
+paths = ["clients/typescript/tests/e2e/**"]
+groups = ["typescript-e2e-live"]
+
+[[rules]]
+paths = ["clients/typescript/**"]
+groups = ["typescript-unit"]
+
+# Rust client. The Rust docs check, the examples, the showcase and the
+# end-path bench are separate crates outside the root workspace. Their rules
+# come before the generic client rules.
+[[rules]]
+paths = ["clients/rust/horsies/.agents/skills/**", "clients/rust/tests/docs-check/**"]
+groups = ["docs-rust"]
+
+[[rules]]
+paths = ["clients/rust/examples/showcase/**"]
+groups = ["rust-showcase-check"]
+
+[[rules]]
+paths = ["clients/rust/examples/**"]
+groups = ["rust-examples-check"]
+
+[[rules]]
+paths = ["tools/end-path-bench/rust/**"]
+groups = ["rust-end-path-bench-check"]
+
+[[rules]]
+paths = ["clients/rust/tests/programs/**"]
+groups = ["rust-programs"]
+
+[[rules]]
+paths = ["clients/rust/tests/acme-billing/**"]
+groups = ["rust-acme"]
+
+[[rules]]
+paths = ["clients/rust/horsies/tests/**"]
+groups = ["rust-client-tests"]
+
+[[rules]]
+paths = ["clients/rust/horsies/**"]
+groups = ["rust-client-lib"]
+
+[[rules]]
+paths = ["clients/rust/**"]
+groups = ["rust-client-lib"]
+
+# Specification, fault harness and cross-client checks.
+[[rules]]
+paths = ["spec/**"]
+groups = ["spec-rules"]
+
+[[rules]]
+paths = ["faults/**"]
+groups = ["fault-unit"]
+
+[[rules]]
+paths = ["crossclient/bounds_core_inventory.tsv", "crossclient/bounds.toml"]
+groups = ["python-bounds-inventory"]
+
+[[rules]]
+paths = ["crossclient/**"]
+groups = ["crossclient-unit"]
+
+[[rules]]
+paths = ["ci/**"]
+groups = ["ci-selector"]
+
+# Documentation pages and top-level repository pages.
+[[rules]]
+paths = ["website/src/content/docs/rust/**"]
+groups = ["docs-python", "docs-rust"]
+
+[[rules]]
+paths = ["website/src/content/docs/typescript/**"]
+groups = ["docs-python", "docs-typescript"]
+
+[[rules]]
+paths = ["website/src/content/docs/**"]
+groups = ["docs-python"]
+
+[[rules]]
+paths = ["website/**", "**/*.md"]
+groups = ["docs-python"]
+
+# Test groups. `runner` is pytest, cargo, bun, node or shell. `targets` are the
+# test paths or name prefixes that the group covers, for quarantine matching.
+[groups.smoke-python-isolated]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'isolated'"
+timeout_seconds = 180
+runner = "pytest"
+targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
+
+[groups.smoke-python-shared-async]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'shared_async'"
+timeout_seconds = 180
+runner = "pytest"
+targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
+
+[groups.smoke-python-shared-thread]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'shared_thread'"
+timeout_seconds = 180
+runner = "pytest"
+targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
+
+[groups.smoke-typescript-isolated]
+command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_mod_04_one_seat.test.ts --timeout 180000 --test-name-pattern 'mod_04.*\\[isolated\\]'"
+timeout_seconds = 180
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/scenarios/test_mod_04_one_seat.test.ts"]
+
+[groups.smoke-typescript-shared-async]
+command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_mod_04_one_seat.test.ts --timeout 180000 --test-name-pattern 'mod_04.*\\[shared_async\\]'"
+timeout_seconds = 180
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/scenarios/test_mod_04_one_seat.test.ts"]
+
+[groups.smoke-typescript-shared-thread]
+command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_tsk_01_capture.test.ts --timeout 240000 --test-name-pattern 'tsk_01_capture.*\\[shared_thread\\]'"
+timeout_seconds = 240
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/scenarios/test_tsk_01_capture.test.ts"]
+
+[groups.smoke-rust-isolated]
+command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_isolated -- --exact --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["mod_04_isolated"]
+
+[groups.smoke-rust-shared-async]
+command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_shared_async -- --exact --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["mod_04_shared_async"]
+
+[groups.smoke-rust-shared-thread]
+command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_shared_thread -- --exact --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["mod_04_shared_thread"]
+
+[groups.smoke-fault-lost-begin-reply]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates -- --exact --test-threads 1"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"]
+
+[groups.core-claims]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::claims::tests -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::claims::tests"]
+
+[groups.core-broker-outbox]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::outbox:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::outbox::"]
+
+[groups.core-broker-ops]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::ops:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::ops::"]
+
+[groups.core-broker-migrations]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::migrations:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::migrations::"]
+
+[groups.core-broker-schedules]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::schedules:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::schedules::"]
+
+[groups.core-broker-partitions]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::partition_maintenance:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["broker::partition_maintenance::"]
+
+[groups.core-broker]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker:: -- --test-threads 4"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["broker::"]
+
+[groups.core-operations-caller]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::caller:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["operations::caller::"]
+
+[groups.core-operations-sends]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::sends:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["operations::sends::"]
+
+[groups.core-operations-commands]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::commands:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["operations::commands::"]
+
+[groups.core-operations-reads]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::reads:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["operations::reads::"]
+
+[groups.core-operations-wire]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::wire:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["operations::wire::"]
+
+[groups.core-operations]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations:: -- --test-threads 4"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["operations::"]
+
+[groups.core-worker-liveness-faults]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::liveness::fault_tests:: -- --test-threads 1"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["worker::liveness::fault_tests::"]
+
+[groups.core-worker-liveness]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::liveness::tests -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::liveness::tests"]
+
+[groups.core-worker-supervisor]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor::supervisor::tests -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::executor::supervisor::tests"]
+
+[groups.core-worker-slots]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor::slots:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::executor::slots::"]
+
+[groups.core-worker-executor]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor:: -- --test-threads 4"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["worker::executor::"]
+
+[groups.core-worker-serve]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::from_manifest:: -- --test-threads 4"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["worker::from_manifest::"]
+
+[groups.core-worker-recovery]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::recovery:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::recovery::"]
+
+[groups.core-worker-retry]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::retry:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::retry::"]
+
+[groups.core-worker-scheduler]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::scheduler:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::scheduler::"]
+
+[groups.core-worker-runner-beats]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::runner_beats:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::runner_beats::"]
+
+[groups.core-worker-lifecycle]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::worker:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["worker::worker::"]
+
+[groups.core-worker]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker:: -- --test-threads 4"
+timeout_seconds = 480
+runner = "cargo"
+targets = ["worker::"]
+
+[groups.core-workflow-engine]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib workflow_engine:: -- --test-threads 4"
+timeout_seconds = 420
+runner = "cargo"
+targets = ["workflow_engine::"]
+
+[groups.core-client]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib client:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["client::"]
+
+[groups.core-check]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib check:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["check::"]
+
+[groups.core-web]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib web:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["web::"]
+
+[groups.core-telemetry]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib telemetry:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["telemetry::"]
+
+[groups.core-core]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib core:: -- --test-threads 4"
+timeout_seconds = 360
+runner = "cargo"
+targets = ["core::"]
+
+[groups.core-feed]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib feed:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["feed::"]
+
+[groups.core-events]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib events:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["events::"]
+
+[groups.core-db]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib db:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["db::"]
+
+[groups.core-host]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib host:: -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["host::"]
+
+[groups.core-contracts]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test listener_contract --test log_message_errors --test partition_seed_guard --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["db_statement_layer", "listener_contract", "log_message_errors", "partition_seed_guard", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
+
+[groups.fallback]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test public_surface -- --test-threads 4"
+timeout_seconds = 180
+runner = "cargo"
+targets = ["public_surface"]
+
+[groups.python-unit]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/unit"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["clients/python/tests/unit"]
+
+[groups.python-typing]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/typing"
+timeout_seconds = 240
+runner = "pytest"
+targets = ["clients/python/tests/typing"]
+
+[groups.python-extension]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/extension"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["clients/python/tests/extension"]
+
+[groups.python-integration]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/integration"
+timeout_seconds = 420
+runner = "pytest"
+targets = ["clients/python/tests/integration"]
+
+[groups.python-e2e-scenarios]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_tsk_01_capture.py"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["clients/python/tests/e2e/scenarios/test_tsk_01_capture.py"]
+
+[groups.typescript-unit]
+command = "cd clients/typescript && bun test tests/unit"
+timeout_seconds = 240
+runner = "bun"
+targets = ["clients/typescript/tests/unit"]
+
+[groups.typescript-typing]
+command = "cd clients/typescript && bun test tests/typing"
+timeout_seconds = 180
+runner = "bun"
+targets = ["clients/typescript/tests/typing"]
+
+[groups.typescript-lint-tests]
+command = "cd clients/typescript && bun test tests/lint"
+timeout_seconds = 180
+runner = "bun"
+targets = ["clients/typescript/tests/lint"]
+
+[groups.typescript-loader]
+command = "cd clients/typescript && node --test tests/loader/*.test.ts"
+timeout_seconds = 180
+runner = "node"
+targets = ["clients/typescript/tests/loader"]
+
+[groups.typescript-eslint-plugin]
+command = "cd clients/typescript/eslint-plugin && node --test 'tests/**/*.test.ts'"
+timeout_seconds = 180
+runner = "node"
+targets = ["clients/typescript/eslint-plugin/tests"]
+
+[groups.typescript-integration]
+command = "cd clients/typescript && bun test tests/integration --timeout 120000"
+timeout_seconds = 480
+runner = "bun"
+targets = ["clients/typescript/tests/integration"]
+
+[groups.typescript-e2e-live]
+command = "cd clients/typescript && bun test ./tests/e2e/live_worker.test.ts --timeout 120000"
+timeout_seconds = 240
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/live_worker.test.ts"]
+
+[groups.rust-client-lib]
+command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 1"
+timeout_seconds = 240
+runner = "cargo"
+targets = ["horsies"]
+
+[groups.rust-client-tests]
+command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --tests -- --test-threads 1"
+timeout_seconds = 360
+runner = "cargo"
+targets = ["horsies"]
+
+[groups.rust-programs]
+command = "cargo test --offline --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["programs"]
+
+[groups.rust-acme]
+command = "cargo test --offline --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["acme-billing"]
+
+[groups.docs-rust]
+command = "cargo check --offline --locked --manifest-path clients/rust/tests/docs-check/Cargo.toml --all-targets"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-examples-check]
+command = "cargo check --offline --locked --examples --manifest-path clients/rust/examples/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-showcase-check]
+command = "cargo check --offline --locked --all-targets --manifest-path clients/rust/examples/showcase/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.rust-end-path-bench-check]
+command = "cargo check --offline --locked --manifest-path tools/end-path-bench/rust/Cargo.toml"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.docs-python]
+command = "cd clients/python && .venv/bin/python -m tests.docs_examples.check"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.docs-typescript]
+command = "cd clients/typescript && bun tests/docs-check/run.ts"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+[groups.spec-rules]
+command = "python3 -I spec/tools/test_check_parity_rules.py"
+timeout_seconds = 120
+runner = "shell"
+targets = []
+
+[groups.fault-unit]
+command = "clients/python/.venv/bin/pytest -q -p no:cacheprovider -c clients/python/pyproject.toml --rootdir . faults/tests_unit faults/tier1/tests_unit faults/tier2/tests_unit"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["faults/tests_unit", "faults/tier1/tests_unit", "faults/tier2/tests_unit"]
+
+[groups.python-bounds-inventory]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_bounds_registry.py"
+timeout_seconds = 120
+runner = "pytest"
+targets = ["clients/python/tests/unit/test_bounds_registry.py"]
+
+[groups.crossclient-unit]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider ../../crossclient/test_*.py"
+timeout_seconds = 180
+runner = "pytest"
+targets = ["crossclient"]
+
+[groups.ci-selector]
+command = "python3 -m unittest discover -s ci -p 'test_select_tests.py'"
+timeout_seconds = 120
+runner = "shell"
+targets = []

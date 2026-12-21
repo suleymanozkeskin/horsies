@@ -1,14 +1,17 @@
 //! Flash-sale campaign scenario.
 
-use chrono::{Duration, Utc};
-use horsies::TaskSendOptions;
+use chrono::{Duration, SubsecRound, Utc};
+use horsies::Deadline;
 
-use crate::tasks::promotions::update_price;
+use crate::tasks::promotions::{UpdatePrice, UpdatePriceInput};
 use crate::tuning;
+use crate::workflows::flash_sale::FlashSale;
 
 use super::{
-    bullet, heading, load_catalog, prepare_database, register_runtime, say, ScenarioResult,
+    bullet, heading, load_catalog, prepare_database, register_runtime, say, send_task,
+    start_workflow, ScenarioResult,
 };
+use horsies::{Graph, Task};
 
 /// The campaign of the expiring price updates.
 const PRICE_CAMPAIGN: &str = "flash-sale";
@@ -17,35 +20,27 @@ pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — flash sale");
     let (settings, store) = prepare_database().await?;
     let catalog = load_catalog(&store).await?;
-    let showcase = register_runtime(settings.sqlx_url())?;
+    let app = register_runtime(settings.sqlx_url())?;
     for campaign in ["flash-a", "flash-b"] {
-        let handle = showcase
-            .workflows
-            .flash_sale
-            .start()
-            .await
-            .map_err(|error| error.to_string())?;
-        bullet(format!("{campaign}: {}", handle.workflow_id()));
+        let workflow_id = start_workflow(&app, FlashSale::call(())).await?;
+        bullet(format!("{campaign}: {workflow_id}"));
     }
-    let good_until = Utc::now() + Duration::seconds(tuning::PRICE_GOOD_UNTIL_SECONDS);
-    let expiring = showcase
-        .tasks
-        .update_price
-        .with_options(TaskSendOptions::new().good_until(good_until));
+    let good_until =
+        (Utc::now() + Duration::seconds(tuning::PRICE_GOOD_UNTIL_SECONDS)).trunc_subsecs(6);
     for index in 0..tuning::EXPIRING_PRICE_SENDS {
         let entry = &catalog[index % catalog.len()];
-        let _update = expiring
-            .send(update_price::Input {
-                sku: entry.product.sku.clone(),
-                campaign_id: PRICE_CAMPAIGN.to_owned(),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+        let call = UpdatePrice::call(UpdatePriceInput {
+            sku: entry.product.sku.clone(),
+            campaign_id: PRICE_CAMPAIGN.to_owned(),
+        })
+        .deadline(Deadline::first_attempt_start_by(good_until));
+        let _update = send_task(&app, call).await?;
     }
     say(format!(
         "submitted {} expiring price updates",
         tuning::EXPIRING_PRICE_SENDS
     ));
     store.close().await;
+    app.close().await;
     Ok(())
 }

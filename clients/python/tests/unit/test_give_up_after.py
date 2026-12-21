@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from datetime import timedelta
+from typing import cast
 
 import pytest
 
@@ -28,8 +29,8 @@ def _wire_of(give_up_after: timedelta | None) -> object:
         refuse_sends_and_starts=False,
         give_up_after=give_up_after,
     )
-    config = inputs['config']
-    assert isinstance(config, dict)
+    # SAFETY: `compile_client_inputs` returns a bridge dict whose `config` entry is a JSON object
+    config = cast('dict[str, object]', inputs['config'])
     return config['give_up_after_micros']
 
 
@@ -63,6 +64,7 @@ def test_give_up_after_goes_to_the_core_as_whole_microseconds(give_up_after: tim
 def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_create(give_up_after: timedelta) -> None:
     created = horsies.AsyncHorsies.create(horsies.Definitions(), database=_DATABASE, give_up_after=give_up_after)
     assert isinstance(created, horsies.Err)
+    assert isinstance(created.error, horsies.InvalidConfig), created.error
     [problem] = created.error.problems
     assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
     assert problem.subject.text == 'give_up_after'
@@ -96,6 +98,7 @@ def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_test_runtime_c
         horsies.TestRuntime.create(horsies.Definitions(), url=_URL, give_up_after=give_up_after)
     )
     assert isinstance(created, horsies.Err)
+    assert isinstance(created.error, horsies.InvalidConfig), created.error
     [problem] = created.error.problems
     assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
     assert problem.subject.text == 'give_up_after'

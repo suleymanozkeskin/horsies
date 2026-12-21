@@ -37,7 +37,7 @@ macro_rules! failure_display {
     ($name:ident < $($param:ident),* > where $($bound:tt)*) => {
         impl<$($param),*> fmt::Display for $name<$($param),*> where $($bound)* {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
         impl<$($param),*> std::error::Error for $name<$($param),*> where $($bound)* {}
@@ -381,7 +381,7 @@ macro_rules! lost_text {
         impl<$($param),*> $name<$($param),*, LostReply> {
             /// The text to store for a later `repeat`. It holds the request's input: store it as private data.
             pub fn to_text(&self) -> String {
-                unimplemented!("API v10 design crate")
+                unimplemented!("API design crate")
             }
         }
     )*};
@@ -392,7 +392,7 @@ lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
     pub fn to_text(&self) -> String {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -430,7 +430,7 @@ pub enum LostCall {
 /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
 /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
 pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    unimplemented!("API v10 design crate")
+    unimplemented!("API design crate")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -578,7 +578,7 @@ pub enum EncodedWorkflowRunRef {
 impl EncodedWorkflowRunRef {
     /// The id of the run, whatever its form.
     pub fn id(&self) -> &WorkflowRunId {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -606,7 +606,7 @@ impl DeferredCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -816,7 +816,7 @@ pub enum NodeOutcome<T, E, N = NodeEndReason> {
 
 impl<T, E, N> From<Result<T, StepError<E, N>>> for NodeOutcome<T, E, N> {
     fn from(outcome: Result<T, StepError<E, N>>) -> Self {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -939,7 +939,7 @@ pub enum KeyedRun<R> {
 impl<R> fmt::Display for KeyedRun<R> {
     /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }
 
@@ -1341,6 +1341,6 @@ pub enum OutcomeKind {
 
 impl OutcomeKind {
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        unimplemented!("API design crate")
     }
 }

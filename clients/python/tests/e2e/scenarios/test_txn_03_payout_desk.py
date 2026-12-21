@@ -11,7 +11,7 @@ the held answer alone.
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final, cast
 
 import psycopg
 import pytest
@@ -21,7 +21,12 @@ from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import live_worker_id, wait_until
+from tests.e2e.scenarios.harness import (
+    IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+    WorkerProcess,
+    live_worker_id,
+    wait_until,
+)
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import wait_end
 from tests.e2e.scenarios.programs import rerun_desk
@@ -50,17 +55,27 @@ def _payout_rows(app_url: str) -> int:
     return int(row[0])
 
 
-async def _answer_of(app: horsies.AsyncHorsies, call: Any, *, wanted: type, what: str) -> Any:
+async def _answer_of[T](
+    app: horsies.AsyncHorsies, call: horsies.DeferredCall, *, wanted: type[T], what: str
+) -> T:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
-    async def read() -> Any | None:
-        answer = await app.call_answer(call)
-        return answer if isinstance(answer, wanted) else None
+    async def read() -> T | None:
+        # SAFETY: the callers pass a deferred call of the verb whose answer class `wanted` names.
+        raw: object = await app.call_answer(cast('horsies.AnyDeferredCall', call))
+        # SAFETY: `wanted` is the answer class that the caller named for the held call's verb.
+        asked = cast('type[object]', wanted)
+        if isinstance(raw, asked):
+            # SAFETY: `isinstance` checked the raw answer against the class that the caller named as `wanted`.
+            return cast('T', raw)
+        return None
 
     return await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def _commit_send(app: horsies.AsyncHorsies, prog: rerun_desk.Program, app_url: str) -> Any:
+async def _commit_send(
+    app: horsies.AsyncHorsies, prog: rerun_desk.Program, app_url: str
+) -> horsies.SendHeld[horsies.AnyTaskRunRef, horsies.DeferredCall]:
     """One application transaction on the app database: the payout row and a held keyed send of `pay_out`."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
@@ -71,7 +86,9 @@ async def _commit_send(app: horsies.AsyncHorsies, prog: rerun_desk.Program, app_
     return held
 
 
-async def _commit_rerun(app: horsies.AsyncHorsies, source: Any, app_url: str) -> Any:
+async def _commit_rerun(
+    app: horsies.AsyncHorsies, source: horsies.AnyTaskRunRef, app_url: str
+) -> horsies.RerunHeld[horsies.AnyTaskRunRef, horsies.DeferredCall]:
     """One application transaction on the app database: a held keyed rerun of `source` with the one rerun key."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
@@ -86,11 +103,13 @@ async def _commit_rerun(app: horsies.AsyncHorsies, source: Any, app_url: str) ->
 @pytest.mark.asyncio
 async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario: Scenario) -> None:
     prog = rerun_desk.program()
-    app_admin_url, app_db_name, app_db_url = create_temp_database()
-    relay: Any = None
+    app_admin_url, app_db_name, app_db_url = create_temp_database(
+        idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT
+    )
+    relay: WorkerProcess | None = None
     try:
         with psycopg.connect(app_db_url, autocommit=True) as setup_connection:
-            setup_connection.execute('CREATE TABLE e2e_payouts (ref text NOT NULL)')  # type: ignore[arg-type]
+            setup_connection.execute('CREATE TABLE e2e_payouts (ref text NOT NULL)')
         created = horsies.AsyncHorsies.create(
             prog.definitions,
             database=horsies.Database(url=scenario.url),

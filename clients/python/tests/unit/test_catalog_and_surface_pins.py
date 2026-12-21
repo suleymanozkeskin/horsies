@@ -10,6 +10,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from datetime import timedelta
+from typing import cast
 
 import pytest
 
@@ -20,18 +21,19 @@ from horsies._catalog import defaults as cat_defaults
 from horsies._catalog import events as cat_events
 from horsies._catalog import producer_metrics as cat_pm
 from horsies._catalog import wire_ops as wo
+from horsies.core import compile as compile_mod
 from horsies.core import refusals as refusal_mod
 # SAFETY: the test pins the behaviour of this private helper of the conftest: no public name exposes it
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
-from tests.v10_paths import V10_ROOT
+from tests.spec_paths import SPEC_ROOT
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V10_STUB_DIR = V10_ROOT / 'python' / 'horsies'
+_SPEC_STUB_DIR = SPEC_ROOT / 'python' / 'horsies'
 
 
-def _extract_v10_exported_names() -> set[str]:
+def _extract_spec_exported_names() -> set[str]:
     names: set[str] = set()
-    for pyi in sorted(_V10_STUB_DIR.glob('*.pyi')):
+    for pyi in sorted(_SPEC_STUB_DIR.glob('*.pyi')):
         tree = ast.parse(pyi.read_text(encoding='utf-8'))
         for node in tree.body:
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -63,12 +65,12 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 
 _CATALOG_ENUMS = _catalog_enum_classes()
 
-_IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
+_IN_SPEC_NOT_IN_CORE: dict[str, set[str]] = {
     # The core catalog does not name `create` and `check` as calls of a refusal yet.
     'CallName': {'CREATE', 'CHECK'},
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
-_IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
+_IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
     # Codes of the Rust client only (a panic strategy; an option that a typed schedule target does not take). The
     # worker seat check is on this surface.
     'CheckProblemCode': {
@@ -80,10 +82,10 @@ _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
 """Names that the generated core catalog has and the v10 public enum has not. The test fails when the core catalog removes one."""
 
 
-def test_v10_public_surface_exact_match() -> None:
+def test_public_surface_exact_match() -> None:
     """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
-    expected = _extract_v10_exported_names()
+    expected = _extract_spec_exported_names()
     assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
@@ -129,8 +131,8 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
             public = {m.name: m.value for m in pub_cls}
             wire = {m.name: m.value for m in enum_cls}
             assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
-            assert set(public) - set(wire) == _IN_V10_NOT_IN_CORE.get(enum_cls.__name__, set())
-            assert set(wire) - set(public) == _IN_CORE_NOT_IN_V10.get(enum_cls.__name__, set())
+            assert set(public) - set(wire) == _IN_SPEC_NOT_IN_CORE.get(enum_cls.__name__, set())
+            assert set(wire) - set(public) == _IN_CORE_NOT_IN_SPEC.get(enum_cls.__name__, set())
 
 
 def test_core_stub_names_match_built_extension() -> None:
@@ -184,32 +186,71 @@ def test_config_defaults_pinned_to_catalog(
 ) -> None:
     """Every v9 config dataclass takes its defaults from generated `_catalog/defaults.py`."""
     obj = checker()
+    database = horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db')
+    micros = timedelta(microseconds=1)
+    days = timedelta(days=1)
     match obj:
         case horsies.Database():
-            assert obj._pool_size == cat_defaults.DATABASE_POOL_SIZE
-            assert obj._acquire_timeout == cat_defaults.DATABASE_ACQUIRE_TIMEOUT
-            assert obj._recycle_after == cat_defaults.DATABASE_RECYCLE_AFTER
-            assert obj._tcp_user_timeout == cat_defaults.DATABASE_TCP_USER_TIMEOUT
+            compiled = compile_mod.compile_database_config(obj)
+            assert compiled['pool_size'] == cat_defaults.DATABASE_POOL_SIZE
+            assert compiled['acquire_timeout_us'] == cat_defaults.DATABASE_ACQUIRE_TIMEOUT // micros
+            assert compiled['recycle_after_us'] == cat_defaults.DATABASE_RECYCLE_AFTER // micros
+            assert compiled['tcp_user_timeout_us'] == cat_defaults.DATABASE_TCP_USER_TIMEOUT // micros
         case horsies.Cluster():
-            assert obj._stored_value_limit_bytes == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
-            assert obj._repeat_records == cat_defaults.CLUSTER_REPEAT_RECORDS
-            assert obj._worker_snapshots == cat_defaults.CLUSTER_WORKER_SNAPSHOTS
-            assert obj._incident_records == cat_defaults.CLUSTER_INCIDENT_RECORDS
-            assert obj._batches_at_once == cat_defaults.CLUSTER_BATCHES_AT_ONCE
-            assert obj._lock_entries_for_other_apps == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
+            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(), cluster=obj)
+            # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
+            settings = cast('dict[str, object]', app_defs['cluster_settings'])
+            assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
+            assert settings['request_record_days'] == cat_defaults.CLUSTER_REPEAT_RECORDS // days
+            assert settings['worker_snapshot_days'] == cat_defaults.CLUSTER_WORKER_SNAPSHOTS // days
+            assert settings['incident_record_days'] == cat_defaults.CLUSTER_INCIDENT_RECORDS // days
+            assert settings['batches_at_once'] == cat_defaults.CLUSTER_BATCHES_AT_ONCE
+            assert settings['lock_entries_for_other_apps'] == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
         case horsies.WorkflowPolicy():
-            assert obj._wake_up_crash_limit == cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT
-            assert obj._wake_up_time_limit == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT
-            assert obj._wake_up_time_slice == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE
-            assert obj._linger == cat_defaults.WORKFLOW_POLICY_LINGER
+            config = compile_mod.compile_client_config(
+                database=database,
+                worker=horsies.Worker('w1', workflows=obj),
+                scheduler=None,
+                app_databases=(),
+                telemetry=horsies.Telemetry(),
+                refuse_sends_and_starts=False,
+            )
+            # SAFETY: `compile_client_config` gives the worker as a bridge mapping that the core reads by key.
+            worker = cast('dict[str, object]', config['worker'])
+            # SAFETY: the compiled worker gives its workflow policy as a bridge mapping that the core reads by key.
+            workflows = cast('dict[str, object]', worker['workflows'])
+            assert workflows['wake_up_crash_limit'] == cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT
+            assert workflows['wake_up_time_limit_us'] == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT // micros
+            assert workflows['wake_up_time_slice_us'] == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE // micros
+            assert workflows['linger_us'] == cat_defaults.WORKFLOW_POLICY_LINGER // micros
         case horsies.Worker():
-            assert obj._claim_lease == cat_defaults.WORKER_CLAIM_LEASE
-            assert obj._beat_interval == cat_defaults.WORKER_BEAT_INTERVAL
-            assert obj._self_stop_after == cat_defaults.WORKER_SELF_STOP_AFTER
-            assert obj._liveness_margin == cat_defaults.WORKER_LIVENESS_MARGIN
-            assert obj._shutdown_wait_limit == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT
+            config = compile_mod.compile_client_config(
+                database=database,
+                worker=obj,
+                scheduler=None,
+                app_databases=(),
+                telemetry=horsies.Telemetry(),
+                refuse_sends_and_starts=False,
+            )
+            # SAFETY: `compile_client_config` gives the worker as a bridge mapping that the core reads by key.
+            worker = cast('dict[str, object]', config['worker'])
+            assert worker['claim_lease_us'] == cat_defaults.WORKER_CLAIM_LEASE // micros
+            assert worker['beat_interval_us'] == cat_defaults.WORKER_BEAT_INTERVAL // micros
+            assert worker['self_stop_after_us'] == cat_defaults.WORKER_SELF_STOP_AFTER // micros
+            assert worker['liveness_margin_us'] == cat_defaults.WORKER_LIVENESS_MARGIN // micros
+            assert worker['shutdown_wait_limit_us'] == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT // micros
         case horsies.Scheduler():
-            assert obj._check_interval == cat_defaults.SCHEDULER_CHECK_INTERVAL
+            config = compile_mod.compile_client_config(
+                database=database,
+                worker=None,
+                scheduler=obj,
+                app_databases=(),
+                telemetry=horsies.Telemetry(),
+                refuse_sends_and_starts=False,
+            )
+            # SAFETY: `compile_client_config` gives the scheduler as a bridge mapping that the core reads by key.
+            scheduler = cast('dict[str, object]', config['scheduler'])
+            assert scheduler['check_interval_us'] == cat_defaults.SCHEDULER_CHECK_INTERVAL // micros
 
 
 def test_core_public_constants_and_process_loss_codes() -> None:
@@ -326,13 +367,13 @@ def test_signal_refusal_alias_names_resolve() -> None:
     assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'
 
 
-def test_python_tests_have_no_absolute_v10_spec_paths() -> None:
+def test_python_tests_have_no_absolute_spec_paths() -> None:
     tests_dir = pathlib.Path(__file__).resolve().parents[1]
     targets = (
-        tests_dir / 'typing' / 'test_v10_typecheck.py',
-        tests_dir / 'integration' / 'test_v10_fixtures_check.py',
+        tests_dir / 'typing' / 'test_spec_typecheck.py',
+        tests_dir / 'integration' / 'test_spec_fixtures_check.py',
         tests_dir / 'unit' / 'test_catalog_and_surface_pins.py',
-        tests_dir / 'v10_programs_support.py',
+        tests_dir / 'spec_programs_support.py',
     )
     needle = '/' + 'Users/'
     offenders = [str(path.relative_to(tests_dir)) for path in targets if needle in path.read_text(encoding='utf-8')]

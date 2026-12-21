@@ -163,7 +163,7 @@ async def test_a_shared_row_whose_stored_options_have_no_timeout_fails_once_and_
             attempts = await app.attempts(run)
     _ = value
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
-    assert 'timeout' in out.reason.detail, out.reason.detail
+    assert out.reason.detail is not None and 'timeout' in out.reason.detail, out.reason.detail
     assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1
     assert _pids(tmp_path / 'ran') == [], 'the body ran'
 

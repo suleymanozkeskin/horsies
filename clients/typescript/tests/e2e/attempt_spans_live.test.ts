@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { Duration, Horsies } from "horsies";
 
-import { workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
+import { workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { startSpanCollector, spansOfEach } from "../support/otlp_spans.ts";
@@ -31,7 +31,7 @@ import {
 const TEST_TIMEOUT_MS = 120_000;
 
 const SPAN_APP_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/span_app.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 
 const LIVE_WAIT_MS = 30_000;
 const POLL_MS = 150;

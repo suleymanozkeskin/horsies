@@ -134,7 +134,7 @@ def test_a_declared_error_keeps_its_class_name_code_and_equality() -> None:
 # --- The hidden subclass is the public class to every reader: equality, repr, codec, copy, pickle ---
 
 
-def _public_class_instance(cls: type, **fields: object) -> object:
+def _public_class_instance(cls: type[object], **fields: object) -> object:
     """An instance of exactly the public class, made without the metaclass call (how a user-made one can exist)."""
     made = object.__new__(cls)
     for name, value in fields.items():
@@ -144,7 +144,10 @@ def _public_class_instance(cls: type, **fields: object) -> object:
 
 def _cancelled() -> horsies.Cancelled:
     return horsies.Cancelled(
-        code='CANCELLED', ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc), subject='run', detail='stopped'
+        code=horsies.CancelCause.CANCELLED_BY_OPERATOR,
+        ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        subject=horsies.ReasonSubject(call=horsies.CallName.CANCEL_RUN, target=None),
+        detail='stopped',
     )
 
 
@@ -199,12 +202,15 @@ def test_a_comparison_is_not_a_look() -> None:
 @pytest.mark.parametrize('how', ['copy', 'deepcopy', 'pickle'])
 def test_copy_and_pickle_give_an_equal_value_that_the_ledger_still_sees(how: str) -> None:
     original = horsies.NotCompleted(_cancelled())
-    copies = {
-        'copy': copy.copy,
-        'deepcopy': copy.deepcopy,
-        'pickle': lambda value: pickle.loads(pickle.dumps(value)),
-    }
-    again = copies[how](original)
+    match how:
+        case 'copy':
+            again = copy.copy(original)
+        case 'deepcopy':
+            again = copy.deepcopy(original)
+        case 'pickle':
+            again = pickle.loads(pickle.dumps(original))
+        case _:
+            raise AssertionError(how)
     assert again == original
     assert type(again) is type(original)
     ledger, token = begin_ledger()

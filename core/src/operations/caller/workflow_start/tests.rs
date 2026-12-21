@@ -663,7 +663,7 @@ async fn a_rerun_of_a_run_that_is_not_over_is_refused_before_the_callers_stateme
 }
 
 #[test]
-fn the_refusal_sets_are_the_v9_caller_unions_with_the_transient_class() {
+fn the_refusal_sets_are_the_expected_caller_unions_with_the_transient_class() {
     let sets: [(&[RefusalCode], &[RefusalCode]); 3] = [
         (
             StartWorkflowInCaller::REFUSALS,

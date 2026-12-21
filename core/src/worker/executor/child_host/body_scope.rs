@@ -183,7 +183,7 @@ impl BodyCarrier {
             Ok(carrier) => BodyCarrier::Carrier(carrier),
             Err(error) => {
                 tracing::error!(
-                    task_id = %task_id,
+                    task_run_id = %task_id,
                     error = %error,
                     "the trace carrier of task {task_id} is not one JSON object of texts, which \
                      the run frame decoder admits only: {error}; the attempt runs with no parent \

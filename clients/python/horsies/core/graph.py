@@ -159,6 +159,7 @@ def is_whole_value_input(static_json: str | None, bindings: list[BridgeDict]) ->
     return node_value_fields.get('field') == ''
 
 
+# SAFETY: `input_val` is the input of a node, a user value of any type; the function reads fields only from a mapping, a dataclass or a pydantic instance, and returns `None` for the rest.
 def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
     if isinstance(input_val, Mapping):
         # SAFETY: the isinstance above makes `input_val` a `Mapping` with unknown key and value types; `object` names them, and the next line checks that every key is a `str`.

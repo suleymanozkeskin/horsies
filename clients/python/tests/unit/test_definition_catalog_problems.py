@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Never
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ def _create(definitions: horsies.Definitions) -> horsies.Ok[horsies.AsyncHorsies
     return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL), worker=_worker())
 
 
-def _task(name: str) -> object:
+def _task(name: str) -> horsies.Task[int, int, Never]:
     @horsies.task(
         name,
         execution=Execution.SHARED,
@@ -53,7 +54,7 @@ def _task(name: str) -> object:
     return body
 
 
-def _async_workflow(name: str, *, version: int = 1, max_steps_per_segment: int = 1000) -> object:
+def _async_workflow(name: str, *, version: int = 1, max_steps_per_segment: int = 1000) -> horsies.DurableFunction[int, int, Never]:
     @horsies.durable_function(
         name,
         version=version,
@@ -143,7 +144,7 @@ def test_two_run_limits_with_one_name_give_run_limit_name_repeated_at_check_and_
     first = horsies.RunLimit('py6_same_limit', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
     second = horsies.RunLimit('py6_same_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
 
-    def task(name: str, limit: horsies.RunLimit) -> object:
+    def task(name: str, limit: horsies.RunLimit) -> horsies.Task[int, int, Never]:
         @horsies.task(
             name,
             execution=Execution.SHARED,

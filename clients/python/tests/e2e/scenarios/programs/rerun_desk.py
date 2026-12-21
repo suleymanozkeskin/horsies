@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -55,7 +55,7 @@ class Paid:
 
 
 def _starts_before(ref: str) -> int:
-    return len([start for start in ledger.body_starts(os.environ[ledger.DATABASE_URL_VARIABLE], 'pay_out') if start.key == ref])
+    return len([start for start in ledger.body_starts(environment.required_variable(ledger.DATABASE_URL_VARIABLE), 'pay_out') if start.key == ref])
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,7 @@ def program() -> Program:
 
 def app_databases_of_env() -> tuple[horsies.AppDatabase, ...]:
     """The `payouts` app database when its URL is in `HORSIES_APP_DATABASE_URL`."""
-    url = os.environ.get(APP_DATABASE_URL_VARIABLE)
+    url = environment.optional_variable(APP_DATABASE_URL_VARIABLE)
     if not url:
         return ()
     return (horsies.AppDatabase(PAYOUTS_DATABASE, url=url, relay_wake=horsies.RelayWake.poll(POLL_EVERY)),)
@@ -104,7 +104,7 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
     if name == 'app_poll':
         created = horsies.AsyncHorsies.create(
             program().definitions,
-            database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+            database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
             worker=_worker(),
             app_databases=app_databases_of_env(),
         )

@@ -16,7 +16,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -96,7 +96,7 @@ class Program:
     definitions: horsies.Definitions
     review_case: horsies.DurableFunction[Label, Reviewed, Any]
     score: horsies.Task[Label, Done, Any]
-    notify_analyst: horsies.Task[Label, Done, Any]
+    notify_analyst: horsies.Task[Label, Done, Never]
     archive_case: horsies.Task[Any, Archived, Any]
     hold_killed: horsies.Task[Label, Done, Any] | None
     hold_left: horsies.Task[Label, Done, Any] | None
@@ -110,48 +110,73 @@ class Program:
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    score = gated_task('ctl04_score', 'score', mode)
+    score: horsies.Task[Label, Done, Never] = gated_task('ctl04_score', 'score', mode)
 
+    notify_analyst: horsies.Task[Label, Done, Never]
+    archive_case: horsies.Task[horsies.RunEndHookInput[Label, Reviewed, Any], Archived, Never]
     if mode.blocking:
 
         @horsies.task('ctl04_notify_analyst', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def notify_analyst(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+        def notify_analyst_sync(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
             return _notify_sync(facts_of(attempt), attempt, value)
 
         @horsies.task('ctl04_archive_case', execution=execution, timeout=BODY_TIMEOUT, queue=ARCHIVE_QUEUE)
-        def archive_case(
+        def archive_case_sync(
             attempt: horsies.Attempt, value: horsies.RunEndHookInput[Label, Reviewed, Any]
         ) -> horsies.TaskResult[Archived]:
             ledger.record_start('archive', value.input.label, facts_of(attempt))
             ledger.apply_effect('archive', value.input.label, facts_of(attempt))
             return horsies.Ok(Archived(label=value.input.label))
 
-    else:
-        stop_kind = (
-            {'on_stop_request': horsies.OnStopRequest.LEAVE_TO_BODY} if mode is Mode.ISOLATED else {}
-        )
+        notify_analyst = notify_analyst_sync
+        archive_case = archive_case_sync
 
-        @horsies.task('ctl04_notify_analyst', execution=execution, timeout=GATED_BODY_TIMEOUT, **stop_kind)
-        async def notify_analyst(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    elif mode is Mode.ISOLATED:
+
+        @horsies.task(
+            'ctl04_notify_analyst', execution=horsies.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT,
+            on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+        )
+        async def notify_analyst_isolated(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
             return await _notify_async(facts_of(attempt), attempt, value)
 
         @horsies.task('ctl04_archive_case', execution=execution, timeout=BODY_TIMEOUT, queue=ARCHIVE_QUEUE)
-        async def archive_case(
+        async def archive_case_isolated(
             attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Reviewed, Any]
         ) -> horsies.TaskResult[Archived]:
             await ledger.record_start_async('archive', value.input.label, facts_of(attempt))
             await ledger.apply_effect_async('archive', value.input.label, facts_of(attempt))
             return horsies.Ok(Archived(label=value.input.label))
 
-    hold_killed: Any = None
-    hold_left: Any = None
+        notify_analyst = notify_analyst_isolated
+        archive_case = archive_case_isolated
+
+    else:
+
+        @horsies.task('ctl04_notify_analyst', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT)
+        async def notify_analyst_async(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+            return await _notify_async(facts_of(attempt), attempt, value)
+
+        @horsies.task('ctl04_archive_case', execution=execution, timeout=BODY_TIMEOUT, queue=ARCHIVE_QUEUE)
+        async def archive_case_async(
+            attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Reviewed, Any]
+        ) -> horsies.TaskResult[Archived]:
+            await ledger.record_start_async('archive', value.input.label, facts_of(attempt))
+            await ledger.apply_effect_async('archive', value.input.label, facts_of(attempt))
+            return horsies.Ok(Archived(label=value.input.label))
+
+        notify_analyst = notify_analyst_async
+        archive_case = archive_case_async
+
+    hold_killed: horsies.Task[Label, Done, Any] | None = None
+    hold_left: horsies.Task[Label, Done, Any] | None = None
     if mode is Mode.ISOLATED:
 
         @horsies.task(
             'ctl04_hold_killed', execution=horsies.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT,
             cancel_grace=KILL_GRACE, on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
         )
-        def hold_killed(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+        def hold_killed_sync(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
             """Ignores every stop request: it ends only when the gate opens, or when its process is killed."""
             ledger.record_start('hold_killed', value.label, facts_of(attempt))
             closed = ledger.wait_gate(f'hold_killed:{value.label}')
@@ -164,7 +189,7 @@ def program(mode: Mode) -> Program:
             'ctl04_hold_left', execution=horsies.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT,
             cancel_grace=LEFT_GRACE, on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
         )
-        def hold_left(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+        def hold_left_sync(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
             """Ignores every stop request and is not killed: it ends when the gate opens."""
             ledger.record_start('hold_left', value.label, facts_of(attempt))
             closed = ledger.wait_gate(f'hold_left:{value.label}')
@@ -173,13 +198,17 @@ def program(mode: Mode) -> Program:
             ledger.apply_effect('hold_left', value.label, facts_of(attempt))
             return horsies.Ok(Done(stage='hold_left', label=value.label))
 
+        hold_killed = hold_killed_sync
+        hold_left = hold_left_sync
+
     hooks = (horsies.EndHook.task(archive_case),)
+    review_case: horsies.DurableFunction[Label, Reviewed, Any]
     if mode.blocking:
 
         @horsies.durable_function(
             'ctl04_review_case', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, end_hooks=hooks
         )
-        def review_case(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
+        def review_case_sync(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
             match ctx.send(notify_analyst, value):
                 case horsies.Sent():
                     pass
@@ -191,17 +220,20 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+        review_case = review_case_sync
+
     elif mode is Mode.ISOLATED:
 
         @horsies.durable_function(
             'ctl04_review_case', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, end_hooks=hooks
         )
-        async def review_case(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
+        async def review_case_isolated(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
             match await ctx.send(notify_analyst, value):
                 case horsies.Sent():
                     pass
                 case horsies.NotSent() as failure:
                     return failure
+            assert hold_killed is not None and hold_left is not None
             match await ctx.send(hold_killed, value):
                 case horsies.Sent():
                     pass
@@ -218,12 +250,14 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+        review_case = review_case_isolated
+
     else:
 
         @horsies.durable_function(
             'ctl04_review_case', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, end_hooks=hooks
         )
-        async def review_case(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
+        async def review_case_async(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Reviewed, Any]:
             match await ctx.send(notify_analyst, value):
                 case horsies.Sent():
                     pass
@@ -235,13 +269,14 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
+        review_case = review_case_async
+
     extra = tuple(t for t in (hold_killed, hold_left) if t is not None)
     definitions = horsies.Definitions(tasks=(score, notify_analyst, archive_case, *extra), workflows=(review_case,))
     return Program(
         mode=mode, definitions=definitions, review_case=review_case, score=score, notify_analyst=notify_analyst,
         archive_case=archive_case, hold_killed=hold_killed, hold_left=hold_left,
     )
-
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:
     worker = mixed_worker(f'ctl04-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)

@@ -35,7 +35,8 @@ DEFINITIONS = horsies.Definitions(tasks=(_step, ok_task))
 DEFINITIONS_NO_7D = horsies.Definitions(tasks=(_step, _one_day_task))
 
 
-def _refused_as_task_not_queued(outcome: Any) -> None:
+# SAFETY: the send outcomes are of different shapes; the helper narrows the refusal that all of them give
+def _refused_as_task_not_queued(outcome: object) -> None:
     assert isinstance(outcome, horsies.NotSent), outcome
     reason = outcome.reason
     assert isinstance(reason, horsies.DeployError), outcome
@@ -50,6 +51,7 @@ async def test_a_send_of_a_database_step_task_is_not_sent_task_not_queued(
 ) -> None:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
+        # SAFETY: the public signature takes a Task; the test passes a database step task on purpose
         outcome = await runtime.app.send(cast('Any', _step), Num(1))
     _refused_as_task_not_queued(outcome)
 
@@ -62,6 +64,7 @@ async def test_a_keyed_send_of_a_database_step_task_is_not_sent_task_not_queued(
 ) -> None:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
+        # SAFETY: the public signature takes a Task; the test passes a database step task on purpose
         outcome = await runtime.app.send_keyed(cast('Any', _step), Num(1), key=horsies.Once.forever('sdb-key'))
     _refused_as_task_not_queued(outcome)
 
@@ -74,5 +77,6 @@ async def test_a_batch_send_of_a_database_step_task_is_not_sent_task_not_queued(
 ) -> None:
     runtime = await open_runtime(definitions, db_url)
     async with runtime:
+        # SAFETY: the public signature takes a Task; the test passes a database step task on purpose
         outcome = await runtime.app.send_batch(cast('Any', _step), (horsies.SendItem(Num(1)),))
     _refused_as_task_not_queued(outcome)

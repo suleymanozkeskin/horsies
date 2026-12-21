@@ -30,7 +30,7 @@ import type { RefusedDeclaration } from "../support/declared_numbers.ts";
 import { oneCauseCases } from "../support/one_cause_cases.ts";
 
 const PROGRAM_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/call_kind_program.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
 const WAIT = Duration.seconds(20);
 const LIVE_WAIT_MS = 30_000;

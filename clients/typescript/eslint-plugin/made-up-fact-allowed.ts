@@ -16,10 +16,10 @@ const NO_ERRORS =
 
 /** The allowed sites of each module, by the path under `horsies/src/`. */
 export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeUpFact[]>> = {
-  "v9/caller_tx.ts": [
+  "engine/caller_tx.ts": [
     { text: "params ?? []", reason: API_DEFAULT },
   ],
-  "v9/context.ts": [
+  "engine/context.ts": [
     { text: "def._signature.errors ?? []", reason: NO_ERRORS },
     { text: "def?._signature?.errors ?? []", reason: NO_ERRORS },
     { text: "options.runningSteps ?? \"STOP_RUNNING_STEPS\"", reason: API_DEFAULT },
@@ -27,11 +27,11 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "options?.onSignal ?? []", reason: API_DEFAULT },
     { text: "out.errorMessage ?? \"recorded value too large\"", reason: LOCAL_DETAIL },
   ],
-  "v9/results.ts": [
+  "engine/results.ts": [
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],
-  "v9/subsurfaces.ts": [
+  "engine/subsurfaces.ts": [
     { text: "options?.reasons !== undefined ? [...options.reasons] : []", reason: API_DEFAULT },
   ],
-  "v9/wire_convert.ts": [],
+  "engine/wire_convert.ts": [],
 };

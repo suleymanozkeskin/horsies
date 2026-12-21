@@ -41,8 +41,8 @@ import {
 } from "../../horsies/src/index.ts";
 import type { Cluster, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { problemsOfRefusedCheck } from "../../horsies/src/v9/native_problems.ts";
-import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
+import { problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
+import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
 const QUEUE = Queue("occ_queue", { priority: 10 });

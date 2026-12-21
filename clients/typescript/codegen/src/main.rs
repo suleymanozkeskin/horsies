@@ -2,7 +2,7 @@
 //! `horsies` npm package that come from horsies-core.
 //!
 //! The modules go to `src/_catalog/` of the package folder, except
-//! `src/v9/reason_codes.ts` (see [`reason_codes`]). Each one starts
+//! `src/engine/reason_codes.ts` (see [`reason_codes`]). Each one starts
 //! with [`ts_text::GENERATED_HEADER`]. The output set is in
 //! [`output::render_package`]: the core's modules and the package version,
 //! which `write` and `check` read from the `package.json` of the package

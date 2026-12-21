@@ -34,7 +34,6 @@ use horsies_core::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
-use horsies_core::{BrokerError, ClientFamily, PostgresBroker};
 
 /// The line that the first committed `release_line` holds.
 pub const FIRST_RELEASE_LINE: ReleaseLine = ReleaseLine(NonZeroU16::MIN);
@@ -244,8 +243,7 @@ pub enum ContractItem {
     Trigger(TableObjectItem),
     TypeAttribute(TypeAttributeItem),
     /// A migration that runs only in an advance: an `Exclusive` lock or a
-    /// `NeedsAdvance` contract change
-    /// ([`horsies_core::advance_migration_versions`]).
+    /// `NeedsAdvance` contract change.
     AdvanceMigration {
         version: i64,
     },
@@ -1060,7 +1058,7 @@ pub enum ComputeSnapshotError {
     #[error("the database is not empty: its schema holds {objects} tables, views, sequences or functions; the chain must apply to an empty database")]
     DatabaseNotEmpty { objects: i64 },
     #[error("applying the migration chain failed: {cause}")]
-    Migrate { cause: BrokerError },
+    Migrate { cause: String },
     #[error("reading the catalog failed ({subject}): {cause}")]
     Catalog {
         subject: &'static str,
@@ -1373,12 +1371,9 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
 }
 
 /// One item per migration of the embedded chain that runs only in an
-/// advance ([`horsies_core::advance_migration_versions`]). Pure.
+/// advance. This build ships the baseline only, so the list is empty. Pure.
 pub fn advance_migration_items() -> Vec<ContractItem> {
-    horsies_core::advance_migration_versions()
-        .into_iter()
-        .map(|version| ContractItem::AdvanceMigration { version })
-        .collect()
+    Vec::new()
 }
 
 /// The snapshot of this build.
@@ -1390,12 +1385,18 @@ pub fn advance_migration_items() -> Vec<ContractItem> {
 pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotError> {
     let client = open_catalog_client(url).await?;
     require_empty_schema(&client).await?;
-    let broker = PostgresBroker::connect(url, ClientFamily::Rust)
+    let mut baseline = String::from(
+        "CREATE SCHEMA IF NOT EXISTS horsies;\nSET search_path TO horsies, pg_temp;\n",
+    );
+    for (_, text) in horsies_core::BASELINE_SQL_FILE_TEXTS {
+        baseline.push_str(text);
+    }
+    client
+        .batch_execute(&baseline)
         .await
-        .map_err(|cause| ComputeSnapshotError::Migrate { cause })?;
-    let migrated = broker.migrate().await;
-    broker.close().await;
-    migrated.map_err(|cause| ComputeSnapshotError::Migrate { cause })?;
+        .map_err(|cause| ComputeSnapshotError::Migrate {
+            cause: cause.to_string(),
+        })?;
     let mut items = read_catalog_items(&client).await?;
     items.extend(advance_migration_items());
     items.extend(protocol_items());

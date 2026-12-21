@@ -11,12 +11,12 @@ import { describe, test } from "node:test";
 import { Client } from "pg";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, implement, Retention, Retry } from "../../horsies/src/v9/definitions.ts";
-import { ok } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
-import type { TaskResult } from "../../horsies/src/v9/types.ts";
+import { Definitions, defineTask, implement, Retention, Retry } from "../../horsies/src/engine/definitions.ts";
+import { ok } from "../../horsies/src/engine/results.ts";
+import { h } from "../../horsies/src/engine/schema.ts";
+import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
+import { Duration } from "../../horsies/src/engine/units.ts";
+import type { TaskResult } from "../../horsies/src/engine/types.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

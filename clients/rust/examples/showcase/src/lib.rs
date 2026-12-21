@@ -1,4 +1,4 @@
-//! Acme Clothing showcase domain, database store, and settings.
+//! Acme Clothing showcase domain, database store, tasks, workflows and settings.
 
 pub mod app;
 pub mod domain;

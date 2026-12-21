@@ -10,9 +10,9 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, MutableMapping
 from datetime import timedelta
-from typing import Any, overload
+from typing import Any, Never, overload
 
 import psutil
 import pytest
@@ -28,12 +28,12 @@ from tests.e2e.worker_apps import (
     repair_live_flow,
     thread_gil_task,
 )
-from tests.v10_programs_support import install_all_fake_clients
+from tests.spec_programs_support import install_all_fake_clients
 
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-type _AsgiMessage = Mapping[str, object]  # kein-slop: ignore[no-unsafe-dict-values] -- the message type of horsies.AsgiApp, which the ASGI 3.0 standard fixes
+type _AsgiMessage = MutableMapping[str, Any]  # SAFETY: an ASGI message is the ASGI 3.0 message mapping; each read narrows the value.
 
 
 @contextlib.asynccontextmanager
@@ -43,7 +43,7 @@ async def _running_worker(
     *,
     extra_env: dict[str, str] | None = None,
     own_process_group: bool = False,
-) -> AsyncIterator[subprocess.Popen[str]]:
+) -> AsyncGenerator[subprocess.Popen[str]]:
     """Launch a real `horsies.core.cli worker <locator>` subprocess and stop it cleanly on exit.
 
     With `own_process_group` the worker leads a new process group, so a test can send a signal to the whole group."""
@@ -467,7 +467,7 @@ async def test_live_worker_shared_async_and_contextvars(db_url: str) -> None:
         async with _producer(RUNTIME_MODES_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             tags = ('seat-a', 'seat-b', 'seat-c', 'seat-d')
-            refs = []
+            refs: list[tuple[str, horsies.TaskRunRef[str, str, Never]]] = []
             for tag in tags:
                 sent = await _send_ready(app, ctx_isolation_task, tag)
                 assert isinstance(sent, horsies.Sent), sent
@@ -476,7 +476,7 @@ async def test_live_worker_shared_async_and_contextvars(db_url: str) -> None:
             results = await asyncio.gather(
                 *(app.wait(ref, max_wait=timedelta(seconds=15)) for _, ref in refs)
             )
-            pids = set()
+            pids: set[str] = set()
             for (tag, _), res in zip(refs, results, strict=True):
                 assert isinstance(res, horsies.Completed), res
                 assert f'before=unset:after={tag}:att=1' in res.value
@@ -640,3 +640,10 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
             assert any(m.get('type') == 'http.response.start' for m in sent_messages)
         # Keep worker handle alive until context exits and verifies clean SIGTERM + zero leaked children.
         assert proc.poll() is None
+
+# Public names of the shared live-worker helpers: other test modules import these.
+producer = _producer
+running_worker = _running_worker
+send_ready = _send_ready
+start_ready = _start_ready
+wait_for_live_worker = _wait_for_live_worker

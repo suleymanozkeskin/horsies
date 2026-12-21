@@ -265,8 +265,9 @@ async def test_a_carrier_over_the_bound_is_refused_as_an_invalid_call(db_url: st
         ) -> Context:
             return context if context is not None else Context()
 
-        def fields(self) -> tuple[str, ...]:
-            return ('traceparent',)
+        @property
+        def fields(self) -> set[str]:
+            return {'traceparent'}
 
     server, _collector = _start_collector()
     original = get_global_textmap()

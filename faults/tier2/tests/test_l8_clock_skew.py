@@ -25,7 +25,12 @@ import pytest
 import horsies
 from faults.tier1.app.instance import fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
-from faults.tier1.harness.db import ensure_external_tables, fetch_worker_beat_state, wait_postgres
+from faults.tier1.harness.db import (
+    ensure_external_tables,
+    fetch_worker_beat_state,
+    set_current_database_idle_timeout,
+    wait_postgres,
+)
 from faults.tier1.harness.public_api import db_uuid_of, read_task_detail, wait_task_detail
 from faults.tier1.harness.report import RowRecord
 from faults.tier2.app.instance import app, l8_hold_echo
@@ -368,6 +373,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             _write_atomic_marker(tier2_env.shared_dir / REINIT_FAKETIME_MARKER)
             await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, 'pg-faketime')
             await asyncio.to_thread(wait_postgres, faketime_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+            await asyncio.to_thread(set_current_database_idle_timeout, faketime_db_url)
             pg_start_state = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-faketime')
             pg_start_postmaster = await asyncio.to_thread(fetch_pg_postmaster_start_time, faketime_db_url)
             repointed = await asyncio.to_thread(

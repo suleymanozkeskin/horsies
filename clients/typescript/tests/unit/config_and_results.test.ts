@@ -26,9 +26,9 @@ import {
 } from "../../horsies/src/index.ts";
 import type { SignalAwaitingReply } from "../../horsies/src/index.ts";
 import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
-import { refusalFromRecord } from "../../horsies/src/v9/results.ts";
-import { brand } from "../../horsies/src/v9/types.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import { refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import { brand } from "../../horsies/src/engine/types.ts";
 
 const VALID_DB_URL = "postgresql://postgres:secret@127.0.0.1:5432/horsies_test";
 const VALID_SESSION_URL = "postgresql://postgres:secret@127.0.0.1:5433/horsies_test";

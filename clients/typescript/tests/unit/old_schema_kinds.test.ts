@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decodeSchemaBytes as decodeSchemaBytesResult, h } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes as decodeSchemaBytesResult, h } from "../../horsies/src/engine/schema.ts";
 import { decodeSchemaBytes, encodeSchemaBytes, SchemaValidationError } from "../support/schema_throwing.ts";
-import { Instant } from "../../horsies/src/v9/value_kinds.ts";
-import type { Schema } from "../../horsies/src/v9/types.ts";
+import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import type { Schema } from "../../horsies/src/engine/types.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const text = (data: Uint8Array): string => new TextDecoder().decode(data);

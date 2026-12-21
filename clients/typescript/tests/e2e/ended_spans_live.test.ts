@@ -17,7 +17,7 @@ import { withTempDatabase } from "../support/pg.ts";
 const TEST_TIMEOUT_MS = 120_000;
 
 const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 
 const TASK_NAME = "e2e_span_hold";
 const SPAN_WAIT_MS = 20_000;

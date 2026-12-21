@@ -7,6 +7,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, get_args
 
+
+type _HistoryEvent = (
+    horsies.WakeUpEndedEvent | horsies.WorkflowRunStartedEvent | horsies.WorkflowRunEndedEvent | horsies.SignalAcceptedEvent
+)
+
 import uuid
 
 import horsies
@@ -124,20 +129,20 @@ def test_an_unknown_app_name_is_an_attribute_error() -> None:
 # --- The quiet judge --------------------------------------------------------------------------------------------------
 
 
-def wake_up(began: int, ended_how: horsies.WakeUpEndCode = horsies.WakeUpEndCode.SUSPENDED) -> tuple[datetime, Any]:
+def wake_up(began: int, ended_how: horsies.WakeUpEndCode = horsies.WakeUpEndCode.SUSPENDED) -> tuple[datetime, _HistoryEvent]:
     event = horsies.WakeUpEndedEvent(None, None, 1, at(began), at(began + 1), 0, ended_how, None, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     return at(began + 1), event
 
 
-def started() -> tuple[datetime, Any]:
+def started() -> tuple[datetime, _HistoryEvent]:
     return at(0), horsies.WorkflowRunStartedEvent(None, 'gen_durable', 1, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
-def ended() -> tuple[datetime, Any]:
+def ended() -> tuple[datetime, _HistoryEvent]:
     return at(30), horsies.WorkflowRunEndedEvent(None, horsies.RunEndKind.COMPLETED, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
-def accepted(second: int) -> tuple[datetime, Any]:
+def accepted(second: int) -> tuple[datetime, _HistoryEvent]:
     return at(second), horsies.SignalAcceptedEvent(None, 'gen_note', horsies.SignalDelivery.BUFFERED)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
