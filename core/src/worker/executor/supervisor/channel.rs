@@ -308,7 +308,28 @@ pub(super) fn enqueue(
 ) -> Enqueued {
     let new = match frame {
         ChildFrame::EndProgress(new) => new,
-        other => return push_within_bound(frames, other, bound),
+        other @ (ChildFrame::Ready(_)
+        | ChildFrame::BootFailed(_)
+        | ChildFrame::Result(_)
+        | ChildFrame::BodyReturned(_)
+        | ChildFrame::LeftWorkEnded(_)
+        | ChildFrame::LeftWorkStuck(_)
+        | ChildFrame::SharedResult(_)
+        | ChildFrame::DeadlineFired(_)
+        | ChildFrame::SecondCancel(_)
+        | ChildFrame::CancelFired(_)
+        | ChildFrame::RunCancelled(_)
+        | ChildFrame::RunStuck(_)
+        | ChildFrame::LeftoverCancel(_)
+        | ChildFrame::LeftoverStuck(_)
+        | ChildFrame::IsolatedEndPath(_)
+        | ChildFrame::LoopBlocked(_)
+        | ChildFrame::HandlerStats(_)
+        | ChildFrame::NoticeEvents(_)
+        | ChildFrame::WakeUpEnded(_)
+        | ChildFrame::WakeUpEndNotWritten(_)
+        | ChildFrame::WakeUpStuck(_)
+        | ChildFrame::AttemptCall(_)) => return push_within_bound(frames, other, bound),
     };
     let last_of_run = frames
         .iter_mut()
@@ -413,7 +434,27 @@ async fn read_frames(
                         }
                     }
                 }
-                other => other,
+                other @ (ChildFrame::Ready(_)
+                | ChildFrame::BootFailed(_)
+                | ChildFrame::Result(_)
+                | ChildFrame::BodyReturned(_)
+                | ChildFrame::LeftWorkEnded(_)
+                | ChildFrame::LeftWorkStuck(_)
+                | ChildFrame::SharedResult(_)
+                | ChildFrame::DeadlineFired(_)
+                | ChildFrame::SecondCancel(_)
+                | ChildFrame::CancelFired(_)
+                | ChildFrame::RunCancelled(_)
+                | ChildFrame::RunStuck(_)
+                | ChildFrame::LeftoverCancel(_)
+                | ChildFrame::LeftoverStuck(_)
+                | ChildFrame::EndProgress(_)
+                | ChildFrame::IsolatedEndPath(_)
+                | ChildFrame::LoopBlocked(_)
+                | ChildFrame::HandlerStats(_)
+                | ChildFrame::WakeUpEnded(_)
+                | ChildFrame::WakeUpEndNotWritten(_)
+                | ChildFrame::WakeUpStuck(_)) => other,
             };
             let enqueued = {
                 let mut inbox = shared.lock();
@@ -449,10 +490,17 @@ async fn read_frames(
                 inbox.partial = partial_of(&reader);
                 inbox.reception.note_bytes(last_read_at);
             }
-            Err(error) => match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                kind => return shared.end(ReaderEnd::ReadFailed(kind), &reader),
-            },
+            Err(error) =>
+            {
+                #[allow(
+                    clippy::wildcard_enum_match_arm,
+                    reason = "io::ErrorKind is non-exhaustive; every other read error ends the channel"
+                )]
+                match error.kind() {
+                    io::ErrorKind::Interrupted => {}
+                    kind => return shared.end(ReaderEnd::ReadFailed(kind), &reader),
+                }
+            }
         }
         // New bytes are a change for a drain after a death.
         shared.notify.notify_one();

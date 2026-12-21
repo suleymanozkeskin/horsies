@@ -190,13 +190,30 @@ pub(crate) async fn rerun_task(
             }
             match probe_operator_command_repeat(pool, log, command_id)
                 .await
-                .map_err(|err| match err {
-                    crate::broker::run_limits::RunLimitError::Broker(b) => {
-                        TaskRerunError::Broker(b)
+                .map_err(|err| {
+                    match err {
+                        crate::broker::run_limits::RunLimitError::Broker(b) => {
+                            TaskRerunError::Broker(b)
+                        }
+                        other @ (crate::broker::run_limits::RunLimitError::MaxOpenOutOfRange {
+                            ..
+                        }
+                        | crate::broker::run_limits::RunLimitError::InvalidLimitName { .. }
+                        | crate::broker::run_limits::RunLimitError::InvalidOperatorReason {
+                            ..
+                        }
+                        | crate::broker::run_limits::RunLimitError::InvalidCommandId { .. }
+                        | crate::broker::run_limits::RunLimitError::NotRegistered { .. }
+                        | crate::broker::run_limits::RunLimitError::RequestRecordLostToRetention {
+                            ..
+                        }
+                        | crate::broker::run_limits::RunLimitError::CommandIdReused { .. }
+                        | crate::broker::run_limits::RunLimitError::OutcomeUnknown { .. }) => {
+                            TaskRerunError::CorruptCommandRecord {
+                                reason: other.to_string(),
+                            }
+                        }
                     }
-                    other => TaskRerunError::CorruptCommandRecord {
-                        reason: other.to_string(),
-                    },
                 })? {
                 OperatorCommandRepeatProbe::AlreadyApplied {
                     command_id,
@@ -403,7 +420,21 @@ fn map_rerun_send_error(err: SendTaskError) -> Result<TaskRerunAnswer, TaskRerun
         SendTaskError::TaskRunIdConflict { task_run_id } => Ok(TaskRerunAnswer::Refused(
             TaskRerunRefusal::TaskRunIdConflict { task_run_id },
         )),
-        other => Err(TaskRerunError::Send(other)),
+        other @ (SendTaskError::Validation(_)
+        | SendTaskError::ClusterSettingsNotRegistered
+        | SendTaskError::ValueOverRegisteredLimit { .. }
+        | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::ClientClockSkewTooLarge { .. }
+        | SendTaskError::DueTimeOverMaximum { .. }
+        | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::RetentionClassNotRegistered { .. }
+        | SendTaskError::TaskNotRegistered { .. }
+        | SendTaskError::TaskNotQueued { .. }
+        | SendTaskError::QueueNotRegistered { .. }
+        | SendTaskError::QueueNotServedForTaskMode { .. }
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::OutcomeUnknown { .. }
+        | SendTaskError::Broker(_)) => Err(TaskRerunError::Send(other)),
     }
 }
 

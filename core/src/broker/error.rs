@@ -245,7 +245,26 @@ impl BrokerError {
             Self::Statement(StatementFailure::StatementRefused { cause, .. }) => {
                 cause.server_error().code().code() == "55P03"
             }
-            _ => false,
+            Self::Statement(
+                StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
+            )
+            | Self::InvalidWorkflowNodeStatus
+            | Self::Serialization(_)
+            | Self::InvalidStatus(_)
+            | Self::InvalidExecutionClass(_)
+            | Self::ConnectionFailed(_)
+            | Self::InvalidConnectionSettings(_)
+            | Self::ClientFamilyMismatch { .. }
+            | Self::SchemaRefused(_)
+            | Self::InstallLock(_)
+            | Self::ListenerClosed
+            | Self::TerminalizationContract(_)
+            | Self::HistoryReadContract(_)
+            | Self::ClaimContract(_)
+            | Self::EndingCauseMissing { .. }
+            | Self::PoolSettings(_)
+            | Self::RowDecode(_)
+            | Self::ProcessRuntime(_) => false,
         }
     }
 

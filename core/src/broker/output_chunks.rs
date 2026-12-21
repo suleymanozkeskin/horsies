@@ -245,7 +245,12 @@ pub async fn append_output_chunk(
         ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
             OutputChunkError::ChunkTooLarge { actual, limit }
         }
-        other => OutputChunkError::Codec(other),
+        other @ (ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => OutputChunkError::Codec(other),
     })?;
     if stored.len() > CodecRole::OutputChunk.max_stored_bytes() {
         return Err(OutputChunkError::ChunkTooLarge {

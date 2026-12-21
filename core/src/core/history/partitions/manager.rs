@@ -481,7 +481,9 @@ async fn ensure_class_partition_ddl(
                 LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
                     Ok(LeafCreation::AlreadyAttached)
                 }
-                _ => Err(HistoryError::Statement(failure)),
+                LeafAttachState::Attached { .. }
+                | LeafAttachState::Detached
+                | LeafAttachState::Absent => Err(HistoryError::Statement(failure)),
             }
         }
         Err(failure) => {
@@ -593,7 +595,9 @@ async fn ensure_period_leaf(
                 {
                     Ok(LeafCreation::AlreadyAttached)
                 }
-                _ => Err(HistoryError::Statement(failure)),
+                LeafAttachState::Attached { .. }
+                | LeafAttachState::Detached
+                | LeafAttachState::Absent => Err(HistoryError::Statement(failure)),
             }
         }
         Err(error) => {

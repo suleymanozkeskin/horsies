@@ -1659,7 +1659,17 @@ async fn run_backstops(generation: &mut Generation) {
                 RunStopReport::EndPathReported { work } => {
                     EndPathLog::Reported { work: work.get() }
                 }
-                _ => EndPathLog::NotReported,
+                RunStopReport::NotReported
+                | RunStopReport::DeadlineReported
+                | RunStopReport::SecondCancelReported
+                | RunStopReport::StuckReported
+                | RunStopReport::LeftoverCancelReported { .. }
+                | RunStopReport::LeftoverStuckReported { .. }
+                | RunStopReport::CancelRequested { .. }
+                | RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. } => EndPathLog::NotReported,
             };
             due.push((
                 seat.run,

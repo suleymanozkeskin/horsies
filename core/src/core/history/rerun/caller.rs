@@ -1118,7 +1118,20 @@ pub(crate) fn caller_transaction(
     match row.value(statement, CALLER_TRANSACTION_COLUMN)? {
         StatementValue::Int8(id) => Ok(Some(CallerTransactionId(*id))),
         StatementValue::Null(_) => Ok(None),
-        other => Err(CallerRowRefused::TypeMismatch {
+        other @ (StatementValue::Bool(_)
+        | StatementValue::Int2(_)
+        | StatementValue::Int4(_)
+        | StatementValue::Text(_)
+        | StatementValue::Bytea(_)
+        | StatementValue::Uuid(_)
+        | StatementValue::Timestamptz(_)
+        | StatementValue::Int2Array(_)
+        | StatementValue::Int4Array(_)
+        | StatementValue::Int8Array(_)
+        | StatementValue::TextArray(_)
+        | StatementValue::ByteaArray(_)
+        | StatementValue::UuidArray(_)
+        | StatementValue::TimestamptzArray(_)) => Err(CallerRowRefused::TypeMismatch {
             statement: statement.name(),
             column: CALLER_TRANSACTION_COLUMN,
             declared: CallerType::Int8,
