@@ -6,12 +6,13 @@ import json
 from dataclasses import dataclass
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 import pytest
 
 import horsies
 import horsies._core as _core
+from horsies.core import compile as compile_mod
 from horsies import (
     AllOf,
     AnyOf,
@@ -43,6 +44,7 @@ from horsies import (
     values_of,
 )
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
+from horsies.core.bridge_dict import BridgeDict
 from horsies.core.graph import GraphBuildState
 
 
@@ -56,13 +58,13 @@ _Q = Queue('g_main', priority=1)
 
 
 class _TaskKeywords(TypedDict):
-    execution: Execution
+    execution: Literal[Execution.SHARED]
     queue: Queue
     cancel_grace: timedelta
 
 
 class _WorkflowKeywords(TypedDict):
-    execution: Execution
+    execution: Literal[Execution.SHARED]
     queue: Queue
 
 
@@ -80,12 +82,12 @@ class _StepIn:
 
 @dataclass(frozen=True)
 class _ListIn:
-    items: list[int]
+    items: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class _OutcomeListIn:
-    outcomes: list[NodeOutcome[int, object]]
+    outcomes: tuple[NodeOutcome[int, object], ...]
 
 
 @horsies.signal('go_signal', buffer_limit=4)
@@ -267,9 +269,9 @@ def test_graph_whole_value_node_with_a_keyed_limit_does_not_call_its_key_functio
         retention=_RET,
         run_limit=horsies.RunLimit('whole_keyed', initial_max_open=5, when_full=horsies.WhenFull.WAIT).per_key(refuse_key, field='tenant'),
     )
-    async def _g_whole_keyed(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
+    async def _g_whole_keyed(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
         _ = attempt
-        return Ok(data.value)
+        return Ok(data)
 
     @horsies.graph(
         'g_whole_keyed_build',
@@ -417,7 +419,7 @@ def test_graph_builder_static_defect_detection(
                 # SAFETY: this case builds no `GraphEnd` on purpose: the check must answer `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`
                 return None  # type: ignore[return-value]
 
-    _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
+    _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
     wf = horsies.graph(
         f'g_bad_{kind}',
         version=1,
@@ -470,7 +472,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
 
 
 def _check_graph_with_inputs(
-    name: str, check_inputs: tuple[object, ...], builder: Callable[[GraphBuilder, _StepIn], GraphEnd[int]]
+    name: str, check_inputs: tuple[object, *tuple[object, ...]], builder: Callable[[GraphBuilder, object], GraphEnd[int]]
 ) -> Ok[CheckPassed] | Err[InvalidConfig]:
     wf = horsies.graph(
         name,
@@ -478,8 +480,7 @@ def _check_graph_with_inputs(
         **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
-        # SAFETY: the cases pass a check input that is not a `_StepIn`; the type of `check_inputs` is `object` so that the check can refuse it
-        check_inputs=check_inputs,  # type: ignore[arg-type]
+        check_inputs=check_inputs,
     )(builder)
     return _check_graph(wf)
 
@@ -490,11 +491,13 @@ def test_check_input_that_does_not_encode_is_its_own_code_and_names_its_position
     class _NotJson:
         pass
 
-    def _build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+    # SAFETY: the builder is passed a check input that does not encode; the builder body ignores its data
+    def _build(g: GraphBuilder, data: object) -> GraphEnd[int]:
+        _ = data
         a = g.task('a', _g_step, _StepIn(label='a', value=1))
         return g.end(output=a, completes_when=AllOf(a))
 
-    _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
+    _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
     res = _check_graph_with_inputs('g_unencodable', (_StepIn(label='ok', value=1), _NotJson()), _build)
     assert isinstance(res, Err), res
     assert [(p.code, p.subject.text) for p in res.error.problems] == [
@@ -505,10 +508,12 @@ def test_check_input_that_does_not_encode_is_its_own_code_and_names_its_position
 def test_builder_that_raises_on_a_check_input_names_the_input_position() -> None:
     """A builder that raises is `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT` and the subject names the check input by position."""
 
-    def _build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+    # SAFETY: the builder is passed a check input; the builder body ignores its data and raises
+    def _build(g: GraphBuilder, data: object) -> GraphEnd[int]:
+        _ = data
         raise RuntimeError('boom')
 
-    _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
+    _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
     res = _check_graph_with_inputs('g_raises', (_StepIn(label='x', value=1),), _build)
     assert isinstance(res, Err), res
     assert [(p.code, p.subject.text) for p in res.error.problems] == [
@@ -540,7 +545,13 @@ def test_graph_builder_def_body_runs_on_the_seat_kind_that_a_worker_with_async_s
         node = g.task('only', _g_step, data)
         return g.end(output=node, completes_when=AllOf(node))
 
-    assert g_seat_kind._execution.kind is expected_kind
+    # SAFETY: `compile_app_definitions` gives the bridge mapping that the core reads by key; the version list is a list of mappings.
+    compiled = cast(
+        'dict[str, list[dict[str, object]]]',
+        compile_mod.compile_app_definitions(Definitions(workflows=(g_seat_kind,))),
+    )
+    (version_entry,) = compiled['workflow_versions']
+    assert version_entry['execution_mode'] == expected_kind.value
 
 
 def test_whole_value_rule_matches_shared_vectors() -> None:
@@ -551,7 +562,7 @@ def test_whole_value_rule_matches_shared_vectors() -> None:
     fixture = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures' / 'whole_value' / 'vectors.json'
     data = json.loads(fixture.read_text(encoding='utf-8'))
     for case in data['vectors']:
-        bindings = [
+        bindings: list[BridgeDict] = [
             {item['kind']: {'field': item['field'], 'source_step_seq': index + 1}}
             for index, item in enumerate(case['bindings'])
         ]

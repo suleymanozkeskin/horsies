@@ -325,7 +325,8 @@ def test_a_change_token_position_that_is_no_whole_number_is_a_defect() -> None:
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:
     connection = SimpleNamespace(execute=lambda _sql, *_params: object())  # pyright: ignore[reportUnknownLambdaType]  # SAFETY: the stand-in `execute` takes any arguments and returns a bare object: a driver result without rows, a list or a row count
     with pytest.raises(HorsiesDefect) as raised:
-        _exec_generic_sync(connection, _Statement(sql='select 1', named_sql='select 1', params=[], shape='ROWS'))
+        # SAFETY: the stand-in connection has the `execute` member that `_exec_generic_sync` reads
+        _exec_generic_sync(cast('Any', connection), _Statement(sql='select 1', named_sql='select 1', params=[], shape='ROWS'))
     assert raised.value.subject == 'caller_tx'
 
 

@@ -45,6 +45,7 @@ from horsies.core.codec import (
     decode_parsed,
     parse_json_bytes,
 )
+# SAFETY: the test pins the private stored-bytes helpers; no public name exposes them
 from horsies.core.durable import _unwrap_stored_bytes, _workflow_state_enum
 from horsies.core.events_conv import decode_feed_event_raw
 
@@ -297,10 +298,12 @@ def _check_decoded_error(error: Row, stored_data: object) -> None:  # SAFETY: `s
             assert outcome.data is None
             return
         assert outcome.data is not None
-        assert json.loads(outcome.data.text) == data
+        # SAFETY: the decoded declared error carries error data with its stored text
+        error_data = cast('Any', outcome.data)
+        assert json.loads(error_data.text) == data
         return
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
-    reason = cast('Any', outcome.reason)  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
         assert reason.detail == message
@@ -356,7 +359,7 @@ class _BodyCodec:
 @pytest.mark.parametrize('vector', _cases('result_envelope_v57', _rows(_ENVELOPE_V57, 'vectors')))
 def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
     from horsies import CodecRole
-    from horsies._catalog.catalog import CallName
+    from horsies._reasons import CallName
 
     code = _text(vector, 'code')
     message = _as_text_or_none(vector['message'])
@@ -381,7 +384,7 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
         return
     outcome = _unwrap(decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT))
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
-    reason = cast('Any', outcome.reason)  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
         assert reason.detail == message
@@ -389,7 +392,7 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
 
 def test_stored_value_with_a_codec_frame_and_no_codec_is_a_defect() -> None:
     from horsies import CodecRole
-    from horsies._catalog.catalog import CallName
+    from horsies._reasons import CallName
 
     framed = bytes.fromhex('017f7e7d')
     with pytest.raises(HorsiesDefect):
@@ -517,10 +520,11 @@ _PATTERNS = _load('schedule_pattern/pattern_texts.json')
 
 @pytest.mark.parametrize('row', _cases('schedule_pattern', _rows(_PATTERNS, 'patterns')))
 def test_each_pattern_text_is_read_by_the_client_core_binding(row: Row) -> None:
-    from horsies import _core
+    # SAFETY: the test pins the core binding's schedule fire-time reader; no public name exposes it
+    import horsies._core as core_mod
 
     start = int(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp() * 1_000_000)
     end = start + 3 * 24 * 3600 * 1_000_000
-    times = _core.schedule_fire_times(_text(row, 'text'), 'UTC', start, end, 5)
+    times = core_mod.schedule_fire_times(_text(row, 'text'), 'UTC', start, end, 5)
     assert all(isinstance(fire, int) for fire in times)
     assert all(math.isfinite(fire) for fire in times)

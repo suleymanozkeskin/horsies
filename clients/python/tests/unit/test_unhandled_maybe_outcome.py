@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -32,7 +32,8 @@ _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 
 def _maybe_sent(retry: RetryCondition = RetryCondition.ONLY_AS_REPEAT) -> horsies.MaybeSent[Any, Any]:
-    reason = horsies.LostReply(retry=retry, subject=_SUBJECT, detail='the reply was lost')
+    # SAFETY: the test's `LostReply` carries the retry condition that its caller passes; the decoder accepts both values of `RetryCondition`
+    reason = horsies.LostReply(retry=cast('Any', retry), subject=_SUBJECT, detail='the reply was lost')
     return horsies.MaybeSent(reason, None)
 
 
@@ -112,7 +113,7 @@ def _core_attempt() -> SimpleNamespace:
     )
 
 
-def _task_that_forgets(outcome_of_body: Callable[[], object]) -> Callable[..., Awaitable[object]]:
+def _task_that_forgets(outcome_of_body: Callable[[], object]) -> Callable[..., Coroutine[Any, Any, object]]:
     async def body(attempt: horsies.AsyncAttempt, value: None) -> None:
         _ = track_failed_outcome(outcome_of_body(), 'SEND')
 

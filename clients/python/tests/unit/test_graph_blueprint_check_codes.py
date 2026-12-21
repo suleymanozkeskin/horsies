@@ -6,7 +6,7 @@ earlier builder run (each was a panic of the core, `HorsiesDefect: the core pani
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import horsies
 from horsies import AllOf, GraphBuilder, GraphEnd, values_of
@@ -68,7 +68,9 @@ def test_a_node_value_of_a_node_without_a_value_is_node_value_of_node_without_va
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, data)
         pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
-        reader = g.task('r', _g_sum, _ListIn(items=values_of([pause])), waits_for=AllOf(pause))  # pyright: ignore[reportArgumentType] -- the value of a sleep  # SAFETY: the value of a sleep as an input, which the type refuses; built on purpose
+        # SAFETY: a sleep node is not a task node; the test passes it as a task node on purpose to pin the check code.
+        sleep_node = cast('horsies.WorkNode[int, object]', pause)
+        reader = g.task('r', _g_sum, _ListIn(items=values_of([sleep_node])), waits_for=AllOf(pause))
         return g.end(output=reader, completes_when=AllOf(reader))
 
     assert _codes(_check(_graph('ccc_value_of_sleep', build))) == ['NODE_VALUE_OF_NODE_WITHOUT_VALUE']

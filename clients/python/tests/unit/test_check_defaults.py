@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 import types
 from datetime import timedelta
-from typing import Final
+from typing import Final, cast
 
 import pytest
 
@@ -21,6 +21,7 @@ from horsies import (
     DefaultedOption,
     DefinitionDefaults,
     Definitions,
+    Err,
     Execution,
     Ok,
     Queue,
@@ -132,40 +133,61 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
 
 
 def test_live_check_carries_static_findings_into_output_and_exit_code(
-    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from horsies._app import CheckSubject, ConfigProblem
-    from horsies._outcomes import LiveCheckFoundProblems, LiveCheckPassed, NotChecked
-    from horsies._reasons import CallName, CheckProblemCode, DeployError, ReasonSubject, TransientError
-
-    static_finding = ConfigProblem(
-        code=CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
+    static_finding = horsies.ConfigProblem(
+        code=horsies.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
         severity='FINDING',
-        subject=CheckSubject(text='workflow f version 1'),
+        subject=horsies.CheckSubject(text='workflow f version 1'),
         detail='no source',
     )
-    live_finding = ConfigProblem(
-        code=CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
+    live_finding = horsies.ConfigProblem(
+        code=horsies.CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
         severity='FINDING',
-        subject=CheckSubject(text='database'),
+        subject=horsies.CheckSubject(text='database'),
         detail='off',
     )
-    live_problem = ConfigProblem(
-        code=CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
+    live_problem = horsies.ConfigProblem(
+        code=horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
         severity='PROBLEM',
-        subject=CheckSubject(text='database'),
+        subject=horsies.CheckSubject(text='database'),
         detail='off',
     )
 
-    assert cli_mod._report_live_check(LiveCheckPassed(installation='inst-1'), (static_finding,)) == 1
+    def run_live_check(live_outcome: horsies.LiveCheckOutcome) -> int:
+        created = horsies.Horsies.create(
+            _definitions(), database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/db')
+        )
+        assert isinstance(created, Ok), created
+        app = created.value
+
+        # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
+        def fake_check_live(_self: horsies.Ops) -> horsies.LiveCheckOutcome:
+            return live_outcome
+
+        def fake_check(_definitions: horsies.Definitions) -> Ok[horsies.CheckPassed] | Err[horsies.InvalidConfig]:
+            return Ok(
+                horsies.CheckPassed(
+                    definitions=0, builders_run=0, findings=(static_finding,), defaults=()
+                )
+            )
+
+        def fake_load(_locator: str) -> horsies.Horsies:
+            return app
+
+        monkeypatch.setattr(type(app.ops), 'check_live', fake_check_live)
+        monkeypatch.setattr(cli_mod, 'check', fake_check)
+        monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
+        return cli_mod.main(['check', '--live', 'unused:APP'])
+
+    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1')) == 1
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
     assert out.err == '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
 
     assert (
-        cli_mod._report_live_check(
-            LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1'),
-            (static_finding,),
+        run_live_check(
+            horsies.LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1')
         )
         == 1
     )
@@ -177,9 +199,8 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     )
 
     assert (
-        cli_mod._report_live_check(
-            LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1'),
-            (static_finding,),
+        run_live_check(
+            horsies.LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1')
         )
         == 2
     )
@@ -190,15 +211,18 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         '[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off\n'
     )
 
-    subj = ReasonSubject(call=CallName.CHECK_LIVE, target=None)
+    subj = horsies.ReasonSubject(call=horsies.CallName.CHECK_LIVE, target=None)
     assert (
-        cli_mod._report_live_check(
-            NotChecked(
-                reason=TransientError(
-                    code=horsies.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
-                )
-            ),
-            (static_finding,),
+        run_live_check(
+            # SAFETY: the live check of a database read reports a TransientError of its read-transient codes; the test builds that answer.
+            cast(
+                'horsies.LiveCheckOutcome',
+                horsies.NotChecked(
+                    reason=horsies.TransientError(
+                        code=horsies.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
+                    )
+                ),
+            )
         )
         == 3
     )
@@ -209,13 +233,16 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     )
 
     assert (
-        cli_mod._report_live_check(
-            NotChecked(
-                reason=DeployError(
-                    code=horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'
-                )
-            ),
-            (static_finding,),
+        run_live_check(
+            # SAFETY: the live check of a database read reports a DeployError of its read-deploy codes; the test builds that answer.
+            cast(
+                'horsies.LiveCheckOutcome',
+                horsies.NotChecked(
+                    reason=horsies.DeployError(
+                        code=horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'
+                    )
+                ),
+            )
         )
         == 2
     )

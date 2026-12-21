@@ -10,7 +10,8 @@ import sys
 import types
 import uuid
 from datetime import datetime, timedelta, timezone
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, MutableMapping
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,6 @@ from horsies import (
     AsyncAttempt,
     AsyncHorsies,
     CallName,
-    CheckPassed,
     CheckProblemCode,
     ConfigProblem,
     Database,
@@ -68,8 +68,8 @@ from horsies.core.worker import child_main, load_app_object, preload_main
 from horsies.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
 
 
-# SAFETY: an ASGI message is a dict with str keys and values of different types (str, bytes, bool, int, list), as the ASGI spec defines it
-_AsgiMessage = dict[str, object]
+# SAFETY: an ASGI message is the mutable mapping of the ASGI spec, the same type that the web shell takes
+_AsgiMessage = MutableMapping[str, Any]
 
 
 def _sample_defs() -> Definitions:
@@ -186,7 +186,11 @@ def test_cli_check_live_exit_codes(
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
-    monkeypatch.setattr(type(app.ops), 'check_live', lambda _self: live_outcome)
+    # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
+    def _check_live(_self: object) -> horsies.LiveCheckOutcome:
+        return live_outcome
+
+    monkeypatch.setattr(type(app.ops), 'check_live', _check_live)
     _install_fake_mod(monkeypatch, '_horsies_cli_live_mod', APP=app)
     assert cli_mod.main(['check', '--live', '_horsies_cli_live_mod:APP']) == expected_rc
 
@@ -224,7 +228,10 @@ def test_cli_worker_exit_codes(
     created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
-    monkeypatch.setattr(Horsies, 'serve', lambda _self: serve_outcome)
+    def _serve(_self: Horsies) -> horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.ServeInvalid] | horsies.DeployError[horsies.ServeDeploy] | horsies.TransientError[horsies.ServeTransient]]:
+        return serve_outcome
+
+    monkeypatch.setattr(Horsies, 'serve', _serve)
     _install_fake_mod(monkeypatch, '_horsies_cli_wk_mod', APP=app, BAD='not_app')
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:APP']) == expected_rc
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
@@ -257,7 +264,11 @@ def test_cli_installation_reset_outcomes(
     assert isinstance(created, Ok)
     _install_fake_mod(monkeypatch, '_horsies_cli_reset_mod', APP=created.value, BAD=42)
     # SAFETY: the test pins the private `reset_installation_blocking`; no public name reaches it of the core module
-    monkeypatch.setattr(cli_mod._core, 'reset_installation_blocking', lambda _cfg, _u, _loop: core_reply)  # pyright: ignore[reportPrivateUsage]
+    def _reset_blocking(_cfg: object, _u: object, _loop: object) -> dict[str, object]:
+        return core_reply
+
+    # SAFETY: the test pins the private `reset_installation_blocking`; no public name reaches it of the core module
+    monkeypatch.setattr(_core, 'reset_installation_blocking', _reset_blocking)
     uid = str(uuid.uuid4())
     assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', uid]) == expected_rc
     assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_USAGE_INVALID
@@ -342,7 +353,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     ui._allow_commands = False  # pyright: ignore[reportPrivateUsage]
 
     # 1. Lifespan handshake.
-    life_in = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])
+    life_in: Iterator[_AsgiMessage] = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])
     life_out: list[_AsgiMessage] = []
 
     async def _recv_life() -> _AsgiMessage:
@@ -359,7 +370,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
         await ui({'type': 'websocket'}, _recv_life, _send_life)
 
     # 3. Oversized body returns 413 before reaching core handler.
-    body_msgs = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])
+    body_msgs: Iterator[_AsgiMessage] = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])
     http_out: list[_AsgiMessage] = []
 
     async def _recv_big() -> _AsgiMessage:
@@ -372,7 +383,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     assert http_out[0]['status'] == 413
 
     # 4. Normal chunked body passes through and returns 200.
-    chunk_msgs = iter([
+    chunk_msgs: Iterator[_AsgiMessage] = iter([
         {'type': 'http.request', 'body': b'ab', 'more_body': True},
         {'type': 'http.request', 'body': b'cd', 'more_body': False},
     ])
@@ -414,8 +425,8 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
 @pytest.mark.parametrize(
     ('outcome', 'expected_label'),
     [
-        pytest.param(Sent(run=TaskRunRef(TaskRunId(uuid.uuid4()), task_name='t'), already_sent=False), cat_pm.SEND_OK_RESULT, id='label_ok'),
-        pytest.param(KeyConflict(TaskRunRef(TaskRunId(uuid.uuid4()), task_name='t')), 'KEY_CONFLICT', id='label_key_conflict'),
+        pytest.param(Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 't'), already_sent=False), cat_pm.SEND_OK_RESULT, id='label_ok'),
+        pytest.param(KeyConflict(TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 't')), 'KEY_CONFLICT', id='label_key_conflict'),
         pytest.param(NotSent(RunLimitFull(limit='l', max_open=1, subject=ReasonSubject(call=CallName.SEND, target=None), detail='f')), 'RUN_LIMIT_FULL', id='label_run_limit_full'),
         pytest.param(NotSent(InvalidCall(code=InvalidCallCode.INPUT_REFUSED, field='input', subject=ReasonSubject(call=CallName.SEND, target=None), detail='i')), 'INVALID_CALL', id='label_invalid_call'),
         pytest.param(NotSent(DeployError(code=DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=ReasonSubject(call=CallName.SEND, target=None), detail='d')), 'DEPLOY_ERROR', id='label_deploy_error'),
@@ -464,8 +475,8 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
     # SAFETY: the test pins the private `_enabled`; no public name reaches it flag of the producer metrics
     assert pm._enabled is True  # pyright: ignore[reportPrivateUsage]
     t0 = pm.start_timer()
-    pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef(TaskRunId(uuid.uuid4()), task_name='charge'), already_sent=False), t0)
-    pm.record_workflow_start('order', Started(run=DurableRunRef(WorkflowRunId(uuid.uuid4()), 'order', 1), already_started=False), t0)
+    pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef[object, object, object](TaskRunId(uuid.uuid4()), 'charge'), already_sent=False), t0)
+    pm.record_workflow_start('order', Started(run=DurableRunRef[object, object, object](WorkflowRunId(uuid.uuid4()), 'order', 1), already_started=False), t0)
 
     assert len(recorded_counters) == 2
     assert recorded_counters[0] == (

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from typing import Annotated, Any, Generic, Literal, Never, NewType, NotRequired, Required, TypedDict, TypeVar
+from typing import Annotated, Any, Generic, Literal, Never, NewType, NotRequired, Required, TypedDict, TypeVar, cast
 
 import pytest
 
@@ -24,7 +24,6 @@ from horsies import (
     Cancelled,
     CodecContext,
     CodecHeldCallRoot,
-    CodecRole,
     CodecScheduleRoot,
     DeadlineCause,
     DeadlinePassed,
@@ -49,14 +48,12 @@ from horsies import (
     ValueCodec,
     WorkerId,
     WorkflowFailureCause,
-    WorkflowResult,
     WorkflowRunId,
     DurableRunRef,
 )
 from horsies.core import codec as codec_module
 from horsies.core.codec import (
     MAX_STORED_JSON_DEPTH,
-    _returned_outcome_envelope,
     encode_failed_outcome_error_data,
     cancelled_end,
     deadline_passed_end,
@@ -84,7 +81,6 @@ from horsies.core.codec_failures import (
     BytesNotJson,
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
-    DecodeFailure,
     EncodeFailure,
     MemberMissing,
     MemberNotInType,
@@ -104,6 +100,11 @@ def _value[T](result: Ok[T] | Err[object]) -> T:
     """The value of an `Ok`; any `Err` fails the test with its content."""
     assert isinstance(result, Ok), result
     return result.value
+
+
+# SAFETY: the codec takes a value of any kind; this function stands in for an opaque Python function object and returns its input unchanged
+def _plain_function(value: object) -> object:
+    return value
 
 
 # SAFETY: the codec takes a value or a target type of any kind (`object` in its own signature); the test passes each supported kind
@@ -190,7 +191,7 @@ class _RichRecord:
     meta: dict[str, int]
     address: _NestedAddress
     note: str | None = None
-    extras: list[int] = field(default_factory=list)
+    extras: list[int] = field(default_factory=list[int])
 
 
 class _PaymentDeclined(horsies.Error, code='PAYMENT_DECLINED'):
@@ -214,23 +215,13 @@ class _PingSignal(Signal):
     note: str
 
 
-class _ReverseCodec(ValueCodec):
-    def encode(self, value: bytes, context: CodecContext) -> bytes:
-        assert context.role in set(CodecRole)
-        return value[::-1]
-
-    def decode(self, value: bytes, context: CodecContext) -> bytes | None:
-        assert context.role in set(CodecRole)
-        return value[::-1]
-
-
 class _ErasingCodec(ValueCodec):
-    def encode(self, value: bytes, context: CodecContext) -> bytes:
+    def encode(self, data: bytes, context: CodecContext) -> bytes:
         _ = context
-        return value
+        return data
 
-    def decode(self, value: bytes, context: CodecContext) -> bytes | None:
-        _ = (value, context)
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        _ = (data, context)
         return None
 
 
@@ -348,8 +339,8 @@ def test_codec_container_and_structured_round_trip(value: object, tp: object) ->
 
 def test_codec_task_and_workflow_run_refs_round_trip() -> None:
     """`TaskRunRef` and `DurableRunRef` serialize and decode with name and version intact."""
-    tref = TaskRunRef(_SAMPLE_TID, task_name='pay')
-    wref = DurableRunRef(_SAMPLE_WID, workflow_name='order', workflow_version=2)
+    tref = TaskRunRef[object, object, object](_SAMPLE_TID, 'pay')
+    wref = DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2)
     assert _dec(_enc(tref), TaskRunRef[int, str, Never]) == tref
     assert _dec(_enc(wref), DurableRunRef[int, str, Never]) == wref
 
@@ -391,7 +382,7 @@ def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empt
         pytest.param({None: 'bad'}, ObjectKeyNotText, id='none_dict_key'),
         pytest.param(complex(1, 2), TypeCannotCrossWire, id='complex_number'),
         pytest.param(object(), TypeCannotCrossWire, id='plain_object'),
-        pytest.param(lambda x: x, TypeCannotCrossWire, id='function_object'),
+        pytest.param(_plain_function, TypeCannotCrossWire, id='function_object'),
         pytest.param('\ud800', CoreRefusedValue, id='lone_high_surrogate'),
         pytest.param('\udfff', CoreRefusedValue, id='lone_low_surrogate'),
     ],
@@ -535,14 +526,18 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
         error_map=err_map,
     )
     assert isinstance(cancel_val, NotCompleted)
-    assert isinstance(cancel_val.reason, Cancelled)
-    assert cancel_val.reason.code is CancelCause.CANCELLED_BY_OPERATOR
-    assert cancel_val.reason.ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    # SAFETY: the decoded cancelled node outcome is `NotCompleted` with a `Cancelled` reason
+    cancel_not = cast('NotCompleted[Cancelled[CancelCause]]', cancel_val)
+    assert isinstance(cancel_not.reason, Cancelled)
+    assert cancel_not.reason.code is CancelCause.CANCELLED_BY_OPERATOR
+    assert cancel_not.reason.ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
 
     skipped_val = _dec_parsed({'kind': 'skipped', 'node_id': 'n1'}, tp, error_map=err_map)
     assert isinstance(skipped_val, NotCompleted)
-    assert isinstance(skipped_val.reason, NodeSkipped)
-    assert skipped_val.reason.node == 'n1'
+    # SAFETY: the decoded skipped node outcome is `NotCompleted` with a `NodeSkipped` reason
+    skipped_not = cast('NotCompleted[NodeSkipped]', skipped_val)
+    assert isinstance(skipped_not.reason, NodeSkipped)
+    assert skipped_not.reason.node == 'n1'
 
 
 def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_time() -> None:
@@ -564,9 +559,11 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
         error_map=extract_error_classes(_PaymentDeclined),
     )
     assert isinstance(released, NotCompleted)
-    assert isinstance(released.reason, ChildStepReleased)
-    assert released.reason.child == WorkflowRunId(child)
-    assert released.reason.released_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    # SAFETY: the decoded released node outcome is `NotCompleted` with a `ChildStepReleased` reason
+    released_not = cast('NotCompleted[ChildStepReleased]', released)
+    assert isinstance(released_not.reason, ChildStepReleased)
+    assert released_not.reason.child == WorkflowRunId(child)
+    assert released_not.reason.released_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     with pytest.raises(horsies.HorsiesDefect):
         _dec_parsed({'kind': 'released', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
 
@@ -607,7 +604,7 @@ def test_codec_decode_error_outcome_variants(
     """Built-in failure codes, cancel causes, deadline causes, and `EndJoinNotMet` decode cleanly."""
     outcome = _outcome(code, message, data, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
     assert isinstance(outcome, NotCompleted)
-    reason = outcome.reason
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
     assert isinstance(reason, expected_cls)
     if isinstance(reason, EndJoinNotMet):
         assert reason.not_completed == ('n2',)
@@ -651,7 +648,7 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
         ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
     assert isinstance(outcome, NotCompleted)
-    reason = outcome.reason
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
     assert isinstance(reason, horsies.FailedOutcomeReturned)
     assert reason.detail == 'outer text'
     nested = reason.cause
@@ -702,7 +699,7 @@ def test_codec_keeps_a_returned_declared_error_cause_whose_data_does_not_fit_its
     )
 
     assert isinstance(outcome, NotCompleted)
-    reason = outcome.reason
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
     assert isinstance(reason, horsies.FailedOutcomeReturned)
     wrapped = reason.cause
     assert isinstance(wrapped, horsies.FailedOutcomeWithCause)
@@ -732,7 +729,7 @@ def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> N
         ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
     assert isinstance(outcome, NotCompleted)
-    reason = outcome.reason
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
     assert isinstance(reason, horsies.FailedOutcomeReturned)
     cause = reason.cause
     assert isinstance(cause, horsies.FailedOutcome)
@@ -777,7 +774,7 @@ def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_sp
         ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
     assert isinstance(outcome, NotCompleted)
-    reason = outcome.reason
+    reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
     assert isinstance(reason, horsies.FailedOutcomeReturned)
     cause = reason.cause
     assert isinstance(cause, horsies.FailedOutcome)
@@ -840,8 +837,10 @@ def test_codec_run_end_hook_input_decode(
         error_map=err_map,
     )
     assert isinstance(decoded, RunEndHookInput)
-    assert decoded.input == _NestedAddress(city='Paris', zip_code='75001')
-    assert decoded.end == expected_end
+    # SAFETY: the decoded value is the run end hook input with the types that the decoder was given
+    hook_input = cast('RunEndHookInput[_NestedAddress, _NestedAddress, _PaymentDeclined]', decoded)
+    assert hook_input.input == _NestedAddress(city='Paris', zip_code='75001')
+    assert hook_input.end == expected_end
 
 
 def test_codec_step_end_hook_input_decode() -> None:
@@ -861,8 +860,10 @@ def test_codec_step_end_hook_input_decode() -> None:
         error_map=err_map,
     )
     assert isinstance(decoded, StepEndHookInput)
-    assert decoded.end_kind is StepEndKind.COMPLETED
-    assert decoded.end == Completed(_NestedAddress(city='Lyon', zip_code='69001'))
+    # SAFETY: the decoded value is the step end hook input with the types that the decoder was given
+    step_input = cast('StepEndHookInput[_NestedAddress, _NestedAddress, _PaymentDeclined]', decoded)
+    assert step_input.end_kind is StepEndKind.COMPLETED
+    assert step_input.end == Completed(_NestedAddress(city='Lyon', zip_code='69001'))
 
 
 @pytest.mark.parametrize(
@@ -988,9 +989,11 @@ def test_codec_graph_cancelled_outcome_with_deadline_cause_is_deadline_passed() 
         error_map={},
     )
     assert isinstance(outcome, NotCompleted)
-    assert isinstance(outcome.reason, DeadlinePassed)
-    assert outcome.reason.code is DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
-    assert outcome.reason.ended_at == _ENDED_AT
+    # SAFETY: the decoded cancelled node outcome is `NotCompleted` with a `DeadlinePassed` reason
+    outcome_not = cast('NotCompleted[DeadlinePassed[DeadlineCause]]', outcome)
+    assert isinstance(outcome_not.reason, DeadlinePassed)
+    assert outcome_not.reason.code is DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
+    assert outcome_not.reason.ended_at == _ENDED_AT
 
 
 def test_codec_graph_err_outcome_carries_ended_at() -> None:
@@ -1002,10 +1005,12 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
         error_map={},
     )
     assert isinstance(outcome, NotCompleted)
-    assert isinstance(outcome.reason, SystemFailure)
-    assert outcome.reason.code is BuiltInCode.TASK_TIMEOUT
-    assert outcome.reason.detail == 'late'
-    assert outcome.reason.ended_at == _ENDED_AT
+    # SAFETY: the decoded err node outcome is `NotCompleted` with a `SystemFailure` reason
+    outcome_not = cast('NotCompleted[SystemFailure[BuiltInCode]]', outcome)
+    assert isinstance(outcome_not.reason, SystemFailure)
+    assert outcome_not.reason.code is BuiltInCode.TASK_TIMEOUT
+    assert outcome_not.reason.detail == 'late'
+    assert outcome_not.reason.ended_at == _ENDED_AT
 
 
 @pytest.mark.parametrize(
@@ -1197,15 +1202,27 @@ def test_codec_refuses_to_encode_a_returned_cause_nested_beyond_the_stored_json_
     cause: horsies.ReturnedOutcome = horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
     for _ in range(MAX_STORED_JSON_DEPTH + 100):
         cause = horsies.FailedOutcomeWithCause(detail='nested', cause=cause)
+    returned = NotCompleted(
+        reason=horsies.FailedOutcomeReturned(
+            cause=cause,
+            ended_at=_ENDED_AT,
+            subject=horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None),
+            detail=None,
+        )
+    )
     with pytest.raises(HorsiesDefect, match='nests deeper than'):
-        _returned_outcome_envelope(cause)
+        encode_failed_outcome_error_data(returned)
 
 
 def test_codec_refuses_to_encode_a_declared_error_cause_with_no_encoded_data(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Plain(horsies.Error, code='PLAIN_ONE'):
         pass
 
-    monkeypatch.setattr(codec_module, 'extract_declared_error_payload', lambda _err: Ok(('PLAIN_ONE', None, None)))
+    # SAFETY: the monkeypatch replaces the payload extractor; the test passes any error object
+    def _plain_payload(_err: object) -> Ok[tuple[str, str | None, bytes | None]]:
+        return Ok(('PLAIN_ONE', None, None))
+
+    monkeypatch.setattr(codec_module, 'extract_declared_error_payload', _plain_payload)
     with pytest.raises(HorsiesDefect, match='no encoded data'):
         encode_failed_outcome_error_data(_Plain())
 

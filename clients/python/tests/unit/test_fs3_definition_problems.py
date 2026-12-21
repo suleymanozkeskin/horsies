@@ -5,13 +5,20 @@ task, the timeout of a task, the compiled form of an `async def` task, and a log
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import horsies
 from horsies import Definitions, Execution, Ok, Retention, Retry, TaskResult
 from horsies.core import compile as compile_mod
+
+
+# SAFETY: `compile_app_definitions` gives a plain bridge dict whose `tasks` entry is a list of task dicts
+# and the compiled tasks are mappings of task option names to their wire values
+def _compiled_tasks(compiled: dict[str, object]) -> list[dict[str, object]]:  # SAFETY: a compiled app definition is a bridge mapping with values of different types
+    # SAFETY: `compile_app_definitions` gives a plain bridge dict whose `tasks` entry is a list of task option mappings
+    return cast('list[dict[str, object]]', compiled['tasks'])
 
 LARGEST_TIMEOUT = timedelta(milliseconds=2**32 - 1)
 
@@ -149,7 +156,7 @@ def test_an_isolated_task_compiles_the_cancel_grace_it_declares_whatever_its_sto
         return Ok(value)
 
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(left, killed)))
-    entries = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
+    entries = _compiled_tasks(compiled)
     assert [entry['name'] for entry in entries] == ['fs3_isolated_left', 'fs3_isolated_killed']  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
     assert [entry['cancel_grace_micros'] for entry in entries] == [1_500_000, 1_500_000]  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
 

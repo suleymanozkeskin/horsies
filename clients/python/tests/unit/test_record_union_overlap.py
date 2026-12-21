@@ -5,10 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Literal
 
 import pydantic
-import pytest
 
 import horsies
 

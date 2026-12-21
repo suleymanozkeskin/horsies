@@ -10,6 +10,7 @@ import json
 import pathlib
 import re
 import tomllib
+from typing import cast
 
 _REPO = pathlib.Path(__file__).resolve().parents[4]
 _PUBLISHED_CRATE_MANIFESTS = (
@@ -33,9 +34,15 @@ def _toml(relative: str) -> dict[str, object]:  # SAFETY: a TOML table: text key
     return tomllib.loads(_text(relative))
 
 
+# SAFETY: `value` is a parsed TOML value; a table is a dict with text keys whose values the callers narrow
+def _table(value: object) -> dict[str, object]:
+    assert isinstance(value, dict), value
+    # SAFETY: the value is a parsed TOML table, a dict with text keys
+    return cast('dict[str, object]', value)
+
+
 def _expected() -> str:
-    project = _toml('clients/python/pyproject.toml')['project']
-    assert isinstance(project, dict)
+    project = _table(_toml('clients/python/pyproject.toml')['project'])
     version = project['version']
     assert isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version), version
     return version
@@ -45,12 +52,10 @@ def _disagreements() -> list[str]:
     expected = _expected()
     found: dict[str, str] = {}
 
-    workspace = _toml('Cargo.toml')['workspace']
-    assert isinstance(workspace, dict)
-    found['Cargo.toml [workspace.package]'] = workspace['package']['version']
+    workspace = _table(_toml('Cargo.toml')['workspace'])
+    found['Cargo.toml [workspace.package]'] = str(_table(workspace['package'])['version'])
     for manifest in _PUBLISHED_CRATE_MANIFESTS:
-        package = _toml(manifest)['package']
-        assert isinstance(package, dict)
+        package = _table(_toml(manifest)['package'])
         if package['version'] != {'workspace': True}:
             found[manifest] = str(package['version'])
     for manifest, dependency in (
@@ -58,9 +63,8 @@ def _disagreements() -> list[str]:
         ('clients/rust/horsies/Cargo.toml', 'horsies-core'),
         ('clients/rust/horsies/Cargo.toml', 'horsies-derive'),
     ):
-        dependencies = _toml(manifest)['dependencies']
-        assert isinstance(dependencies, dict)
-        found[f'{manifest} dependency {dependency}'] = dependencies[dependency]['version']
+        dependencies = _table(_toml(manifest)['dependencies'])
+        found[f'{manifest} dependency {dependency}'] = str(_table(dependencies[dependency])['version'])
     for manifest in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.toml')):
         relative = str(manifest.relative_to(_REPO))
         if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):
