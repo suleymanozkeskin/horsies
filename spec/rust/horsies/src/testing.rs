@@ -1,0 +1,179 @@
+//! The test runtime: the real engine on a real PostgreSQL test database, in this process. It fakes only the clock
+//! (every statement reads time through the database's `horsies_now()`, which the test moves) and the faults that a
+//! test injects (a crash point, a lost reply).
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use crate::blocking_forms;
+use crate::client::{CallerTransaction, Client};
+use crate::context::{Attempt, AttemptStop};
+use crate::definitions::{BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, Task};
+use crate::code_sets::*;
+use crate::reasons::*;
+use crate::runs::Timestamp;
+
+/// Where the next pass of the engine dies, as a process crash would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrashPoint {
+    /// Right after a call that makes a run commits (`send`, `send_batch`, `start`, `start_batch`, `signal_or_start`,
+    /// `rerun`).
+    AfterSendCommit,
+    AfterClaimCommit,
+    AfterBeginCommit,
+    ChildProcessDiesInBody,
+    BeforeEndCommit,
+    AfterEndCommit,
+    AfterWakeUpClaimCommit,
+    AfterWakeUpBeginCommit,
+    BeforeWakeUpSliceCommit,
+    AfterWakeUpSliceCommit,
+    /// After the step frontier of a workflow run commits.
+    AfterFrontierCommit,
+    BeforeDatabaseStepCommit,
+    AfterQuarantineCommit,
+    /// After a run's end commits and before the local notice.
+    AfterRunEndBeforeNotice,
+}
+
+/// The settings of a test runtime: the test database, and the values that a test may change. Defaults: a wake-up
+/// crash limit of 3 (a test value, not a production default); `give_up_after` 5 s.
+#[derive(Debug, Clone)]
+pub struct TestSettings {
+    database_url: String,
+}
+
+impl TestSettings {
+    /// `database_url`: a test database. A database that holds a production schema is refused
+    /// (`TestDatabaseIsProduction`), and so is a test database that another live runtime holds (`TestDatabaseInUse`):
+    /// run parallel tests on separate test databases.
+    pub fn new(database_url: impl Into<String>) -> TestSettings {
+        unimplemented!("API v10 design crate")
+    }
+    /// 1 to 1,000.
+    pub fn wake_up_crash_limit(self, limit: u32) -> TestSettings {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn give_up_after(self, bound: Duration) -> TestSettings {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The database clock of a test runtime.
+#[derive(Debug)]
+pub struct TestClock {
+    runtime: (),
+}
+
+impl TestClock {
+    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next step.
+    pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn now(&self) -> Result<Timestamp, ClockNowReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The answer of `step`: one step of due work ran, or no work was due.
+// The answer is `StepRan` or `NothingDue`, a named fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[must_use = "a step answers StepRan or NothingDue"]
+pub enum TestStep {
+    StepRan,
+    NothingDue,
+}
+
+/// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
+/// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
+// The scope form; there is no close on drop (a drop cannot wait for I/O).
+#[derive(Debug)]
+pub struct TestRuntime {
+    app: Client,
+    clock: TestClock,
+}
+
+impl TestRuntime {
+    /// Runs `body` with a fresh test runtime and closes it after the body ends. The answer is the body's answer. A
+    /// runtime that cannot be made gives `Err(TestRuntimeReason.into())`, and the body does not run. A close that
+    /// fails after a body that worked gives `Err(TestRuntimeReason.into())`; after a body that failed, the body's
+    /// failure is the answer and the close failure is written to the test's standard error with its subject and
+    /// cause (the test database is disposable).
+    pub async fn run<T, E, F>(definitions: Definitions, settings: TestSettings, body: F) -> Result<T, E>
+    where
+        F: AsyncFnOnce(&TestRuntime) -> Result<T, E>,
+        E: From<TestRuntimeReason>,
+    {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn app(&self) -> &Client {
+        &self.app
+    }
+    pub fn clock(&self) -> &TestClock {
+        &self.clock
+    }
+    /// The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would.
+    pub fn crash_at(&self, point: CrashPoint) {
+        unimplemented!("API v10 design crate")
+    }
+    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
+    /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
+    /// (a panic with `HorsiesDefect`).
+    pub fn lose_next_reply(&self, call: CallName) {
+        unimplemented!("API v10 design crate")
+    }
+    /// The next call of this name commits, and the reply of every try is lost until the bound of `give_up_after`
+    /// passes: the app sees the `Maybe` answer (`LostReply`). `lose_next_reply` loses one reply, which the in-call
+    /// repair repairs, so the app sees the success. The same `CallName` values are a defect as for `lose_next_reply`.
+    pub fn lose_reply_until_give_up(&self, call: CallName) {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
+    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs one step of due work.
+    pub async fn step(&self) -> Result<TestStep, TestServiceReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The runtime's worker dies, as a lost host would; recovery runs as it would for a dead worker.
+    pub async fn lose_worker(&self) -> Result<(), TestServiceReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies).
+    pub fn with_body<D: Task, F, Fut>(&self, stand_in: F)
+    where
+        F: Fn(Attempt, D::Input) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<D::Output, AttemptStop<D::Error>>> + Send + 'static,
+    {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs `stand_in` in place of the body of blocking task `D`.
+    pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
+    where
+        F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>> + Send + Sync + 'static,
+    {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs `stand_in` in place of the body of database step task `D`.
+    pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)
+    where
+        F: for<'c> Fn(
+                &'c mut CallerTransaction<'c>,
+                D::Input,
+            ) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs `stand_in` in place of the body of blocking database step task `D`.
+    pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
+    where
+        F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
+    {
+        unimplemented!("API v10 design crate")
+    }
+}

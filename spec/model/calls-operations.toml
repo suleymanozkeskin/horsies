@@ -1,0 +1,338 @@
+# horsies API v10: schedules, queues, run limits, the event feed and operations (capability rows SCH-*, QUE-*,
+# LIM-*, FED-*, OPS-*). The feed writes (feed.register, feed.unregister, feed.read) retry with SAME_CALL_AGAIN;
+# schedules, queues, limits and ops commands use the core's unkeyed command record and report ONLY_AS_REPEAT.
+
+[input_group.schedule_body]
+inputs = [
+  { name = "name", type = "text", bound = "a schedule name" },
+  { name = "target", type = "Task, DurableFunction or Graph" }, { name = "input", type = "In" },
+  { name = "pattern", type = "SchedulePattern" }, { name = "timezone", type = "IANA time zone" },
+  { name = "catch_up", type = "count", bound = "1..2,147,483,647" },
+  { name = "reason", type = "text", bound = "1..1,024 bytes" },
+  { name = "retention", type = "Retention", default = "the target's" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100, a task target only" },
+  { name = "deadline_after", type = "duration", default = "none", bound = "> 0, a task target only" },
+]
+
+[[call]]
+id = "schedules.create"
+capability = ["SCH-1", "DEF-35"]
+surfaces = ["schedules"]
+name = "create"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = ["@schedule_body"]
+outcomes = ["Created", "ScheduleNameTaken", { name = "NotCreated", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeCreated", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_create"]
+
+[[call]]
+id = "schedules.change"
+capability = ["SCH-2", "DEF-35"]
+surfaces = ["schedules"]
+name = "change"
+family = "command"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = ["@schedule_body"]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_change"]
+
+[[call]]
+id = "schedules.remove"
+capability = ["SCH-3"]
+surfaces = ["schedules"]
+name = "remove"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_command"]
+
+[[call]]
+id = "schedules.pause"
+capability = ["SCH-4"]
+surfaces = ["schedules"]
+name = "pause"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_command"]
+
+[[call]]
+id = "schedules.resume"
+capability = ["SCH-5"]
+surfaces = ["schedules"]
+name = "resume"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_command"]
+rule = "The fire times that passed during the pause follow the schedule's catch_up: at the resume, the newest catch_up of them fire (once each, oldest first); the older ones are skipped and counted. Later fire times follow the pattern."
+decision = "The core differs: compute_due_slots (core/src/worker/scheduler/calculator.rs) and resume_schedule (broker/schedules.rs) skip every fire time before resumed_at; the core needs this change."
+
+[[call]]
+id = "schedules.fire"
+capability = ["SCH-6"]
+surfaces = ["schedules"]
+name = "fire"
+family = "write"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "fire_time", type = "time", bound = "a fire time of the pattern" }, { name = "reason", type = "text" }]
+outcomes = ["Fired", "AlreadyFired", { name = "NotFired", reasons = ["CommandIdReused", "FireTimeTakenByAnotherRun", "RunLimitFull", "IdRangeClosed", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeFired", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["schedule_fire"]
+
+[[call]]
+id = "schedules.state"
+capability = ["SCH-7"]
+surfaces = ["schedules"]
+name = "state"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["schedule_read"]
+
+[[call]]
+id = "schedules.fires"
+capability = ["SCH-8"]
+surfaces = ["schedules"]
+name = "fires"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }, { name = "from_at", type = "time", default = "none" }, { name = "to_at", type = "time", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }]
+codes = ["schedule_fires"]
+
+[[call]]
+id = "schedule_pattern.fire_times"
+capability = ["SCH-9"]
+surfaces = ["schedule_pattern"]
+name = "fire_times"
+family = "work_or_fail"
+inputs = [{ name = "timezone", type = "IANA time zone" }, { name = "start", type = "time" }, { name = "end", type = "time" }, { name = "limit", type = "count", bound = "1..10,000" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+codes = ["fire_times"]
+
+[[call]]
+id = "queues.state"
+capability = ["QUE-1"]
+surfaces = ["queues"]
+name = "state"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["queue_read"]
+
+[[call]]
+id = "queues.pause"
+capability = ["QUE-2"]
+surfaces = ["queues"]
+name = "pause"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["queue_command"]
+
+[[call]]
+id = "queues.resume"
+capability = ["QUE-3"]
+surfaces = ["queues"]
+name = "resume"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["queue_command"]
+
+[[call]]
+id = "limits.set_max_open"
+capability = ["LIM-1"]
+surfaces = ["limits"]
+name = "set_max_open"
+family = "command"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "max_open", type = "count", bound = "1..10,000" }, { name = "reason", type = "text" }]
+outcomes = ["MaxOpenChanged", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["limit_command"]
+
+[[call]]
+id = "limits.state"
+capability = ["LIM-2"]
+surfaces = ["limits"]
+name = "state"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["limit_read"]
+
+[[call]]
+id = "limits.list_runs"
+capability = ["RD-13", "LIM-2"]
+surfaces = ["limits"]
+name = "list_runs"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "role", type = "HOLDS_PLACE or WAITS_FOR_PLACE", default = "both" }, { name = "key", type = "text, int, a creating run id, or CreatedByNoRun.NO_RUN", default = "every key" }, { name = "page_size", type = "count", bound = "1..1,000" }, { name = "after", type = "PageCursor", default = "none" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["limit_list"]
+
+[[call]]
+id = "feed.register"
+capability = ["FED-1"]
+surfaces = ["feed"]
+name = "register"
+family = "write"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "start", type = "FeedStart or FeedPosition (exclusive)" }, { name = "max_lag", type = "duration", bound = ">= 1 minute, no maximum" }]
+outcomes = ["ReaderRegistered", "ReaderAlreadyRegistered", { name = "NotRegistered", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRegistered", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["feed_register"]
+
+[[call]]
+id = "feed.unregister"
+capability = ["FED-2"]
+surfaces = ["feed"]
+name = "unregister"
+family = "write"
+blocking = true
+inputs = [{ name = "name", type = "text" }]
+outcomes = ["ReaderRemoved", "ReaderAlreadyAbsent", { name = "NotRemoved", reasons = ["InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRemoved", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["feed_unregister"]
+
+[[call]]
+id = "feed.read"
+capability = ["FED-3", "FED-5"]
+surfaces = ["feed"]
+name = "read"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "after", type = "FeedPosition (acknowledged)" }, { name = "max_wait", type = "duration", bound = "> 0, no maximum" }]
+outcomes = ["FeedWindow", "FeedEmpty", { name = "NotRead", reasons = ["FeedGap", "FeedReaderNotRegistered", "FeedPositionAheadOfReader", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeRead", reasons = ["LostReply"] }]
+lost_reply = "SAME_CALL_AGAIN"
+codes = ["feed_read"]
+
+[[call]]
+id = "feed.current_position"
+capability = ["FED-4"]
+surfaces = ["feed"]
+name = "current_position"
+family = "read"
+blocking = true
+inputs = []
+outcomes = ["Found", { name = "NotRead", reasons = ["DeployError", "TransientError"] }]
+codes = ["ops_read"]
+
+[[call]]
+id = "ops.health"
+capability = ["OPS-1", "OPS-2"]
+surfaces = ["ops"]
+name = "health"
+family = "read"
+blocking = true
+inputs = []
+outcomes = ["Found", { name = "NotRead", reasons = ["DeployError", "TransientError"] }]
+codes = ["ops_read"]
+
+[[call]]
+id = "ops.drain_worker"
+capability = ["OPS-3"]
+surfaces = ["ops"]
+name = "drain_worker"
+family = "command"
+blocking = true
+inputs = [{ name = "worker", type = "WorkerId" }, { name = "reason", type = "text" }]
+outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "WorkerNotFound", "WorkerAlreadyDeclaredDead", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+lost_reply = "ONLY_AS_REPEAT"
+codes = ["ops_drain"]
+
+[[call]]
+id = "ops.registered_workflow"
+capability = ["OPS-4"]
+surfaces = ["ops"]
+name = "registered_workflow"
+family = "read"
+blocking = true
+inputs = [{ name = "name", type = "text" }, { name = "version", type = "version number", default = "every version" }]
+outcomes = ["Found", { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["ops_registered_workflow"]
+
+[[call]]
+id = "ops.database_time"
+capability = ["OPS-5"]
+surfaces = ["ops"]
+name = "database_time"
+family = "read"
+blocking = true
+inputs = []
+outcomes = ["Found", { name = "NotRead", reasons = ["DeployError", "TransientError"] }]
+codes = ["ops_read"]
+
+[[call]]
+id = "ops.check_live"
+capability = ["OPS-6"]
+surfaces = ["ops"]
+name = "check_live"
+family = "read"
+blocking = true
+inputs = []
+outcomes = ["LiveCheckPassed", "LiveCheckFoundProblems", { name = "NotChecked", reasons = ["DeployError", "TransientError"] }]
+codes = ["ops_read"]
+
+[[call]]
+id = "ops.install_outbox"
+capability = ["CTX-13"]
+surfaces = ["ops"]
+name = "install_outbox"
+family = "write"
+blocking = true
+inputs = [{ name = "database", type = "text", bound = "the name of a separate AppDatabase" }]
+outcomes = ["OutboxInstalled", "OutboxAlreadyCurrent", { name = "OutboxNotInstalled", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["outbox_install"]
+note = "The app outbox table is installed by this one idempotent call, in the schema of the declared separate AppDatabase. A lost reply gives TransientError(DATABASE_CONNECTION_LOST); the same call again gives OutboxAlreadyCurrent. The detail of OutboxNotInstalled(APP_DATABASE_OUTBOX_SCHEMA_OLD) tells the user what to do (pre-1.0: no migration)."
+
+[[call]]
+id = "ops.replay_test"
+capability = ["OPS-7"]
+surfaces = ["ops"]
+name = "replay_test"
+family = "read"
+blocking = true
+inputs = [{ name = "max_runs", type = "count", bound = "1..1,000,000" }]
+outcomes = ["ReplayClean", "ReplayFoundProblems", "ReplayIncomplete", { name = "NotTested", reasons = ["InvalidCall", "DeployError", "TransientError"] }]
+codes = ["replay_test"]
+
+[[call]]
+id = "ops.on_notice"
+capability = ["OPS-8"]
+surfaces = ["ops"]
+name = "on_notice"
+family = "value"
+blocking = true
+inputs = [{ name = "handler", type = "a function of FeedEvent" }]
+returns = "nothing; setup misuse or a 33rd handler is a HorsiesDefect"
+
+[[call]]
+id = "ops.web_ui"
+capability = ["CFG-18"]
+surfaces = ["ops"]
+name = "web_ui"
+family = "value"
+blocking = true
+inputs = [{ name = "allow_commands", type = "bool" }]
+returns = "the monitoring web UI: an ASGI app (Python), a request handler (Rust and TypeScript)"

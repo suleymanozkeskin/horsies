@@ -1,0 +1,139 @@
+"""Writes the generated part of horsies.d.ts: the exact code sets of each call, from the profiles of the model.
+
+It reads `../model/catalog.toml` and replaces the part of `horsies.d.ts` that starts at the line of the section header
+(the line before "The exact code sets of each call") with the aliases of every profile. Run from this folder:
+`python3 -I gen_code_sets.py`. Exit 0: written. Exit 1: the model has a profile cycle or an unknown class.
+`python3 -I gen_code_sets.py --check` writes nothing. Exit 0: the file holds the generated part. Exit 1: it differs.
+"""
+import sys, tomllib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CATALOG = HERE.parent / "model" / "catalog.toml"
+SURFACE = HERE / "horsies.d.ts"
+HEADER = "// The exact code sets of each call"
+
+# The suffix of each code-set alias: the same names as the Python projection (`python/horsies/_codes.pyi`).
+CLASS_ALIAS = {
+    "TransientError": ("Transient", "TransientError"),
+    "DeployError": ("Deploy", "DeployError"),
+    "InvalidCall": ("Invalid", "InvalidCall"),
+    "CallerTransactionFailed": ("CallerCause", None),
+    "SystemFailure": ("Failure", "SystemFailure"),
+    "Cancelled": ("Cancel", "Cancelled"),
+    "DeadlinePassed": ("Deadline", "DeadlinePassed"),
+}
+FAULT_CLASSES = ["TransientError", "DeployError", "InvalidCall"]
+END_CLASSES = ["SystemFailure", "Cancelled", "DeadlinePassed"]
+
+def pascal(name: str) -> str:
+    return "".join(part[:1].upper() + part[1:] for part in name.split("_"))
+
+LINE = 120
+
+def wrap_union(head, members):
+    one = head + " " + " | ".join(members) + ";"
+    if len(one) <= LINE:
+        return [one]
+    lines = [head]
+    current = "  |"
+    for m in members:
+        piece = " " + m
+        if len(current) + len(piece) + 2 > LINE and current != "  |":
+            lines.append(current)
+            current = "  |"
+        elif current != "  |":
+            piece = " | " + m
+        current += piece
+    lines.append(current + ";")
+    return lines
+
+def expand(profiles, families, name, seen=()):
+    if name in seen:
+        raise SystemExit(f"profile cycle at {name}")
+    p = profiles[name]
+    sets = {}
+    if "from" in p:
+        sets = {k: list(v) for k, v in expand(profiles, families, p["from"], seen + (name,)).items()}
+    for k, v in p.items():
+        if k in ("from", "drop"):
+            continue
+        if k.startswith("add_"):
+            cls = k[4:]
+            sets.setdefault(cls, [])
+            for fam in v:
+                sets[cls].extend(families[fam]["codes"])
+        else:
+            sets[k] = []
+            for fam in v:
+                sets[k].extend(families[fam]["codes"])
+    for cls in p.get("drop", []):
+        sets.pop(cls, None)
+    # keep order, drop repeats
+    return {k: list(dict.fromkeys(v)) for k, v in sets.items()}
+
+def generate(path):
+    data = tomllib.load(open(path, "rb"))
+    families = data["family"]
+    profiles = data["profile"]
+    out = []
+    out.append("// =====================================================================================================================")
+    out.append("// The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).")
+    out.append("// The alias names are those of the Python projection: `<Profile>Transient`, `Deploy`, `Invalid`, `CallerCause`, `Failure`,")
+    out.append("// `Cancel`, `Deadline`. `<Profile>Faults` joins the coded classes of a call.")
+    out.append("// A coded reason class with no code is not in the reason set of a call that uses the profile.")
+    out.append("// =====================================================================================================================")
+    for name in profiles:
+        sets = expand(profiles, families, name)
+        P = pascal(name)
+        out.append("")
+        out.append(f"// profile {name}")
+        for cls, codes in sets.items():
+            if cls not in CLASS_ALIAS:
+                raise SystemExit(f"unknown class {cls} in profile {name}")
+            alias = P + CLASS_ALIAS[cls][0]
+            if codes:
+                out.extend(wrap_union(f"export type {alias} =", [f'"{c}"' for c in codes]))
+            else:
+                out.append(f"export type {alias} = never;")
+        faults = [c for c in FAULT_CLASSES if sets.get(c)]
+        if faults:
+            members = [f"{CLASS_ALIAS[c][1]}<{P}{CLASS_ALIAS[c][0]}>" for c in faults]
+            out.extend(wrap_union(f"export type {P}Faults =", members))
+        elif any(c in sets for c in FAULT_CLASSES) or not any(c in sets for c in END_CLASSES):
+            out.append(f"export type {P}Faults = never;")
+        ends = [c for c in END_CLASSES if sets.get(c)]
+        if ends:
+            members = [f"{CLASS_ALIAS[c][1]}<{P}{CLASS_ALIAS[c][0]}>" for c in ends]
+            if sets.get("SystemFailure"):
+                members.insert(1, "FailedOutcomeReturned")
+            end_alias = f"{P}Reason" if name.endswith("_end") else f"{P}EndReason"
+            out.extend(wrap_union(f"export type {end_alias} =", members))
+        if sets.get("CallerTransactionFailed"):
+            out.append(f"export type {P}TransactionFailure = CallerTransactionFailed<{P}CallerCause>;")
+    return "\n".join(out)
+
+def main():
+    check_only = sys.argv[1:] == ["--check"]
+    if sys.argv[1:] not in ([], ["--check"]):
+        print("usage: gen_code_sets.py [--check]")
+        return 2
+    text = SURFACE.read_text()
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith(HEADER)]
+    if len(starts) != 1:
+        print(f"expected one generated section in {SURFACE.name}, found {len(starts)}")
+        return 1
+    head = "\n".join(lines[: starts[0] - 1])
+    wanted = head + "\n" + generate(CATALOG) + "\n\nexport {};\n"
+    if check_only:
+        if wanted == text:
+            print(f"{SURFACE.name} holds the code sets of {CATALOG.name}")
+            return 0
+        print(f"{SURFACE.name} differs from the code sets of {CATALOG.name}: run gen_code_sets.py")
+        return 1
+    SURFACE.write_text(wanted)
+    print(f"wrote the code sets of {CATALOG.name} into {SURFACE.name}")
+    return 0
+
+sys.exit(main())

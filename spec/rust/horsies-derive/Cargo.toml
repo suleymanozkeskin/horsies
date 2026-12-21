@@ -1,0 +1,9 @@
+[package]
+name = "horsies-derive"
+version = "10.0.0-design"
+edition = "2024"
+publish = false
+description = "horsies API v10, Rust: #[derive(HorsiesError)] and #[horsies::workflow], written with no syn or quote (no crates.io)."
+
+[lib]
+proc-macro = true

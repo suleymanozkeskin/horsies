@@ -1,0 +1,20 @@
+# horsies API v10, Rust projection. Only `cargo check --offline` runs here: every body is `unimplemented!()`.
+# The third-party crates are local stand-ins in stubs/ (no crates.io). The programs (../programs/rust) and the
+# negative tests (../tests/rust) are workspaces of their own that use these crates by path.
+[workspace]
+resolver = "3"
+members = [
+    "horsies",
+    "horsies-derive",
+    "stubs/serde",
+    "stubs/serde_derive",
+    "stubs/tokio",
+    "stubs/tokio-macros",
+    "stubs/tokio-postgres",
+    "stubs/chrono",
+    "stubs/chrono-tz",
+    "stubs/uuid",
+]
+
+[workspace.lints.rust]
+unused_must_use = "deny"

@@ -1,0 +1,4 @@
+{
+  "extends": "../../../typescript/tsconfig.base.json",
+  "files": ["n8-reserved-error-code.ts"]
+}

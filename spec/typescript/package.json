@@ -1,0 +1,9 @@
+{
+  "name": "horsies-api-v10-typescript",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "22",
+    "typescript": "5.9.3"
+  }
+}

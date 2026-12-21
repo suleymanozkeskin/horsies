@@ -46,18 +46,13 @@ async function loadModule<T>(file: string): Promise<T> {
 const WAIT = Duration.seconds(5);
 
 function resolveProgramsRoot(): string {
-  const candidates = [
-    path.resolve(import.meta.dirname, "../../../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
-    path.resolve(import.meta.dirname, "../../../../roadmap/durable-execution/redesign/api/v10/programs/typescript"),
-  ];
+  const programs = path.resolve(import.meta.dirname, "../../../../spec/programs/typescript");
 
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
+  if (!existsSync(programs)) {
+    throw new Error(`could not locate spec/programs/typescript at ${programs}`);
   }
 
-  throw new Error(`could not locate frozen api/v10/programs/typescript from ${import.meta.dirname}`);
+  return programs;
 }
 
 const PROGRAMS_ROOT = resolveProgramsRoot();

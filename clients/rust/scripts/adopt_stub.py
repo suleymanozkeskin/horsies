@@ -1,15 +1,22 @@
-"""Copies the reconciled stub surface (api/v10/rust/horsies/src) into the crate and re-applies the base-layer edits.
+"""Copies the reconciled stub surface (spec/rust/horsies/src) into the crate and re-applies the base-layer edits.
 
-Usage (from clients/rust): python3 -I scripts/adopt_stub.py --api-dir <path to api/v10>
+Usage (from clients/rust): python3 -I scripts/adopt_stub.py [--api-dir <path to spec>]
+With no `--api-dir`, reads `spec/` at the repository root.
 Then rerun scripts/gen_code_sets.py, gen_mirror.py and gen_blocking.py. Fails on a missing anchor: the stub changed
 where an edit applies, so the edit is read again by hand.
 """
 import re, sys
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
-if "--api-dir" not in sys.argv:
-    raise SystemExit("usage: adopt_stub.py --api-dir <path to api/v10>")
-STUB=sys.argv[sys.argv.index("--api-dir")+1].rstrip("/")+'/rust/horsies/src/'
+DEFAULT_API_DIR=Path(__file__).resolve().parents[3]/"spec"
+if "--api-dir" in sys.argv:
+    index=sys.argv.index("--api-dir")
+    if index+1>=len(sys.argv):
+        raise SystemExit("usage: adopt_stub.py [--api-dir <path to spec>]")
+    API_DIR=Path(sys.argv[index+1])
+else:
+    API_DIR=DEFAULT_API_DIR
+STUB=str(API_DIR).rstrip("/")+'/rust/horsies/src/'
 CRATE=str(HERE.parent/'horsies'/'src')+'/'
 FILES=['client','context','definitions','graph','outcomes','reasons','runs','testing','lib']
 text={f:open(STUB+f+'.rs').read() for f in FILES}

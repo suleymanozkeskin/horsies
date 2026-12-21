@@ -1,10 +1,10 @@
 """In-memory fake outside clients and safe import harness for the six frozen v10 programs.
 
-The frozen programs under `api/v10/programs/` declare outside service clients as typed
+The frozen programs under `spec/programs/` declare outside service clients as typed
 module attributes without runtime implementations (`mailer: MailerClient`, etc.) and read
 `os.environ["DATABASE_URL"]` at `app.py` import time. This helper attaches deterministic
 in-memory fakes before importing each program's tasks/workflows/app without modifying any
-file under `api/v10/`.
+file under `spec/`.
 """
 
 from __future__ import annotations

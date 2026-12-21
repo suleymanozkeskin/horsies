@@ -1,0 +1,1634 @@
+//! The async client, its configuration, `horsies::check`, the caller transactions, and the sub-surfaces
+//! (`schedules`, `queues`, `limits`, `feed`, `ops`).
+//!
+//! Every call names its target first (`app.wait(&run, ..)`). A write repeats a lost reply and retries a passing
+//! fault by itself inside `give_up_after` (5 s by default), always with the same run id; only after that does it give
+//! `Not…` (no try can have written) or `Maybe…` (one may have). A call that only works or fails gives `Ok(value)` or
+//! `Err(reason)`: `Client::create`, `serve`, `horsies::check`. The blocking client is [`crate::blocking::Client`].
+
+use std::future::Future;
+use std::time::Duration;
+
+use crate::definitions::{
+    Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Schedule, SignalCall, StartCall, TaskCall,
+    Value,
+};
+use crate::outcomes::{
+    EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
+    DeferredRerunKeyed, HeldCall,
+    BatchSendOutcome, BatchSentOnCommit, BatchStartOutcome, CallAnswer, CommandOutcome,
+    EndHooksAnswer, EndRequestOutcome, FeedReadOutcome, FireOutcome, KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedAnswer, PublishedWaitAnswer,
+    RegisterOutcome, ReplayAnswer, ReplyWaitAnswer, Repeatable, RerunHeld, RerunOnCommit, RerunOutcome,
+    RunForKeyAnswer, ScheduleCreateOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
+    SetMaxOpenOutcome, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome, StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome,
+    WaitAnswer, WaitError, WorkerStopped,
+};
+use crate::code_sets::*;
+use crate::reasons::*;
+use crate::runs::{
+    AttemptFacts, ChangeToken, DurableRunRef, Fire, FeedPosition, FeedStart, HealthReport,
+    HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId, QuarantineReason, QueueState,
+    RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
+    StepFacts, StepState, TaskRunId, TaskRunRef, TaskRunStateCode, Timestamp, WorkerId, WorkflowRef,
+    WorkflowRunId, WorkflowRunState, WorkflowRunStateCode, FeedEvent,
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
+#[derive(Debug, Clone)]
+pub struct Database {
+    url: String,
+}
+
+impl Database {
+    pub fn new(url: impl Into<String>) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn pool_size(self, size: u32) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn acquire_timeout(self, timeout: Duration) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_after(self, age: Duration) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn tcp_user_timeout(self, timeout: Duration) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    /// A transaction pooler is in front of the database; `url` is the pooler, and this is a session-mode URL for
+    /// the statements that need a session (advisory locks, notices).
+    pub fn pooler_session_url(self, url: impl Into<String>) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+    /// Log each SQL statement of the client as one INFO record on the `horsies.sql` logger. Default: off.
+    pub fn log_statements(self, enabled: bool) -> Database {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A separate app database for caller transactions (`transaction_in`); every call there is held in its outbox.
+/// horsies uses `url` to relay outbox rows and run live checks (never logged). The name is `[a-z][a-z0-9_]{0,62}`; an
+/// app declares at most 64 app databases.
+#[derive(Debug, Clone)]
+pub struct AppDatabase {
+    name: String,
+}
+
+impl AppDatabase {
+    /// The outbox table lives in schema `public` unless [`AppDatabase::schema`] names another.
+    pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase {
+        unimplemented!("API v10 design crate")
+    }
+    /// The schema of the app database that holds the outbox table (1 to 63 bytes).
+    pub fn schema(self, schema: impl Into<String>) -> AppDatabase {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+#[derive(Debug, Clone)]
+pub enum RelayWake {
+    /// LISTEN through the app database URL; a worker refuses to start when that URL goes through a transaction pooler.
+    ListenOnDatabaseUrl,
+    /// LISTEN through a session-mode URL of the same database (never logged).
+    ListenOnSessionUrl(String),
+    /// No LISTEN; read the outbox at this interval (at least 100 ms).
+    Poll(Duration),
+}
+
+/// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8 MiB;
+/// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
+/// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
+/// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
+#[derive(Debug, Clone)]
+pub struct Cluster {
+    stored_value_limit_bytes: u64,
+}
+
+impl Cluster {
+    pub fn new() -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn stored_value_limit_bytes(self, bytes: u64) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn repeat_records(self, keep: Duration) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn worker_snapshots(self, keep: Duration) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn incident_records(self, keep: Duration) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn batches_at_once(self, count: u32) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn lock_entries_for_other_apps(self, count: u32) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn cluster_cap(self, cap: Cap) -> Cluster {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value.
+/// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
+#[derive(Debug, Clone)]
+pub struct WorkflowPolicy {
+    wake_up_crash_limit: u32,
+}
+
+impl WorkflowPolicy {
+    pub fn new(wake_up_crash_limit: u32) -> WorkflowPolicy {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn wake_up_time_limit(self, limit: Duration) -> WorkflowPolicy {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn wake_up_time_slice(self, slice: Duration) -> WorkflowPolicy {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn linger(self, linger: Duration) -> WorkflowPolicy {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The required capacity and drain bound of a worker's shared child processes (no built-in defaults). Bounds:
+/// `count` 1 to 1,024; `seats_per_process` 1 to 1,000 on async seats and 1 to 256 on thread seats.
+#[derive(Debug, Clone, Copy)]
+pub struct SharedProcessSpec {
+    pub count: u32,
+    pub seats_per_process: u32,
+    pub max_drain_time: Duration,
+}
+
+/// The shared child processes of a worker with async seats (`async fn` bodies). Defaults:
+/// `database_step_connections` 0; no recycle.
+#[derive(Debug, Clone)]
+pub struct SharedAsyncProcesses {
+    spec: SharedProcessSpec,
+}
+
+impl SharedAsyncProcesses {
+    pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn database_step_connections(self, per_process: u32) -> SharedAsyncProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_after_count(self, attempts: u32) -> SharedAsyncProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedAsyncProcesses {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
+/// `database_step_connections` 0; no recycle.
+#[derive(Debug, Clone)]
+pub struct SharedThreadProcesses {
+    spec: SharedProcessSpec,
+}
+
+impl SharedThreadProcesses {
+    pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn database_step_connections(self, per_process: u32) -> SharedThreadProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_after_count(self, attempts: u32) -> SharedThreadProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedThreadProcesses {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The isolated child processes of a worker: one child process per attempt or wake-up (`count`: 1 to 1,024).
+/// Default: no recycle.
+#[derive(Debug, Clone)]
+pub struct IsolatedProcesses {
+    count: u32,
+}
+
+impl IsolatedProcesses {
+    pub fn new(count: u32) -> IsolatedProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_after_count(self, attempts: u32) -> IsolatedProcesses {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn recycle_above_memory_bytes(self, bytes: u64) -> IsolatedProcesses {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
+/// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
+#[derive(Debug, Clone)]
+pub struct ChildProcessStart {
+    max_duration: Duration,
+}
+
+impl ChildProcessStart {
+    pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A worker: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
+/// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
+/// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
+/// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
+#[derive(Debug, Clone)]
+pub struct Worker {
+    name: String,
+}
+
+impl Worker {
+    pub fn new(name: impl Into<String>) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn shared_async(self, processes: SharedAsyncProcesses) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn shared_thread(self, processes: SharedThreadProcesses) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn isolated(self, processes: IsolatedProcesses) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn workflows(self, policy: WorkflowPolicy) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    /// Attempts claimed ahead (never with a cluster cap).
+    pub fn prefetch_buffer(self, attempts: u32) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn child_process_start(self, start: ChildProcessStart) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn cluster(self, cluster: Cluster) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn claim_lease(self, lease: Duration) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn beat_interval(self, interval: Duration) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn self_stop_after(self, after: Duration) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn liveness_margin(self, margin: Duration) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn shutdown_wait_limit(self, limit: Duration) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn parent_cpu(self, placement: ParentCpu) -> Worker {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// Where the worker's parent process runs. `Shared` (default): any CPU. `OwnCore`: on Linux, a CPU core of its own,
+/// so its beats and claims stay on time while task bodies use the other cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParentCpu {
+    Shared,
+    OwnCore,
+}
+
+/// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds,
+/// 1 to 60 (default 1 s).
+#[derive(Debug, Clone)]
+pub struct Scheduler {
+    check_interval: Duration,
+}
+
+impl Scheduler {
+    pub fn new() -> Scheduler {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn check_interval(self, interval: Duration) -> Scheduler {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
+
+/// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
+#[derive(Debug, Clone)]
+pub struct Telemetry {
+    logs: LogFormat,
+}
+
+impl Telemetry {
+    pub fn new() -> Telemetry {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn logs(self, format: LogFormat) -> Telemetry {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn metrics_port(self, port: u16) -> Telemetry {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// What a stored value is, for the value codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodecRole {
+    Input,
+    Output,
+    ErrorData,
+    SignalPayload,
+    Reply,
+    PublishedValue,
+    RecordedValue,
+    OutputChunk,
+    StoredScheduleInput,
+    KeyText,
+    MatchKeyText,
+}
+
+/// The root of the tree whose key protects a value. `Display` gives one text form for a codec that derives one key
+/// id and does not branch on the kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodecRoot {
+    TaskRun(TaskRunId),
+    WorkflowRun(WorkflowRunId),
+    /// The root of a `StoredScheduleInput`: the schedule's id, before any run exists.
+    Schedule(uuid::Uuid),
+    /// The root of the payload and the match key of a signal held in a caller transaction, until the relay delivers
+    /// it.
+    HeldCall(uuid::Uuid),
+}
+
+impl std::fmt::Display for CodecRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// What the codec knows of one value: its role and the root of its tree (one key per tree: an erasure of a tree is
+/// one key destroyed).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CodecContext {
+    pub role: CodecRole,
+    pub root: CodecRoot,
+}
+
+/// What a value codec gives back when it decodes.
+#[derive(Debug, Clone)]
+pub enum Decoded {
+    Bytes(Vec<u8>),
+    /// The key of the value's tree was destroyed: a read answers `ValueErased`.
+    KeyDestroyed,
+}
+
+/// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
+/// (`ValueCodecRefused`). Every process of the app declares the same codec.
+// `decode` answers `Decoded::KeyDestroyed`, a named fact (not `None`).
+pub trait ValueCodec: Send + Sync + 'static {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
+}
+
+/// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
+/// `give_up_after` 5 s, no scheduler, no app database, the [`Telemetry`] defaults, no value codec, sends and starts
+/// allowed.
+pub struct Config {
+    database: Database,
+}
+
+impl Config {
+    pub fn new(database: Database) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    /// A write repeats a lost reply and retries a passing fault for at most this long (above 0), always with the same
+    /// run id. No call: 5 seconds.
+    pub fn give_up_after(self, bound: Duration) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn worker(self, worker: Worker) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn scheduler(self, scheduler: Scheduler) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn app_database(self, database: AppDatabase) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn telemetry(self, telemetry: Telemetry) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn value_codec(self, codec: impl ValueCodec) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+    /// Every send and start of this client gives `NotSent` / `NotStarted` with `DeployError`
+    /// `SendsAndStartsTurnedOff`, for a rolling deploy.
+    pub fn refuse_sends_and_starts(self) -> Config {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
+// The list holds no `AppCallInsideWorkerChildProcess`, `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`,
+// `InlineStepHasDeadline`, `InlineStepHasPriority`, `NodeInputTypeMismatch` or `BuilderBranchNotRunByCheckInputs`
+// (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
+// `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
+// Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
+// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, nor `BodySourceNotAvailable` (Python and TypeScript only:
+// a Rust body always carries its tokens at compile time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckProblemCode {
+    NodeIdRepeated,
+    NodeIdInvalid,
+    NodeValueUsedOutsideInput,
+    /// A node reads the outcome or value of a node that is not in its `waits_for`.
+    NodeInputNotADependency,
+    /// A node reads the value of a node that its `waits_for` does not require to complete.
+    NodeValueNotRequiredByWaitsFor,
+    NodeOfAnotherBuilder,
+    QuorumAboveDependencyCount,
+    QuorumNotAboveZero,
+    GraphTooManyNodes,
+    GraphTooLarge,
+    GraphJoinTreeTooDeep,
+    GraphJoinTreeTooLarge,
+    GraphBuilderReadsClock,
+    GraphBuilderRaisedOnCheckInput,
+    SinkNodeNotInEndJoin,
+    OutputNodeNotRequiredByEndJoin,
+    RunLimitKeyOfAnotherInput,
+    RunLimitWaitCycle,
+    LimitedWorkflowWithoutDeadline,
+    SignalNameReserved,
+    GraphSignalWaitOfEndRequest,
+    ErrorCodeTextInvalid,
+    ErrorCodeRepeated,
+    ErrorCodeReserved,
+    TypeCannotCrossWire,
+    RetryCodeNotDeclaredByTask,
+    RetryCodeNamedTwice,
+    RetryOnUnhandledMaybeOutcome,
+    ValueOutOfBound,
+    DurationNotWholeMicroseconds,
+    NameInvalid,
+    DefinitionReferencedNotListed,
+    EndHookTargetNotQueuedTask,
+    ScheduleTargetNotQueuedTask,
+    DefinitionListAboveMaximum,
+    DatabaseUrlMalformed,
+    PoolerSessionUrlEqualsDatabaseUrl,
+    WorkflowPolicyMissing,
+    WorkerHasNoChildProcesses,
+    WorkerServesNoQueue,
+    WakeUpSliceAndLingerNotBelowTimeLimit,
+    SelfStopNotAboveBeatInterval,
+    ClusterCapWithPrefetch,
+    TaskNameRepeated,
+    WorkflowVersionListedTwice,
+    QueueNameRepeated,
+    SignalNameRepeated,
+    SignalBufferLimitConflict,
+    PublishedValueNameRepeated,
+    RunLimitNameRepeated,
+    ScheduleNameRepeated,
+    WorkflowNameRepeated,
+    WorkflowFormMismatch,
+    ScheduleInputDoesNotFit,
+    DurableBodyReadsClock,
+    DurableBodyReadsRandomness,
+    DurableBodyCallsNetwork,
+    DurableBodyCallsDatabase,
+    EndHookInputTypeMismatch,
+    EndHookCountAboveMaximum,
+    SignalNotDeclared,
+    PublishedValueNotDeclared,
+    SleepLongerThanDeadline,
+    ExecutionModeNotSupportedByClient,
+    NodeDefinitionNotInDefinitions,
+    GraphNestsItselfWithoutWaitsFor,
+    ChildNestingCannotEnd,
+    RunLimitScopeInvalid,
+    RunLimitKeyIsNodeReference,
+    NodeInputTooLarge,
+    DurationNotAboveZero,
+    ExecutionModeBodyKindMismatch,
+    CertainCrashRetryWithoutLossCodes,
+    RetryPolicyHasNoCodes,
+    DefinitionNotListed,
+    ImplementationNotListed,
+    /// (Rust only) The build uses `panic = "abort"`. A blocking durable body suspends by unwinding, and a builder or a
+    /// task panic must not end the process.
+    // The panic-strategy check covers every Rust app; the model keeps the name.
+    BlockingDurableBodyNeedsPanicUnwind,
+    /// The program is built with `panic = "abort"`: a panic of a body ends the process, so horsies cannot record it.
+    PanicStrategyIsAbort,
+    InlineStepTimeoutNotBelowWakeUpTimeLimit,
+    InlineStepOfLimitedTask,
+    DurableBodyReadsEnvironment,
+    DurableBodyReadsFile,
+    DurableBodyUnorderedIteration,
+    DurableBodyConcurrencyPrimitive,
+    DurableBodySwallowsSuspend,
+    StepCallNotInDefinitions,
+    InlineStepIsolationRefused,
+    ObservedRunNotInDefinitions,
+    SentRunNotInDefinitions,
+    EndHookCycle,
+    EndHookTargetMaximumReached,
+    RunLimitKeyOnEndHookTarget,
+    RecordFunctionCallsHorsies,
+    RecordFunctionDoesIo,
+    PatchNotDeclared,
+    NewSegmentOfAnotherWorkflow,
+    InlineStepTaskPublishesValue,
+    AppImportRaised,
+    ScheduleInputTooLarge,
+    VersionDefinitionConflict,
+    VersionWithOpenRunsRemoved,
+    IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
+    StoredOutcomeTypeChanged,
+    AwaitedSignalRemoved,
+    ReferencedTaskRemoved,
+    BuilderWithPendingChildChanged,
+    AppDatabaseOutboxMissing,
+    AppDatabaseOutboxSchemaOld,
+    ConnectionsAboveServerLimit,
+    WorkersDisagreeOnTaskMode,
+    WorkersDisagreeOnTaskQueueOrOptions,
+    WaitingWorkOnUnservedRoute,
+    WorkersDisagreeOnClusterSettings,
+    RunLimitDefinitionConflict,
+    RunLimitLiveMaxOpenDiffersFromInitial,
+    TaskRunLimitConflict,
+    ScheduleNameOwnedByData,
+    ChildProcessExitNotSeen,
+    SynchronousReplicationOff,
+    IdleTransactionTimeoutOff,
+    SharedLockTableSmallForBatches,
+    ValueCodecCannotDecode,
+    TaskRunsWithoutLiveWorker,
+    AutovacuumNaptimeAboveOneSecond,
+    ScheduleStoredInputDoesNotFit,
+    /// Live check: this build has no graph builder for a version that still has runs whose graph is not built.
+    GraphBuilderRemovedWithUnbuiltRuns,
+    /// Live check: an `AppDatabase` is the horsies database itself.
+    AppDatabaseIsHorsiesDatabase,
+    /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
+    AppDatabaseUnreadable,
+    /// Live check: the server's connection limit cannot be read.
+    ServerConnectionLimitUnreadable,
+    /// A finding of `horsies check`: a body is above the scan bound (source size or nesting depth).
+    BodyScanBoundReached,
+    /// A check input of a graph does not encode, so the builder could not run on it.
+    GraphCheckInputDoesNotEncode,
+    /// A cancel grace on a blocking task with `Execution::Shared`: a thread seat cannot be cancelled. A check of the
+    /// core: every client gives it.
+    CancelGraceOnBlockingSharedTask,
+    /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
+    /// serves it. A core check of the worker config: `create` gives it in every client.
+    WorkerHasNoSeatForTaskMode,
+    /// The time zone of a schedule is not an IANA time zone name in its exact form.
+    TimeZoneUnknown,
+    /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
+    /// number, range or step).
+    CronExpressionMalformed,
+    /// A duration is not a whole number of seconds (the interval of a schedule).
+    DurationNotWholeSeconds,
+    /// A join of a graph has no member (a join node with no `waits_for`, or an empty join in a `waits_for`, a nested
+    /// join or the end join).
+    GraphJoinWithoutMembers,
+    /// One level of a join of a graph (a `waits_for` or the end join) names the same node twice.
+    GraphJoinMemberRepeated,
+    /// The output of the end of a graph is a node that gives no value (a sleep or a join).
+    OutputNodeHasNoValue,
+    /// A node input reads the value of a node that gives no value (a sleep or a join).
+    NodeValueOfNodeWithoutValue,
+    /// A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries.
+    RetryWaitCountMismatch,
+    /// A window of the cluster settings is not a whole number of days.
+    DurationNotWholeDays,
+    /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
+    /// none), or `priority` or `deadline_after` on a workflow target.
+    ScheduleOptionNotForTarget,
+    /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
+    TextNotUtf8,
+    /// The configuration lists one app database name twice.
+    AppDatabaseNameRepeated,
+    /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes
+    /// the first member. The Python and TypeScript clients send the shapes of their record unions to the core check;
+    /// the Rust client cannot inspect serde types, so a Rust `#[serde(untagged)]` enum of structs keeps its variants'
+    /// required fields disjoint or adds a required literal tag field with different values.
+    RecordUnionMembersOverlap,
+    /// A code schedule whose input lacks the field that the target's run limit takes its key from
+    /// (`InputField`), or holds a value there that is not a canonical key text (or is not a strict JSON object).
+    /// The subject names the schedule and the key field.
+    ScheduleLimitKeyInvalid,
+}
+
+impl CheckProblemCode {
+    /// The stable UPPER_SNAKE_CASE code text.
+    pub fn text(self) -> &'static str {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The severity of a check item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckSeverity {
+    /// Blocks the start or the deploy.
+    Problem,
+    /// An advisory finding.
+    Finding,
+}
+
+/// One problem or finding: its code, its severity, its subject (a definition or a setting) and what to fix.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ConfigProblem {
+    pub code: CheckProblemCode,
+    pub severity: CheckSeverity,
+    pub subject: CheckSubject,
+    pub detail: String,
+}
+
+/// What a problem or a finding of `create`, `check` or the live check is about (a task, a workflow version, a
+/// schedule, a queue, a run limit, a setting), as horsies writes it: `task charge`, `workflow order version 2`,
+/// `schedule nightly`. 1 to 1,024 bytes; a longer text is cut and ends with the truncation mark.
+// One subject type for problems and findings; its text only (the core writes text).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CheckSubject {
+    pub text: String,
+}
+
+impl std::fmt::Display for CheckSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// An option of a definition that has a default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DefaultedOption {
+    Queue,
+    Retry,
+    Retention,
+    CancelGrace,
+}
+
+impl DefaultedOption {
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    pub fn text(self) -> &'static str {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl std::fmt::Display for DefaultedOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
+/// `none (at most one attempt)`, `7 days`, `forever`, `5 s`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct UsedDefault {
+    pub option: DefaultedOption,
+    pub value: String,
+}
+
+/// The defaults that one definition uses: at least one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct DefinitionDefaults {
+    /// The task or the workflow version.
+    pub subject: CheckSubject,
+    pub used: Vec<UsedDefault>,
+}
+
+/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
+/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `defaults` lists the
+/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
+/// `Display` prints them, one line each: `[DEFAULT] queue (task charge): default (priority 50)`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CheckPassed {
+    pub definitions: u32,
+    pub builders_run: u32,
+    pub findings: Vec<ConfigProblem>,
+    pub defaults: Vec<DefinitionDefaults>,
+}
+
+impl std::fmt::Display for CheckPassed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
+/// as a test of the app (`definitions_pass_the_check`).
+pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
+    unimplemented!("API v10 design crate")
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Caller transactions
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A failed statement on the caller's connection, as its driver adapter reports it (a lost connection: SQLSTATE 08).
+#[derive(Debug, Clone)]
+pub struct CallerStatementError {
+    pub sqlstate: String,
+    pub message: String,
+}
+
+/// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+pub trait CallerConnection: Send {
+    /// Executes a statement and answers the number of rows affected.
+    fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> impl Future<Output = Result<u64, CallerStatementError>> + Send;
+    /// Runs a query and answers rows of column text values (`None` for SQL NULL).
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> impl Future<Output = Result<Vec<Vec<Option<String>>>, CallerStatementError>> + Send;
+}
+
+#[cfg(feature = "tokio-postgres")]
+impl CallerConnection for tokio_postgres::Transaction<'_> {
+    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        unimplemented!("API v10 design crate")
+    }
+    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
+/// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
+/// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
+#[derive(Debug)]
+pub struct StepConnection {
+    _private: (),
+}
+
+impl CallerConnection for StepConnection {
+    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        unimplemented!("API v10 design crate")
+    }
+    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The caller's own transaction on the horsies database. An unkeyed send, an unkeyed send batch and an unkeyed rerun
+/// are written in it (`…OnCommit`: the run exists if and only if it commits); every other call is held (`…Held`:
+/// horsies applies it after the commit, and `call_answer` reads the apply). There is no `Maybe…`: the caller's commit
+/// decides. A failed call leaves the transaction able only to roll back (horsies runs a statement that fails on
+/// purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the caller's driver
+/// transaction commits or rolls back, and the borrow ends at the last call.
+pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+    connection: &'c mut C,
+}
+
+impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+    /// The driver connection of this open transaction.
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// 1 to 1,000 unkeyed sends, written in the transaction.
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// 1 to 1,000 keyed sends, held.
+    pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<(TaskCall<In, T, E>, Once)>,
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_keyed<S: StartCall>(
+        &mut self,
+        call: S,
+        key: Once,
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_batch_keyed<S: StartCall>(
+        &mut self,
+        items: Vec<(S, Once)>,
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// the commit.
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &mut self,
+        run: &W,
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &mut self,
+        call: S,
+        key: Once,
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// An unkeyed rerun, written in the transaction.
+    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// A keyed rerun, held.
+    pub async fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes one outbox row
+/// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
+pub struct OutboxTransaction<'c, C: CallerConnection> {
+    connection: &'c mut C,
+}
+
+impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+    /// The driver connection of this open transaction.
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<(TaskCall<In, T, E>, Once)>,
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_keyed<S: StartCall>(
+        &mut self,
+        call: S,
+        key: Once,
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_batch<S: StartCall>(
+        &mut self,
+        calls: Vec<S>,
+    ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn start_batch_keyed<S: StartCall>(
+        &mut self,
+        items: Vec<(S, Once)>,
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &mut self,
+        run: &W,
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &mut self,
+        call: S,
+        key: Once,
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sub-surfaces
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The page that a list call asks for: the first page, or the page after a cursor. `size`: 1 to 1,000.
+#[derive(Debug, Clone)]
+pub struct PageRequest {
+    size: u32,
+    after: Option<PageCursor>,
+}
+
+impl PageRequest {
+    pub fn first(size: u32) -> PageRequest {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn after(cursor: PageCursor, size: u32) -> PageRequest {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A filter of `ops().list_runs`: one named list, narrowed by its builders.
+#[derive(Debug, Clone)]
+pub struct RunFilter {
+    list: u8,
+}
+
+impl RunFilter {
+    /// Open and non-completed task runs. Takes `definition`, `name`, `task_state` (open states), `end` and `before`.
+    pub fn task_runs() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Workflow runs. Takes `definition`, `name`, `workflow_state`, `end` and `before`.
+    pub fn workflow_runs() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Quarantined workflow runs of every version. Takes `definition`, `name`, `reasons` and `before`.
+    pub fn quarantined() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Non-completed task runs that are not steps.
+    pub fn not_completed_task_runs() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Non-completed workflow runs.
+    pub fn not_completed_workflow_runs() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
+    /// `RunPage::scan_limit_reached`).
+    pub fn live_task_runs() -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn children_of<W: WorkflowRef>(run: &W) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn steps_of<W: WorkflowRef>(run: &W) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Only runs of this definition (a workflow: this version only).
+    pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Only runs of this registered task or workflow name (every version of a workflow).
+    pub fn name(self, name: &str) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn task_state(self, state: TaskRunStateCode) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn end(self, end: RunEndKind) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+    /// Only runs whose ordered time is before `at` (a stable cutoff for a page loop). The ordered time of a list: the
+    /// id time of the run (task runs, workflow runs, live task runs, reruns), the end time (the not-completed lists),
+    /// or the time the quarantine began (quarantined runs).
+    pub fn before(self, at: Timestamp) -> RunFilter {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// Schedules at run time. A schedule is declared in code (`Definitions::schedule`) or made at run time with
+/// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
+#[derive(Debug)]
+pub struct Schedules {
+    client: (),
+}
+
+impl Schedules {
+    /// Creates a schedule that data owns. The schedule value is the same as a code schedule.
+    pub async fn create(&self, schedule: Schedule, reason: &str) -> ScheduleCreateOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    /// Changes a schedule that data owns to `schedule` (found by its name).
+    // `change` takes the same `Schedule` value as `create` (not one argument per field).
+    pub async fn change(
+        &self,
+        schedule: Schedule,
+        reason: &str,
+    ) -> CommandOutcome<ScheduleChangeReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Pauses the schedule: it fires no run until `resume`.
+    pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
+    /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
+    /// (`skipped_before` of the next fire).
+    pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
+    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The fire history of a schedule, bounded to `[from, to]` when given.
+    pub async fn fires(
+        &self,
+        name: &str,
+        from: Option<Timestamp>,
+        to: Option<Timestamp>,
+        page: PageRequest,
+    ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// Queues at run time.
+#[derive(Debug)]
+pub struct Queues {
+    client: (),
+}
+
+impl Queues {
+    pub async fn state(&self, name: &str) -> Result<QueueState, QueueReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// Which key of a run limit `limits().list_runs` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitKey<'a> {
+    /// Every key of the limit (or the whole unkeyed limit).
+    All,
+    /// A text key of a limit keyed by an input field (`RunLimit::per_key`).
+    Text(&'a str),
+    /// An integer key of a limit keyed by an input field (`RunLimit::per_key_int`).
+    Int(i64),
+    /// The runs made by one run (`RunLimit::per_creating_run`).
+    CreatingRun(RunId),
+    /// The runs made outside every run: top-level, scheduled and rerun runs (`RunLimit::per_creating_run`).
+    CreatedByNoRun,
+}
+
+/// Run limits at run time.
+#[derive(Debug)]
+pub struct Limits {
+    client: (),
+}
+
+impl Limits {
+    pub async fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> SetMaxOpenOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The runs that hold or wait for places of `name`, by `key`, and by `role` (`None`: both roles). A key of the
+    /// wrong kind for the limit gives `InvalidCall` (`RunLimitHasNoKeyField`, `RunLimitNotKeyedByCreatingRun`).
+    pub async fn list_runs(
+        &self,
+        name: &str,
+        key: LimitKey<'_>,
+        role: Option<LimitRole>,
+        page: PageRequest,
+    ) -> Result<RunPage, LimitRunsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// The event feed: every run event in transaction order, for registered readers.
+#[derive(Debug)]
+pub struct Feed {
+    client: (),
+}
+
+impl Feed {
+    /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
+    /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
+    pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
+    /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
+    /// as `after` and goes on at the next event, with no event lost or repeated.
+    /// `max_wait`: above 0, no maximum.
+    pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
+#[derive(Debug)]
+pub struct WebUi {
+    allow_commands: bool,
+}
+
+impl WebUi {
+    /// Handles one HTTP request (`method`, `path`) and answers `(status_code, body)`.
+    pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+/// Operator, monitoring and deploy calls.
+#[derive(Debug)]
+pub struct Ops {
+    client: (),
+}
+
+impl Ops {
+    pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The health checks of the cluster and the live worker snapshots.
+    pub async fn health(&self) -> Result<HealthReport, OpsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
+    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The registered versions of workflow `name` (every version when `version` is `None`).
+    pub async fn registered_workflow(
+        &self,
+        name: &str,
+        version: Option<u16>,
+    ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The checks of `horsies check --live`: this build against the live database.
+    pub async fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Installs the outbox table and its queue index in the separate app database `database` (idempotent; one
+    /// transaction). The schema must exist. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or
+    /// `OutboxNotInstalled(reason)`.
+    pub async fn install_outbox(&self, database: &str) -> OutboxInstallOutcome {
+        unimplemented!("API v10 design crate")
+    }
+    /// Runs this build's durable-function code against the records of its open runs, with no side effect.
+    /// `max_runs`: 1 to 1,000,000.
+    pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
+    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
+    /// is a defect (a panic with `HorsiesDefect`).
+    pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The client
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The async client. `reason` of a command: 1 to 1,024 bytes, kept in the run's history. Every wait is bounded by
+/// `max_wait` (zero or more, no maximum): a length of zero reads the current answer once and does not wait (`wait`
+/// then gives `StillOpen` for an open run). A call of the client inside a worker child process is a defect (a panic with
+/// `HorsiesDefect`): a body uses `attempt.app()` or its context.
+// zero is a length, not a sentinel; a durable wait in a body keeps "above 0".
+#[derive(Debug)]
+pub struct Client {
+    schedules: Schedules,
+    queues: Queues,
+    limits: Limits,
+    feed: Feed,
+    ops: Ops,
+}
+
+impl Client {
+    /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
+    /// shows at the first connect).
+    pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
+    /// cannot wait for I/O).
+    pub async fn close(self) {
+        unimplemented!("API v10 design crate")
+    }
+    /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
+    // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    pub fn with_give_up_after(&self, bound: Duration) -> Client {
+        unimplemented!("API v10 design crate")
+    }
+    pub fn schedules(&self) -> &Schedules {
+        &self.schedules
+    }
+    pub fn queues(&self) -> &Queues {
+        &self.queues
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+    pub fn feed(&self) -> &Feed {
+        &self.feed
+    }
+    pub fn ops(&self) -> &Ops {
+        &self.ops
+    }
+    /// Sends one task run.
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> SendOutcome<TaskRunRef<In, T, E>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Sends one task run guarded by an idempotency key.
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
+    pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        items: Vec<(TaskCall<In, T, E>, Once)>,
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Starts one workflow run (a durable function or a graph).
+    pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Starts one workflow run guarded by an idempotency key.
+    pub async fn start_keyed<S: StartCall>(
+        &self,
+        call: S,
+        key: Once,
+    ) -> KeyedStartOutcome<S::Run> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
+    pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
+    pub async fn start_batch_keyed<S: StartCall>(
+        &self,
+        items: Vec<(S, Once)>,
+    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &self,
+        run: &W,
+        signal: SignalCall<P, R, K>,
+    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+        &self,
+        call: S,
+        key: Once,
+        signal: SignalCall<P, R, K>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
+    pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn rerun_keyed<R: RunRef>(
+        &self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
+    /// makes the same request now.
+    pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
+        unimplemented!("API v10 design crate")
+    }
+    /// The ref of the form that a workflow run has, from its id alone (values left encoded).
+    pub async fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The run that an idempotency key of `definition` names now.
+    pub async fn run_for_key<R>(
+        &self,
+        definition: DefinitionRef<R>,
+        key: &str,
+    ) -> Result<RunForKeyAnswer<R>, RunForKeyReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
+    pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
+    /// No I/O.
+    pub fn transaction_in<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads the answer of the apply of a held call (`held.call`).
+    pub async fn call_answer<D: HeldCall>(
+        &self,
+        call: &D,
+    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Waits until the run ends, up to `max_wait`. A pause is not an end.
+    pub async fn wait<R: RunRef>(
+        &self,
+        run: &R,
+        max_wait: Duration,
+    ) -> Result<WaitAnswer<R::Output, R::StateCode>, WaitError<R::Error, R::EndReason>> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Answers a workflow run's state at once, with its change token (for a later `wait_change_after`). A task run
+    /// has no state wait: wait for its end, a published value or its output.
+    pub async fn wait_change<W: WorkflowRef>(
+        &self,
+        run: &W,
+        max_wait: Duration,
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
+    pub async fn wait_change_after<W: WorkflowRef>(
+        &self,
+        run: &W,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
+    pub async fn wait_published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        max_wait: Duration,
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Waits up to `max_wait` for the next published value after `after`.
+    pub async fn wait_published_after<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
+    pub async fn wait_reply<R: Value>(
+        &self,
+        signaled: &Signaled<R>,
+        max_wait: Duration,
+    ) -> Result<ReplyWaitAnswer<R>, ReplyWaitReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Waits for live output chunks after `after` (`None`: chunk 1 of the newest attempt). Chunk numbers start again
+    /// at 1 in every attempt; a position of an earlier attempt starts the newest attempt at chunk 1.
+    pub async fn wait_output<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+        after: Option<OutputPosition>,
+        max_wait: Duration,
+    ) -> Result<OutputWaitAnswer, OutputWaitReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads the state of a run. One failed fact: `Err(reason)`.
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Reads the latest value that the run published under this name.
+    pub async fn published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The attempts of a task run, in attempt order.
+    pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// One step read with the definition that it ran.
+    pub async fn step<W: WorkflowRef, R: RunRef>(
+        &self,
+        run: &W,
+        step: impl Into<W::Step>,
+        definition: DefinitionRef<R>,
+    ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The runs that the run end hooks started.
+    pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
+    pub async fn step_end_hooks<W: WorkflowRef>(
+        &self,
+        run: &W,
+        step: impl Into<W::Step>,
+    ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// The run's events with their times, in order (the feed gives positions; a history row has none).
+    pub async fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
+    /// ending lifts the quarantine and keeps the run's intended end.
+    pub async fn cancel<R: RunRef>(
+        &self,
+        run: &R,
+        how: R::CancelHow,
+        reason: &str,
+    ) -> CommandOutcome<R::CancelReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+        unimplemented!("API v10 design crate")
+    }
+    pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
+    pub async fn unblock<W: WorkflowRef>(
+        &self,
+        run: &W,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> CommandOutcome<UnblockReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
+    pub async fn fail<W: WorkflowRef>(
+        &self,
+        run: &W,
+        running_steps: RunningSteps,
+        reason: &str,
+    ) -> CommandOutcome<WorkflowCommandReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
+    /// takes only a `DurableRunRef`, so a graph run here fails the build.
+    pub async fn request_end<In, T, E>(
+        &self,
+        run: &DurableRunRef<In, T, E>,
+        window: Duration,
+        reason: &str,
+    ) -> EndRequestOutcome<RequestEndReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
+    pub async fn move_to_version<In, T, E>(
+        &self,
+        run: &DurableRunRef<In, T, E>,
+        version: u16,
+        reason: &str,
+    ) -> VersionMoveOutcome<VersionMoveReason> {
+        unimplemented!("API v10 design crate")
+    }
+    /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
+    /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
+    /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
+    pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
+        unimplemented!("API v10 design crate")
+    }
+}
+

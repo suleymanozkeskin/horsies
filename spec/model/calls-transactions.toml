@@ -1,0 +1,472 @@
+# horsies API v10: caller transactions (capability rows CTX-*).
+# A failed call leaves the caller transaction able only to roll back, so a call here has no Maybe: the commit of the
+# caller decides. Inline calls (an unkeyed send, an unkeyed send batch, an unkeyed rerun, on the horsies database)
+# give ...OnCommit: the run exists if and only if the caller transaction commits. Held calls (every other call, and
+# every call on an app database) give ...Held: horsies applies them after the commit, and app.call_answer(call)
+# reads the answer of the apply ([[held_answer]] below).
+# A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
+# at once.
+# A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition.
+# A repaired keyed send or start answers what its first call answered (Sent or Started with the first limit
+# disposition, already_sent / already_started false); the first answer is stored with the run and never rebuilt from
+# queue state. The caller transaction status is read first: aborted answers CallNotCommitted; a status that cannot be
+# known answers OutcomeUnknowable. A rerun of a database step carries the step lineage (parent run and step) like the
+# other held verbs.
+
+[input_group.tx_options]
+inputs = [
+  { name = "deadline", type = "Deadline (a task) or duration (a workflow)", default = "none" },
+  { name = "delay", type = "duration or time", default = "none" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "the definition's" },
+]
+
+[[call]]
+id = "app.transaction"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["app"]
+name = "transaction"
+family = "value"
+blocking = true
+languages = ["python", "rust"]
+note = "Python and Rust take the caller transaction inside the driver's own scope; TypeScript has app.in_transaction (below), the projection of the same concept."
+inputs = [
+  { name = "connection", type = "a driver connection in an open transaction" },
+  { name = "database", type = "text", default = "none (the horsies database)", bound = "the name of a configured AppDatabase" },
+]
+returns = "CallerTransaction (no database) or OutboxTransaction (database); no I/O"
+
+[[call]]
+id = "app.in_transaction"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["app"]
+name = "in_transaction"
+family = "write"
+languages = ["typescript"]
+inputs = [
+  { name = "connection", type = "a driver connection" },
+  { name = "database", type = "text", default = "none (the horsies database)" },
+  { name = "body", type = "a function of the caller transaction that gives T" },
+]
+outcomes = ["Committed", "RolledBack", { name = "NotCommitted", reasons = ["TransientError"] }, { name = "MaybeCommitted", reasons = ["OutcomeUnknowable"] }]
+answer_type = "TransactionOutcome"
+codes = ["tx_begin_commit"]
+note = "The TypeScript projection of the caller transaction; horsies owns BEGIN and COMMIT there because node-pg has no transaction scope. Python and Rust use app.transaction(connection) inside the driver's own scope. A body that throws rolls back and the throw passes on."
+
+[[call]]
+id = "caller_transaction.connection"
+capability = ["CTX-11"]
+surfaces = ["caller_transaction", "outbox_transaction"]
+name = "connection"
+family = "value"
+blocking = true
+returns = "the driver connection of the caller transaction"
+
+[[call]]
+id = "caller_transaction.send"
+capability = ["CTX-2"]
+surfaces = ["caller_transaction"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SentOnCommit", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_send"]
+
+[[call]]
+id = "caller_transaction.send_keyed"
+capability = ["CTX-3"]
+surfaces = ["caller_transaction"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_keyed"
+codes = ["tx_send_keyed"]
+
+[[call]]
+id = "caller_transaction.send_batch"
+capability = ["CTX-7"]
+surfaces = ["caller_transaction"]
+name = "send_batch"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]", bound = "1..1,000 items" }]
+outcomes = ["BatchSentOnCommit", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_send_batch"]
+
+[[call]]
+id = "caller_transaction.send_batch_keyed"
+capability = ["CTX-7"]
+surfaces = ["caller_transaction"]
+name = "send_batch_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]", bound = "1..1,000 items" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch_keyed"
+codes = ["tx_send_batch_keyed"]
+
+[[call]]
+id = "caller_transaction.start"
+capability = ["CTX-4"]
+surfaces = ["caller_transaction"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start"
+codes = ["tx_start"]
+
+[[call]]
+id = "caller_transaction.start_keyed"
+capability = ["CTX-4"]
+surfaces = ["caller_transaction"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_keyed"
+codes = ["tx_start_keyed"]
+
+[[call]]
+id = "caller_transaction.start_batch"
+capability = ["CTX-7"]
+surfaces = ["caller_transaction"]
+name = "start_batch"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch"
+codes = ["tx_start_batch"]
+
+[[call]]
+id = "caller_transaction.start_batch_keyed"
+capability = ["CTX-7"]
+surfaces = ["caller_transaction"]
+name = "start_batch_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]", bound = "1..1,000 items" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch_keyed"
+codes = ["tx_start_batch"]
+
+[[call]]
+id = "caller_transaction.signal"
+capability = ["CTX-5"]
+surfaces = ["caller_transaction"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal"
+codes = ["tx_signal"]
+
+[[call]]
+id = "caller_transaction.signal_or_start"
+capability = ["CTX-5"]
+surfaces = ["caller_transaction"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal_or_start"
+codes = ["tx_signal_or_start"]
+
+[[call]]
+id = "caller_transaction.rerun.task"
+capability = ["CTX-6"]
+surfaces = ["caller_transaction"]
+name = "rerun"
+family = "write"
+targets = ["task"]
+blocking = true
+inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_rerun"]
+
+[[call]]
+id = "caller_transaction.rerun.workflow"
+capability = ["CTX-6"]
+surfaces = ["caller_transaction"]
+name = "rerun"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+codes = ["tx_rerun"]
+
+[[call]]
+id = "caller_transaction.rerun_keyed"
+capability = ["CTX-6"]
+surfaces = ["caller_transaction"]
+name = "rerun_keyed"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun_keyed"
+codes = ["tx_rerun_keyed"]
+
+# On a separate app database every call is held: it writes one outbox row in the caller transaction.
+
+[[call]]
+id = "outbox_transaction.send"
+capability = ["CTX-2", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "send"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.send_keyed"
+capability = ["CTX-3", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "send_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.send_batch"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "send_batch"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.send_batch_keyed"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "send_batch_keyed"
+family = "write"
+blocking = true
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]" }]
+outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "send_batch_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.start"
+capability = ["CTX-4", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.start_keyed"
+capability = ["CTX-4", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "start_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options"]
+outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.start_batch"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "start_batch"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.start_batch_keyed"
+capability = ["CTX-7", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "start_batch_keyed"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]" }]
+outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "start_batch_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.signal"
+capability = ["CTX-5", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "signal"
+family = "write"
+targets = ["workflow"]
+blocking = true
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.signal_or_start"
+capability = ["CTX-5", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "signal_or_start"
+family = "write"
+targets = ["durable", "graph"]
+blocking = true
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "signal_or_start"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.rerun"
+capability = ["CTX-6", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "rerun"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun"
+codes = ["outbox_call"]
+
+[[call]]
+id = "outbox_transaction.rerun_keyed"
+capability = ["CTX-6", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "rerun_keyed"
+family = "write"
+targets = ["task", "durable", "graph"]
+blocking = true
+inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+held_answer = "rerun_keyed"
+codes = ["outbox_call"]
+
+[[call]]
+id = "app.call_answer"
+capability = ["CTX-8"]
+surfaces = ["app"]
+name = "call_answer"
+family = "read"
+blocking = true
+per_verb = true
+inputs = [{ name = "call", type = "one per-verb deferred call (Deferred<Verb>, from a ...Held outcome or a narrowed DeferredCall.parse answer)" }]
+outcomes = [
+  "@held_answer", "CallNotCommittedYet", "CallNotYetApplied", "CallNotCommitted",
+  { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] },
+]
+codes = ["call_answer"]
+note = "One form per held verb ([deferred_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
+
+[[call]]
+id = "deferred_call.parse"
+capability = ["CTX-9"]
+surfaces = ["deferred_call"]
+name = "parse"
+family = "work_or_fail"
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a deferred call" }]
+outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
+ok_value = "DeferredCall (the closed union [union.DeferredCall], values left encoded)"
+codes = ["parse_deferred"]
+
+# The per-verb deferred calls. A ...Held outcome carries the deferred call of
+# its verb; app.call_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
+# DeferredCall.parse reads it back as the closed union of these types. The type name of each is `type`.
+[deferred_call.send]
+type = "DeferredSend"
+[deferred_call.send_keyed]
+type = "DeferredSendKeyed"
+[deferred_call.send_batch]
+type = "DeferredSendBatch"
+[deferred_call.send_batch_keyed]
+type = "DeferredSendBatchKeyed"
+[deferred_call.start]
+type = "DeferredStart"
+[deferred_call.start_keyed]
+type = "DeferredStartKeyed"
+[deferred_call.start_batch]
+type = "DeferredStartBatch"
+[deferred_call.start_batch_keyed]
+type = "DeferredStartBatchKeyed"
+[deferred_call.signal]
+type = "DeferredSignal"
+[deferred_call.signal_or_start]
+type = "DeferredSignalOrStart"
+[deferred_call.rerun]
+type = "DeferredRerun"
+[deferred_call.rerun_keyed]
+type = "DeferredRerunKeyed"
+
+# The answer of the apply of each held call: what app.call_answer gives beyond the pending answers. The reasons
+# carry no call-time codes (the call was checked when it was held); ApplyRefused.cause uses the profile apply_refused.
+
+[held_answer.send]
+outcomes = ["Sent", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_keyed]
+outcomes = ["Sent", "KeyConflict", { name = "NotSent", reasons = ["RunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_batch]
+outcomes = ["BatchSent", { name = "NotSent", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.send_batch_keyed]
+outcomes = ["BatchSent", { name = "NotSent", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeBatchSent", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start]
+outcomes = ["Started", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_keyed]
+outcomes = ["Started", "KeyConflict", { name = "NotStarted", reasons = ["RunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_batch]
+outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemRunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.start_batch_keyed]
+outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.signal]
+outcomes = ["Signaled", { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaled", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.signal_or_start]
+outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaledOrStarted", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.rerun]
+outcomes = ["Rerun", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
+
+[held_answer.rerun_keyed]
+outcomes = ["Rerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]

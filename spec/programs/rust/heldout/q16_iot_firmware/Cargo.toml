@@ -1,0 +1,17 @@
+# Held-out program q16 (IoT firmware fleet) on the horsies API v10 Rust crate. Type-checked only.
+[package]
+name = "q16-iot-firmware"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[workspace]
+
+[dependencies]
+horsies = { path = "../../../../rust/horsies", features = ["tokio-postgres"] }
+serde = { path = "../../../../rust/stubs/serde", features = ["derive"] }
+
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

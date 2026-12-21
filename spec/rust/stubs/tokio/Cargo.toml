@@ -1,0 +1,13 @@
+[package]
+name = "tokio"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Stand-in for tokio: the runtime builder and the entry macros. No crates.io."
+
+[features]
+macros = ["dep:tokio-macros"]
+rt-multi-thread = []
+
+[dependencies]
+tokio-macros = { path = "../tokio-macros", optional = true }

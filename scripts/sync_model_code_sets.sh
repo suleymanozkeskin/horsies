@@ -3,15 +3,13 @@
 #
 # Usage: scripts/sync_model_code_sets.sh [path to model/generated/code-sets.toml]
 #
-# With no argument the file is read from the roadmap folder of the main
-# checkout (the folder is not part of a worktree). The core test
-# `operations::code_set_pins` reads the copy. Codes that the catalog lists in
-# `catalog_client_only` for other clients than Rust are left out: the core
-# holds no such code.
+# With no argument the file is read from `spec/model/generated/code-sets.toml`
+# at the repository root. The core test `operations::code_set_pins` reads the
+# copy. Codes that the catalog lists in `catalog_client_only` for other clients
+# than Rust are left out: the core holds no such code.
 set -eu
 repo_root=$(git rev-parse --show-toplevel)
-main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-default_source="$main_checkout/roadmap/durable-execution/redesign/api/v10/model/generated/code-sets.toml"
+default_source="$repo_root/spec/model/generated/code-sets.toml"
 source_path=${1:-$default_source}
 catalog_path=${2:-"$(dirname "$source_path")/../catalog.toml"}
 if [ ! -f "$source_path" ]; then

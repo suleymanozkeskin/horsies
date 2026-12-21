@@ -1,0 +1,21 @@
+[package]
+name = "horsies"
+version = "10.0.0-design"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "horsies API v10, Rust: the full public surface, types and signatures. Bodies are unimplemented!(); only cargo check runs."
+
+[features]
+tokio-postgres = ["dep:tokio-postgres"]
+
+[dependencies]
+horsies-derive = { path = "../horsies-derive" }
+serde = { path = "../stubs/serde" }
+chrono = { path = "../stubs/chrono" }
+chrono-tz = { path = "../stubs/chrono-tz" }
+uuid = { path = "../stubs/uuid" }
+tokio-postgres = { path = "../stubs/tokio-postgres", optional = true }
+
+[lints]
+workspace = true
