@@ -106,19 +106,47 @@ async def test_a_thousand_concurrent_awaits_add_no_os_thread_and_every_outcome_i
     assert after <= before, f'{CONCURRENT_AWAITS} concurrent awaits grew the OS threads: {before} -> {after}'
 
 
-@pytest.mark.asyncio
-async def test_a_producer_that_sent_once_and_then_sits_idle_keeps_exactly_the_core_threads(db_url: str) -> None:
-    async with await _installed_database(db_url):
-        created = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-        assert isinstance(created, horsies.Ok), created
-        async with created.value as producer:
+_IDLE_PRODUCER_THREADS_SCRIPT = """
+import asyncio
+import psutil
+import horsies
+from tests.extension.test_extension_bridge_invariants import _EXT_DEFS, _ext_echo
+
+
+async def main() -> None:
+    created = await horsies.TestRuntime.create(_EXT_DEFS, url={url!r})
+    assert isinstance(created, horsies.Ok), created
+    async with created.value:
+        producer_created = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url={url!r}))
+        assert isinstance(producer_created, horsies.Ok), producer_created
+        async with producer_created.value as producer:
             assert isinstance(await producer.send(_ext_echo, 'first'), horsies.Sent)
             after_first = psutil.Process().num_threads()
             for n in range(25):
-                assert isinstance(await producer.send(_ext_echo, f'burst-{n}'), horsies.Sent)
+                assert isinstance(await producer.send(_ext_echo, f'burst-{{n}}'), horsies.Sent)
             await asyncio.sleep(0.5)
             idle = psutil.Process().num_threads()
-    assert idle == after_first, f'an idle producer changed the thread count: {after_first} -> {idle}'
+    print('AFTER_FIRST', after_first)
+    print('IDLE', idle)
+
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_producer_that_sent_once_and_then_sits_idle_keeps_exactly_the_core_threads(db_url: str) -> None:
+    # A fresh process has the Python main thread, two runtime worker threads, and the log forwarder. A tokio
+    # blocking-pool thread has a keep-alive and is runtime work, not a core thread; this child runs no blocking task
+    # before the count, so no transient thread can end in the idle window.
+    proc = await asyncio.to_thread(_run_py, _IDLE_PRODUCER_THREADS_SCRIPT.format(url=db_url), timeout=90.0)
+    assert proc.returncode == 0, f'stdout={proc.stdout}\nstderr={proc.stderr}'
+    reported: dict[str, int] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ('AFTER_FIRST', 'IDLE'):
+            reported[parts[0]] = int(parts[1])
+    assert reported == {'AFTER_FIRST': 4, 'IDLE': 4}, f'unexpected thread counts: {reported}; stdout={proc.stdout!r}; stderr={proc.stderr!r}'
 
 
 # --- cancel of an awaited call

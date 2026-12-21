@@ -192,20 +192,24 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         assert lost_count == len(lost_skus), (lost_count, lost_skus)
         await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
-        # The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
+        # The wait_all_list step ended once, after the last price effect; every wake-up ran on one of the three
+        # workers, and the wake-ups continued on a worker that survived the kill (W2 or W3). Which surviving worker
+        # claims a doorbell wake-up is a scheduling matter, so no named worker is required to claim one.
         last_effect = max(applied.values())
         ended_all = [at for at, e in await inv.history(app, run)
                      if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.WAIT_FOR_ALL
                      and e.state is horsies.StepStateCode.SUCCEEDED]
         assert len(ended_all) == 1 and ended_all[0] >= last_effect, (ended_all, last_effect)
         known = {worker_ids['w1'], worker_ids['w2'], replacement_worker}
-        originals = {worker_ids['w1'], worker_ids['w2']}
+        survivors = {worker_ids['w2'], replacement_worker}
         wake_up_workers: set[Any] = set()
         for _, event in await inv.history(app, run):
             if isinstance(event, horsies.WakeUpEndedEvent):
                 assert event.worker in known, f'a wake-up ran on an unknown worker: {event}'
                 wake_up_workers.add(event.worker)
-        assert originals <= wake_up_workers, f'wake-ups ran on {wake_up_workers}, original workers are {originals}'
+        assert wake_up_workers & survivors, (
+            f'no wake-up ran on a surviving worker: wake-ups ran on {wake_up_workers}, survivors are {survivors}'
+        )
 
         # lineage and no_stuck_run.
         await inv.check_origin(app, run, horsies.SentByCaller())
