@@ -5,11 +5,13 @@ import { Client } from "pg";
 import {
   Definitions,
   Duration,
+  Once,
   Retention,
   Retry,
   SchedulePattern,
   TestRuntime,
   defineDurableFunction,
+  defineSignal,
   defineTask,
   h,
   implement,
@@ -150,6 +152,78 @@ describe("send and start default retention lives in the core", () => {
         } finally {
           await client.end();
         }
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("ctx.signalOrStart takes receiver retention from the core answer for both new and open runs", async () => {
+    await withTempDatabase("sos_ret_core", async (dbUrl) => {
+      const ping = defineSignal({ name: "ts_sr_ping", payload: h.object({ v: h.string() }), bufferLimit: 8 });
+
+      const receiver = defineDurableFunction({
+        name: "ts_sr_sos_receiver",
+        version: 1,
+        input: INPUT,
+        output: h.int(),
+        execution: "SHARED_ASYNC",
+        deadline: Duration.minutes(2),
+        signals: [ping],
+      });
+
+      const seen: {
+        started: { readonly _kind: string; readonly _days?: number } | undefined;
+        open: { readonly _kind: string; readonly _days?: number } | undefined;
+      } = { started: undefined, open: undefined };
+
+      const caller = defineDurableFunction({
+        name: "ts_sr_sos_caller",
+        version: 1,
+        input: INPUT,
+        output: h.int(),
+        execution: "SHARED_ASYNC",
+        deadline: Duration.minutes(2),
+        waitsOn: [receiver],
+      });
+
+      const receiverBody = implement(receiver, async (_ctx, input) => ok(input.n));
+
+      const callerBody = implement(caller, async (ctx, input) => {
+        const key = Once(`sos-ret-${input.n}`, { keep: Duration.minutes(1) });
+        const first = await ctx.signalOrStart(receiver, input, ping, { v: "a" }, { key });
+
+        assert.equal(first.kind, "STARTED_WITH_SIGNAL");
+        // SAFETY: internal retention handle produced by the client.
+        seen.started = (first.sent as unknown as { readonly _retention: { readonly _kind: string; readonly _days?: number } })._retention;
+
+        // Pass Retention.forever() on the call; the open run lives in 30d, so the core answer must still say 30d.
+        const second = await ctx.signalOrStart(receiver, input, ping, { v: "b" }, {
+          key,
+          retention: Retention.forever(),
+        });
+
+        assert.equal(second.kind, "SIGNALED_OPEN_RUN");
+        // SAFETY: internal retention handle produced by the client.
+        seen.open = (second.sent as unknown as { readonly _retention: { readonly _kind: string; readonly _days?: number } })._retention;
+
+        return ok(input.n);
+      });
+
+      const defs = Definitions({
+        workflows: [receiverBody, callerBody, foreverWorkflowBody],
+        defaultRetention: Retention.days(30),
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        assertOk(await rt.app.start(caller, { n: 1 }));
+        assertOk(await rt.runUntilIdle({ maxSteps: 100 }));
+        assert.equal(seen.started?._kind, "PERIOD");
+        assert.equal(seen.started?._days, 30);
+        assert.equal(seen.open?._kind, "PERIOD");
+        assert.equal(seen.open?._days, 30);
       } finally {
         await rt.close();
       }

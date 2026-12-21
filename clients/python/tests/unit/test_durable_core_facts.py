@@ -90,3 +90,70 @@ def test_a_run_ref_that_names_no_retention_is_sent_with_the_default_retention_of
     assert encode_ctx_retention(None, Days, Forever) == Days(days=spec_default_retention_days)
     assert encode_ctx_retention(Retention.days(30), Days, Forever) == Days(days=30)
     assert encode_ctx_retention(Retention.forever(), Days, Forever) == Forever()
+
+
+def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
+    import uuid
+    from dataclasses import dataclass
+    from datetime import timedelta
+
+    import horsies
+    from horsies import Retention
+    from horsies.core.durable import DurableContextEngine
+
+    @horsies.signal('sos_ret_ping', buffer_limit=8)
+    @dataclass(frozen=True)
+    class _Ping(horsies.Signal[str]):
+        value: str
+
+    @horsies.durable_function(
+        'sos_ret_receiver',
+        version=1,
+        execution=horsies.Execution.SHARED,
+        deadline=timedelta(minutes=5),
+        signals=(_Ping,),
+    )
+    async def _receiver(ctx: horsies.AsyncWorkflowContext, inp: int) -> horsies.WorkflowResult[int]:
+        _ = ctx
+        return horsies.Ok(inp)
+
+    # The definition has no explicit retention (falls back to 7d default); the core answer names 30d and Forever.
+    engine = object.__new__(DurableContextEngine)
+    uid = uuid.UUID('01930000-0000-7000-8000-0000000000aa')
+    dedup = uuid.UUID('01930000-0000-7000-8000-0000000000bb')
+    started_ans = wc.CtxSignalOrStartAnsStartedWithSignal(
+        workflow_run_id=uid,
+        signal_seq=1,
+        delivery='BUFFERED',
+        buffered=1,
+        limit=wc.CtxSignalOrStartAnsStartedWithSignalLimitUnlimited(),
+        sent=wc.CtxSignalOrStartAnsStartedWithSignalSent(
+            receiver=wc.CtxSignalOrStartAnsStartedWithSignalSentReceiver(
+                workflow_run_id=uid,
+                retention=wc.CtxSignalOrStartAnsStartedWithSignalSentReceiverRetentionDays(days=30),
+            ),
+            dedup_digest=dedup,
+        ),
+    )
+    started = engine.decode_signal_or_start_answer(started_ans, _receiver, _Ping(value='a'))
+    assert isinstance(started, horsies.StartedWithSignal), started
+    assert started.sent._retention == Retention.days(30)  # pyright: ignore[reportPrivateUsage]
+
+    open_ans = wc.CtxSignalOrStartAnsSignaledOpenRun(
+        workflow_run_id=uid,
+        answer=wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted(
+            signal_seq=2,
+            delivery='BUFFERED',
+            buffered=2,
+        ),
+        sent=wc.CtxSignalOrStartAnsSignaledOpenRunSent(
+            receiver=wc.CtxSignalOrStartAnsSignaledOpenRunSentReceiver(
+                workflow_run_id=uid,
+                retention=wc.CtxSignalOrStartAnsSignaledOpenRunSentReceiverRetentionForever(),
+            ),
+            dedup_digest=dedup,
+        ),
+    )
+    signaled_open = engine.decode_signal_or_start_answer(open_ans, _receiver, _Ping(value='b'))
+    assert isinstance(signaled_open, horsies.SignaledOpenRun), signaled_open
+    assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]
