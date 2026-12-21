@@ -2304,6 +2304,110 @@ deployment.
   Migration: match on every outcome, or write the deliberate discard as
   `let _ = ...`.
 
+- **A send or start with no retention carries none, and the core takes the
+  registered definition's class.** A task or workflow definition registers one
+  class: its `retention`, else the `defaultRetention` or `default_retention`
+  of `Definitions` (7 days). A send, start, durable-context write or schedule
+  that names no retention sends none; the core resolves the class of the
+  registered task or workflow version. Registration and calls refuse a class
+  that no worker registered with the deploy code `RETENTION_CLASS_NOT_REGISTERED`.
+  A worker that registers an existing workflow name and version with another
+  declared `retention` updates the class of that version for new runs; open
+  runs keep the class they started with.
+
+- **A run ref made from an id has `NOT_KNOWN` names and versions, and the
+  calls that take it locate the run by id.** Python `TaskRunRef.of_id`,
+  `DurableRunRef.of_id` and `GraphRunRef.of_id` return `NOT_KNOWN` (`NotKnown`)
+  for the unknown name and version; TypeScript `ofId` returns `NOT_KNOWN`
+  (`{ kind: "NOT_KNOWN" }`, type `NotKnown`) instead of throwing; Rust `of_id`
+  returns `RefFact::NotKnown`. The calls that take a run ref accept an id-only
+  ref and resolve the run by id on the database: reads and waits, signals and
+  end requests, pause, resume, unblock, fail, cancel, `move_to_version`, and
+  rerun. Inside a durable body the location sends `not_known` retention and
+  replay checks the journal before locating the run. A rerun locates the run
+  by id outside and inside a caller transaction and in an app-outbox
+  transaction, where the relay locates the run and keeps the workflow form
+  from the ref's type; the run answer keeps `NOT_KNOWN` or `RefFact::NotKnown`.
+  App-outbox rows use payload version 4 (the names form); a row of an unknown
+  version is refused with its found version. Migration: drain the outbox rows
+  of each app database before you upgrade the workers and producers that write
+  and relay them, and match the named unknown state instead of `""`, `0` or a
+  throwing getter.
+
+- **Breaking: a durable body whose step or child call cannot be named must
+  declare its possible targets in `waits_on`.** The wait edges of a durable
+  function version are its named call sites plus `waits_on` (Python
+  `waits_on=(...)`, TypeScript `waitsOn: [...]`, Rust
+  `.waits_on(Definition::definition())`). Before, an unnameable step or child
+  call, an unreadable body, or a context passed on expanded to every definition
+  of the build, so adding an unrelated definition changed the stored edges and
+  the next deploy refused the version with `VERSION_DEFINITION_CONFLICT`.
+  `horsies check` and `create` now refuse that body without a `waits_on`
+  declaration with `WAIT_TARGETS_NOT_DECLARED`; the edges stay stable when an
+  unrelated definition is added. Migration: declare in `waits_on` every task
+  and workflow that such a body can call, or name each target directly at its
+  call site.
+
+- **Breaking (Rust): `#[horsies::task]` is required on every `impl Task` and
+  `impl BlockingTask`.** The attribute puts `#[deny(unused_must_use)]` on the
+  body `run`, so a dropped outcome fails to compile. An impl without it fails
+  with E0046 naming the hidden item `TASK_ATTRIBUTE`. Migration: put
+  `#[horsies::task]` above every `impl Task` and `impl BlockingTask`, match
+  every outcome, and write a deliberate discard as `let _ = ...`.
+
+- **Health: a booting worker reads as not yet reported until its first
+  coverage pass, and `FUTURE_ID_RANGES` is the readiness check for sends.**
+  A worker writes its first state snapshot only after its first partition
+  coverage pass; its heartbeat beats continue while the pass runs. The health
+  report shows that worker as `NotYetReported` (Python `WorkerWithoutSnapshot`,
+  TypeScript `WORKER_WITHOUT_SNAPSHOT`, Rust `WorkerEntry::WithoutSnapshot`)
+  until the pass ends. A send or start during that window is refused with
+  `ID_RANGE_NOT_OPEN` (a transient error with retry `LATER`) and a schedule
+  fire by hand with `ID_RANGE_CLOSED`; repeat after `FUTURE_ID_RANGES` passes.
+  Before any worker registers a retention class, `FUTURE_ID_RANGES` passes
+  with zero classes ahead and a send is refused with
+  `RETENTION_CLASS_NOT_REGISTERED`.
+
+- **A library defect that ends a process prints its subject and cause.** A
+  panic with a `HorsiesDefect` payload prints `horsies defect at <subject>:
+  <cause>` with the panic location on stderr instead of `Box<dyn Any>`. The
+  panic hook is installed once per process when a client core is created or a
+  worker starts; every other panic goes to the hook that was there before. The
+  Python and TypeScript bindings still convert a defect payload they catch
+  into `HorsiesDefect`.
+
+- **A finished attempt is no longer read as lost when its child exits under
+  load.** After a child exits, the worker reads the result frames that the
+  child already wrote until the reader ends or the drain deadline passes
+  (5 s), counted once from the observed exit, instead of after three quiet read
+  passes. A delayed reader can no longer leave a result frame in the socket
+  and turn a completed attempt into a lost one. A helper that holds the socket
+  open still reports the child's death at the latest at the drain deadline.
+
+- **A late task doorbell no longer suspends a running wake-up.** A doorbell
+  pre-empts a lingering wake-up only when a due attempt of its budget is still
+  unclaimed; the check excludes the runs that the worker holds, as the claim
+  does. A doorbell that arrives after the claim that already seated the
+  attempt leaves the wake-up whose step runs alone.
+
+- **The end-write deadline follows the heartbeat interval.** An end-batch send
+  takes its deadline from the pool's end-write deadline: one `beat_interval`,
+  or the end-write span that is left when that is shorter. The batcher used a
+  fixed 30 s deadline before, so with a 1 s heartbeat interval a commit that
+  waited on synchronous replication after a standby loss ran 8 to 11 s before
+  its cancel. A change to `beat_interval` now changes the end-write deadline
+  with it.
+
+- **A wake-up time limit that fires inside an inline step is charged to the
+  step's code.** When the limit fires in the step body, the inline phase holds
+  through the step's end write, so the step ends with
+  `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up ends with
+  `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, not
+  `TIME_LIMIT_IN_DATABASE_CALL`. Before, a step timer that won the race
+  against the wake-up deadline could move the end write into the
+  database-call phase, and repeated inline overruns did not count toward
+  `wake_up_crash_limit`.
+
 ## 0.8.2 — 2026-11-30
 
 0.8.2 adds the TypeScript client, the npm package `horsies` for Node 26
