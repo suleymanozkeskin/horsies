@@ -216,7 +216,7 @@ A node that reads the value of the child must wait for it, as for a task node (s
 | Durable function | `COMPLETED`, a declared error of the child as itself, or `NOT_COMPLETED` |
 | Graph | `COMPLETED` or `NOT_COMPLETED`. The reason can be `END_JOIN_NOT_MET`. |
 
-`ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `Pending`. Pass it to `waitFirst`, `waitAll`, `waitAllList` or `stopSteps`. `whenParentEnds` is required:
+`ctx.startChild(workflow, input, { whenParentEnds })` starts the child and gives a `ChildPending`: a `Pending` for `waitFirst`, `waitAll` and `waitAllList`, with `run` as the child's typed run ref. Pass it to `waitFirst`, `waitAll`, `waitAllList` or `stopSteps`; pass `pending.run` to `ctx.signal` to signal the child. A signal sent to the parent is never routed to the child. `whenParentEnds` is required:
 
 | Value | When the parent ends first |
 |-------|----------------------------|

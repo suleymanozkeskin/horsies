@@ -357,7 +357,7 @@ pipeline bad-x: rejected bad-x; squares 14
 | Call | Does |
 |------|------|
 | `await ctx.run_child(workflow, input, deadline=, end_hooks=)` | Starts the child and waits for its end. |
-| `await ctx.start_child(workflow, input, when_parent_ends=, deadline=, end_hooks=)` | Starts the child with no wait. It gives a `Pending`. Wait with `wait_first`, `wait_all` or `wait_all_list`. |
+| `await ctx.start_child(workflow, input, when_parent_ends=, deadline=, end_hooks=)` | Starts the child with no wait. It gives a `ChildPending`: a `Pending` for `wait_first`, `wait_all` and `wait_all_list`, with `run` as the child's typed run ref. |
 
 `when_parent_ends` is required for `start_child` and has no default:
 
@@ -367,6 +367,8 @@ pipeline bad-x: rejected bad-x; squares 14
 `run_child` has no such argument: the parent waits, so the child ends before the parent can.
 
 `deadline` is a `timedelta` for this child. Omitted, the child uses its own definition. `ctx.stop_steps(*pending)` asks open children to stop: each ends `Cancelled(CANCELLED_BY_PARENT)`.
+
+A signal goes only to the run that it names. A parent forwards a signal to its own child with `await ctx.signal(pending.run, payload)`. A signal sent to the parent is never routed to the child.
 
 ## Children of a Graph
 

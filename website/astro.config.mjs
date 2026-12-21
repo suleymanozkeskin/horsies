@@ -174,6 +174,7 @@ export default defineConfig({
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
 								{ label: 'Deploying Code Changes', slug: 'operations/deploying-code-changes' },
 								{ label: 'Autovacuum Tuning', slug: 'operations/autovacuum-tuning' },
+								{ label: 'App Outbox SQL', slug: 'operations/app-outbox-ddl' },
 								{ label: 'PgBouncer', slug: 'troubleshooting/pgbouncer' },
 							],
 						},
