@@ -16,6 +16,7 @@ use sqlx::Connection;
 
 struct DoubleTask;
 
+#[horsies::task]
 impl Task for DoubleTask {
     const NAME: &'static str = "caller_serialization_double";
     type Input = i64;

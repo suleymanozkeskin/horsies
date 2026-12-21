@@ -10,6 +10,7 @@ use horsies::{
 const GRAPH_NODE_LIMIT: usize = 10_000;
 
 struct LimitStep;
+#[horsies::task]
 impl Task for LimitStep {
     const NAME: &'static str = "rust_graph_node_limit_step";
     type Input = i64;

@@ -181,6 +181,7 @@ impl BlockingTask for OutlivesDrain {
 }
 
 pub struct ThreadNeighbour;
+#[horsies::task]
 impl BlockingTask for ThreadNeighbour {
     const NAME: &'static str = "e2e_thread_neighbour";
     type Input = crate::tasks::basic::TokenInput;
@@ -202,6 +203,7 @@ impl BlockingTask for ThreadNeighbour {
 }
 
 pub struct ThreadTimeoutRetry;
+#[horsies::task]
 impl BlockingTask for ThreadTimeoutRetry {
     const NAME: &'static str = "e2e_thread_timeout_retry";
     type Input = crate::tasks::basic::TokenInput;
