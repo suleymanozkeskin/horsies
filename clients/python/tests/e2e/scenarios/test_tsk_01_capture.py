@@ -14,8 +14,8 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.programs.capture import (
     EVERY_ATTEMPT_START_BY,
     FIRST_ATTEMPT_START_BY,
@@ -100,7 +100,7 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
     workers = [scenario.workers.start(locator, name='w1'), scenario.workers.start(locator, name='w2')]
     async with open_app(prog.definitions, scenario.url) as app:
         for worker in workers:
-            await live_worker_id(app, worker.pid)
+            await serving_worker_id(app, worker.pid)
 
         async def send_capture(case: str, **options: Any) -> horsies.AnyTaskRunRef:
             sent = await when_range_open(lambda: app.send(prog.capture, CaptureIn(ref=case, case=case), **options))
