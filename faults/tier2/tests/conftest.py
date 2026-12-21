@@ -312,7 +312,6 @@ class Tier2FaultEnv:
 
         self.docker.ensure_running_fresh('pg-primary')
         wait_postgres(self.primary_direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
-        set_current_database_idle_timeout(self.primary_direct_db_url)
 
         self.docker.ensure_running_fresh('pg-standby')
         wait_postgres(self.standby_direct_db_url, timeout_s=STANDBY_READY_TIMEOUT_S)
@@ -322,6 +321,7 @@ class Tier2FaultEnv:
             standby_app_name=SYNC_STANDBY_APP_NAME,
             timeout_s=SYNC_READY_TIMEOUT_S,
         )
+        set_current_database_idle_timeout(self.primary_direct_db_url)
         self.active_direct_db_url = self.primary_direct_db_url
         await self.install_schema_fresh()
         self.cluster_needs_reinit = False

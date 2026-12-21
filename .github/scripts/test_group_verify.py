@@ -2275,7 +2275,7 @@ def test_the_fault_job_keeps_the_runner_kernel_log_before_the_artifact_upload() 
     assert upload['with']['path'] == 'faults/${{ matrix.tier }}/out/**'
 
 
-def test_fault_plan_needs_faketime_only_when_l19_is_selected(tmp_path: Path) -> None:
+def test_fault_plan_needs_faketime_for_libfaketime_files(tmp_path: Path) -> None:
     repo = _make_fault_repo(tmp_path)
     l19_file = repo / 'faults' / 'tier2' / 'tests' / 'test_l19_db_clock_forward.py'
     l19_file.write_text(
