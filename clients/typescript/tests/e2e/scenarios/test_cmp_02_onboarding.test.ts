@@ -1,6 +1,7 @@
 // Scenario CMP-02 (composition): tenant onboarding three levels deep, through a worker kill.
 
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { describe, test } from "bun:test";
 
 import {
@@ -93,7 +94,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           const killedWorker = await harness.liveWorkerId(app, first.pid);
           const started = await harness.whenRangeOpen(() => app.start(prog.onboardTenant, TENANT));
 
-          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+          assert.equal(started.kind, "STARTED", inspect(started, { depth: 3 }));
 
           if (started.kind !== "STARTED") {
             return;

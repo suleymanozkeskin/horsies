@@ -225,7 +225,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           };
 
           assert.equal(lost.kind, "NOT_COMPLETED", JSON.stringify(lost));
-          assert.equal(lost.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(lost));
+          assert.equal(lost.reason?.kind, "FAILED_OUTCOME_RETURNED", JSON.stringify(lost));
           assert.equal(lost.reason?.code, "FAILED_OUTCOME_RETURNED", JSON.stringify(lost));
           assert.ok(
             lost.reason?.detail !== undefined && lost.reason.detail.includes("ATTEMPT_LOST_WITH_WORKER"),

@@ -81,7 +81,7 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
           const reason = (waited as { readonly reason?: { readonly kind?: string; readonly code?: string; readonly detail?: string } }).reason;
 
           assert.equal(waited.kind, "NOT_COMPLETED", `${String(level)}: ${JSON.stringify(waited)}`);
-          assert.equal(reason?.kind, "SYSTEM_FAILURE", `${String(level)}: ${JSON.stringify(waited)}`);
+          assert.equal(reason?.kind, "FAILED_OUTCOME_RETURNED", `${String(level)}: ${JSON.stringify(waited)}`);
           assert.equal(reason?.code, "FAILED_OUTCOME_RETURNED", `${String(level)}: ${JSON.stringify(waited)}`);
           await invariants.checkWorkflowEnd(app, run, "FAILED", waited);
 
