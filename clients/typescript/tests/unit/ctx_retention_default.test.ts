@@ -129,7 +129,8 @@ describe("the retention of a new run of a durable context", () => {
     assert.deepEqual(calls.map((call) => call["call"]), ["send", "start", "signal_or_start"]);
 
     for (const call of calls) {
-      assert.equal(retentionOf(call), null);
+      // The generated encoder leaves an unset retention out of the request.
+      assert.equal(retentionOf(call), undefined);
     }
   });
 
