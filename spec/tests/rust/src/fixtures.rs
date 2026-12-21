@@ -5,17 +5,19 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask, BlockingTaskSpec,
-    CallerConnection, CallerStatementError, CallerTransaction, Cap, DatabaseStepSpec, DatabaseStepTask,
-    DurableFunction, DurableFunctionSpec, EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput,
-    GraphSpec, HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PublishedValue, Queue, Retention,
-    Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext,
-    blocking,
+    Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask,
+    BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
+    DatabaseStepSpec, DatabaseStepTask, DurableFunction, DurableFunctionSpec, EndHook, Execution,
+    Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec, HorsiesError, NoError,
+    OnStopRequest, PROCESS_LOSS_CODES, Patch, PublishedValue, Queue, Retention, Retry,
+    RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task, TaskSpec,
+    WhenFull, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
 pub const QUEUE: Queue = Queue::new("work", 1).cap(Cap::AtMost(100));
-pub const LIMIT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
+pub const LIMIT: RunLimit =
+    RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
 pub const PROGRESS: PublishedValue<u8> = PublishedValue::new("progress");
 pub const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 pub const NEW_PRICING: Patch = Patch::new("new_pricing");
@@ -73,10 +75,21 @@ pub fn account_of(order: &Order) -> String {
 pub struct TestConnection;
 
 impl CallerConnection for TestConnection {
-    async fn execute(&mut self, statement: &str, _params: &[&str]) -> Result<u64, CallerStatementError> {
-        Err(CallerStatementError { sqlstate: "08006".to_string(), message: statement.to_string() })
+    async fn execute(
+        &mut self,
+        statement: &str,
+        _params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
+        Err(CallerStatementError {
+            sqlstate: "08006".to_string(),
+            message: statement.to_string(),
+        })
     }
-    async fn query(&mut self, _statement: &str, _params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+    async fn query(
+        &mut self,
+        _statement: &str,
+        _params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         Ok(Vec::new())
     }
 }
@@ -151,7 +164,11 @@ impl BlockingTask for Resize {
     fn spec() -> BlockingTaskSpec<Self> {
         BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(5))
             .queue(QUEUE)
-            .retry(Retry::fixed(2, Duration::from_secs(1)).jitter_pct(10).on(ChargeError::GATEWAY_TIMEOUT))
+            .retry(
+                Retry::fixed(2, Duration::from_secs(1))
+                    .jitter_pct(10)
+                    .on(ChargeError::GATEWAY_TIMEOUT),
+            )
             .publish(PROGRESS)
             .run_limit(LIMIT)
     }
@@ -262,7 +279,10 @@ impl DurableFunction for Fulfill {
             .signal(APPROVAL)
             .signal(NUDGE)
             .publish(STAGE)
-            .end_hook(EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60))))
+            .end_hook(EndHook::task(
+                FulfillEnded::definition(),
+                Some(Duration::from_secs(60)),
+            ))
             .run_limit(LIMIT.per_key("account", account_of))
             .patch(NEW_PRICING)
             .max_steps_per_segment(500)
@@ -271,7 +291,9 @@ impl DurableFunction for Fulfill {
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
         match ctx.run_step(Charge::call(input)).await {
             Ok(receipt) => Ok(receipt),
-            Err(horsies::StepError::Failed(ChargeError::CardDeclined { code })) => Err(OrderError::Rejected(code).into()),
+            Err(horsies::StepError::Failed(ChargeError::CardDeclined { code })) => {
+                Err(OrderError::Rejected(code).into())
+            }
             Err(horsies::StepError::Failed(ChargeError::GatewayTimeout)) => {
                 Err(OrderError::Rejected("gateway".to_string()).into())
             }
@@ -290,16 +312,25 @@ impl Graph for Batch {
     type Input = Vec<Order>;
     type Output = Receipt;
     fn spec() -> GraphSpec<Self> {
-        let check = vec![Order { account: "a".to_string(), cents: 1 }];
+        let check = vec![Order {
+            account: "a".to_string(),
+            cents: 1,
+        }];
         GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
             .signal(NUDGE)
             .publish(STAGE)
-            .end_hook(EndHook::task(BatchEnded::definition(), Some(Duration::from_secs(60))))
+            .end_hook(EndHook::task(
+                BatchEnded::definition(),
+                Some(Duration::from_secs(60)),
+            ))
             .run_limit(LIMIT)
             .waits_on(Fulfill::definition())
     }
     fn build(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt> {
-        let first = Order { account: input.len().to_string(), cents: 0 };
+        let first = Order {
+            account: input.len().to_string(),
+            cents: 0,
+        };
         let node = g.task("charge", Charge::call(first));
         g.end(&node, horsies::AllOf::new().completed(&node))
     }
@@ -308,11 +339,17 @@ impl Graph for Batch {
 /// Controls of the negative cases, compiled with no feature.
 pub mod controls {
     use super::*;
-    use horsies::{AttemptEnd, AttemptFacts, KeyedSendOutcome, OpenStepRun, Once, RunId, StepFacts, StepRun, StepStateCode};
+    use horsies::{
+        AttemptEnd, AttemptFacts, KeyedSendOutcome, Once, OpenStepRun, RunId, StepFacts, StepRun,
+        StepStateCode,
+    };
 
     /// Control of t35: the Maybe of a KEYED send converts into `AttemptStop` (the same call again is safe), and so
     /// does the reason of a `NotSent`. A body may return both.
-    pub async fn keyed_maybe_is_returnable(attempt: &Attempt, order: Order) -> Result<(), AttemptStop<NoError>> {
+    pub async fn keyed_maybe_is_returnable(
+        attempt: &Attempt,
+        order: Order,
+    ) -> Result<(), AttemptStop<NoError>> {
         let key = Once::keep("k", Duration::from_secs(60));
         match attempt.app().send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => Ok(()),

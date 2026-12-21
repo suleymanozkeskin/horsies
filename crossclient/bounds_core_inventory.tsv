@@ -764,8 +764,8 @@ core/src/worker/executor/wake_up_host.rs	81	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/src/worker/executor/wake_up_host.rs	82	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	83	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	27	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
-core/src/worker/from_manifest/boot.rs	111	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/boot.rs	114	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
+core/src/worker/from_manifest/boot.rs	112	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/src/worker/from_manifest/boot.rs	115	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no

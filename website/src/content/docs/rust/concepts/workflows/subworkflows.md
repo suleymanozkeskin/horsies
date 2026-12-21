@@ -52,7 +52,7 @@ impl Graph for ProcessBatch {
 ## Run a Child from a Durable Function
 
 - `ctx.run_child(ProcessBatch::call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; deeper nesting is refused at the start (`CHILD_GRAPH_DEPTH_LIMIT_REACHED`).
-- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `Pending` that `wait_first`, `wait_all` and `stop_steps` accept. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent.
+- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `ChildPending`: a `Pending` for `wait_first`, `wait_all` and `stop_steps`, with `run` as the child's typed run ref. Signal the child with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`; a signal sent to the parent is never routed to the child. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent.
 - `ctx.stop_steps((pending,)).await` asks an open child or step to stop.
 - A child can be a graph or a durable function. A graph child adds `EndJoinNotMet` to its `NotCompleted` reasons when its end join did not hold (`GraphChildEndReason`).
 

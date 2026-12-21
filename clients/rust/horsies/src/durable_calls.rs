@@ -34,7 +34,9 @@ use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
 use crate::code_sets::*;
-use crate::context::{ChildAtParentEnd, NewSegment, Pending, StepEndHookInput, WaitMemberKind};
+use crate::context::{
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
+};
 use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
 };
@@ -710,7 +712,7 @@ pub(crate) async fn start_child<S: crate::definitions::StartCall>(
     call: S,
     when_parent_ends: ChildAtParentEnd,
     hooks: impl IntoIterator<Item = EndHook<crate::context::ChildStepEndHookInput<S>>>,
-) -> Pending<crate::runs::ChildOutcome<S::Run>>
+) -> ChildPending<crate::runs::ChildOutcome<S::Run>, S::Run>
 where
     S::Run: StartCallRunTypes,
 {
@@ -719,7 +721,20 @@ where
     let handle = inner
         .answer(CallName::Start, inner.handle.start_child(request).await)
         .await;
-    Pending::of_core(handle, <S::Run as StartCallRunTypes>::decode_child)
+    let child_id = handle.child_workflow_run_id.unwrap_or_else(|| {
+        crate::link::defect(
+            "ctx.start_child".to_owned(),
+            "core fact missing: the child handle names no child workflow run id".to_owned(),
+        )
+    });
+    let run = crate::sealed::StartCallData::run_of(
+        &call,
+        crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(child_id)),
+    );
+    ChildPending::of_core(
+        Pending::of_core(handle, <S::Run as StartCallRunTypes>::decode_child),
+        run,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -1202,8 +1202,6 @@ export type QuarantineReason =
   | "SEGMENT_FULL"
   /** A stored record for this run could not be decoded against the current schema. */
   | "RECORD_UNREADABLE"
-  /** The worker has no registered builder implementation for this graph version. */
-  | "GRAPH_BUILDER_NOT_ON_WORKER"
   /** The graph builder threw or returned an invalid graph at run time. */
   | "GRAPH_BUILD_REFUSED"
   /** A wake-up returned without recording a valid terminal or suspend decision. */
@@ -3958,9 +3956,14 @@ export interface NewSegment {
   readonly kind: "NEW_SEGMENT";
   readonly [brand]: "NewSegment";
 }
-/** A started step or child that the code has not waited for: a member of `waitFirst`, `waitAll`, `stopSteps`. */
+/** A started step that the code has not waited for: a member of `waitFirst`, `waitAll`, `stopSteps`. */
 export interface Pending<A> extends WaitMember<A, "Pending"> {
   readonly [brand]: "Pending";
+}
+/** A started child workflow run that the code has not waited for: a `Pending` for every wait, with the typed `run`
+ * ref of the child run. */
+export interface ChildPending<A, R> extends Pending<A> {
+  readonly run: R;
 }
 
 /** Wait members that watch another run inside `ctx.waitFirst` and `ctx.waitAll`. Each answers as the matching wait of
@@ -4411,12 +4414,12 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<DurableChildOutcome<O, E>>>;
+  ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<GraphChildOutcome<O>>>;
+  ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   /** Sends a task run that lives outside this run; the run does not wait for it. */
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -7967,11 +7970,12 @@ export type ServeDeploy =
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
   | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
-  | "END_HOOK_TARGET_MAXIMUM_REACHED" | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX"
-  | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
-  | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
-  | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
-  | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
+  | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE"
+  | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED"
+  | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED"
+  | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT"
+  | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
   | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;

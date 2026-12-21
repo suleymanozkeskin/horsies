@@ -1066,8 +1066,6 @@ export type QuarantineReason =
   | "SEGMENT_FULL"
   /** A stored record for this run could not be decoded against the current schema. */
   | "RECORD_UNREADABLE"
-  /** The worker has no registered builder implementation for this graph version. */
-  | "GRAPH_BUILDER_NOT_ON_WORKER"
   /** The graph builder threw or returned an invalid graph at run time. */
   | "GRAPH_BUILD_REFUSED"
   /** A wake-up returned without recording a valid terminal or suspend decision. */

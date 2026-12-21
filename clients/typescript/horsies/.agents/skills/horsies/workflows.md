@@ -187,7 +187,7 @@ Rules of a durable function:
 | `await ctx.runInlineStep(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. |
 | `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction, exactly once. |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
-| `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. `"KEEP_RUNNING"` lets it outlive the parent. |
+| `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. |
 | `await ctx.waitAll([p1, p2, ...])` | Every member (`Pending`, `ChangeOf.end(...)`), 1 to 8. With `{ until, onSignal }` the wait can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
@@ -198,7 +198,7 @@ Rules of a durable function:
 | `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. |
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
-`ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or child.
+`ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
 ```ts

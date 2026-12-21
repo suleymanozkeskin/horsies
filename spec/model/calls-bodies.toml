@@ -209,7 +209,7 @@ family = "value"
 targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "when_parent_ends", type = "ChildAtParentEnd" }, { name = "deadline", type = "duration", default = "the version's" }, { name = "end_hooks", type = "list of EndHook", default = "none" }]
-returns = "Pending of the run_child outcome"
+returns = "ChildPending of the run_child outcome, with the typed run ref of the child"
 
 [[call]]
 id = "workflow_context.send"

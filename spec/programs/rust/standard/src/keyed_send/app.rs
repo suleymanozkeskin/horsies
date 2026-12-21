@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker};
+use horsies::{
+    Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker,
+};
 
 use crate::keyed_send::tasks::GenerateReport;
 

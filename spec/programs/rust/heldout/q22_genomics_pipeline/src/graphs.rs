@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Queue, QuorumOf, Retention, RunLimit, Task, WhenFull,
+    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Queue, QuorumOf, Retention,
+    RunLimit, Task, WhenFull,
 };
 
 use crate::domain::{
-    CallVariantsInput, CohortInput, CohortSummaryOutput, FinalizeCohortInput, MIN_COHORT_SAMPLES, SampleSpec,
-    SampleVariantReport,
+    CallVariantsInput, CohortInput, CohortSummaryOutput, FinalizeCohortInput, MIN_COHORT_SAMPLES,
+    SampleSpec, SampleVariantReport,
 };
 use crate::tasks::{AlignReads, CallVariants, ComputeQualityControl, FinalizeCohort};
 
@@ -15,7 +16,8 @@ pub const SAMPLE_CONCURRENCY_LIMIT_NAME: &str = "genomics.max_open_samples";
 
 /// At most 50 open sample runs per cohort on every path that makes one (a child node, a direct start, a rerun).
 /// Extra samples wait their turn in order.
-pub const SAMPLE_CONCURRENCY_LIMIT: RunLimit = RunLimit::new(SAMPLE_CONCURRENCY_LIMIT_NAME, 50, WhenFull::Wait);
+pub const SAMPLE_CONCURRENCY_LIMIT: RunLimit =
+    RunLimit::new(SAMPLE_CONCURRENCY_LIMIT_NAME, 50, WhenFull::Wait);
 
 /// The share of sample runs that must complete before the cohort manifest is written.
 const QUORUM_PERCENT: usize = 95;
@@ -42,7 +44,10 @@ fn check_cohort_input() -> CohortInput {
             reference_genome: "GRCh38".to_string(),
         })
         .collect();
-    CohortInput { cohort_id: "check-cohort".to_string(), samples }
+    CohortInput {
+        cohort_id: "check-cohort".to_string(),
+        samples,
+    }
 }
 
 /// The child graph of one sample: alignment and QC run at the same time, then variant calling.
@@ -58,10 +63,14 @@ impl Graph for SampleAnalysis {
     type Output = SampleVariantReport;
 
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, Duration::from_secs(24 * 3600), check_sample_input())
-            .queue(GENOMICS_WORKFLOW_QUEUE)
-            .retention(Retention::days(180))
-            .run_limit(SAMPLE_CONCURRENCY_LIMIT.per_key("cohort_id", sample_cohort_key))
+        GraphSpec::new(
+            Execution::Shared,
+            Duration::from_secs(24 * 3600),
+            check_sample_input(),
+        )
+        .queue(GENOMICS_WORKFLOW_QUEUE)
+        .retention(Retention::days(180))
+        .run_limit(SAMPLE_CONCURRENCY_LIMIT.per_key("cohort_id", sample_cohort_key))
     }
 
     fn build(g: &mut GraphBuilder, input: SampleSpec) -> GraphEnd<SampleVariantReport> {
@@ -74,7 +83,11 @@ impl Graph for SampleAnalysis {
             aligned: align.value(),
             quality: qc.value(),
         });
-        let variants = g.task_after("call_variants", call_variants, AllOf::new().completed(&align).completed(&qc));
+        let variants = g.task_after(
+            "call_variants",
+            call_variants,
+            AllOf::new().completed(&align).completed(&qc),
+        );
         g.end(&variants, AllOf::new().completed(&variants))
     }
 }
@@ -92,9 +105,13 @@ impl Graph for GenomicsPipeline {
     type Output = CohortSummaryOutput;
 
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, Duration::from_secs(7 * 86_400), check_cohort_input())
-            .queue(GENOMICS_WORKFLOW_QUEUE)
-            .retention(Retention::days(365))
+        GraphSpec::new(
+            Execution::Shared,
+            Duration::from_secs(7 * 86_400),
+            check_cohort_input(),
+        )
+        .queue(GENOMICS_WORKFLOW_QUEUE)
+        .retention(Retention::days(365))
     }
 
     fn build(g: &mut GraphBuilder, input: CohortInput) -> GraphEnd<CohortSummaryOutput> {

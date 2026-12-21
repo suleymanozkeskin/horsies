@@ -15,6 +15,7 @@ import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
 import {
   CHILD_STEP_NUMBER,
+  Nudge,
   ROLES,
   childLabel,
   program,
@@ -46,7 +47,7 @@ async function startWorkflow(
   const started = await harness.whenRangeOpen(() => (app.start as any).call(app, workflow, input) as Promise<any>);
 
   // guarantee: P8-7
-  assert.equal(started.kind, "STARTED", JSON.stringify(started));
+  assert.equal(started.kind, "STARTED", String(started.kind));
 
   return started.run;
 }
@@ -416,4 +417,39 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
       });
     });
   }, 120_000);
+
+  for (const mode of MODES) {
+    test(`sig_05_a_parent_signals_its_own_child_through_its_run_ref_and_never_routes_its_signal_to_it [${mode}]`, async () => {
+      await harness.withScenario("sig05_signal", async ({ url, workers }) => {
+        const prog = program(mode);
+
+        workers.start(`imports:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.waitForWorkers(app, 1);
+          const root = await startWorkflow(app, prog.signalParent, { label: "SP" });
+          const child = await helpers.childRun(app, root, 1, prog.signalChild, {
+            what: "the child run of the signal parent",
+          });
+          const sent = await app.signal(root, Nudge, { note: "for-parent" });
+
+          // guarantee: R16p
+          assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+          await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+          await helpers.waitForEnd(app, child, { bound: harness.STEP_BOUND });
+          const expected = { kind: "COMPLETED", value: { note: "forwarded:for-parent" } };
+
+          assert.deepEqual(await invariants.waitWorkflow(app, root, H.Duration.microseconds(0)), expected);
+          assert.deepEqual(await invariants.waitWorkflow(app, child, H.Duration.microseconds(0)), expected);
+          const parentEvents = await invariants.history(app, root);
+          const childEvents = await invariants.history(app, child);
+
+          assert.equal(invariants.eventsOf(parentEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          assert.equal(invariants.eventsOf(childEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          assert.equal(invariants.eventsOf(childEvents, "SIGNAL_CONSUMED_EVENT").length, 1);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 120_000);
+  }
 });

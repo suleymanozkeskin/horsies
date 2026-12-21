@@ -134,7 +134,6 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read names a run whose definition the worker does not have. |
 | `SEGMENT_FULL` | The segment reached `max_steps_per_segment`. |
 | `RECORD_UNREADABLE` | The stored record of the run cannot be read. |
-| `GRAPH_BUILDER_NOT_ON_WORKER` | The worker does not have the builder of the graph. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |

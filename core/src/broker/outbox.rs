@@ -1611,6 +1611,78 @@ pub enum OutboxError {
 // Separate app-DB outbox schema installer & verification
 // ---------------------------------------------------------------------------
 
+/// What the installation-id comparison of two databases found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallationComparison {
+    /// Both databases record different installation ids.
+    Distinct,
+    /// At least one database records no installation id.
+    NotRecorded,
+    /// Both databases record the same installation id: one horsies installation.
+    Same { installation_id: InstallationId },
+}
+
+/// Compares the installation ids of the horsies database and a separate app
+/// database, with no URL comparison. Reads only.
+///
+/// Errors: [`InstallationQueryFailure`] for a failed read of either database.
+pub(crate) async fn compare_installations(
+    horsies_pool: &CorePool,
+    app_pool: &CorePool,
+) -> Result<InstallationComparison, InstallationQueryFailure> {
+    let horsies_install = read_installation_on(horsies_pool).await?;
+    let app_install = read_installation_on(app_pool).await?;
+    match (horsies_install, app_install) {
+        (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id))
+            if horsies_id == app_id =>
+        {
+            Ok(InstallationComparison::Same {
+                installation_id: app_id,
+            })
+        }
+        (RecordedInstallation::Recorded(_), RecordedInstallation::Recorded(_)) => {
+            Ok(InstallationComparison::Distinct)
+        }
+        (RecordedInstallation::Recorded(_), RecordedInstallation::NotRecorded)
+        | (RecordedInstallation::Recorded(_), RecordedInstallation::NoInstallationTable)
+        | (RecordedInstallation::NotRecorded, _)
+        | (RecordedInstallation::NoInstallationTable, _) => Ok(InstallationComparison::NotRecorded),
+    }
+}
+
+/// The outcome of the installation-id check of one separate app database at
+/// worker boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AppDatabaseInstallationOutcome {
+    /// The app database records a different installation id from the horsies database.
+    Distinct,
+    /// One of the two databases records no installation id: no contradiction.
+    NotRecorded,
+    /// The app database could not be read. The boot goes on.
+    Unreachable { cause: String },
+    /// The app database records the same installation id as the horsies database.
+    Same { installation_id: InstallationId },
+}
+
+impl AppDatabaseInstallationOutcome {
+    /// The stable name of this outcome in the worker boot report.
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Distinct => "INSTALLATION_IDS_DIFFER",
+            Self::NotRecorded => "INSTALLATION_ID_NOT_RECORDED",
+            Self::Unreachable { .. } => "APP_DATABASE_UNREACHABLE",
+            Self::Same { .. } => "SAME_INSTALLATION",
+        }
+    }
+}
+
+/// The installation-id check of one separate app database at worker boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppDatabaseInstallationCheck {
+    pub(crate) database: AppDatabaseName,
+    pub(crate) outcome: AppDatabaseInstallationOutcome,
+}
+
 /// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index in
 /// the schema of `outbox` on a separate app database, in one transaction.
 /// The schema must exist: the install does not create it (a role without
@@ -1765,16 +1837,10 @@ pub(crate) async fn install_app_outbox(
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<OutboxInstallState, OutboxError> {
-    let horsies_install = read_installation_on(horsies_pool).await?;
-    let app_install = read_installation_on(app_pool).await?;
-    if let (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id)) =
-        (horsies_install, app_install)
+    if let InstallationComparison::Same { installation_id } =
+        compare_installations(horsies_pool, app_pool).await?
     {
-        if horsies_id == app_id {
-            return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase {
-                installation_id: app_id,
-            });
-        }
+        return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
     if !app_outbox_table_exists(app_pool, outbox, log).await? {
         ensure_app_outbox_schema(app_pool, outbox, log).await?;
@@ -1808,16 +1874,10 @@ pub(crate) async fn verify_separate_app_database(
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
-    let horsies_install = read_installation_on(horsies_pool).await?;
-    let app_install = read_installation_on(app_pool).await?;
-    if let (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id)) =
-        (horsies_install, app_install)
+    if let InstallationComparison::Same { installation_id } =
+        compare_installations(horsies_pool, app_pool).await?
     {
-        if horsies_id == app_id {
-            return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase {
-                installation_id: app_id,
-            });
-        }
+        return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
 
     let check_table = &outbox.statements().check_table;

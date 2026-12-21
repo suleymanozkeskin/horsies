@@ -735,6 +735,15 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
+/** The JSON kind of a return value, for a failed declared-type check. */
+function returnValueKind(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+
+  return Array.isArray(value) ? "array" : typeof value;
+}
+
 function extractDeclaredErrorForWire(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
@@ -822,7 +831,7 @@ export function encodeTaskResultToNativeAnswer(
     const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
 
     if (!outBytes.ok) {
-      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}`);
+      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "OK", output: outBytes.value };
@@ -918,7 +927,7 @@ export function encodeDurableResultToNativeAnswer(
     const output = encodeSchemaBytes(outputSchema, rec["value"]);
 
     if (!output.ok) {
-      throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}`);
+      throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "COMPLETED", output: output.value };

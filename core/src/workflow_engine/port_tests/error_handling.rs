@@ -1,6 +1,6 @@
 //! Live PostgreSQL tests for graph failure handling: first-wake-up build
-//! quarantine (`GRAPH_BUILDER_NOT_ON_WORKER`, `WORKFLOW_CODE_RAISED`,
-//! `GRAPH_BUILD_REFUSED`) + `unblock_workflow_run`, `build_stage = 1` shape
+//! quarantine (`WORKFLOW_CODE_RAISED`, `GRAPH_BUILD_REFUSED`) +
+//! `unblock_workflow_run`, `build_stage = 1` shape
 //! immutability, `WhenFull::Refuse` (`RUN_LIMIT_FULL`) and `WhenFull::Wait`,
 //! failed graph storing zero output, ending drain waiting for running tasks,
 //! and step retries with pause parking.
@@ -29,17 +29,20 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::steps::GraphWakeUpOutcome;
 
 #[tokio::test]
-async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cleanly() {
+async fn raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cleanly() {
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("rebuilt_ok")));
 
-    // 1. Missing builder -> quarantined with GraphBuilderNotOnWorker while still build_stage = 2.
+    // 1. A builder that raises -> quarantined with WorkflowCodeRaised while still build_stage = 2.
+    h.register_builder("wf.main", 1, |_| {
+        Err(GraphBuildUserError::new("simulated builder exception").with_detail("BUILD_ERR"))
+    });
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
     let (_, outcome1) = h.pump_one_wake_up(None).await.expect("wake-up executed");
     assert!(matches!(
         outcome1,
         GraphWakeUpOutcome::Quarantined {
-            reason: QuarantineReason::GraphBuilderNotOnWorker,
+            reason: QuarantineReason::WorkflowCodeRaised,
             ..
         }
     ));
@@ -47,38 +50,11 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
     assert_eq!(d1.run.state, WorkflowRunState::Quarantined);
     assert_eq!(
         d1.run.quarantine_reason,
-        Some(QuarantineReason::GraphBuilderNotOnWorker)
+        Some(QuarantineReason::WorkflowCodeRaised)
     );
     assert_eq!(d1.run.build_stage, Some(GraphBuildStage::AwaitingBuild));
 
-    // 2. Register a builder that raises -> unblock -> quarantined with WorkflowCodeRaised.
-    h.register_builder("wf.main", 1, |_| {
-        Err(GraphBuildUserError::new("simulated builder exception").with_detail("BUILD_ERR"))
-    });
-    h.command_applies(
-        run_id,
-        WorkflowRunCommandAction::Unblock {
-            quarantine: QuarantineId::from_event_seq(
-                d1.run.quarantine_event_seq.expect("quarantine id"),
-            ),
-        },
-    )
-    .await;
-    let (_, outcome2) = h.pump_one_wake_up(None).await.expect("wake-up 2");
-    assert!(matches!(
-        outcome2,
-        GraphWakeUpOutcome::Quarantined {
-            reason: QuarantineReason::WorkflowCodeRaised,
-            ..
-        }
-    ));
-    let d2 = h.read_run(run_id, None).await;
-    assert_eq!(
-        d2.run.quarantine_reason,
-        Some(QuarantineReason::WorkflowCodeRaised)
-    );
-
-    // 3. Register an invalid cyclic blueprint -> unblock -> quarantined with GraphBuildRefused.
+    // 2. Register an invalid cyclic blueprint -> unblock -> quarantined with GraphBuildRefused.
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
@@ -94,21 +70,26 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
         run_id,
         WorkflowRunCommandAction::Unblock {
             quarantine: QuarantineId::from_event_seq(
-                d2.run.quarantine_event_seq.expect("quarantine id"),
+                d1.run.quarantine_event_seq.expect("quarantine id"),
             ),
         },
     )
     .await;
-    let (_, outcome3) = h.pump_one_wake_up(None).await.expect("wake-up 3");
+    let (_, outcome2) = h.pump_one_wake_up(None).await.expect("wake-up 2");
     assert!(matches!(
-        outcome3,
+        outcome2,
         GraphWakeUpOutcome::Quarantined {
             reason: QuarantineReason::GraphBuildRefused,
             ..
         }
     ));
+    let d2 = h.read_run(run_id, None).await;
+    assert_eq!(
+        d2.run.quarantine_reason,
+        Some(QuarantineReason::GraphBuildRefused)
+    );
 
-    // 4. Register valid builder -> unblock -> builds stage 2 -> 1 and completes!
+    // 3. Register valid builder -> unblock -> builds stage 2 -> 1 and completes!
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
@@ -120,12 +101,11 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
-    let d3 = h.read_run(run_id, None).await;
     h.command_applies(
         run_id,
         WorkflowRunCommandAction::Unblock {
             quarantine: QuarantineId::from_event_seq(
-                d3.run.quarantine_event_seq.expect("quarantine id"),
+                d2.run.quarantine_event_seq.expect("quarantine id"),
             ),
         },
     )

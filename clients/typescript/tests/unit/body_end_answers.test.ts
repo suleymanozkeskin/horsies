@@ -23,7 +23,7 @@ describe("the answer for the end of a task body", () => {
     assert.equal(answer.kind, "DECLARED_ERROR");
     assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
     assert.equal(answer.output, undefined);
-    assert.match(answer.errorMessage ?? "", /expected safe integer/);
+    assert.equal(answer.errorMessage, "the return value does not fit the declared type: $: expected safe integer, got string");
   });
 
   it("a value that cannot be encoded is RETURN_TYPE_MISMATCH", () => {

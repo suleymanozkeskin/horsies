@@ -67,7 +67,6 @@ pub async fn repair_quarantined_runs(
                             | QuarantineReason::ObservedRunNotInDefinitions
                             | QuarantineReason::SegmentFull
                             | QuarantineReason::RecordUnreadable
-                            | QuarantineReason::GraphBuilderNotOnWorker
                             | QuarantineReason::GraphBuildRefused
                             | QuarantineReason::WakeUpEndNotRecorded
                             | QuarantineReason::EndHookTargetNotInDefinitions

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, FirstOf2,
-    Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop,
-    StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, FirstOf1,
+    FirstOf2, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop,
+    Signal, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,18 @@ pub struct ImportIn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Imported {
     pub label: String,
+}
+
+pub const NUDGE: Signal<Nudge, std::convert::Infallible> = Signal::new("sig05_nudge", 4);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nudge {
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildSignalOut {
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +189,82 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct SignalChild;
+
+            #[horsies::workflow]
+            impl DurableFunction for SignalChild {
+                const NAME: &'static str = "sig05_signal_child";
+                const VERSION: u16 = 1;
+                type Input = Label;
+                type Output = ChildSignalOut;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(NUDGE)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: Label,
+                ) -> Result<ChildSignalOut, RunStop<NoError>> {
+                    match ctx.wait_first((NUDGE.arrival(),), ACCEPT_WINDOW).await {
+                        FirstOf1::First(received) => Ok(ChildSignalOut {
+                            note: received.payload.note,
+                        }),
+                        FirstOf1::TimeReached(_) => {
+                            panic!("{}: no signal came to the child", value.label)
+                        }
+                    }
+                }
+            }
+
+            pub struct SignalParent;
+
+            #[horsies::workflow]
+            impl DurableFunction for SignalParent {
+                const NAME: &'static str = "sig05_signal_parent";
+                const VERSION: u16 = 1;
+                type Input = Label;
+                type Output = ChildSignalOut;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(NUDGE)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: Label,
+                ) -> Result<ChildSignalOut, RunStop<NoError>> {
+                    let pending = ctx
+                        .start_child(SignalChild::call(value.clone()), ChildAtParentEnd::Cancel)
+                        .await;
+                    let note = match ctx.wait_first((NUDGE.arrival(),), ACCEPT_WINDOW).await {
+                        FirstOf1::First(received) => received.payload.note,
+                        FirstOf1::TimeReached(_) => {
+                            panic!("{}: no signal came to the parent", value.label)
+                        }
+                    };
+                    match ctx
+                        .signal(
+                            &pending.run,
+                            NUDGE.with(Nudge {
+                                note: format!("forwarded:{note}"),
+                            }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(reason) => panic!("{}: signal child: {reason:?}", value.label),
+                    }
+                    let (child_outcome,) = ctx.wait_all((pending,)).await;
+                    match child_outcome {
+                        Ok(child) => Ok(child),
+                        Err(failure) => Err(failure.into()),
+                    }
+                }
+            }
+
             pub struct ImportJob;
 
             #[horsies::workflow]
@@ -283,6 +371,8 @@ macro_rules! async_program {
                     .task::<Flush>()
                     .durable_function::<ImportJob>()
                     .durable_function::<ChildDurable>()
+                    .durable_function::<SignalChild>()
+                    .durable_function::<SignalParent>()
                     .graph::<ChildGraph>()
             }
 
@@ -359,6 +449,27 @@ pub fn child_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
 
 pub fn child_durable_definition() -> horsies::DefinitionRef<ChildDurableRef> {
     isolated::ChildDurable::definition()
+}
+
+pub fn signal_parent_call(
+    mode: Mode,
+    input: Label,
+) -> DurableFunctionCall<Label, ChildSignalOut, NoError> {
+    match mode {
+        Mode::Isolated => isolated::SignalParent::call(input),
+        Mode::SharedAsync => shared_async::SignalParent::call(input),
+        Mode::SharedThread => panic!("SIG-05 runs on isolated and shared_async seats"),
+    }
+}
+
+pub type SignalChildRef = DurableRunRef<Label, ChildSignalOut, NoError>;
+
+pub fn signal_child_ref(id: horsies::WorkflowRunId) -> SignalChildRef {
+    isolated::SignalChild::ref_of(id)
+}
+
+pub fn signal_child_definition() -> horsies::DefinitionRef<SignalChildRef> {
+    isolated::SignalChild::definition()
 }
 
 pub fn child_graph_definition() -> horsies::DefinitionRef<ChildGraphRef> {

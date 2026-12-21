@@ -1515,7 +1515,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1530,7 +1530,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1670,31 +1670,31 @@ impl WorkflowContext {
             self.inner.wait_all_or_signal(members, early, until),
         )
     }
-    /// Waits for every pending member of one type (1 to 10,000).
-    pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+    /// Waits for every pending step or child member of one type (1 to 10,000).
+    pub fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         self.runtime.run(
             "WorkflowContext::wait_all_list",
             self.inner.wait_all_list(pending),
         )
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<A>(
+    pub fn wait_all_list_until<P: WaitAllMember>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<A>> {
+    ) -> FirstOf1<Vec<P::Answer>> {
         self.runtime.run(
             "WorkflowContext::wait_all_list_until",
             self.inner.wait_all_list_until(pending, until),
         )
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<A, S: 'static>(
+    pub fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         early: WaitMember<S>,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<A>, S> {
+    ) -> FirstOf2<Vec<P::Answer>, S> {
         self.runtime.run(
             "WorkflowContext::wait_all_list_or_signal",
             self.inner.wait_all_list_or_signal(pending, early, until),
@@ -1709,7 +1709,7 @@ impl WorkflowContext {
         );
     }
     /// As `stop_steps`, for a list (1 to 1,000).
-    pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
+    pub fn stop_steps_list<P: WaitAllMember>(&self, items: Vec<P>) {
         self.runtime.run(
             "WorkflowContext::stop_steps_list",
             self.inner.stop_steps_list(items),

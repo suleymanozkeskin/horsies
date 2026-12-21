@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, NoError, Queue, Retention, Task, TaskSpec,
-};
+use horsies::{Attempt, AttemptStop, Execution, NoError, Queue, Retention, Task, TaskSpec};
 
 use crate::quick_start::clients::MAILER;
 use crate::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
@@ -28,8 +26,13 @@ impl Task for SendWelcomeEmail {
             .retention(Retention::days(7))
     }
 
-    async fn run(_attempt: Attempt, input: WelcomeEmailInput) -> Result<WelcomeEmailReceipt, AttemptStop<NoError>> {
-        let message_id = MAILER.send_welcome(&input.user_name, &input.email_address).await;
+    async fn run(
+        _attempt: Attempt,
+        input: WelcomeEmailInput,
+    ) -> Result<WelcomeEmailReceipt, AttemptStop<NoError>> {
+        let message_id = MAILER
+            .send_welcome(&input.user_name, &input.email_address)
+            .await;
         Ok(WelcomeEmailReceipt { message_id })
     }
 }
