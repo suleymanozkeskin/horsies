@@ -42,7 +42,7 @@ use super::{
 use crate::broker::claims::ClaimRouteInput;
 use crate::broker::connect::{ConnectingProcess, ProcessConnection};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::partition_maintenance::ensure_partition_coverage;
+use crate::broker::partition_maintenance::ensure_partition_coverage_at_boot;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
@@ -901,6 +901,25 @@ async fn boot_connected(
 /// [`WorkerStartRefused::Placement`], [`WorkerStartRefused::ChildrenStart`];
 /// started relays, pools and the spawner are closed and stopped, and the
 /// subscriptions are dropped.
+async fn ensure_boot_partition_coverage(context: &BootContext<'_>) -> Result<(), WorkerStartRefused> {
+    let covered = ensure_partition_coverage_at_boot(
+        context.pools.pools().session_work(),
+        context.log,
+        &CoverageOptions::default(),
+    )
+    .await
+    .map_err(WorkerStartRefused::PartitionCoverage)?;
+    if covered.units_wait_timed_out > 0 || covered.units_held_by_another_worker > 0 {
+        tracing::warn!(
+            target: crate::WORKER_BOOT,
+            units_wait_timed_out = covered.units_wait_timed_out,
+            units_held_by_another_worker = covered.units_held_by_another_worker,
+            "worker boot: partition coverage deferred units held past the boot work deadline"
+        );
+    }
+    Ok(())
+}
+
 async fn boot_serving(
     context: &BootContext<'_>,
     ids: &RegisteredIds,
@@ -909,13 +928,7 @@ async fn boot_serving(
     handler_need: HandlerChildNeed,
 ) -> Result<ServingStart, WorkerStartRefused> {
     log_boot_step(BootStep::PartitionCoverage);
-    let _covered = ensure_partition_coverage(
-        context.pools.pools().session_work(),
-        context.log,
-        &CoverageOptions::default(),
-    )
-    .await
-    .map_err(WorkerStartRefused::PartitionCoverage)?;
+    ensure_boot_partition_coverage(context).await?;
     let scheduler = SchedulerRun::of_plan(
         context.plan.scheduler,
         context.pools,

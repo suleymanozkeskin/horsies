@@ -2201,3 +2201,154 @@ async fn a_drop_pass_records_the_failing_range_and_drops_the_range_after_it() {
     assert_eq!(state_of_range(&pool, older.range_id).await, 4);
     core.close();
 }
+
+/// Deterministic test: while another session holds a leaf's DDL lock, the boot
+/// coverage pass waits on the server advisory lock (`pg_locks` confirms it is
+/// waiting). Once that session creates and attaches the leaf and releases the
+/// lock, the boot pass re-reads the attach state and writes the window's range
+/// row.
+#[tokio::test]
+async fn boot_coverage_waits_for_a_held_leaf_and_writes_the_range_row_after_the_holder_attaches() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    fx.advance_clock(3 * DAY).await;
+    let today = db_today_utc(&fx.pool).await;
+    let (lower_date, upper_date) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
+    let spec = TASK_FACT_TABLES[0];
+    let leaf = period_leaf_name(spec.table_name, class, lower_date).expect("a leaf name");
+    let plan = crate::core::history::ddl::runtime_names::build_leaf_attach_plan(
+        spec, class, lower_date, upper_date,
+    )
+    .expect("leaf attach plan");
+    let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
+
+    let boot_core = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
+    let pass_core = Arc::clone(&boot_core);
+    let task = tokio::spawn(async move {
+        ensure_partition_coverage_at_boot(&pass_core, StatementLog::Off, &CoverageOptions::default())
+            .await
+    });
+
+    // Wait deterministically until the boot pass is actually blocked on the
+    // server advisory lock in `pg_locks`.
+    let wait_start = Instant::now();
+    loop {
+        let waiting: i64 = sql::query_scalar(
+            "SELECT count(*) FROM pg_locks \
+             WHERE locktype = 'advisory' AND NOT granted AND classid = $1::integer::oid",
+        )
+        .bind(LOCK_NS_PARTITION_DDL)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("check pg_locks");
+        if waiting >= 1 {
+            break;
+        }
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(10),
+            "boot pass did not block on the advisory lock of {leaf}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Attach the leaf on the holder session, then release the advisory lock.
+    for ddl in [&plan.create_plain, &plan.add_check, &plan.attach] {
+        holder
+            .batch_execute(&ddl.sql())
+            .await
+            .expect("holder attaches the leaf");
+    }
+    let released: bool = holder
+        .query_one(
+            "SELECT pg_advisory_unlock($1::integer, hashtext($2::text))",
+            &[&LOCK_NS_PARTITION_DDL, &leaf.as_str()],
+        )
+        .await
+        .expect("release advisory lock")
+        .get(0);
+    assert!(released);
+
+    let report = task
+        .await
+        .expect("boot coverage task join")
+        .expect("boot coverage pass");
+    assert_eq!(report.units_held_by_another_worker, 0, "{report:?}");
+    assert_eq!(report.units_wait_timed_out, 0, "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+    let rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id = $2",
+    )
+    .bind(class)
+    .bind(boundary_uuid(lower_date))
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count range rows");
+    assert_eq!(
+        rows, 1,
+        "range row must be written once the holder attached the leaf"
+    );
+    drop(holder);
+    boot_core.close();
+}
+
+/// Deterministic deadline test: when another session holds a leaf's DDL lock
+/// past the boot work deadline (`pool_timeout_seconds = 1` on a `NoLoops`
+/// pool), the boot pass returns `units_wait_timed_out >= 1` without writing
+/// the leaf or the range row; once released, the next pass finishes both.
+#[tokio::test]
+async fn boot_coverage_reports_wait_timed_out_when_the_holder_exceeds_the_boot_deadline() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    fx.advance_clock(3 * DAY).await;
+    let today = db_today_utc(&fx.pool).await;
+    let (lower_date, _upper_date) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
+    let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, class, lower_date)
+        .expect("a leaf name");
+    let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
+
+    let short_core =
+        crate::broker::pools::session_core_pool_for_test_url_with_timeout(fx.pool.url(), 4, 1);
+    let report = ensure_partition_coverage_at_boot(
+        &short_core,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+    )
+    .await
+    .expect("boot coverage pass");
+    assert!(report.units_wait_timed_out >= 1, "{report:?}");
+    assert_eq!(report.units_held_by_another_worker, 0, "{report:?}");
+    assert!(!relation_exists(&fx.pool, leaf.as_str()).await);
+    let rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id = $2",
+    )
+    .bind(class)
+    .bind(boundary_uuid(lower_date))
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count range rows");
+    assert_eq!(rows, 0, "no range row before every leaf is attached");
+
+    drop(holder);
+    let later = ensure_partition_coverage_at_boot(
+        &short_core,
+        StatementLog::Off,
+        &CoverageOptions::default(),
+    )
+    .await
+    .expect("next boot coverage pass");
+    assert_eq!(later.units_wait_timed_out, 0, "{later:?}");
+    assert!(relation_exists(&fx.pool, leaf.as_str()).await);
+    let rows_after: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id = $2",
+    )
+    .bind(class)
+    .bind(boundary_uuid(lower_date))
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count range rows after release");
+    assert_eq!(rows_after, 1);
+    short_core.close();
+}
