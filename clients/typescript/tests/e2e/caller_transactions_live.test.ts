@@ -347,6 +347,19 @@ async function answerOf<A extends { readonly kind: string }>(read: () => Promise
   return answer;
 }
 
+/** Parses the stored text of a held call and fails the test when the text is not a held call. */
+function parseHeldCall(text: string): DeferredCall {
+  const parsed = DeferredCall.parse(text);
+
+  assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
+
+  if (parsed.kind !== "OK") {
+    assert.fail(`the stored text did not parse as a held call: ${JSON.stringify(parsed)}`);
+  }
+
+  return parsed.value;
+}
+
 async function until(read: () => number, wanted: number, what: string): Promise<void> {
   const deadline = Date.now() + ANSWER_WAIT_MS;
 
@@ -1017,40 +1030,36 @@ describe("caller transactions on a live worker", () => {
 
         const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.start(TX_GRAPH, effect(graphLabel))));
 
-        const parsedSend = DeferredCall.parse(sent["call"].toText());
-        const parsedFlow = DeferredCall.parse(flow["call"].toText());
-        const parsedGraph = DeferredCall.parse(graph["call"].toText());
+        const parsedSend = parseHeldCall(sent["call"].toText());
+        const parsedFlow = parseHeldCall(flow["call"].toText());
+        const parsedGraph = parseHeldCall(graph["call"].toText());
 
-        assert.equal(parsedSend.kind, "OK");
-        assert.equal(parsedFlow.kind, "OK");
-        assert.equal(parsedGraph.kind, "OK");
-        assert.equal(asOutcome(parsedSend)["value"].kind, "SEND_KEYED");
-        assert.equal(asOutcome(parsedFlow)["value"].kind, "START_KEYED");
-        assert.equal(asOutcome(parsedGraph)["value"].kind, "START");
+        if (parsedSend.kind !== "SEND_KEYED") {
+          assert.fail(`the stored send call is ${parsedSend.kind}, not SEND_KEYED`);
+        }
 
-        const sendAnswer = asOutcome(
-          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
-          await answerOf(() => other.callAnswer(asOutcome(parsedSend)["value"] as never) as Promise<{ readonly kind: string }>, "send text"),
-        );
+        if (parsedFlow.kind !== "START_KEYED") {
+          assert.fail(`the stored flow call is ${parsedFlow.kind}, not START_KEYED`);
+        }
+
+        if (parsedGraph.kind !== "START") {
+          assert.fail(`the stored graph call is ${parsedGraph.kind}, not START`);
+        }
+
+        const sendAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedSend), "send text"));
 
         assert.equal(sendAnswer.kind, "SENT");
         assert.equal(sendAnswer["run"].id.toText(), sent["run"].id.toText());
         assert.equal(sendAnswer["run"].taskName, TX_EFFECT.name);
 
-        const flowAnswer = asOutcome(
-          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
-          await answerOf(() => other.callAnswer(asOutcome(parsedFlow)["value"] as never) as Promise<{ readonly kind: string }>, "flow text"),
-        );
+        const flowAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedFlow), "flow text"));
 
         assert.equal(flowAnswer.kind, "STARTED");
         assert.equal(flowAnswer["run"].form, "DURABLE_FUNCTION");
         assert.equal(flowAnswer["run"].workflowName, TX_FLOW.name);
         assert.equal(flowAnswer["run"].workflowVersion, TX_FLOW.version);
 
-        const graphAnswer = asOutcome(
-          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
-          await answerOf(() => other.callAnswer(asOutcome(parsedGraph)["value"] as never) as Promise<{ readonly kind: string }>, "graph text"),
-        );
+        const graphAnswer = asOutcome(await answerOf(() => other.callAnswer(parsedGraph), "graph text"));
 
         assert.equal(graphAnswer.kind, "STARTED");
         assert.equal(graphAnswer["run"].form, "GRAPH");
