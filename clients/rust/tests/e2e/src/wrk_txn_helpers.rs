@@ -182,14 +182,14 @@ pub async fn answer_of<D: HeldCall>(
     wait_until(read, STEP_BOUND, what).await
 }
 
-/// The held call of a rolled back transaction reads `CallNotCommittedYet`.
-pub async fn assert_call_not_committed_yet<D: HeldCall>(app: &Client, call: &D, subject: &str)
+/// The held call of a rolled back transaction reads `CallNotCommitted` (its caller transaction is aborted).
+pub async fn assert_call_not_committed<D: HeldCall>(app: &Client, call: &D, subject: &str)
 where
     D::ApplyOutcome: std::fmt::Debug,
 {
     match app.call_answer(call).await {
-        Ok(CallAnswer::CallNotCommittedYet) => {}
-        Ok(other) => panic!("{subject}: not CallNotCommittedYet: {other:?}"),
+        Ok(CallAnswer::CallNotCommitted) => {}
+        Ok(other) => panic!("{subject}: not CallNotCommitted: {other:?}"),
         Err(reason) => panic!("{subject}: call_answer failed: {reason}"),
     }
 }

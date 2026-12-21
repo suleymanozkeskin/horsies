@@ -18,7 +18,7 @@ use horsies_e2e::programs::intake::{self as program, Done, OrderRef};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::wrk_txn_helpers::{
-    answer_of, assert_call_not_committed_yet, assert_no_run, wait_for_task_end,
+    answer_of, assert_call_not_committed, assert_no_run, wait_for_task_end,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -337,12 +337,12 @@ async fn scenario(mode: Mode) {
         .count();
     assert_eq!(unconsumed, 0, "signals not consumed at the end");
 
-    // The rollback: no record of the transaction exists, and the id window of today is open, so each held call
-    // reads CallNotCommittedYet. No run, no effect, no row of the rollback exists.
-    assert_call_not_committed_yet(&app, &rolled_back.started.call, "o2 started").await;
-    assert_call_not_committed_yet(&app, &rolled_back.signalled.call, "o2 signalled").await;
-    assert_call_not_committed_yet(&app, &rolled_back.invoiced.call, "o2 invoiced").await;
-    assert_call_not_committed_yet(&app, &rolled_back.keyed.call, "o2 keyed").await;
+    // The rollback: the held calls read CallNotCommitted at once because the caller transaction is aborted.
+    // No run, no effect, no row of the rollback exists.
+    assert_call_not_committed(&app, &rolled_back.started.call, "o2 started").await;
+    assert_call_not_committed(&app, &rolled_back.signalled.call, "o2 signalled").await;
+    assert_call_not_committed(&app, &rolled_back.invoiced.call, "o2 invoiced").await;
+    assert_call_not_committed(&app, &rolled_back.keyed.call, "o2 keyed").await;
     assert_no_run(&app, &rolled_back.sent.run, "o2 sent").await;
     assert_no_run(&app, &rolled_back.started.run, "o2 started").await;
     assert_no_run(&app, &rolled_back.invoiced.run, "o2 invoiced").await;

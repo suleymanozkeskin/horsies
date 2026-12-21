@@ -636,6 +636,11 @@ catalog = "InvalidCallCode"
 source = "core/src/broker/outbox.rs, core/src/operations/caller/task_send/convert.rs"
 codes = ["CALL_OF_ANOTHER_DATABASE", "CALL_STORAGE_MISMATCH"]
 
+[family.i_pattern]
+catalog = "InvalidCallCode"
+source = "core/src/operations/wire/families/commands/schedules.rs: a schedule pattern document"
+codes = ["TEXT_FORM_MALFORMED"]
+
 [family.i_fire_time]
 catalog = "InvalidCallCode"
 source = "core/src/operations/commands/schedules.rs"
@@ -1110,7 +1115,7 @@ InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8"]
 [profile.schedule_create]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store"]
-InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern"]
 
 [profile.schedule_change]
 from = "schedule_create"

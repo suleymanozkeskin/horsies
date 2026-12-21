@@ -831,6 +831,32 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_pattern_refusal_is_the_invalid_call_of_schedule_create_and_change() {
+        use horsies_core::catalog::InvalidCallCode;
+        use horsies_core::refusal::CallField;
+        let kind = RefusalKind::InvalidCall {
+            code: InvalidCallCode::TextFormMalformed,
+            field: CallField::Pattern,
+        };
+        let create: crate::code_sets::ScheduleCreateReason = refusal_of(core_refusal(kind.clone()));
+        assert_eq!(create.code().text(), "TEXT_FORM_MALFORMED");
+        match create {
+            crate::code_sets::ScheduleCreateReason::InvalidCall(invalid) => {
+                assert_eq!(invalid.field, "pattern");
+            }
+            other => panic!("another reason: {other:?}"),
+        }
+        let change: crate::code_sets::ScheduleChangeReason = refusal_of(core_refusal(kind));
+        assert_eq!(change.code().text(), "TEXT_FORM_MALFORMED");
+        match change {
+            crate::code_sets::ScheduleChangeReason::InvalidCall(invalid) => {
+                assert_eq!(invalid.field, "pattern");
+            }
+            other => panic!("another reason: {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_domain_refusal_becomes_the_reason_of_its_code_in_the_set_of_the_call() {
         let reason: SignalReason = refusal_of(core_refusal(RefusalKind::RunNotFound));
         assert!(matches!(reason, SignalReason::RunNotFound(_)));
