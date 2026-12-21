@@ -1,7 +1,7 @@
 // The wire schema rejects invalid runtime types on encode and decode.
 
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "node:test";
 
 import { h } from "../../horsies/src/index.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";

@@ -1,7 +1,7 @@
 // A graph above the node limit is refused by check with GRAPH_TOO_MANY_NODES.
 
 import assert from "node:assert/strict";
-import { describe, it } from "bun:test";
+import { describe, it } from "node:test";
 
 import {
   AllOf,
