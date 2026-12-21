@@ -168,9 +168,11 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
         [[], 64],
         [["--help", "extra"], 64],
       ] as const) {
+        // The dev addon preload of the test run reaches children through these two variables; this child loads no addon.
         const res = spawnSync(process.execPath, [preloadFlag, hook, BIN_PATH, ...args], {
           cwd: TS_ROOT,
           encoding: "utf8",
+          env: { ...process.env, NODE_OPTIONS: "", BUN_OPTIONS: "" },
           timeout: 15_000,
         });
 
