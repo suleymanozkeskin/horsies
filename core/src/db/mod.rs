@@ -111,8 +111,8 @@ pub use session_lock::{
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 pub use statement::{
-    BoundStatement, ParameterBinder, ParameterType, SqlScript, StatementProtocol, TypedStatement,
-    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
+    StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 pub use tls::{
     plan_tls, probe_default_tls_files, AttemptOrder, ClientFile, ClientIdentity, DefaultFile,

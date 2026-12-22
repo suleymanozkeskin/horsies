@@ -85,8 +85,9 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CheckoutFailure, CorePool, DiscardReason, IsolationLevel, NotSentCause, ParameterType,
-    RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    CheckoutFailure, CorePool, CountedRows, DiscardReason, IsolationLevel, NotSentCause,
+    ParameterType, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::failure::lift_refusal;
@@ -515,14 +516,15 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
             .await
     }
 
-    /// Executes an arbitrary SQL query returning rows inside the database step transaction.
+    /// Executes an arbitrary SQL statement inside the database step
+    /// transaction and answers its rows and the count of its command.
     pub async fn query_sql(
         &mut self,
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
+    ) -> Result<CountedRows, StatementFailure> {
         let deadline = self.statement_deadline(name)?;
         self.tx
             .query_unnamed(name, sql, param_types, params, deadline)

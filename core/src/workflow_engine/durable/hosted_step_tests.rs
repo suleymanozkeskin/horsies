@@ -33,7 +33,7 @@ use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::db::StatementFailure;
+use crate::db::{CommandCount, StatementFailure};
 use crate::host::{
     current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
     DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody, DurableBodyFuture,
@@ -719,14 +719,17 @@ async fn a_database_step_runs_its_registered_body_and_serves_the_statements_of_t
     assert_eq!(
         answers,
         vec![
-            StepStatementOutcome::Rows(vec![StepRow {
-                values: vec![
-                    StepValue::Int64(42),
-                    StepValue::Text("x".to_owned()),
-                    StepValue::Bool(true),
-                    StepValue::Null,
-                ],
-            }]),
+            StepStatementOutcome::Rows {
+                rows: vec![StepRow {
+                    values: vec![
+                        StepValue::Int64(42),
+                        StepValue::Text("x".to_owned()),
+                        StepValue::Bool(true),
+                        StepValue::Null,
+                    ],
+                }],
+                count: CommandCount::Rows(1),
+            },
             StepStatementOutcome::Refused(StepStatementRefusal::TransactionControl {
                 word: "COMMIT"
             }),
@@ -744,6 +747,74 @@ async fn a_database_step_runs_its_registered_body_and_serves_the_statements_of_t
         stale,
         StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep)
     );
+}
+
+/// A statement of the host answers the count of its command beside its rows:
+/// a write that answers no row still counts the rows that it wrote, and a
+/// command that has no count says so.
+#[tokio::test]
+async fn a_statement_of_the_host_answers_the_count_of_its_command() {
+    let cases: [(&str, usize, CommandCount); 7] = [
+        (
+            "CREATE TEMPORARY TABLE host_orders (n bigint) ON COMMIT DROP",
+            0,
+            CommandCount::NoCount,
+        ),
+        (
+            "INSERT INTO host_orders SELECT generate_series(1, 3)",
+            0,
+            CommandCount::Rows(3),
+        ),
+        (
+            "INSERT INTO host_orders VALUES (4), (5) RETURNING n",
+            2,
+            CommandCount::Rows(2),
+        ),
+        (
+            "UPDATE host_orders SET n = n + 10 WHERE n <= 3",
+            0,
+            CommandCount::Rows(3),
+        ),
+        (
+            "/* no such order */ UPDATE host_orders SET n = 0 WHERE n = 99",
+            0,
+            CommandCount::Rows(0),
+        ),
+        ("SELECT n FROM host_orders", 5, CommandCount::Rows(5)),
+        (
+            "SELECT n FROM host_orders WHERE n = 99",
+            0,
+            CommandCount::Rows(0),
+        ),
+    ];
+    let fx = DurableFixture::new().await;
+    let script = Arc::new(HostScript::default());
+    let statements = cases
+        .iter()
+        .map(|(sql, _, _)| statement(sql, vec![]))
+        .collect();
+    let code = database_app(&script, statements, false);
+    let _run = fx.start_parent(b"{}").await;
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &database_body(&script),
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let answers = script.answers.lock().expect("lock").clone();
+    assert_eq!(answers.len(), cases.len());
+    for ((sql, rows_answered, expected), answer) in cases.iter().zip(&answers) {
+        let StepStatementOutcome::Rows { rows, count } = answer else {
+            panic!("{sql} should run, got {answer:?}");
+        };
+        assert_eq!((rows.len(), count), (*rows_answered, expected), "{sql}");
+    }
 }
 
 /// A statement that the server refuses answers its SQLSTATE; the body that

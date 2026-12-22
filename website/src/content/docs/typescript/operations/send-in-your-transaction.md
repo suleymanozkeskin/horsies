@@ -157,6 +157,8 @@ A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transacti
 
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit. A statement or a call that the body did not await ends before the step does. One that starts after the body returned is refused.
 
+In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCount }`. A row is an array of its values in column order. `rowCount` is the count that PostgreSQL gives for the command, as in `pg`: an `UPDATE` with no `RETURNING` counts the rows that it changed. It is `null` for a command that has no count, for example `CREATE TABLE`, and for a `CREATE TABLE ... AS` that stored no row.
+
 ## Read the Answer of a Held Call
 
 `app.callAnswer(call)` reads what the apply of a held call did. It takes one held verb at a time.

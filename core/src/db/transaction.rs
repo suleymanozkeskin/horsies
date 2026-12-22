@@ -31,7 +31,7 @@ use super::deadline::WorkDeadline;
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::pool::PooledConnection;
-use super::statement::{BoundStatement, ParameterType, SqlScript};
+use super::statement::{BoundStatement, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::core::history::rerun::SqlStateOf;
@@ -234,7 +234,8 @@ impl Transaction<'_> {
     }
 
     /// Runs a leaf-targeted query in the transaction using the unnamed
-    /// statement protocol. Failures as in [`Transaction::query`].
+    /// statement protocol, and reads every row and the count of the command.
+    /// Failures as in [`Transaction::query`].
     pub(crate) async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -242,7 +243,7 @@ impl Transaction<'_> {
         parameter_types: &[ParameterType],
         values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
         deadline: WorkDeadline,
-    ) -> Result<Vec<Row>, StatementFailure> {
+    ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
         let result = self
             .connection

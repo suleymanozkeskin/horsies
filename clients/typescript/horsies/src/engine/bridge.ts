@@ -202,9 +202,17 @@ export interface NativeStepCell {
   readonly boolValue?: boolean | null;
 }
 
+/** The count of the command of a statement: `ROWS` with `rows`, or `NO_COUNT` for a command that has none. */
+export interface NativeCommandCount {
+  readonly kind: string;
+  readonly rows?: bigint | null;
+}
+
+/** An outcome of the kind `ROWS` has `rows` and `count`. */
 export interface NativeStepOutcome {
   readonly kind: string;
   readonly rows?: ReadonlyArray<ReadonlyArray<NativeStepCell>> | null;
+  readonly count?: NativeCommandCount | null;
   readonly failure?: string | null;
   readonly sqlstate?: string | null;
   readonly refusal?: string | null;

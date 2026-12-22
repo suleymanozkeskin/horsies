@@ -244,6 +244,7 @@ pub(crate) fn query_unnamed_in<'a>(
         transaction
             .query_unnamed(name, sql, parameter_types, values, deadline)
             .await
+            .map(|answer| answer.rows)
     })
 }
 
@@ -290,6 +291,7 @@ pub(crate) fn query_unnamed_on<'a>(
         connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
             .await
+            .map(|answer| answer.rows)
     })
 }
 

@@ -249,7 +249,7 @@ impl StepJob for QueryJob {
                         .query_sql(STEP_STATEMENT_LOG_NAME, &sql, &types, &values)
                         .await
                     {
-                        Ok(rows) => cells_of(&rows),
+                        Ok(answer) => cells_of(&answer.rows),
                         Err(failure) => Err(statement_error_of(failure, unrefused_failure)),
                     }
                 }

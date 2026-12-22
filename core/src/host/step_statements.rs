@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{ParameterType, StatementFailure};
+use crate::db::{CommandCount, ParameterType, StatementFailure};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -127,8 +127,12 @@ pub enum StepStatementFailure {
 /// What a statement answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepStatementOutcome {
-    /// The statement ran. A statement with no result set answers no rows.
-    Rows(Vec<StepRow>),
+    /// The statement ran. A statement with no result set answers no rows;
+    /// `count` is the count of its command in each case.
+    Rows {
+        rows: Vec<StepRow>,
+        count: CommandCount,
+    },
     /// The statement failed.
     Failed(StepStatementFailure),
     /// The core did not run or answer the statement.
@@ -343,8 +347,11 @@ pub async fn run_step_statement(
         .query_sql(HOST_STATEMENT_LOG_NAME, &statement.sql, &types, &params)
         .await
     {
-        Ok(rows) => match step_rows(&rows) {
-            Ok(rows) => StepStatementOutcome::Rows(rows),
+        Ok(answer) => match step_rows(&answer.rows) {
+            Ok(rows) => StepStatementOutcome::Rows {
+                rows,
+                count: answer.count,
+            },
             Err(refusal) => StepStatementOutcome::Refused(refusal),
         },
         Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
