@@ -3244,7 +3244,6 @@ fn held_end_coordinator(
                 ExecutionMode::Isolated,
             )]),
             wake_up_routes: Vec::new(),
-            wake_up_isolated_routes: std::collections::HashMap::new(),
             registered_workflow_versions:
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             segment_limits: std::collections::HashMap::new(),

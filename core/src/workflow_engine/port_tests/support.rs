@@ -246,6 +246,8 @@ pub(crate) struct HarnessConfig {
     /// Workflow retention classes that register before the class of the
     /// harness, so their ids are lower than `workflow_class_id`.
     pub(crate) workflow_classes_below: Vec<RetentionKind>,
+    /// The queues beside `default`, each with its permit limit.
+    pub(crate) capped_queues: Vec<(String, i32)>,
 }
 
 pub(crate) struct WorkflowSpecConfig {
@@ -259,6 +261,9 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) observed_definitions: Vec<WaitTarget>,
     pub(crate) step_definitions: StepDefinitionList,
     pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
+    /// The queue of the version's wake-ups.
+    pub(crate) wake_up_queue: String,
+    pub(crate) wake_up_priority: i16,
 }
 
 /// The `step_definitions` that the harness registers for a workflow version.
@@ -290,7 +295,16 @@ impl WorkflowSpecConfig {
             observed_definitions: Vec::new(),
             step_definitions: StepDefinitionList::EveryOtherDefinition,
             run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            wake_up_queue: "default".to_owned(),
+            wake_up_priority: 50,
         }
+    }
+
+    /// Declares the queue and the priority of the version's wake-ups.
+    pub(crate) fn with_wake_ups_on(mut self, queue: impl Into<String>, priority: i16) -> Self {
+        self.wake_up_queue = queue.into();
+        self.wake_up_priority = priority;
+        self
     }
 
     /// Registers exactly `targets` as the version's `step_definitions`.
@@ -368,6 +382,7 @@ impl Default for HarnessConfig {
                 "END_JOIN_NOT_MET".to_owned(),
             ],
             workflow_classes_below: Vec::new(),
+            capped_queues: Vec::new(),
         }
     }
 }
@@ -412,6 +427,13 @@ impl HarnessConfig {
 
     pub(crate) fn with_run_limit(mut self, lim: RunLimitDeclaration) -> Self {
         self.run_limits.push(lim);
+        self
+    }
+
+    /// Declares a queue that runs at most `permit_limit` attempts and
+    /// wake-ups at once.
+    pub(crate) fn with_capped_queue(mut self, name: impl Into<String>, permit_limit: i32) -> Self {
+        self.capped_queues.push((name.into(), permit_limit));
         self
     }
 
@@ -479,6 +501,28 @@ pub(crate) struct GraphTestHarness {
     pub(crate) builders: GraphBuilderRegistry,
     pub(crate) task_handlers: HashMap<String, TaskHandlerFn>,
     pub(crate) wake_up_options: GraphWakeUpOptions,
+}
+
+/// The queue `default`, with no permit limit, and the queues of
+/// `capped_queues`, each with its permit limit in one stripe.
+fn registered_queues(capped_queues: Vec<(String, i32)>) -> Vec<QueueDeclaration> {
+    let mut queues = vec![QueueDeclaration {
+        name: "default".to_owned(),
+        priority: 50,
+        permit_limit: None,
+        stripe_count: None,
+    }];
+    queues.extend(
+        capped_queues
+            .into_iter()
+            .map(|(name, permit_limit)| QueueDeclaration {
+                name,
+                priority: 50,
+                permit_limit: Some(permit_limit),
+                stripe_count: Some(1),
+            }),
+    );
+    queues
 }
 
 /// The registration request of a harness configuration, with its workflow
@@ -628,8 +672,8 @@ fn registration_request(
                 },
             },
             version: wf.version,
-            wake_up_queue: "default".to_owned(),
-            wake_up_priority: 50,
+            wake_up_queue: wf.wake_up_queue,
+            wake_up_priority: wf.wake_up_priority,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: wf.run_limit,
             run_deadline: wf.run_deadline,
@@ -657,12 +701,7 @@ fn registration_request(
             .chain([wf_rc, task_rc])
             .collect(),
         error_codes,
-        queues: vec![QueueDeclaration {
-            name: "default".to_owned(),
-            priority: 50,
-            permit_limit: None,
-            stripe_count: None,
-        }],
+        queues: registered_queues(cfg.capped_queues),
         run_limits: cfg.run_limits,
         tasks,
         workflows: wf_decls,
@@ -917,6 +956,33 @@ impl GraphTestHarness {
         )
         .await
         .expect("durable wake-up")
+    }
+
+    /// Runs the wake-up `begun` of a durable function until its code recorded
+    /// two values, and drops it there, as the death of its process does: the
+    /// two steps are committed, and nothing writes the end of the wake-up.
+    pub(crate) async fn record_two_values_and_die(&self, begun: &BegunWakeUp) {
+        let (recorded, both) = tokio::sync::oneshot::channel::<()>();
+        let options = DurableRunOptions::for_test_url(self.db.url());
+        let turn = run_durable_wake_up(
+            Arc::clone(&self.pool),
+            StatementLog::Off,
+            begun,
+            &options,
+            move |ctx| {
+                Box::pin(async move {
+                    let _one = ctx.record(|| b"1".to_vec()).await?;
+                    let _two = ctx.record(|| b"2".to_vec()).await?;
+                    recorded.send(()).expect("the harness waits for the values");
+                    std::future::pending::<()>().await;
+                    Ok(DurableBodyResult::Yield)
+                })
+            },
+        );
+        tokio::select! {
+            ended = turn => panic!("the code waits for ever, and the wake-up ended: {ended:?}"),
+            seen = both => seen.expect("the code recorded two values"),
+        }
     }
 
     /// Claims the one due wake-up and begins it under `crash_limit`; `None`

@@ -900,13 +900,13 @@ async fn a_command_on_an_absent_run_answers_its_absence() {
 }
 
 /// The crash limit of the begins of these tests.
-const CRASH_LIMIT: i16 = 3;
+pub(crate) const CRASH_LIMIT: i16 = 3;
 const CRASH_COUNT: &str =
     "SELECT wake_up_crash_count::int8 FROM horsies.horsies_workflow_runs WHERE id = $1";
 
 /// Puts the crash count of `run` at the limit, then begins its due wake-up
 /// under the limit: the begin quarantines the run and runs nothing.
-async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
+pub(crate) async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _updated = client
         .execute(

@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 53 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 57 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -216,7 +216,7 @@ CHECK constraints: 1.
 
 #### `horsies_notice_overflow`
 
-`UNLOGGED`. One row for each channel whose notice was not stored because the outbox was at its bound. A drain sends one empty (gap) notice for each row.
+`UNLOGGED`. A row for each channel whose notice was not stored because the outbox was at its bound. A drain sends one empty (gap) notice on each channel that has a row.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1120,7 +1120,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 19.
 | `task_name_id` | `integer` | no | the task of the task run (from its entry or its step) |
 | `final_attempt` | `smallint` | yes | the attempt that ended the task run; NULL when another path ended it |
 | `claims` | `smallint` | yes | the claims of the final attempt (more than 1: a lease expired or a release) |
-| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode, code 26; 24, 25: the split of code 7) |
+| `ended_how` | `smallint` | yes | how the final attempt ended on its seat: the seat end code list of the wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step stopped by its wake-up's time limit; 23: the stored input does not decode; 24, 25: the split of code 7; 27: the end of an inline step was not written, because a database call of its wake-up failed) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
@@ -1187,7 +1187,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 7.
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
 | `attempt` | `smallint` | no |  |
 | `claims` | `smallint` | no | the claims of this attempt |
-| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25 (20 ends the task run, so it is never superseded; 23 is never retried) |
+| `ended_how` | `smallint` | no | how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22, 24, 25, 27 (20 ends the task run, so it is never superseded; 23 is never retried) |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt) |
 | `retention_class_id` | `smallint` | no |  |
@@ -1439,7 +1439,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 4.
 | `worker_id` | `integer` | no |  |
 | `steps_recorded` | `integer` | no |  |
 | `exit_value` | `integer` | yes | exit_kind 1: the signal number; 2, 3: the exit code (any value) |
-| `ended_how` | `smallint` | no | 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed). When the worker process is gone, the reaper writes 10 |
+| `ended_how` | `smallint` | no | 1 suspended, 2 re-armed, 3 yielded, 4 workflow run ended, 5 quarantined its run (states 3, 5 or 6), 6 new segment, 7 ended at its worker's shutdown drain bound (not blamed; narrows it: exit 83 and a seat defect are 24, 25; exit 71 is a worker loss, 10), 8 crashed alone in a fresh child process: the child process died while it held only this seat occupant and had run no other before (blamed), 9 time limit, alone, in its own code: it stopped after its cancel (blamed), 10 worker lost (released by the reaper; not blamed), 11 lost with its shared child process: it died and named no culprit, 12 killed as a neighbour of a blocked event loop: another seat occupant held the event loop of its shared child process, which was killed (never blamed; the attempt code NEIGHBOUR_BLOCKED_LOOP), 13 held the event loop of its shared child process (blamed; the attempt code TASK_BLOCKED_EVENT_LOOP), 14 stuck: it did not stop after its cancel rounds; its child process was killed (a stuck seat occupant) (blamed; the attempt code TASK_STUCK), 15 end not recorded: a defect that the next begin reports (not blamed), 16 lost in a reused child process: it held only this seat occupant but had run another before (not blamed; the next runs alone in a fresh child process), 17 time limit on a shared seat: it stopped after its cancel, in its own code (not blamed; the next wake-up runs alone on the ISOLATED route, where a time limit is blamed), 18 time limit inside a horsies database call: a wait for a pooled connection, a lock wait, or a horsies statement (not blamed), 21 killed as a neighbour of a stuck seat occupant: its child process was killed at the maximum drain time (never blamed; the attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease expired (exit 83; not blamed), 25 a seat defect: the seat failed and the worker killed its child process (not blamed), 26 a horsies database call of the wake-up failed for a cause that can clear: a lost connection, a deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is due again at once). When the worker process is gone, the reaper writes 10 |
 | `exit_kind` | `smallint` | yes | how the child process ended, by the list of horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not seen (the worker killed it and saw no exit in CHILD_KILL_WAIT) |
 | `retention_class_id` | `smallint` | no |  |
 | `span_id` | `bigint` | no | the span id of this wake-up, nonzero |
@@ -1475,7 +1475,7 @@ Fillfactor: 90. CHECK constraints: 4.
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `command_id` | `uuid` | no | client-minted uuid; for a start, a send and a rerun also the id of the workflow run or task run that the command creates |
-| `queued_at` | `timestamp with time zone` | no | the caller's statement time (state 1) or the relay's read time |
+| `queued_at` | `timestamp with time zone` | no | the start of the caller's transaction (state 1; one time for all its commands, whose ids ascend in the order of the calls) or the relay's read time |
 | `applied_at` | `timestamp with time zone` | yes | state 2 |
 | `kind` | `smallint` | no | 1 workflow run start, 2 signal, 3 send, 4 rerun; 5 signal or start, 6 start batch, 7 send batch (one row per batch, applied in one transaction), 8 workflow run rerun; 3, 4, 7 and 8 are a keyed call of a caller's transaction or a row of the relay from a separate app database |
 | `state` | `smallint` | no | 1 queued, 2 applied |
@@ -1535,7 +1535,7 @@ CHECK constraints: 5.
 | `firing_state` | `smallint` | no | 1 firing, 2 paused |
 | `config_hash` | `bytea` | no |  |
 | `updated_at` | `timestamp with time zone` | no |  |
-| `fire_deferred` | `boolean` | no | the fire at next_fire_at was deferred (id range closed); it is retried until it fires or the schedule changes |
+| `fire_deferred` | `boolean` | no | the fire at next_fire_at was deferred: its id range is not open yet. It is tried again until it fires, is refused, or the schedule changes |
 
 Foreign keys: `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`.
 
@@ -1678,6 +1678,8 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 | `run_done` | The workflow run id | A workflow run ends |
 | `run_change` | The workflow run id | A fact that a durable function waits for changed |
 | `horsies_relay` | `command` | A caller command is queued for the relay |
+| `horsies_waiting_runs` | `change` | A run that a durable function waits for changed |
+| `horsies_waiting_runs` | `arrival` | A caller transaction wrote a run with a run limit that is due at once |
 | `horsies_feed_sequenced` | The last position of the transaction | The feed sequencer moved groups |
 
 A notice is a wake-up signal. It is not a public schema. A listener reads the state again after it.
@@ -1696,7 +1698,7 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 - **After the commit.** A notice comes after the commit of its write, about one client round trip later. A write that no running process ends is sent by the next drain of any horsies process. A worker drains at least every 5 s.
 - **No order.** Two drains can send at the same time and commit in either order. Do not read an order of runs from the order of notices.
 - **The empty payload is a gap.** A notice with an empty payload means that notices of this channel were not sent. Read the state again.
-- **The bound.** The outbox holds at most 65,536 rows. `horsies_owe_notice` checks the bound at each id that is a multiple of 1,024. When the new id is 65,536 or more above the oldest owed id, the notice is not stored and `horsies_notice_overflow` gets one row for its channel. While that table holds a row, no owed notice is stored, and its channel gets a row. The next drain deletes the overflow rows and sends one empty notice on each of their channels.
+- **The bound.** The outbox holds at most 65,536 rows. `horsies_owe_notice` checks the bound at each id that is a multiple of 1,024, and at each id while `horsies_notice_overflow` holds a row. When the new id is 65,536 or more above the oldest owed id, the notice is not stored. The write then holds the overflow row of its channel until it ends, or adds that row. A drain sends one empty notice on each channel that has an overflow row, and deletes the rows that no open write holds. A write that is open during one drain gets the empty notice of the next.
 - **A crash or a failover.** Both tables are `UNLOGGED`. A crash restart or a promoted standby starts with them empty. The owed notices are lost, and each listener reads a gap at its reconnect.
 
 ## Advisory Locks
@@ -1728,7 +1730,7 @@ A tried lock never waits, so it stays outside this order.
 
 ## Functions
 
-The schema has 53 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 57 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1753,6 +1755,7 @@ The schema has 53 functions. A function that a client calls is part of the insta
 - `horsies_limit_wait_cycle`
 - `horsies_mint_span_id`
 - `horsies_mint_trace_id`
+- `horsies_next_wake_up_route`
 - `horsies_now`
 - `horsies_owe_notice`
 - `horsies_owe_run_change`
@@ -1760,11 +1763,12 @@ The schema has 53 functions. A function that a client calls is part of the insta
 - `horsies_release_attempt`
 - `horsies_release_begun_attempt`
 - `horsies_release_unreached_attempt`
-- `horsies_release_unreached_confirmation`
+- `horsies_release_unreached_wake_up`
 - `horsies_release_wake_up`
 - `horsies_renew_attempt_leases`
 - `horsies_reset_installation`
 - `horsies_return_attempt_permits`
+- `horsies_return_permits`
 - `horsies_return_wake_up_permits`
 - `horsies_run_limit_arrive_attempt_locked`
 - `horsies_run_limit_arrive_locked`
@@ -1779,9 +1783,11 @@ The schema has 53 functions. A function that a client calls is part of the insta
 - `horsies_span_carrier`
 - `horsies_span_id_from_text`
 - `horsies_step_span_id`
+- `horsies_steps_recorded_since`
 - `horsies_task_fact_leaf_name`
 - `horsies_uuid_time`
 - `horsies_workflow_fact_leaf_name`
+- `horsies_workflow_run_is_ending`
 - `horsies_workflow_run_lock_key`
 
 ## Trust Boundary

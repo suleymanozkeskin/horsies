@@ -694,7 +694,6 @@ fn coordinator_of(
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
             wake_up_routes: setup.wake_up.routes.clone(),
-            wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
             registered_workflow_versions: setup.wake_up.versions.clone(),
             segment_limits: setup.wake_up.segment_limits.clone(),
             wake_up_policy: plan.wake_up_policy,

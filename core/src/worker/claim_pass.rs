@@ -1859,7 +1859,9 @@ impl WakeUpBegins<'_> {
                     .push(prepared_wake_up_of(entry, &begun));
             }
             BeginWakeUpOutcome::ReleasedToVersionRoute { target_version_id } => {
-                if unserved_seen.insert(target_version_id) {
+                let versions = self.registered_versions;
+                let served = versions.is_empty() || versions.contains(target_version_id);
+                if !served && unserved_seen.insert(target_version_id) {
                     outcome
                         .released_unserved_version_ids
                         .push(target_version_id);
@@ -1879,7 +1881,8 @@ impl WakeUpBegins<'_> {
 }
 
 /// The begun wake-up of the claimed entry `claimed`, whose begin answered
-/// `begun`. Pure.
+/// `begun`. Its code is the code of the claimed version: the begin answers
+/// begun only when that is the version to run. Pure.
 pub fn prepared_wake_up_of(
     claimed: ClaimedWakeUp,
     begun: &crate::workflow_engine::wake_up::BegunWakeUp,

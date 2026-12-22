@@ -56,9 +56,12 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest,
     TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm,
 };
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
+use crate::broker::workflow_reads::{
+    read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
+};
 use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::detail::DecodedValue;
 use crate::db::CorePool;
 use crate::test_support::partitions::{covered_task_range, covered_workflow_range};
@@ -71,6 +74,10 @@ use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 /// The stored options of a shared async task that times out after one
@@ -701,11 +708,36 @@ async fn entry_and_records(
     (entry, records)
 }
 
+/// Pauses and resumes `run`, as an operator does: each command wakes the run.
+async fn pause_and_resume(pool: &CorePool, class: i16, run: Uuid) {
+    for action in [
+        WorkflowRunCommandAction::Pause,
+        WorkflowRunCommandAction::Resume,
+    ] {
+        let command = WorkflowRunCommand {
+            target: WorkflowRunLocation {
+                workflow_run_id: run,
+                retention_class_id: class,
+            },
+            command_id: mint_workflow_id().expect("a command id"),
+            operator_reason: "wake the run".to_owned(),
+            issuer: CommandIssuer::Operator,
+            action,
+        };
+        let answer = run_workflow_run_command(pool, StatementLog::Off, None, &command).await;
+        assert!(
+            matches!(answer, Ok(CommandAnswer::Applied { .. })),
+            "{action:?}: {answer:?}"
+        );
+    }
+}
+
 /// A wake-up lost in a reused child (seat end 16) on a worker whose only
 /// child is shared async: the worker keeps the entry for its fresh
 /// confirmation, runs no isolated child, and releases the claim with no
 /// record, so the run waits on its `ISOLATED` route while that worker
-/// serves (no worker has isolated capacity). After it stops, a later worker
+/// serves (no worker has isolated capacity). Commands that wake the run do
+/// not give it back to that worker. After it stops, a later worker
 /// whose isolated child already ran a wake-up claims the run, reads the
 /// record of the loss, and begins the confirmation only on a new, fresh
 /// child, which ends the run. Both workers run in this test process, one
@@ -737,6 +769,7 @@ async fn a_wake_up_lost_in_a_reused_child_waits_on_its_isolated_route_and_runs_i
         entry_and_records(&database, run).await == waiting_isolated
     })
     .await;
+    pause_and_resume(&pool, class, run).await;
     tokio::time::sleep(WAIT_ON_THE_ISOLATED_ROUTE).await;
     assert_eq!(
         entry_and_records(&database, run).await,

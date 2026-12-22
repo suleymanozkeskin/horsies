@@ -2,19 +2,15 @@
 //! loss in a reused child (seat end 16), claimed by this worker (the record
 //! of the run's last begun wake-up has seat end 16) or kept by it at the
 //! loss. A confirmation runs alone in a fresh isolated child, and is begun
-//! only once that child is ready ([`BeginOnReady`]):
+//! only once that child is ready ([`BeginOnReady`]). One that reaches no
+//! child (no isolated pool, the stop or the failure of the pools), begun or
+//! not, is released with no wake-up record, due at once on the `ISOLATED`
+//! route of its run ([`WorkerCoordinator::release_unreached_confirmation`]).
 //!
-//! - one that reaches no child (no isolated pool, the stop or the failure
-//!   of the pools) was never begun, and its claim is released with no
-//!   wake-up record, due at once on its `ISOLATED` route;
-//! - one that its begin began and that still never reached its child is
-//!   released with no wake-up record either
-//!   ([`WorkerCoordinator::release_unreached_confirmation`]).
-//!
-//! Either way the code-16 record stays the run's last record, so any worker
-//! that claims the run next starts it alone in a fresh isolated child. A
-//! setup with no isolated capacity leaves the run waiting on its `ISOLATED`
-//! route: isolation is never traded for progress.
+//! The code-16 record stays the run's last record, so any worker that claims
+//! the run next starts it alone in a fresh isolated child. A setup with no
+//! isolated capacity leaves the run waiting on its `ISOLATED` route:
+//! isolation is never traded for progress.
 
 #![deny(
     clippy::too_many_lines,
@@ -167,11 +163,11 @@ fn begin_on_ready(
 }
 
 /// Waits for the end of the submitted `confirmation` and settles it: a
-/// confirmation that reached no child is released with no wake-up record
-/// (its claim, or, once begun, by the release of an unreached confirmation);
-/// a begun one is settled as every begun wake-up. The freed seat is notified
-/// only by [`forget_settled`], after the run is forgotten: a claim loop that
-/// wakes earlier would see the run still held.
+/// confirmation that reached no child, begun or not, is released with no
+/// wake-up record ([`release_unreached`]); a begun one that reached its child
+/// is settled as every begun wake-up. The freed seat is notified only by
+/// [`forget_settled`], after the run is forgotten: a claim loop that wakes
+/// earlier would see the run still held.
 ///
 /// # Panics
 ///
@@ -191,16 +187,8 @@ async fn settle_confirmation(
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
         (WakeUpEnd::NotBegun, _) => forget_settled(&dispatch, run),
-        (WakeUpEnd::NotDispatched(cause), None) => {
-            release_unbegun(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run);
-        }
-        (WakeUpEnd::NotDispatched(cause), Some(begun)) => {
-            let released = dispatch
-                .coordinator
-                .release_unreached_confirmation(&begun)
-                .await;
-            count_release(&dispatch, run, cause, released);
+        (WakeUpEnd::NotDispatched(cause), _begun_or_not) => {
+            release_unreached(&dispatch, &confirmation, cause).await;
             forget_settled(&dispatch, run);
         }
         (end, Some(begun)) => {
@@ -252,9 +240,9 @@ async fn before_confirmation_end_write(cell: &BegunCell, dispatched: &Arc<Dispat
     }
 }
 
-/// Releases the claim of `confirmation`, never begun, that no child took
-/// for `cause`, with no wake-up record; counts the release.
-async fn release_unbegun(
+/// Releases `confirmation`, which no child took for `cause`, with no wake-up
+/// record; counts the release.
+async fn release_unreached(
     dispatch: &WakeUpDispatch,
     confirmation: &Confirmation,
     cause: NotRunCause,
@@ -268,7 +256,7 @@ async fn release_unbegun(
     );
     let released = dispatch
         .coordinator
-        .release_unbegun_claim(
+        .release_unreached_confirmation(
             run,
             confirmation.retention_class_id(),
             confirmation.claim_generation(),

@@ -53,8 +53,8 @@ use crate::workflow_engine::durable::{LingerWait, LingerWindow};
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
-    RearmWakeUpRequest, SuspendWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -264,6 +264,9 @@ pub struct WakeUpCommitRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub ended_how: SeatEndCode,
+    /// The steps that the runs of the engine reported. The record of a failure
+    /// (a time limit, a transient database error) does not take it: the last
+    /// run ended with no report, and the server counts the steps.
     pub steps_recorded: i32,
     pub next_due_at: Option<DateTime<Utc>>,
     pub next_route_id: Option<i32>,
@@ -374,7 +377,7 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                         claim_generation: request.claim_generation,
                         crash_limit: request.crash_limit,
                         failure: WakeUpFailureKind::TransientDatabaseError {
-                            steps_recorded: request.steps_recorded,
+                            steps_recorded: StepsRecorded::CountFromJournal,
                             retry_due_at: request.next_due_at,
                         },
                     },
@@ -453,7 +456,7 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 failure: WakeUpFailureKind::BlamedCrash {
                                     ended_how: code,
                                     exit: None,
-                                    steps_recorded: request.steps_recorded,
+                                    steps_recorded: StepsRecorded::CountFromJournal,
                                     next_due_at: request.next_due_at,
                                     next_route_id: request.next_route_id,
                                 },
@@ -491,7 +494,7 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 failure: WakeUpFailureKind::UnblamedSeatEnd {
                                     ended_how: code,
                                     exit: None,
-                                    steps_recorded: request.steps_recorded,
+                                    steps_recorded: StepsRecorded::CountFromJournal,
                                     next_due_at: request.next_due_at,
                                     next_route_id: request.next_route_id,
                                 },

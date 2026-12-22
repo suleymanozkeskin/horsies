@@ -255,8 +255,9 @@ pub struct BeginWakeUpRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     /// Optional set of workflow version ids served by this worker. When set,
-    /// a run whose active or pending version is not served is released back to
-    /// that version's claim route without starting its body.
+    /// a run whose effective version (its pending version, or its version with
+    /// no move pending) is not served is released to that version's claim route
+    /// without starting its body.
     pub served_version_ids: Option<Vec<i32>>,
     /// Optional crash-limit guard checked defensively before starting a wake-up.
     pub crash_limit: Option<i16>,
@@ -310,8 +311,11 @@ pub enum BeginWakeUpOutcome {
     /// Workflow run met or exceeded `crash_limit` before running and was
     /// quarantined with `QuarantineReason::WakeUpCrashLimitReached`.
     QuarantinedAtCrashLimit { run_state: WorkflowRunState },
-    /// Run's target version is not in `served_version_ids`; entry moved to
-    /// that version's route and permits returned.
+    /// The wake-up cannot run `target_version_id`, the run's effective version:
+    /// the entry was claimed on the route of another version (a version move was
+    /// recorded, cleared or refused after the entry took its route), or
+    /// `served_version_ids` does not hold that version. The entry moved to that
+    /// version's route and its permits were returned.
     ReleasedToVersionRoute { target_version_id: i32 },
     /// Entry was absent or no longer claimed by `(worker_id, claim_generation)`.
     LostClaim,
@@ -344,6 +348,28 @@ impl WakeUpExitFacts {
             exit_kind,
             exit_value,
         })
+    }
+}
+
+/// The step count that the record of a wake-up stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepsRecorded {
+    /// The count that the engine reported at the end of the wake-up.
+    Known(i32),
+    /// The wake-up ended before its engine reported a count: the server counts
+    /// the steps that started or ended since the begin of the wake-up
+    /// (`horsies_steps_recorded_since`).
+    CountFromJournal,
+}
+
+impl StepsRecorded {
+    /// The parameter `p_steps_recorded` of the statements that write a wake-up
+    /// record: none asks the server to count. Pure.
+    fn parameter(self) -> Option<i32> {
+        match self {
+            Self::Known(steps) => Some(steps.max(0)),
+            Self::CountFromJournal => None,
+        }
     }
 }
 
@@ -468,7 +494,7 @@ pub struct FreshConfirmationRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub exit: WakeUpExitFacts,
-    pub steps_recorded: i32,
+    pub steps_recorded: StepsRecorded,
 }
 
 /// Outcome of [`keep_wake_up_for_fresh_confirmation`].
@@ -493,7 +519,7 @@ pub enum WakeUpFailureKind {
     BlamedCrash {
         ended_how: SeatEndCode,
         exit: Option<WakeUpExitFacts>,
-        steps_recorded: i32,
+        steps_recorded: StepsRecorded,
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
@@ -502,7 +528,7 @@ pub enum WakeUpFailureKind {
     UnblamedSeatEnd {
         ended_how: SeatEndCode,
         exit: Option<WakeUpExitFacts>,
-        steps_recorded: i32,
+        steps_recorded: StepsRecorded,
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
@@ -510,7 +536,7 @@ pub enum WakeUpFailureKind {
     /// recorded as unblamed `SeatEndCode::TimeLimitInDatabaseCall` (`18`) and
     /// NEVER increments `wake_up_crash_count`.
     TransientDatabaseError {
-        steps_recorded: i32,
+        steps_recorded: StepsRecorded,
         retry_due_at: Option<DateTime<Utc>>,
     },
 }
@@ -640,7 +666,7 @@ async fn invoke_release_wake_up(
     claim_generation: i64,
     ended_how: SeatEndCode,
     exit: Option<WakeUpExitFacts>,
-    steps_recorded: i32,
+    steps_recorded: StepsRecorded,
     next_due_at: Option<DateTime<Utc>>,
     next_route_id: Option<i32>,
     crash_limit: Option<i16>,
@@ -670,7 +696,7 @@ async fn invoke_release_wake_up(
     let ended_how_code = ended_how.to_db_code();
     let exit_kind_code = exit.map(|f| f.exit_kind.to_db_code());
     let exit_value = exit.and_then(|f| f.exit_value);
-    let steps = steps_recorded.max(0);
+    let steps = steps_recorded.parameter();
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
@@ -880,9 +906,9 @@ pub async fn begin_wake_up(
 ///
 /// Resets `wake_up_crash_count = 0` while preserving `wake_up_suspect_count`
 /// and `wake_up_placement`. If an inbox item or ready step (in active state)
-/// arrived while this wake-up ran, `horsies_release_wake_up` immediately
-/// re-arms the queue entry instead of deleting it and returns
-/// [`WakeUpReleaseOutcome::Released`].
+/// arrived while this wake-up ran, or a version move was recorded that it did
+/// not run, `horsies_release_wake_up` immediately re-arms the queue entry
+/// instead of deleting it and returns [`WakeUpReleaseOutcome::Released`].
 pub async fn suspend_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -897,7 +923,7 @@ pub async fn suspend_wake_up(
         request.claim_generation,
         SeatEndCode::Suspended,
         None,
-        request.steps_recorded,
+        StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
         request.next_route_id,
         None,
@@ -905,7 +931,9 @@ pub async fn suspend_wake_up(
     .await
 }
 
-/// Cleanly re-arms a begun wake-up (`ended_how = 2`) for a specific `next_due_at`.
+/// Cleanly re-arms a begun wake-up (`ended_how = 2`) for a specific
+/// `next_due_at`, or due now when this wake-up left work: an inbox item, a
+/// ready step (in active state) or a version move that it did not run.
 pub async fn rearm_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -920,7 +948,7 @@ pub async fn rearm_wake_up(
         request.claim_generation,
         SeatEndCode::ReArmed,
         None,
-        request.steps_recorded,
+        StepsRecorded::Known(request.steps_recorded),
         Some(request.next_due_at),
         request.next_route_id,
         None,
@@ -943,7 +971,7 @@ pub async fn yield_wake_up(
         request.claim_generation,
         SeatEndCode::Yielded,
         None,
-        request.steps_recorded,
+        StepsRecorded::Known(request.steps_recorded),
         None,
         request.next_route_id,
         None,
@@ -952,7 +980,9 @@ pub async fn yield_wake_up(
 }
 
 /// Releases a claimed-not-begun (unhosted) wake-up back to `state = 1` without
-/// writing a wake-up fact row or touching crash/suspect counters.
+/// writing a wake-up fact row or touching crash/suspect counters. A begun one
+/// gets its record, with `SeatEndCode::WorkerLost` and the steps that it
+/// recorded.
 #[allow(clippy::too_many_arguments)]
 pub async fn release_wake_up_unhosted(
     pool: &CorePool,
@@ -973,7 +1003,7 @@ pub async fn release_wake_up_unhosted(
         claim_generation,
         SeatEndCode::WorkerLost,
         None,
-        0,
+        StepsRecorded::CountFromJournal,
         next_due_at,
         next_route_id,
         None,
@@ -981,13 +1011,13 @@ pub async fn release_wake_up_unhosted(
     .await
 }
 
-/// Releases the begun fresh-process confirmation `claim_generation` of
-/// `workflow_run_id`, which never reached its fresh child, with no wake-up
-/// record (`horsies_release_unreached_confirmation`): the run's begun
-/// generation goes back to the generation of its last record (the code-16
-/// record of the loss), so the next begin of the run is again a
-/// fresh-process confirmation; the entry waits again on its route, due at
-/// once, with its permits returned.
+/// Releases the fresh-process confirmation `claim_generation` of
+/// `workflow_run_id`, claimed or begun, which never reached its fresh child,
+/// with no wake-up record (`horsies_release_unreached_confirmation`): the
+/// begun generation of the run goes back to the generation of its last record
+/// (the code-16 record of the loss), so the next begin of the run is again a
+/// fresh-process confirmation; the entry waits on the `ISOLATED` route of the
+/// run's effective version, due at once, with its permits returned.
 ///
 /// Outcomes: `Released`; `AlreadyEnded` (the entry was deleted);
 /// `LostClaim`, `WakeUpAbsent`, `RunAbsent` (nothing changed).
@@ -1032,7 +1062,9 @@ pub async fn release_unreached_confirmation(
 
 /// Records `SeatEndCode::LostInReusedChildProcess` (`16`) and keeps the entry
 /// claimed in place with permits held and a freshly minted `claim_generation`
-/// for immediate fresh-process confirmation.
+/// for immediate fresh-process confirmation. The entry takes the `ISOLATED`
+/// route of the version that it was claimed on, whose queue gave the permits;
+/// the begin of the confirmation takes it to a version that a move named since.
 pub async fn keep_wake_up_for_fresh_confirmation(
     pool: &CorePool,
     log: StatementLog,
@@ -1040,7 +1072,7 @@ pub async fn keep_wake_up_for_fresh_confirmation(
 ) -> Result<FreshConfirmationOutcome, BrokerError> {
     let _ = WakeUpExitFacts::new(request.exit.exit_kind, request.exit.exit_value)?;
     let exit_kind = request.exit.exit_kind.to_db_code();
-    let steps = request.steps_recorded.max(0);
+    let steps = request.steps_recorded.parameter();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_KEEP_FOR_FRESH_CONFIRMATION, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
@@ -1465,7 +1497,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             gen_id,
             SeatEndCode::WorkerLost,
             None,
-            0,
+            StepsRecorded::CountFromJournal,
             None,
             None,
             None,
@@ -2622,7 +2654,7 @@ mod tests {
                     claim_generation: wu.claim_generation,
                     crash_limit: 2,
                     failure: WakeUpFailureKind::TransientDatabaseError {
-                        steps_recorded: 0,
+                        steps_recorded: StepsRecorded::Known(0),
                         retry_due_at: None,
                     },
                 },
@@ -2689,7 +2721,7 @@ mod tests {
                         WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(11))
                             .expect("an OS signal carries its number"),
                     ),
-                    steps_recorded: 0,
+                    steps_recorded: StepsRecorded::Known(0),
                     next_due_at: None,
                     next_route_id: None,
                 },
@@ -2752,7 +2784,7 @@ mod tests {
                 failure: WakeUpFailureKind::BlamedCrash {
                     ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
                     exit: None,
-                    steps_recorded: 0,
+                    steps_recorded: StepsRecorded::Known(0),
                     next_due_at: None,
                     next_route_id: None,
                 },
@@ -2989,7 +3021,7 @@ mod tests {
                 claim_generation: gen_rolled,
                 exit: WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(9))
                     .expect("an OS signal carries its number"),
-                steps_recorded: 0,
+                steps_recorded: StepsRecorded::Known(0),
             },
         )
         .await
@@ -3303,6 +3335,11 @@ mod tests {
         fx.db.drop().await;
     }
 }
+
+#[cfg(test)]
+mod route_tests;
+#[cfg(test)]
+mod steps_recorded_tests;
 
 #[cfg(test)]
 mod clean_release_tests {

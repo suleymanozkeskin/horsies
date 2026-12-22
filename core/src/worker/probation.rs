@@ -766,12 +766,6 @@ pub enum WakeUpProbationRouting {
     IsolatedForLife { next_suspect_count: u8 },
 }
 
-impl WakeUpProbationRouting {
-    pub const fn uses_isolated_route(self) -> bool {
-        !matches!(self, Self::DeclaredRoute { .. })
-    }
-}
-
 /// Computes the deterministic solo-at-once probation transition for a workflow
 /// wake-up ending with `seat_end`. Pure.
 pub const fn decide_wake_up_probation(

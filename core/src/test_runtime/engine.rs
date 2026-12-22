@@ -259,11 +259,11 @@ fn claim_routes_of(
 }
 
 /// The wake-up claim routes of the registration, with the priority of each
-/// queue, and the isolated route of each version.
+/// queue.
 fn wake_up_routes_of(
     ids: &RegisteredIds,
     queues: &[QueueDeclaration],
-) -> (Vec<WakeUpClaimRouteInput>, HashMap<i32, i32>) {
+) -> Vec<WakeUpClaimRouteInput> {
     let priority_of = |queue_id: i16| {
         ids.queues
             .iter()
@@ -286,12 +286,7 @@ fn wake_up_routes_of(
         )
         .collect();
     routes.sort_by_key(|route| route.route_id);
-    let isolated = routes
-        .iter()
-        .filter(|route| route.execution_mode == ExecutionMode::Isolated)
-        .map(|route| (route.workflow_version_id, route.route_id))
-        .collect();
-    (routes, isolated)
+    routes
 }
 
 /// The held end store of the in-process worker.
@@ -327,7 +322,7 @@ fn coordinator_of(
     end_options: EndBatchOptions,
 ) -> (WorkerCoordinator, OutcomeWriter) {
     let (routes, isolated_routes) = claim_routes_of(ids, inputs.queues);
-    let (wake_up_routes, wake_up_isolated_routes) = wake_up_routes_of(ids, inputs.queues);
+    let wake_up_routes = wake_up_routes_of(ids, inputs.queues);
     let bodies =
         RegisteredTaskBodies::from_ids(inputs.definitions.tasks.iter().filter_map(|task| {
             let id = ids.task_names.get(&task.name)?;
@@ -367,7 +362,6 @@ fn coordinator_of(
             isolated_routes,
             registered_bodies: bodies,
             wake_up_routes,
-            wake_up_isolated_routes,
             registered_workflow_versions: versions,
             segment_limits,
             wake_up_policy: Some(policy),
