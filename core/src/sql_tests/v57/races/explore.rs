@@ -55,6 +55,14 @@ mod walk_pair;
 
 use order::SessionEnd;
 
+/// One statement that an order released, in release order: the session and
+/// the static name of the statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Release {
+    pub(super) session: SessionIndex,
+    pub(super) statement: &'static str,
+}
+
 /// One pair (or triple) of production paths that the explorer walks. The
 /// pair's setup made the template database before the walk; each session
 /// path runs on a fresh copy of it.
@@ -71,10 +79,12 @@ trait Pair: Send + Sync + 'static {
 
     /// The checks after an order that ran every session: one text per failed
     /// check, with its subject and its cause. `observer` is a connection to
-    /// the order's database.
+    /// the order's database; `releases` are the statements the order
+    /// released, in release order.
     fn check<'a>(
         &'a self,
         observer: &'a Client,
         ends: &'a [SessionEnd<Self::Outcome>],
+        releases: &'a [Release],
     ) -> BoxFuture<'a, Vec<String>>;
 }

@@ -33,7 +33,7 @@ use super::super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::super::report::PairReport;
 use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
-use super::super::{Pair, SessionEnd};
+use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
 use crate::broker::claims::{
     claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, WakeUpClaimRouteInput,
@@ -206,6 +206,7 @@ impl Pair for CommandLockOrder {
         &'a self,
         observer: &'a Client,
         ends: &'a [SessionEnd<Outcome>],
+        _releases: &'a [Release],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             let two_cancels = matches!(

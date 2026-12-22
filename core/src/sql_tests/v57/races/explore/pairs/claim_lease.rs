@@ -30,7 +30,7 @@ use super::super::super::task_support::{plain_item, sent};
 use super::super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
-use super::super::{Pair, SessionEnd};
+use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, BeginAttemptItem, BeginAttemptOutcome,
@@ -137,6 +137,7 @@ impl Pair for ClaimLease {
         &'a self,
         observer: &'a Client,
         ends: &'a [SessionEnd<Outcome>],
+        _releases: &'a [Release],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             let returned = match returns(ends) {

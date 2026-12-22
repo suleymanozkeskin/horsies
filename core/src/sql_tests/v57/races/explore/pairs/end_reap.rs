@@ -29,7 +29,7 @@ use super::super::super::task_support::{
 use super::super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
-use super::super::{Pair, SessionEnd};
+use super::super::{Pair, Release, SessionEnd};
 use super::{database_of, error_summary, walk_plan};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{core_pool_for_test_url, open_pools_with_held_pump_for_test_url};
@@ -132,6 +132,7 @@ impl Pair for EndReap {
         &'a self,
         observer: &'a Client,
         ends: &'a [SessionEnd<Outcome>],
+        _releases: &'a [Release],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             let mut failed = worker_failures(&ends[WORKER_SESSION.0]);

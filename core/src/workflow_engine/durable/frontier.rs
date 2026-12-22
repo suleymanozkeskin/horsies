@@ -2124,6 +2124,12 @@ impl DurableContext {
 
         let result = async {
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            if self.stop_accepted_in_tx(&mut tx, deadline).await? {
+                return Err(DurableBodyError::Suspend(stop_pending_signal(
+                    step_seq,
+                    self.wake_up.generation(),
+                )));
+            }
             let (db_now, _) =
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
 
@@ -2609,9 +2615,33 @@ impl DurableContext {
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
+                if let DurableBodyError::Suspend(signal) = &err {
+                    self.cursor.arm_suspend(signal.clone());
+                }
                 Err(err)
             }
         }
+    }
+
+    /// Whether the run accepted a stop (a cancel or fail command in its inbox,
+    /// or a passed deadline) as read in `tx`. The caller reads it under the
+    /// run's lock X, so a cascade that took the shared lock first commits its
+    /// inbox command before this statement's snapshot.
+    async fn stop_accepted_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<bool, BrokerError> {
+        let workflow_run_id = self.wake_up.workflow_run_id();
+        let retention_class_id = self.wake_up.retention_class_id();
+        let statement = READ_STOP_ACCEPTED
+            .bind()
+            .value(&workflow_run_id)
+            .value(&retention_class_id)
+            .finish();
+        let rows = query_in(tx, self.log, &statement, deadline).await?;
+        let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
+        column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)
     }
 
     /// Starts a durable child workflow run and awaits its completion.

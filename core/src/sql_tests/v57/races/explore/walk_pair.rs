@@ -17,7 +17,7 @@ use super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::order::{run_order, OrderBounds, OrderRun, OrderStop, SessionEnd, Sessions};
 use super::report::{choice_text, finding_kind, Coverage, FindingKind, PairReport};
 use super::walk::{Choice, Move, NextOrder, Walk, WalkBounds};
-use super::Pair;
+use super::{Pair, Release};
 use crate::db::step_gate::SessionIndex;
 
 /// The order number of a run of one session alone in a report.
@@ -162,6 +162,7 @@ async fn run_one_order<P: Pair>(
     )
     .await;
     let releases = release_texts(&run, names);
+    let released = released_statements(&run);
     add_order_findings(&run, names, order, &releases, report);
     let after = match &run.stop {
         OrderStop::Diverged {
@@ -179,7 +180,7 @@ async fn run_one_order<P: Pair>(
             AfterOrder::StopDiverged
         }
         OrderStop::Settled => {
-            for failure in pair.check(database.observer(), &run.ends).await {
+            for failure in pair.check(database.observer(), &run.ends, &released).await {
                 report.add(FindingKind::CheckFailed(failure), order, &releases);
             }
             record(walk, &run, names, order, &releases, report)
@@ -244,6 +245,26 @@ fn add_order_findings<O>(
             SessionEnd::Returned(_) | SessionEnd::Stopped(_) | SessionEnd::NotRun => {}
         }
     }
+}
+
+/// The released statements of an order, in release order: a freeze is no
+/// release.
+fn released_statements<O>(run: &OrderRun<O>) -> Vec<Release> {
+    run.choices
+        .iter()
+        .filter_map(|choice| match choice.chosen {
+            Move::Release(session) => {
+                let statement = choice
+                    .at_gates
+                    .iter()
+                    .find(|gate| gate.session == session)
+                    .map(|gate| gate.statement)
+                    .expect("the chosen session waits at its gate");
+                Some(Release { session, statement })
+            }
+            Move::Freeze(_) => None,
+        })
+        .collect()
 }
 
 /// The moves of an order as `session:statement`, a freeze as
