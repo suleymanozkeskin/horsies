@@ -80,7 +80,7 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
             r#""process_name":"horsies-child","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true}},"#,
-            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
         ),
         b"",
     );
@@ -800,6 +800,7 @@ pub(super) fn handler_init() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -819,7 +820,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
                 r#""child_kind":{"kind":"handler"},"#,
-                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
             ),
             b"",
         ),
@@ -972,7 +973,10 @@ fn largest_feed_notice() -> crate::events::AnyEvent {
                 "EndRequested",
                 "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
                 i64::MAX,
-                "\u{1}".repeat(crate::events::MAX_EVENT_REASON_CHARS)
+                [
+                    "Given",
+                    "\u{1}".repeat(crate::events::MAX_EVENT_REASON_CHARS)
+                ]
             ]
         ]
     ]);

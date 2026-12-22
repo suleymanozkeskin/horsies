@@ -294,7 +294,7 @@ fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
         (
             "task_run_ended_past_its_deadline",
             ended(
-                RunEndKind::Failed,
+                RunEndKind::DeadlinePassed,
                 TaskEndCauseNotice::Deadline {
                     cause: DeadlineCause::ALL[0],
                 },
@@ -357,7 +357,17 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::EndRequested {
                 run: vector_run(),
                 window_ends_at: time(VECTOR_AT),
-                reason: text("maintenance"),
+                reason: EndRequestReasonNotice::Given {
+                    value: text("maintenance"),
+                },
+            }),
+        ),
+        (
+            "workflow_end_requested_with_an_erased_reason",
+            workflow_notice(WorkflowRunNotice::EndRequested {
+                run: vector_run(),
+                window_ends_at: time(VECTOR_AT),
+                reason: EndRequestReasonNotice::Erased,
             }),
         ),
         (
@@ -1363,7 +1373,9 @@ fn an_event_with_the_longest_reason_of_control_characters_encodes_inside_the_bou
     let event = workflow_notice(WorkflowRunNotice::EndRequested {
         run: vector_run(),
         window_ends_at: time(VECTOR_AT),
-        reason: text(&reason),
+        reason: EndRequestReasonNotice::Given {
+            value: text(&reason),
+        },
     });
     let bytes = encode_event(&event).unwrap().to_string().len();
     assert!(bytes <= largest_wire_event_bytes(), "{bytes}");
@@ -1462,8 +1474,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_four() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 24);
+fn the_contract_version_of_the_feed_notice_is_twenty_five() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 25);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {

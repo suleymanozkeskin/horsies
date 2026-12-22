@@ -699,7 +699,7 @@ fn event_json(row: &HistoryRow) -> Value {
         }),
         WorkflowRunEvent::EndRequested { reason, .. } => json!({
             "event": "EndRequested",
-            "reason": reason,
+            "reason": crate::history_capture::end_request_reason_json(reason),
         }),
         WorkflowRunEvent::EndHookNotStarted {
             step, hook, code, ..

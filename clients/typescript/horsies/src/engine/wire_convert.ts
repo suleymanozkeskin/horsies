@@ -5,6 +5,7 @@ import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type {
   AnyEvent as WireEvent,
   CommandNotice,
+  EndRequestReasonNotice,
   EventWireValue,
   FailureNotice,
   FeedEventNotice,
@@ -35,11 +36,13 @@ import {
 import { HorsiesDefect } from "./results.ts";
 import type {
   BuiltInCode,
+  CallName,
   CancelCause,
   DeadlineCause,
   DeclaredErrorCode,
   DrainClock,
   DroppedByRetention,
+  EndRequestReasonErased,
   FeedEvent,
   Origin,
   RunEndKind,
@@ -212,12 +215,12 @@ export function parseOriginJson(jsonText: string): Origin {
 
 // ---- Run state wire answers ----
 
-function erasedIdempotencyKey(): ValueErased {
+function erasedIdempotencyKey(call: CallName): ValueErased {
   return {
     kind: "VALUE_ERASED",
     code: "VALUE_ERASED",
     retry: "NEVER",
-    subject: { call: "STATE" },
+    subject: { call },
     detail: "idempotency key erased by value codec",
   };
 }
@@ -354,7 +357,7 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
       ? undefined
       : run.idempotencyKey.kind === "decoded"
         ? run.idempotencyKey.text
-        : erasedIdempotencyKey();
+        : erasedIdempotencyKey("STATE");
 
   return {
     state: taskRunStatus(state, end, "state"),
@@ -373,7 +376,7 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
 }
 
 /** Decode a workflow run state wire answer (plain read or durable read) into the public state. */
-export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunState {
+export function decodeWorkflowRunState(ans: ReadWorkflowStateAns, call: CallName): WorkflowRunState {
   const run = ans.run;
 
   const idempotencyKey =
@@ -381,7 +384,7 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
       ? undefined
       : run.idempotencyKey.kind === "decoded"
         ? run.idempotencyKey.text
-        : erasedIdempotencyKey();
+        : erasedIdempotencyKey(call);
 
   const quarantine =
     run.quarantine !== null
@@ -517,6 +520,16 @@ function convertCommandIssuer(cmd: CommandNotice): WorkflowRunId | TaskRunId | u
   }
 }
 
+/** The reason of an end request: its text, or the mark of a reason that the value codec of the app erased. */
+function endRequestReasonOf(reason: EndRequestReasonNotice): string | EndRequestReasonErased {
+  switch (reason.tag) {
+    case "Given":
+      return reason.value;
+    case "Erased":
+      return Object.freeze({ kind: "END_REQUEST_REASON_ERASED" as const });
+  }
+}
+
 function unexpectedEndCause(subject: string, end: RunEndKind, tag: string): never {
   throw new HorsiesDefect(subject, `core fact broken: the end ${end} carries the cause tag ${JSON.stringify(tag)}, which that end does not take`);
 }
@@ -561,8 +574,7 @@ export function convertTaskEndFacts(
 
       return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
     case "Deadline":
-      // The core fixture pairs a task run's FAILED end with the Deadline cause; a deadline cause names a deadline end.
-      if (end !== "DEADLINE_PASSED" && end !== "FAILED") {
+      if (end !== "DEADLINE_PASSED") {
         return unexpectedEndCause("wire.taskEnd", end, cause.tag);
       }
 
@@ -732,7 +744,7 @@ export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRun
         kind: "END_REQUESTED_EVENT",
         run,
         windowEndsAt: nanosToDate(notice.windowEndsAt),
-        reason: notice.reason,
+        reason: endRequestReasonOf(notice.reason),
       };
     case "EndHookNotStarted":
       return {

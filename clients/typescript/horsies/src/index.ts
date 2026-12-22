@@ -198,6 +198,7 @@ export type {
   EndHooksReason,
   EndHooksStarted,
   EndJoinNotMet,
+  EndRequestReasonErased,
   EndRequestRecorded,
   EndRequested,
   EndRequestedEvent,
