@@ -7,11 +7,11 @@
 // TypeScript user reads and replaces the output folder only after the new copy is complete.
 
 import { mkdirSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { isPlainObject, isString } from "./result.ts";
 import { err, ok, type Result } from "./result.ts";
-import { assembleOutput, type TreeCopyError, treeCopyErrorText } from "./docs-tree.ts";
+import { assembleOutput, checkOutputFolder, type TreeCopyError, treeCopyErrorText } from "./docs-tree.ts";
 import { attempt, type BoundedReadError, boundedReadText, type IoCause, readBounded } from "./files.ts";
 
 export const REPO_URL = "https://github.com/suleymanozkeskin/horsies";
@@ -280,9 +280,17 @@ export function tarballCheckout(deps: FetchDeps, reference: DocsRef, workspace: 
 /**
  * Fetch the docs of `reference` into `output` through the checkout in `workspace` (an empty folder that the caller
  * owns and removes): a sparse checkout, then the tarball when it fails. Gives the file count. Effects: runs the tools;
- * writes the workspace and the output folder. Until the copy is complete, an existing `output` is kept.
+ * writes the workspace and the output folder. An `output` that `get-docs` may not write to is refused before the first
+ * tool run. A failure leaves an existing `output` as it was.
  */
 export function fetchDocs(deps: FetchDeps, reference: DocsRef, workspace: string, output: string): Result<number, DocsError> {
+  const folder = resolve(output);
+  const allowed = checkOutputFolder(folder);
+
+  if (!allowed.ok) {
+    return err({ kind: "treeCopy", error: allowed.error });
+  }
+
   deps.writeStatus(`Fetching docs of ${gitNameOf(reference)} via git sparse checkout...`);
 
   const sparse = sparseCheckout(deps, reference, workspace);
@@ -297,7 +305,12 @@ export function fetchDocs(deps: FetchDeps, reference: DocsRef, workspace: string
     return checkout;
   }
 
-  const copied = assembleOutput(join(checkout.value, DOCS_REPO_PATH), join(checkout.value, LLMS_REPO_PATH), output);
+  const copied = assembleOutput({
+    docs: join(checkout.value, DOCS_REPO_PATH),
+    llms: join(checkout.value, LLMS_REPO_PATH),
+    output: folder,
+    docsName: gitNameOf(reference),
+  });
 
   return copied.ok ? copied : err({ kind: "treeCopy", error: copied.error });
 }

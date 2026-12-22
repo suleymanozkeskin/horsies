@@ -16,7 +16,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 | `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
 | `horsies skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/horsies/`. `--force` replaces a copy that differs. |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. |
+| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `horsies --version` | Prints the version. |
 
 `skills install` and `get-docs` exit with 0 on success and 1 on any failure.

@@ -1,16 +1,25 @@
 // The copy of a fetched docs tree into the output folder of `horsies get-docs`: only the pages that a TypeScript user
 // reads are kept, every page under `typescript/` (the API of the client) and every page with `section: shared`
 // (behaviour and guarantees of the core). The Python and Rust API pages and the site pages are dropped. The output
-// folder is replaced only after the new copy is complete.
+// folder is replaced only after the new copy is complete, and only when `get-docs` wrote each file in it.
 
-import { copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 
 import { err, ok, type Result } from "./result.ts";
 import { attempt, type IoCause, readBounded } from "./files.ts";
 
 /** The folder of the TypeScript API pages in the docs tree. */
 export const TYPESCRIPT_PAGES_FOLDER = "typescript";
+
+/**
+ * The file in the output folder that lists what `get-docs` wrote there: the git name of the docs on the first line,
+ * then one path per line. The Python client writes and reads the same list.
+ */
+export const WRITTEN_FILES_LIST = ".horsies-get-docs";
+
+/** The start of the name of the folder beside the output that holds the new copy until it is complete. */
+const NEW_COPY_PREFIX = ".horsies-docs-new-";
 
 /** The deepest folder nesting of the docs tree that the copy walks. */
 export const MAX_DOCS_DEPTH = 8;
@@ -34,10 +43,26 @@ export type TreeBound =
   | { readonly kind: "pageSize"; readonly bytes: number };
 
 /** The step of the copy whose system call failed. */
-export type TreeOperation = "read the folder" | "read" | "write" | "copy" | "create the folder" | "remove the old folder" | "move the new copy into place";
+export type TreeOperation =
+  | "read the folder"
+  | "read"
+  | "write"
+  | "copy"
+  | "create the folder"
+  | "remove the old copy"
+  | "move the old copy aside"
+  | "move the new copy into place"
+  | "move the old copy back";
 
-/** Why the copy wrote no output folder. A failure before the final swap leaves the old output folder as it was. */
+/** Why `get-docs` may not write to the output path. Nothing was changed. */
+export type OutputRefusal =
+  | { readonly kind: "outputNotFolder"; readonly output: string }
+  | { readonly kind: "outputHasNoList"; readonly output: string }
+  | { readonly kind: "outputHoldsOtherEntry"; readonly output: string; readonly other: string };
+
+/** Why the copy wrote no output folder. The output folder is as it was, except after a failed `move the old copy back`. */
 export type TreeCopyError =
+  | OutputRefusal
   | { readonly kind: "sourceMissing"; readonly path: string }
   | { readonly kind: "treeBoundExceeded"; readonly path: string; readonly bound: TreeBound }
   | { readonly kind: "io"; readonly path: string; readonly operation: TreeOperation; readonly cause: IoCause }
@@ -97,6 +122,18 @@ export function treeBoundText(bound: TreeBound): string {
 /** The text of a failed copy, for a message. Pure. */
 export function treeCopyErrorText(error: TreeCopyError): string {
   switch (error.kind) {
+    case "outputNotFolder":
+      return `${error.output} exists and is not a folder. Nothing was changed. Give a folder with --output.`;
+    case "outputHasNoList":
+      return (
+        `${error.output} is not empty, and it has no list of files from get-docs (${WRITTEN_FILES_LIST}). ` +
+        `Nothing was changed. Give a new or empty folder with --output, or remove ${error.output} if you do not need its files.`
+      );
+    case "outputHoldsOtherEntry":
+      return (
+        `${error.output} holds ${error.other}, which get-docs did not write. Nothing was changed. ` +
+        `Move it out of ${error.output}, or give another folder with --output.`
+      );
     case "sourceMissing":
       return `docs source directory not found: ${error.path}`;
     case "treeBoundExceeded":
@@ -108,13 +145,8 @@ export function treeCopyErrorText(error: TreeCopyError): string {
   }
 }
 
-/** `<output>.tmp` beside `output`. Pure. */
-export function stagingPathOf(output: string): string {
-  return join(dirname(output), `${basename(output)}.tmp`);
-}
-
-/** One walk of the docs tree: the files seen and the files copied. */
-type TreeWalk = { readonly root: string; readonly target: string; seen: number; copied: number };
+/** One walk of the docs tree: the count of the files seen, and the paths of the files copied. */
+type TreeWalk = { readonly root: string; readonly target: string; seen: number; readonly copied: string[] };
 
 function ioError(path: string, operation: TreeOperation, cause: IoCause): TreeCopyError {
   return { kind: "io", path, operation, cause };
@@ -126,54 +158,209 @@ function isDirectory(path: string): Result<boolean, TreeCopyError> {
   return stats.ok ? ok(stats.value?.isDirectory() === true) : err(ioError(path, "read the folder", stats.error));
 }
 
-function removeIfPresent(path: string): Result<undefined, TreeCopyError> {
-  const removed = attempt(() => rmSync(path, { recursive: true, force: true }));
-
-  return removed.ok ? ok(undefined) : err(ioError(path, "remove the old folder", removed.error));
-}
-
 /**
- * Copy the kept pages of `docs` and the file `llms` (when it is a file) into `output`: first into `<output>.tmp`,
- * then the old `output` is removed and the new copy takes its name. Gives the file count. Effects: reads the docs
- * tree; writes beside `output`.
+ * Whether `get-docs` may write to `output`: no entry is there, the folder is empty, or the list of an earlier run names
+ * each entry of it. A symbolic link in the folder is never an entry of `get-docs`. A line of the list with a path
+ * outside the folder names no entry, so it has no effect. Effects: reads the folder; writes nothing.
  */
-export function assembleOutput(docs: string, llms: string, output: string): Result<number, TreeCopyError> {
-  const isFolder = isDirectory(docs);
+export function checkOutputFolder(output: string): Result<undefined, TreeCopyError> {
+  const entry = attempt(() => lstatSync(output, { throwIfNoEntry: false }));
 
-  if (!isFolder.ok || !isFolder.value) {
-    return isFolder.ok ? err({ kind: "sourceMissing", path: docs }) : isFolder;
+  if (!entry.ok) {
+    return err(ioError(output, "read the folder", entry.error));
   }
 
-  const staging = stagingPathOf(output);
-  const cleared = removeIfPresent(staging);
-  const walk: TreeWalk = { root: docs, target: staging, seen: 0, copied: 0 };
-  const walked = cleared.ok ? copyKeptPages(walk, docs, 0) : cleared;
+  if (entry.value === undefined) {
+    return ok(undefined);
+  }
+
+  const isFolder = isDirectory(output);
+
+  if (!isFolder.ok || !isFolder.value) {
+    return isFolder.ok ? err({ kind: "outputNotFolder", output }) : isFolder;
+  }
+
+  const names = attempt(() => readdirSync(output));
+
+  if (!names.ok) {
+    return err(ioError(output, "read the folder", names.error));
+  }
+
+  if (names.value.length === 0) {
+    return ok(undefined);
+  }
+
+  const known = listedEntries(output);
+
+  return known.ok ? checkEachEntryIsListed(output, known.value) : known;
+}
+
+/** The entries that the list of an earlier run names. Effects: reads the list. */
+function listedEntries(output: string): Result<ReadonlySet<string>, TreeCopyError> {
+  const path = join(output, WRITTEN_FILES_LIST);
+  const entry = attempt(() => lstatSync(path, { throwIfNoEntry: false }));
+
+  if (!entry.ok) {
+    return err(ioError(path, "read", entry.error));
+  }
+
+  if (entry.value?.isFile() !== true) {
+    return err({ kind: "outputHasNoList", output });
+  }
+
+  const list = readBounded(path, MAX_PAGE_BYTES);
+
+  if (list.ok) {
+    return ok(entriesNamedBy(list.value.toString("utf8")));
+  }
+
+  switch (list.error.kind) {
+    case "tooLarge":
+      return err({ kind: "treeBoundExceeded", path, bound: { kind: "pageSize", bytes: MAX_PAGE_BYTES } });
+    case "io":
+      return err(ioError(path, "read", list.error.cause));
+  }
+}
+
+/** The list itself, each path that `listText` names, and each folder on the way to it. Pure. */
+function entriesNamedBy(listText: string): ReadonlySet<string> {
+  const entries = new Set([WRITTEN_FILES_LIST]);
+
+  for (const path of listText.split("\n").slice(1)) {
+    const parts = path.split("/");
+
+    for (const depth of parts.keys()) {
+      entries.add(parts.slice(0, depth + 1).join("/"));
+    }
+  }
+
+  return entries;
+}
+
+/** Walk `output` up to the first entry that `known` does not name. Only folders that `known` names are read. */
+function checkEachEntryIsListed(output: string, known: ReadonlySet<string>): Result<undefined, TreeCopyError> {
+  const foldersToRead = [""];
+
+  for (const folder of foldersToRead) {
+    const entries = attempt(() => readdirSync(join(output, folder), { withFileTypes: true }));
+
+    if (!entries.ok) {
+      return err(ioError(join(output, folder), "read the folder", entries.error));
+    }
+
+    for (const entry of entries.value) {
+      const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
+
+      if (entry.isSymbolicLink() || !known.has(path)) {
+        return err({ kind: "outputHoldsOtherEntry", output, other: path });
+      }
+
+      if (entry.isDirectory()) {
+        foldersToRead.push(path);
+      }
+    }
+  }
+
+  return ok(undefined);
+}
+
+/** What one copy reads and where it goes. `docsName` is the git name of the docs, the first line of the list. */
+export type DocsCopy = { readonly docs: string; readonly llms: string; readonly output: string; readonly docsName: string };
+
+/**
+ * Copy the kept pages of `docs` and the file `llms` (when it is a file) to `output`, with the list of the files. The
+ * new copy is complete in a new folder beside `output` before the old copy moves, so a failure leaves `output` as it
+ * was. Gives the count of the docs files. Effects: reads the docs tree; writes beside `output` and replaces it.
+ */
+export function assembleOutput(copy: DocsCopy): Result<number, TreeCopyError> {
+  const isFolder = isDirectory(copy.docs);
+
+  if (!isFolder.ok || !isFolder.value) {
+    return isFolder.ok ? err({ kind: "sourceMissing", path: copy.docs }) : isFolder;
+  }
+
+  // The swap moves the folder itself, not a link to it.
+  const real = attempt(() => realpathSync(copy.output));
+  const output = real.ok ? real.value : copy.output;
+
+  const beside = attempt(() => {
+    mkdirSync(dirname(output), { recursive: true });
+
+    return mkdtempSync(join(dirname(output), NEW_COPY_PREFIX));
+  });
+
+  if (!beside.ok) {
+    return err(ioError(dirname(output), "create the folder", beside.error));
+  }
+
+  const placed = placeNewCopy({ ...copy, output }, beside.value);
+  const removed = attempt(() => rmSync(beside.value, { recursive: true, force: true }));
+
+  return placed.ok && !removed.ok ? err(ioError(beside.value, "remove the old copy", removed.error)) : placed;
+}
+
+/** Make the new copy and its list in `beside`, then put it in the place of `copy.output`. Gives the count of the docs files. */
+function placeNewCopy(copy: DocsCopy, beside: string): Result<number, TreeCopyError> {
+  const newCopy = join(beside, "new");
+  const walk: TreeWalk = { root: copy.docs, target: newCopy, seen: 0, copied: [] };
+  const walked = copyKeptPages(walk, copy.docs, 0);
 
   if (!walked.ok) {
     return walked;
   }
 
-  const llmsCopied = copyLlmsFile(llms, staging);
+  const llmsCopied = copyLlmsFile(copy.llms, newCopy);
 
   if (!llmsCopied.ok) {
     return llmsCopied;
   }
 
-  const count = walk.copied + (llmsCopied.value ? 1 : 0);
+  const written = [...walk.copied, ...(llmsCopied.value ? ["llms.txt"] : [])].toSorted();
 
-  if (count === 0) {
+  if (written.length === 0) {
     return err({ kind: "noFiles" });
   }
 
-  const removed = removeIfPresent(output);
+  const list = join(newCopy, WRITTEN_FILES_LIST);
+  const listed = attempt(() => writeFileSync(list, [copy.docsName, ...written, ""].join("\n")));
 
-  if (!removed.ok) {
-    return removed;
+  if (!listed.ok) {
+    return err(ioError(list, "write", listed.error));
   }
 
-  const moved = attempt(() => renameSync(staging, output));
+  // The download took time: a file that came into the folder since the first check is not deleted.
+  const allowed = checkOutputFolder(copy.output);
+  const swapped = allowed.ok ? swapIn(newCopy, copy.output, join(beside, "old")) : allowed;
 
-  return moved.ok ? ok(count) : err(ioError(staging, "move the new copy into place", moved.error));
+  return swapped.ok ? ok(written.length) : swapped;
+}
+
+/**
+ * Move `output` to `oldCopy` when it exists, and `newCopy` to `output`. After a failed move the old copy goes back, so
+ * `output` is as it was; `move the old copy back` names the one failure after which it is not.
+ */
+export function swapIn(
+  newCopy: string,
+  output: string,
+  oldCopy: string,
+  rename: (from: string, to: string) => void = renameSync,
+): Result<undefined, TreeCopyError> {
+  const hasOldCopy = existsSync(output);
+  const movedAside = hasOldCopy ? attempt(() => rename(output, oldCopy)) : ok(undefined);
+
+  if (!movedAside.ok) {
+    return err(ioError(output, "move the old copy aside", movedAside.error));
+  }
+
+  const moved = attempt(() => rename(newCopy, output));
+
+  if (moved.ok) {
+    return ok(undefined);
+  }
+
+  const movedBack = hasOldCopy ? attempt(() => rename(oldCopy, output)) : ok(undefined);
+
+  return err(movedBack.ok ? ioError(newCopy, "move the new copy into place", moved.error) : ioError(oldCopy, "move the old copy back", movedBack.error));
 }
 
 /** Copy `llms` to `<staging>/llms.txt` when it is a file. Gives whether it was copied. */
@@ -265,7 +452,7 @@ function copyOnePage(walk: TreeWalk, path: string): Result<undefined, TreeCopyEr
     return err(ioError(destination, "write", written.error));
   }
 
-  walk.copied += 1;
+  walk.copied.push(relativePath.split(sep).join("/"));
 
   return ok(undefined);
 }

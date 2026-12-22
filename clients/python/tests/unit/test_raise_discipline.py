@@ -106,6 +106,12 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/docs_fetcher.py',
+        '_refuse_entries_of_others',
+        'raises `DocsFetchError`: get-docs may not write to the output folder; `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
         '_assemble_output',
         'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '

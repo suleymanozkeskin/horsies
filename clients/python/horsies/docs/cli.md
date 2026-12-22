@@ -17,7 +17,7 @@ The docs site is at https://suleymanozkeskin.github.io/horsies/. Run `horsies ge
 | `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
 | `horsies skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/horsies/`. `--force` replaces a copy that differs. |
-| `horsies get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.horsies-docs`). `--ref main` downloads the main branch. |
+| `horsies get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.horsies-docs`). `--ref main` downloads the main branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
 

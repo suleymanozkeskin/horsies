@@ -13,7 +13,7 @@ The `horsies` bin of the package has two commands for a module, and two tool com
 |---------|------|
 | `horsies check <module> [--live]` | Validates the definitions that the module exports. With `--live`, also checks the database. |
 | `horsies worker <module>` | Runs `app.serve()` on the app that the module exports. |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. |
+| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/horsies/`. |
 | `horsies --version`, `horsies -V` | Prints `horsies <version>`. |
 
