@@ -12,8 +12,9 @@
 //! - A machine sends an event with the production function of that event, and reads
 //!   the state of a subject from its rows.
 //! - The walk ([`walk`]) runs every pair of every state that the table reaches
-//!   on PostgreSQL and compares.
-//! - After its pair a subject settles: its due work runs and it ends. A run
+//!   on PostgreSQL and compares. One subject goes through many pairs, one after
+//!   the other.
+//! - Behind its last pair a subject settles: its due work runs and it ends. A run
 //!   that does not end, or a row that stays behind, is a finding.
 //!
 //! | subject | table | machine |
@@ -23,6 +24,7 @@
 //! | a durable function run, also with a deadline, an end request or a parent | `run_table` | `run_machine` |
 //! | a graph run | `graph_table`, on top of `run_table` | `graph_machine` |
 //! | a workflow run at its run limit, up to its first wake-up | `limit_table` | `limit_machine` |
+//! | a durable function run that moves to another version | `move_table` | `move_machine` |
 //!
 //! `standing` holds what a command does to a workflow run, for every such table.
 
@@ -42,6 +44,9 @@ mod graph_turn;
 mod limit_machine;
 mod limit_table;
 mod limit_walks;
+mod move_machine;
+mod move_table;
+mod move_walks;
 mod run_body;
 mod run_machine;
 mod run_reach;
@@ -65,3 +70,4 @@ mod task_table;
 mod task_walks;
 mod task_world;
 mod walk;
+mod walk_tests;

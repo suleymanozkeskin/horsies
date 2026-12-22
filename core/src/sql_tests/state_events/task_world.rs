@@ -69,9 +69,9 @@ const RETENTION: RetentionClassDeclaration = RetentionClassDeclaration {
 const MAX_ATTEMPTS: i16 = 2;
 /// The lease of a claim: shorter than [`TaskEvent::TwoMinutesPass`].
 const LEASE: Duration = Duration::from_secs(60);
-/// The time from the due time of a send to its deadline: longer than every way
+/// The time from the due time of a send to its deadline: longer than every chain
 /// of the walk without [`TaskEvent::ADayPasses`], and shorter than that day.
-const TIME_TO_THE_DEADLINE: Duration = Duration::from_secs(6 * 3_600);
+const TIME_TO_THE_DEADLINE: Duration = Duration::from_secs(22 * 3_600);
 /// How long the idempotency key of a run stays after its end. No run of the
 /// walk sends a key again, so the length decides nothing.
 const KEY_STAYS_SECONDS: u64 = 3_600;

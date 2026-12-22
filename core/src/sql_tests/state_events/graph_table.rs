@@ -152,6 +152,10 @@ const fn answer_of_a_graph(answer: RunAnswer) -> RunAnswer {
         | RunAnswer::AlreadyBegun
         | RunAnswer::LostClaim
         | RunAnswer::FoundItEnded
+        | RunAnswer::MoveRecorded
+        | RunAnswer::MoveRefused
+        | RunAnswer::MoveSuperseded
+        | RunAnswer::ReleasedToItsVersion
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall

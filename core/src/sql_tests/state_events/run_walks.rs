@@ -20,7 +20,7 @@ const SHARES: usize = 8;
 async fn walk_share(kind: RunWalk, share: Share) {
     let machine = RunMachine::new(kind).await;
     let report = walk(&machine, share).await;
-    println!("{kind:?}, {share:?}: {} pairs", report.pairs);
+    println!("{kind:?}, {share:?}: {}", report.counts());
     machine.teardown().await;
     report.expect_no_finding();
 }

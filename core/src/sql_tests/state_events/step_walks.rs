@@ -25,7 +25,7 @@ const SHARES_WITH_A_SIBLING: usize = 2;
 async fn walk_share(step_walk: StepWalk, share: Share) {
     let world = Box::pin(StepWorld::new(step_walk)).await;
     let report = walk(&world, share).await;
-    println!("{step_walk:?}, {share:?}: {} pairs", report.pairs);
+    println!("{step_walk:?}, {share:?}: {}", report.counts());
     world.teardown().await;
     report.expect_no_finding();
 }

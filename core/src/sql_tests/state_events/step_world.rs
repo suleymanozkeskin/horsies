@@ -59,7 +59,7 @@ const STEP_TASK: &str = "walk.step";
 /// alone.
 const SIBLING_TASK: &str = "walk.sibling";
 const ONE_PLACE_LIMIT: &str = "walk.one_place";
-/// The lease of a claim: longer than every way of the walk. The walks of
+/// The lease of a claim: longer than every chain of the walk. The walks of
 /// `task_table` have the rules of a lease that ends.
 const LEASE: Duration = Duration::from_secs(24 * 3_600);
 /// The first crash of a wake-up reaches this limit.

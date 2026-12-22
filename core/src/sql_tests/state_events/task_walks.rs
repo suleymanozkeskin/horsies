@@ -20,10 +20,7 @@ const SHARES: usize = 4;
 async fn walk_share(limit: LimitOfTask, index: usize) {
     let world = TaskWorld::new(limit).await;
     let report = walk(&world, Share { index, of: SHARES }).await;
-    println!(
-        "{limit:?}, share {index} of {SHARES}: {} pairs",
-        report.pairs
-    );
+    println!("{limit:?}, share {index} of {SHARES}: {}", report.counts());
     world.teardown().await;
     report.expect_no_finding();
 }

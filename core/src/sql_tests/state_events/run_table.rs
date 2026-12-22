@@ -211,6 +211,14 @@ pub(super) enum RunAnswer {
     LostClaim,
     /// The turn of a graph run that has ended names the end.
     FoundItEnded,
+    // The move to another version (`move_table`).
+    MoveRecorded,
+    /// The code of the new version does not fit the record.
+    MoveRefused,
+    /// The move that a turn replayed was taken back.
+    MoveSuperseded,
+    /// The begin of a wake-up that was claimed for another version.
+    ReleasedToItsVersion,
     // The turn.
     Suspended,
     Yielded,
@@ -546,7 +554,7 @@ const fn told_to_cancel(run: OpenRun) -> OpenRun {
     }
 }
 
-// --- the end request and the signal (R37p, R45p) -----------------------------
+// --- the end request (P8-7) and the signal (R37p) ----------------------------
 
 /// Only an active run takes an end request. It gets the end of the window as its
 /// timer, and looks at the request at its next wake-up.

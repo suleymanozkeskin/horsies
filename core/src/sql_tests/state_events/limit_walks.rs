@@ -112,7 +112,7 @@ fn every_state_at_the_limit_is_reached_or_says_why_it_never_happens() {
 async fn walk_share(share: Share) {
     let machine = LimitMachine::new().await;
     let report = walk(&machine, share).await;
-    println!("run limit, {share:?}: {} pairs", report.pairs);
+    println!("run limit, {share:?}: {}", report.counts());
     machine.teardown().await;
     report.expect_no_finding();
 }

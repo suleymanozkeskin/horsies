@@ -62,14 +62,17 @@ use crate::workflow_engine::wake_up::{
     WakeUpReleaseOutcome,
 };
 
+/// The version of each workflow that a run starts with.
 pub(super) const WORKFLOW_VERSION: i16 = 1;
+/// The second version of the durable function, to which a run can move.
+const OTHER_VERSION: i16 = 2;
 /// The signal that the body of the walk waits for.
 pub(super) const AWAITED_SIGNAL: &str = "go";
-/// The time limit of the wait for a signal: no way through a walk is so long.
+/// The time limit of the wait for a signal: no chain of a walk is so long.
 pub(super) const SIGNAL_LIMIT: Duration = Duration::from_secs(365 * 24 * 3_600);
 /// A signal that no wait of the body names.
 const OTHER_SIGNAL: &str = "note";
-/// Test tuning: above the signals that one way sends.
+/// Test tuning: above the signals that one chain of a walk sends.
 const SIGNAL_BUFFER: i32 = 100;
 /// The delay of a later start and of a retry, and the sleep of the body: below
 /// the hour that [`RunEvent::HourPasses`] moves the clock.
@@ -80,7 +83,7 @@ const A_LONGER_WHILE: Duration = Duration::from_secs(45 * 60);
 /// The deadline after a start that is [`A_WHILE`] away.
 const A_SHORT_WHILE: Duration = Duration::from_secs(15 * 60);
 const AN_HOUR_SECONDS: i64 = 3_600;
-/// Test tuning: above the attempts of a step in every way of a walk.
+/// Test tuning: above the attempts of a step in every chain of a walk.
 const STEP_ATTEMPTS: u32 = 20;
 /// The lease of a claimed attempt. Its begin follows at once.
 const STEP_LEASE: Duration = Duration::from_secs(60);
@@ -89,7 +92,7 @@ const STEP_LEASE: Duration = Duration::from_secs(60);
 pub(super) const GONE_GENERATION: i64 = 0;
 /// The event numbers come from a sequence: no quarantine has this one.
 const QUARANTINE_OF_NO_RUN: i64 = i64::MAX;
-/// A crash limit that no way reaches, and the one that the first crash reaches.
+/// A crash limit that no chain reaches, and the one that the first crash reaches.
 const FAR_CRASH_LIMIT: i16 = 100;
 const FIRST_CRASH_LIMIT: i16 = 1;
 /// The signal of the operating system that killed the process.
@@ -199,9 +202,10 @@ impl RunWorld {
             LimitOfTheWalk::OnePlace => config.with_run_limit(one_place_limit(RUN_LIMIT)),
         };
         let workflows = WalkWorkflow::all(limit);
-        let config = workflows.iter().fold(config, |config, workflow| {
-            config.with_workflow(definition_of(*workflow, limit))
-        });
+        let config = workflows
+            .iter()
+            .flat_map(|workflow| definitions_of(*workflow, limit))
+            .fold(config, HarnessConfig::with_workflow);
         let mut h = GraphTestHarness::new(config).await;
         for workflow in workflows {
             match workflow {
@@ -386,9 +390,13 @@ impl RunWorld {
                 quarantine: QuarantineId::from_event_seq(QUARANTINE_OF_NO_RUN),
             },
             Command::MoveToOwnVersion => WorkflowRunCommandAction::MoveToVersion {
-                version: WORKFLOW_VERSION,
+                version: self.version_of(run).await,
             },
         };
+        self.command_with(run, action)
+    }
+
+    fn command_with(&self, run: Uuid, action: WorkflowRunCommandAction) -> WorkflowRunCommand {
         WorkflowRunCommand {
             target: self.location(run),
             command_id: mint_workflow_id().expect("a command id"),
@@ -396,6 +404,34 @@ impl RunWorld {
             issuer: CommandIssuer::Operator,
             action,
         }
+    }
+
+    /// The command to move `run` to the version that it does not have.
+    pub(super) async fn move_to_the_other_version(&self, run: Uuid) -> RunAnswer {
+        let version = match self.version_of(run).await {
+            WORKFLOW_VERSION => OTHER_VERSION,
+            _ => WORKFLOW_VERSION,
+        };
+        let command = self.command_with(run, WorkflowRunCommandAction::MoveToVersion { version });
+        answer_of_command(
+            run_workflow_run_command(&self.h.pool, StatementLog::Off, None, &command).await,
+        )
+    }
+
+    /// The version that the run has.
+    async fn version_of(&self, run: Uuid) -> i16 {
+        self.h
+            .db
+            .client()
+            .query_one(
+                "SELECT v.version FROM horsies.horsies_workflow_runs r \
+                 JOIN horsies.horsies_workflow_versions v \
+                   ON v.workflow_version_id = r.workflow_version_id WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the version of the run")
+            .get(0)
     }
 
     /// The current quarantine of the run, or one of no run.
@@ -540,10 +576,13 @@ impl RunWorld {
             }
             BeginWakeUpOutcome::AlreadyBegun(_) => RunAnswer::AlreadyBegun,
             BeginWakeUpOutcome::LostClaim => RunAnswer::LostClaim,
+            BeginWakeUpOutcome::ReleasedToVersionRoute { .. } => {
+                subject.wake_up = HeldWakeUp::Nothing;
+                RunAnswer::ReleasedToItsVersion
+            }
             other @ (BeginWakeUpOutcome::EndedOwedE2 { .. }
             | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
             | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
-            | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
             | BeginWakeUpOutcome::RunAbsent
             | BeginWakeUpOutcome::Defect) => panic!("the begin gives {other:?}"),
         }
@@ -613,6 +652,20 @@ impl RunWorld {
         answer_of_turn(&report.outcome)
     }
 
+    /// The turn of the begun wake-up with code whose first call is not the recorded
+    /// one. With an empty record the code returns.
+    pub(super) async fn turn_of_other_code(&self, subject: &mut RunSubject) -> RunAnswer {
+        let begun = self.begun_of(subject);
+        let recorded = std::mem::take(&mut subject.calls);
+        let does = match recorded.is_empty() {
+            true => Does::Return,
+            false => Does::Sleep,
+        };
+        let answer = self.turn(subject, begun, does, None).await;
+        subject.calls = recorded;
+        answer
+    }
+
     async fn crash(&self, subject: &mut RunSubject, crash_limit: i16) -> RunAnswer {
         let request = WakeUpCrashRecordRequest {
             workflow_run_id: subject.run,
@@ -653,10 +706,27 @@ impl RunWorld {
     }
 }
 
-/// The registered definition of a workflow of the walk.
-fn definition_of(workflow: WalkWorkflow, limit: LimitOfTheWalk) -> WorkflowSpecConfig {
+/// The registered versions of a workflow of the walk. A graph run moves to no other
+/// version, so a graph has one.
+fn definitions_of(workflow: WalkWorkflow, limit: LimitOfTheWalk) -> Vec<WorkflowSpecConfig> {
+    let versions: &[i16] = match workflow {
+        WalkWorkflow::Function => &[WORKFLOW_VERSION, OTHER_VERSION],
+        WalkWorkflow::Graph(_) => &[WORKFLOW_VERSION],
+    };
+    versions
+        .iter()
+        .map(|&version| definition_of(workflow, version, limit))
+        .collect()
+}
+
+fn definition_of(
+    workflow: WalkWorkflow,
+    version: i16,
+    limit: LimitOfTheWalk,
+) -> WorkflowSpecConfig {
     let definition = WorkflowSpecConfig {
         form: workflow.form(),
+        version,
         ..WorkflowSpecConfig::graph(workflow.name())
     }
     .with_signal(AWAITED_SIGNAL, SIGNAL_BUFFER)
@@ -680,6 +750,7 @@ const fn policy_of(running_steps: RunningSteps) -> EndingTaskPolicy {
 fn answer_of_command(answer: Result<CommandAnswer, CommandError>) -> RunAnswer {
     let refused = match answer {
         Ok(CommandAnswer::Applied { .. }) => return RunAnswer::CommandApplied,
+        Ok(CommandAnswer::VersionMoveRecorded { .. }) => return RunAnswer::MoveRecorded,
         Ok(CommandAnswer::AlreadyInTargetState { .. }) => NothingChanged::AlreadyInTargetState,
         Err(CommandError::Refused(CommandRefusal::NotAllowedInState { .. })) => {
             NothingChanged::NotAllowedInState
@@ -708,13 +779,13 @@ fn answer_of_turn(outcome: &DurableTurnOutcome) -> RunAnswer {
         DurableTurnOutcome::Cancelled { .. } => RunAnswer::ReturnedCancelled,
         DurableTurnOutcome::Ending { .. } => RunAnswer::Draining,
         DurableTurnOutcome::Quarantined { .. } => RunAnswer::TurnQuarantined,
+        DurableTurnOutcome::VersionMoveRefused { .. } => RunAnswer::MoveRefused,
+        DurableTurnOutcome::VersionMoveSuperseded { .. } => RunAnswer::MoveSuperseded,
         DurableTurnOutcome::LostClaim => RunAnswer::LostClaim,
         other @ (DurableTurnOutcome::Lingering { .. }
         | DurableTurnOutcome::RunPausedAtNewSegment { .. }
         | DurableTurnOutcome::NewSegment { .. }
         | DurableTurnOutcome::WakeUpTimeLimit { .. }
-        | DurableTurnOutcome::VersionMoveRefused { .. }
-        | DurableTurnOutcome::VersionMoveSuperseded { .. }
         | DurableTurnOutcome::RunEndedInAnotherState
         | DurableTurnOutcome::WakeUpAbsent
         | DurableTurnOutcome::RunEndedAtRelease

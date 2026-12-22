@@ -317,6 +317,10 @@ fn answer_of_the_run(answer: RunAnswer) -> LimitAnswer {
         | RunAnswer::AlreadyBegun
         | RunAnswer::LostClaim
         | RunAnswer::FoundItEnded
+        | RunAnswer::MoveRecorded
+        | RunAnswer::MoveRefused
+        | RunAnswer::MoveSuperseded
+        | RunAnswer::ReleasedToItsVersion
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall

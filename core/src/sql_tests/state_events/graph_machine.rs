@@ -120,7 +120,7 @@ async fn walk_share(kind: GraphWalk, index: usize) {
     let machine = GraphMachine::new(kind).await;
     let share = Share { index, of: SHARES };
     let report = walk(&machine, share).await;
-    println!("{kind:?}, {share:?}: {} pairs", report.pairs);
+    println!("{kind:?}, {share:?}: {}", report.counts());
     machine.world.teardown().await;
     report.expect_no_finding();
 }

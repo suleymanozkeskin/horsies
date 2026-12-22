@@ -27,6 +27,15 @@ SELECT r.state, r.intended_end, r.ending_task_policy, \
        r.end_window_ends_at <= horsies.horsies_now() AS end_window_has_closed, \
        r.wake_up_state = 2 AS wake_up_runs, r.wake_up_generation IS NOT NULL AS had_a_wake_up, \
        q.state AS entry_state, q.due_at <= horsies.horsies_now() AS entry_is_due, \
+       EXISTS (SELECT 1 FROM horsies.horsies_claim_routes c \
+               JOIN horsies.horsies_workflow_versions v \
+                 ON v.workflow_version_id = c.workflow_version_id \
+               WHERE c.route_id = q.route_id AND c.kind = 2 \
+                 AND c.workflow_version_id = \
+                     coalesce(r.pending_version_id, r.workflow_version_id) \
+                 AND c.queue_id = v.wake_up_queue_id \
+                 AND c.execution_mode = CASE WHEN r.wake_up_placement = 2 THEN 1 \
+                                             ELSE v.execution_mode END) AS on_its_route, \
        s.kind AS step_kind, a.state AS attempt_state, \
        a.due_at <= horsies.horsies_now() AS attempt_is_due, \
        s.due_at <= horsies.horsies_now() AS its_time_has_come, \
@@ -278,6 +287,10 @@ fn entry_of(row: &Row) -> Result<Entry, String> {
     let state: Option<i16> = row.get("entry_state");
     let due: Option<bool> = row.get("entry_is_due");
     let runs: bool = row.get("wake_up_runs");
+    let on_its_route: bool = row.get("on_its_route");
+    if state == Some(1) && !on_its_route {
+        return Err("its entry waits for a worker of another version or placement".to_owned());
+    }
     match (state, due, runs) {
         (None, None, false) => Ok(Entry::Absent),
         (Some(1), Some(true), false) => Ok(Entry::Due),
