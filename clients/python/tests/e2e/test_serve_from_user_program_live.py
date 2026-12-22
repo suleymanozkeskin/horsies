@@ -190,6 +190,23 @@ async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url:
     assert "WORKER_ENTRY_NOT_RERUNNABLE" in out and "field=sys.orig_argv" in out and 'COMMAND_TEXT' in out, out
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_second_serve_at_the_same_time_is_a_defect_and_the_first_worker_runs_its_tasks_and_stops(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_twice_at_once_script.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+        worker.send_signal(signal.SIGTERM)
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 0, (code, out)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    assert 'a worker of this program runs already: serve one app for each process' in out, out
+
+
 def _rename_database(admin_url: str, name: str, new_name: str) -> None:
     with psycopg.connect(admin_url, autocommit=True) as connection:
         connection.execute(

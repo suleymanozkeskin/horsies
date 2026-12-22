@@ -1253,33 +1253,34 @@ class Horsies(NoWaitApp):
                 `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
         from horsies._app import decode_serve_outcome
         from horsies._outcomes import Err as _Err
-        from horsies.core.worker.child_entry import enter_serve_blocking
+        from horsies.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
 
-        refused = enter_serve_blocking(self, has_worker=self._worker is not None)
-        if refused is not None:
-            return _Err(refused)
-        stop_signal = _core.CoreStopSignal()
-        previous: list[tuple[int, Any]] = []
+        with the_one_serve_of_this_process():
+            refused = enter_serve_blocking(self, has_worker=self._worker is not None)
+            if refused is not None:
+                return _Err(refused)
+            stop_signal = _core.CoreStopSignal()
+            previous: list[tuple[int, Any]] = []
 
-        def _on_stop(_signum: int, _frame: FrameType | None) -> None:
-            stop_signal.trigger()
+            def _on_stop(_signum: int, _frame: FrameType | None) -> None:
+                stop_signal.trigger()
 
-        for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
-            try:
-                previous.append((sig, _signal_mod.signal(sig, _on_stop)))
-            # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
-            except (ValueError, OSError):
-                pass
-        try:
-            raw = self._core.serve_blocking(stop_signal)
-        finally:
-            for sig, handler in previous:
+            for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
                 try:
-                    _signal_mod.signal(sig, handler)
-                # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
+                    previous.append((sig, _signal_mod.signal(sig, _on_stop)))
+                # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
                 except (ValueError, OSError):
                     pass
-        return decode_serve_outcome(raw)
+            try:
+                raw = self._core.serve_blocking(stop_signal)
+            finally:
+                for sig, handler in previous:
+                    try:
+                        _signal_mod.signal(sig, handler)
+                    # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
+                    except (ValueError, OSError):
+                        pass
+            return decode_serve_outcome(raw)
 
 
 @final

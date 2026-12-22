@@ -10,12 +10,15 @@ without a handshake; the worker reports the exit.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
 from horsies._codes import ServeInvalid
-from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
+from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies.core.settings import app_locator_from_environment
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
@@ -73,6 +76,28 @@ def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
             return [*options, '-m', CHILD_LAUNCH_MODULE, MODULE_KIND, module, *arguments]
         case NotRerunnableEntry():
             return None
+
+
+_serve_runs = threading.Lock()
+"""Held while a `serve` of this process runs, in either form of the client."""
+
+
+@contextlib.contextmanager
+def the_one_serve_of_this_process() -> Iterator[None]:
+    """Holds the place of the one running `serve` of this process until the block ends, in each way that it can end.
+
+    A child of a worker runs the program of the worker again, and each `serve` in it would read the one socket to the
+    worker. So a program serves one app at a time; a second `serve` is a mistake of the program.
+
+    Raises:
+        HorsiesDefect: another `serve` of this process runs. That one goes on.
+    """
+    if not _serve_runs.acquire(blocking=False):
+        raise HorsiesDefect('app.serve', 'a worker of this program runs already: serve one app for each process')
+    try:
+        yield
+    finally:
+        _serve_runs.release()
 
 
 def _serve_as_child_blocking(app: AsyncHorsies | Horsies, start: ChildStart) -> NoReturn:

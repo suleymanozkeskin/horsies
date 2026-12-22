@@ -394,6 +394,28 @@ function makeValueErased(call: CallName): ValueErased {
 // Static check
 // =============================================================================
 
+/** Whether a `serve` of this process runs. */
+let serveRuns = false;
+
+/**
+ * Runs `serve` as the only one of this process. A child of a worker runs the program of the worker again, and each
+ * `serve` in it would read the one socket to the worker, so a program serves one app at a time.
+ * @throws HorsiesDefect when another `serve` of this process runs. That one goes on.
+ */
+async function asTheOneServeOfThisProcess<T>(serve: () => Promise<T>): Promise<T> {
+  if (serveRuns) {
+    throw new HorsiesDefect("app.serve", "a worker of this program runs already: serve one app for each process");
+  }
+
+  serveRuns = true;
+
+  try {
+    return await serve();
+  } finally {
+    serveRuns = false;
+  }
+}
+
 /** The facts of this process that decide the command of its children. */
 function currentProcessCommand(): ProcessCommand {
   const isBun = process.versions["bun"] !== undefined;
@@ -4997,95 +5019,97 @@ export function createHorsiesApp(
       )) as never;
     },
 
-    async serve() {
-      const seatMarker = readSeatMarker();
+    serve() {
+      return asTheOneServeOfThisProcess(async () => {
+        const seatMarker = readSeatMarker();
 
-      if (seatMarker !== undefined) {
-        // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
-        // new worker.
-        const { serveSeatWorker } = await import("./seat_worker.ts");
+        if (seatMarker !== undefined) {
+          // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
+          // new worker.
+          const { serveSeatWorker } = await import("./seat_worker.ts");
 
-        return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
-      }
-
-      // A marker that the launcher left in the arguments names a worker that is not the parent of this process: the
-      // worker is gone. The child host ends such a process (`PARENT_GONE`); it never serves as a worker of its own.
-      const childState = readChildProcessState() ?? childMarkerAtEnd(process.argv);
-
-      if (childState !== undefined) {
-        // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
-        const { serveChildProcess } = await import("./child_host.ts");
-        const command = currentProcessCommand();
-        const script = command.argv[1];
-
-        if (script === undefined) {
-          throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
+          return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
         }
 
-        const code = await serveChildProcess({
-          ...childState,
-          definitions,
-          valueCodec: options.valueCodec,
-          childProcessStart: options.childProcessStart,
-          logs: options.logs,
-          noticeHandlers,
-          seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
-        });
+        // A marker that the launcher left in the arguments names a worker that is not the parent of this process: the
+        // worker is gone. The child host ends such a process (`PARENT_GONE`); it never serves as a worker of its own.
+        const childState = readChildProcessState() ?? childMarkerAtEnd(process.argv);
 
-        process.exit(code);
-      }
+        if (childState !== undefined) {
+          // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
+          const { serveChildProcess } = await import("./child_host.ts");
+          const command = currentProcessCommand();
+          const script = command.argv[1];
 
-      const entry = workerEntryOf(currentProcessCommand());
-
-      if (entry.kind === "NOT_RERUNNABLE") {
-        const refusal = makeInvalidCall("WORKER_ENTRY_NOT_RERUNNABLE", "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
-
-        // SAFETY: the code is one of the invalid-call reasons of `serve`.
-        return makeErr(refusal as ServeFaults, ledger, "app.serve");
-      }
-
-      applyLogFormat(options.logs ?? "TEXT");
-
-      const addon = getAddon();
-      const stopSignal = new addon.CoreStopSignal();
-
-      const onStop = (): void => {
-        try {
-          stopSignal.cancel();
-        } catch {
-          // Ignore stop-signal errors during process shutdown.
-        }
-      };
-
-      process.on("SIGINT", onStop);
-      process.on("SIGTERM", onStop);
-
-      try {
-        const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
-
-        if (!outcome.ok) {
-          if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
-            throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+          if (script === undefined) {
+            throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
           }
 
-          // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
-          return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          const code = await serveChildProcess({
+            ...childState,
+            definitions,
+            valueCodec: options.valueCodec,
+            childProcessStart: options.childProcessStart,
+            logs: options.logs,
+            noticeHandlers,
+            seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
+          });
+
+          process.exit(code);
         }
 
-        const cause: WorkerStopCause =
-          outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+        const entry = workerEntryOf(currentProcessCommand());
 
-        if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
-          throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+        if (entry.kind === "NOT_RERUNNABLE") {
+          const refusal = makeInvalidCall("WORKER_ENTRY_NOT_RERUNNABLE", "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
+
+          // SAFETY: the code is one of the invalid-call reasons of `serve`.
+          return makeErr(refusal as ServeFaults, ledger, "app.serve");
         }
 
-        const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+        applyLogFormat(options.logs ?? "TEXT");
 
-        return ok({ cause, stoppedAt });
-      } finally {
-        process.off("SIGINT", onStop);
-        process.off("SIGTERM", onStop);
-      }
+        const addon = getAddon();
+        const stopSignal = new addon.CoreStopSignal();
+
+        const onStop = (): void => {
+          try {
+            stopSignal.cancel();
+          } catch {
+            // Ignore stop-signal errors during process shutdown.
+          }
+        };
+
+        process.on("SIGINT", onStop);
+        process.on("SIGTERM", onStop);
+
+        try {
+          const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
+
+          if (!outcome.ok) {
+            if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
+              throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+            }
+
+            // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
+            return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          }
+
+          const cause: WorkerStopCause =
+            outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+
+          if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
+            throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+          }
+
+          const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+
+          return ok({ cause, stoppedAt });
+        } finally {
+          process.off("SIGINT", onStop);
+          process.off("SIGTERM", onStop);
+        }
+      });
     },
 
     async close() {
