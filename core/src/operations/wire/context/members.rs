@@ -35,7 +35,8 @@ use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
-    DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason, HeldRunNotActive,
+    ChildStart, DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
+    HeldRunNotActive, StartedChild,
 };
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
@@ -324,6 +325,47 @@ context_record! {
         kind: StepKindWire,
         task_run_id: Option<Uuid>,
         child_workflow_run_id: Option<Uuid>,
+    }
+}
+
+context_record! {
+    /// The failure of a child that was refused at its start.
+    pub struct ChildRefusalWire {
+        error_code: ErrorCodeText,
+        error_message: Option<MessageText>,
+        ended_at: Option<DateTime<Utc>>,
+    }
+}
+
+context_record! {
+    /// The handle of a started child. `refused` holds the failure of a child
+    /// that began no run; `null`: its run began.
+    pub struct StartedChildWire {
+        step_seq: Int32,
+        kind: StepKindWire,
+        task_run_id: Option<Uuid>,
+        child_workflow_run_id: Option<Uuid>,
+        refused: Option<ChildRefusalWire>,
+    }
+}
+
+impl From<StartedChild> for StartedChildWire {
+    fn from(started: StartedChild) -> Self {
+        let handle = HandleWire::from(started.handle);
+        Self {
+            step_seq: handle.step_seq,
+            kind: handle.kind,
+            task_run_id: handle.task_run_id,
+            child_workflow_run_id: handle.child_workflow_run_id,
+            refused: match started.start {
+                ChildStart::Began => None,
+                ChildStart::Refused(refusal) => Some(ChildRefusalWire {
+                    error_code: Text(refusal.error_code),
+                    error_message: refusal.error_message.map(Text),
+                    ended_at: refusal.ended_at,
+                }),
+            },
+        }
     }
 }
 

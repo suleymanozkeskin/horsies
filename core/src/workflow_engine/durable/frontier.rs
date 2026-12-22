@@ -123,10 +123,11 @@ use crate::workflow_engine::durable::waits::{
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
     persist_durable_publish_in_tx, refuse_undeclarable_end_code, stored_error_code_of,
-    DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishWrite, DurableRecordSubtype,
-    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome, DurableWorkflowEvent,
-    HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+    ChildRefusal, ChildStart, DurableBodyError, DurableBodyResult, DurableHandle,
+    DurablePublishWrite, DurableRecordSubtype, DurableStepKind, DurableStepMetadata,
+    DurableStepOutcome, DurableStepState, DurableSuspendReason, DurableSuspendSignal,
+    DurableTurnOutcome, DurableWorkflowEvent, HeldRunNotActive, StartedChild,
+    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
@@ -2702,6 +2703,51 @@ impl DurableContext {
             task_run_id: None,
             child_workflow_run_id: Some(child),
         })
+    }
+
+    /// The child of `handle` as its start left it, from the record of its step:
+    /// each replay gives the same answer.
+    ///
+    /// Errors: the outcome of the step does not read, or a step with no run has
+    /// an outcome that is no failure.
+    pub(crate) fn child_as_started(
+        &self,
+        handle: DurableHandle,
+    ) -> Result<StartedChild, DurableBodyError> {
+        let step_seq = handle.step_seq;
+        let refused = self
+            .cursor
+            .step(step_seq)
+            .is_some_and(|step| step.child_workflow_run_id.is_none());
+        if !refused {
+            return Ok(StartedChild {
+                handle,
+                start: ChildStart::Began,
+            });
+        }
+        match self.recorded_step_outcome(step_seq)? {
+            DurableStepOutcome::Failed {
+                error_code,
+                error_message,
+                ended_at,
+                ..
+            } => Ok(StartedChild {
+                handle,
+                start: ChildStart::Refused(ChildRefusal {
+                    error_code,
+                    error_message,
+                    ended_at,
+                }),
+            }),
+            other @ (DurableStepOutcome::Succeeded(_)
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. }) => Err(DurableBodyError::Quarantine(
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!("child step {step_seq} has no run and the outcome {other:?}"),
+                ),
+            )),
+        }
     }
 
     /// Whether the run accepted a stop (a cancel or fail command in its inbox,

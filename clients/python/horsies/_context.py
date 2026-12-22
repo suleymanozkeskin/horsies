@@ -319,13 +319,14 @@ class NewSegment:
 class Pending[A](WaitAllMember[A]):
     """A started step not yet awaited; pass to `wait_first`, `wait_all`, `wait_all_list`, or `stop_steps`."""
 
-    __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map')
+    __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map', '_refused_start')
     _step_seq: int
     _kind: str
     _task_run_id: UUID | None
     _child_workflow_run_id: UUID | None
     _ok_type: object
     _error_map: Mapping[str, type]
+    _refused_start: object | None
 
     def __init__(
         self,
@@ -337,6 +338,8 @@ class Pending[A](WaitAllMember[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
+        # The failure of a child that was refused at its start, as the list of the failed outcomes holds it.
+        refused_start: object | None = None,
     ) -> None:
         self._step_seq = step_seq
         self._kind = kind
@@ -344,6 +347,7 @@ class Pending[A](WaitAllMember[A]):
         self._child_workflow_run_id = child_workflow_run_id
         self._ok_type = ok_type
         self._error_map = error_map
+        self._refused_start = refused_start
 
 
 @final
@@ -365,6 +369,7 @@ class ChildPending[A, R](Pending[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
+        refused_start: object | None = None,
     ) -> None:
         super().__init__(
             step_seq=step_seq,
@@ -373,6 +378,7 @@ class ChildPending[A, R](Pending[A]):
             child_workflow_run_id=child_workflow_run_id,
             ok_type=ok_type,
             error_map=error_map,
+            refused_start=refused_start,
         )
         self._run = run
 

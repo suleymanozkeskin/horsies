@@ -37,6 +37,8 @@ from horsies.core.durable import (
     encode_wait_all_member,
     encode_wait_first_member,
     encoded_or_defect,
+    forget_refused_start,
+    list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_message
@@ -626,6 +628,7 @@ class AsyncWorkflowContext:
                 child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
+                refused_start=list_refused_start(ans.refused, workflow._error_map),
             )
 
         return await self._eng._call_async(meta, values, decode, call=CallName.START)
@@ -939,6 +942,8 @@ class AsyncWorkflowContext:
         ]
         meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
         await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+        for stopped in pending:
+            forget_refused_start(stopped)
 
     async def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
@@ -1486,6 +1491,7 @@ class WorkflowContext:
                 child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
+                refused_start=list_refused_start(ans.refused, workflow._error_map),
             )
 
         return self._eng._call_blocking(meta, values, decode, call=CallName.START)
@@ -1783,6 +1789,8 @@ class WorkflowContext:
         ]
         meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
         self._eng._call_blocking(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+        for stopped in pending:
+            forget_refused_start(stopped)
 
     def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""

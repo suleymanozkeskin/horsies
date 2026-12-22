@@ -51,7 +51,7 @@ use crate::workflow_engine::durable::waits::{
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, InlineStepBodyError, InlineStepConfig,
-    InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot,
+    InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
@@ -170,6 +170,7 @@ pub enum ContextAnswer {
     Done,
     StepOutcome(DurableStepOutcome),
     Handle(DurableHandle),
+    ChildStarted(StartedChild),
     /// The rows or the failure of a database step statement.
     StepStatement(StepStatementOutcome),
     Bool(bool),
@@ -233,7 +234,12 @@ pub(crate) fn execute(
             ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
             ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
             ContextCall::RunChild(r) => context.run_child(r).await.map(ContextAnswer::StepOutcome),
-            ContextCall::StartChild(r) => context.start_child(r).await.map(ContextAnswer::Handle),
+            ContextCall::StartChild(r) => {
+                let handle = context.start_child(r).await?;
+                context
+                    .child_as_started(handle)
+                    .map(ContextAnswer::ChildStarted)
+            }
             ContextCall::Sleep(r) => context.sleep(r).await.map(|()| ContextAnswer::Done),
             ContextCall::StopSteps(handles) => context
                 .stop_steps(&handles)
@@ -489,7 +495,17 @@ impl DurableContextHandle {
         &self,
         request: DurableChildRequest,
     ) -> Result<DurableHandle, DurableBodyError> {
-        typed_call!(self, ContextCall::StartChild(request), Handle)
+        self.start_child_told(request)
+            .await
+            .map(|started| started.handle)
+    }
+
+    /// Starts a child workflow and answers its handle, and whether a run began.
+    pub async fn start_child_told(
+        &self,
+        request: DurableChildRequest,
+    ) -> Result<StartedChild, DurableBodyError> {
+        typed_call!(self, ContextCall::StartChild(request), ChildStarted)
     }
 
     /// Sleeps until the request's instant.

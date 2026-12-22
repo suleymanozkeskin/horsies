@@ -63,6 +63,7 @@ from horsies._outcome_support import (
     begin_ledger,
     end_ledger,
     judge_body_end,
+    record_looked_at,
     track_if_failed,
 )
 from horsies._reasons import (
@@ -1184,6 +1185,24 @@ def _change_member(member: WaitMember[Any]) -> _ChangeMember[Any]:
     return member
 
 
+def list_refused_start(
+    refused: wc.CtxStartChildAnsRefused | None, error_map: Mapping[str, type]
+) -> object | None:
+    """The failure of a child that was refused at its start, listed as not looked at: a body that never waits for the
+    child ends with `UNHANDLED_FAILED_OUTCOME`. `None`: the run of the child began."""
+    if refused is None:
+        return None
+    outcome = _decode_failed_step_outcome(refused.error_code, refused.error_message, None, refused.ended_at, None, error_map)
+    return track_if_failed(outcome, 'ctx.start_child')
+
+
+def forget_refused_start(pending: Pending[Any]) -> None:
+    """Takes the refusal of the start of `pending` off the list: the body gets the outcome of the child from a wait, or
+    it stops the child."""
+    if pending._refused_start is not None:
+        record_looked_at(pending._refused_start)
+
+
 def _pending_member(member: WaitMember[Any]) -> Pending[Any]:
     """The step handle that a step-ended answer of the core names. An answer for another member kind is a defect."""
     from horsies._context import Pending
@@ -2194,6 +2213,7 @@ class DurableContextEngine:
                 return TimeReached(reached_at=at)
             case wc.CtxWaitFirstAnsStepEnded(member=idx, outcome=out):
                 pending = _pending_member(_member_at(members, idx))
+                forget_refused_start(pending)
                 answer = _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
                 arr = _signal_arrival_member(_member_at(members, idx))
@@ -2264,6 +2284,7 @@ class DurableContextEngine:
                     match item:
                         case wc.CtxWaitAllAnsAllEndedMembersItemStep(outcome=outcome):
                             pending = _pending_member(m)
+                            forget_refused_start(pending)
                             results.append(
                                 _decode_wait_step_outcome(outcome, ok_type=pending._ok_type, error_map=pending._error_map)
                             )

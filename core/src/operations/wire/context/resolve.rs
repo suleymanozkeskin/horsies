@@ -28,7 +28,7 @@ use crate::operations::wire::context::answers::{
 };
 use crate::operations::wire::context::calls::WireContextCall;
 use crate::operations::wire::context::members::{
-    HandleWire, RunLocationWire, StepOutcomeWire, TaskLocationWire,
+    HandleWire, RunLocationWire, StartedChildWire, StepOutcomeWire, TaskLocationWire,
 };
 use crate::operations::wire::context::request_members::{
     ChangeOfWire, ReadTargetWire, ReadWhatWire, TaskFactWire, WaitMemberWire, WatchedFactWire,
@@ -471,6 +471,7 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::Done => encode_answer(&NoMembers),
         ContextAnswer::StepOutcome(outcome) => encode_answer(&StepOutcomeWire::from(outcome)),
         ContextAnswer::Handle(step) => encode_answer(&HandleWire::from(step)),
+        ContextAnswer::ChildStarted(started) => encode_answer(&StartedChildWire::from(started)),
         ContextAnswer::StepStatement(outcome) => {
             encode_answer(&StatementOutcomeWire::from(outcome))
         }

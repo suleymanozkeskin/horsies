@@ -270,6 +270,15 @@ async def _sr_refused_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> 
         refused_task = await ctx.run_step(_sr_limited, 1)
         assert not isinstance(refused_task, horsies.Completed), refused_task
         return horsies.Ok(0)
+    if data.mode in ('CHILD_NO_WAIT', 'CHILD_WAIT', 'CHILD_STOP'):
+        child = await ctx.start_child(_sr_limited_child, 1, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+        await ctx.sleep(timedelta(seconds=1))
+        if data.mode == 'CHILD_WAIT':
+            answers = await ctx.wait_all(child)
+            assert not isinstance(answers[0], horsies.Completed), answers
+        if data.mode == 'CHILD_STOP':
+            await ctx.stop_steps(child)
+        return horsies.Ok(0)
     refused_child = await ctx.run_child(_sr_limited_child, 1)
     assert not isinstance(refused_child, horsies.Completed), refused_child
     return horsies.Ok(0)
@@ -454,6 +463,31 @@ async def test_a_task_step_refused_by_a_full_run_limit_is_ended_without_a_run(db
         one = await rt.app.step(started.run, refused.number, _sr_limited)
         assert isinstance(one, horsies.Found), one
         _assert_ended_without_run(one.value.facts, horsies.StepKind.TASK)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['CHILD_NO_WAIT', 'CHILD_WAIT', 'CHILD_STOP'])
+async def test_a_refused_child_that_the_parent_never_waits_for_ends_the_parent_as_an_unlooked_failure(
+    db_url: str, mode: str
+) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        holder = await rt.app.start(_sr_limited_child, 0)
+        assert isinstance(holder, horsies.Started), holder
+        started = await rt.app.start(_sr_refused_parent, _SrIn(mode=mode))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.clock.advance(timedelta(seconds=2)), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        end = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
+    if mode != 'CHILD_NO_WAIT':
+        assert end == horsies.Completed(0), end
+        return
+    assert isinstance(end, horsies.NotCompleted), end
+    assert isinstance(end.reason, horsies.SystemFailure), end
+    assert end.reason.code is horsies.BuiltInCode.UNHANDLED_FAILED_OUTCOME, end
 
 
 @pytest.mark.integration

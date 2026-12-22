@@ -825,3 +825,76 @@ async fn a_wait_after_a_token_that_is_not_of_its_run_and_fact_is_refused_at_once
         );
     }
 }
+
+/// The parent is at the nesting depth limit, so its child is refused. The start
+/// tells the refusal in the first run of the body and in the replay.
+#[tokio::test]
+async fn the_start_of_a_refused_child_tells_the_refusal_and_a_replay_tells_the_same() {
+    let env = NotKnownEnv::new().await;
+    let parent = env.fx.start_parent(b"{}").await;
+    env.fx
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET depth = 32 WHERE id = $1",
+            &[&parent],
+        )
+        .await
+        .expect("set the depth of the parent");
+    let answers: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let body = {
+        let answers = Arc::clone(&answers);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let answers = Arc::clone(&answers);
+            Box::pin(async move {
+                let mut bytes = WireOut::new();
+                let input = bytes.slot(b"{}");
+                let call = WireCall {
+                    meta: serde_json::to_vec(&json!({
+                        "call": "start_child",
+                        "workflow_name": "dur.child",
+                        "plain_input": input,
+                        "when_parent_ends": "CANCEL",
+                        "end_hooks": [],
+                    }))
+                    .expect("the call"),
+                    values: bytes.into_values(),
+                };
+                let answer = answer_json(ctx.dispatch_wire_bytes(call).await);
+                answers.lock().expect("lock").push(answer);
+                ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        }
+    };
+    let first = env.run_parent(&body).await;
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
+    env.fx
+        .db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance clock");
+    let second = env.run_parent(&body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        second.outcome
+    );
+    let answers = answers.lock().expect("lock");
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(
+        answers[0]["refused"]["error_code"], "CHILD_DEPTH_LIMIT_REACHED",
+        "{answers:?}"
+    );
+    assert!(answers[0]["child_workflow_run_id"].is_string());
+}

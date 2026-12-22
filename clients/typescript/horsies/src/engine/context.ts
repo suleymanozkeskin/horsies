@@ -373,6 +373,8 @@ export interface PendingInternal<A> extends Pending<A> {
   readonly _childWorkflowRunId: string | null;
   readonly _outputSchema: Schema<unknown>;
   readonly _declaredErrors: readonly AnyErrorDefinition[];
+  /** The failure of a child that was refused at its start, as the ledger holds it until the body gets it from a wait. */
+  readonly _refusedStart?: object | undefined;
 }
 
 /** Internal metadata carried by a `ChildPending` child handle: the pending of the child, with its run ref. */
@@ -2216,6 +2218,41 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return Object.freeze(pending);
   }
 
+  /**
+   * The failure of a child that was refused at its start, registered as not looked at: a body that never waits for the
+   * child ends with `UNHANDLED_FAILED_OUTCOME`. `undefined`: the run of the child began.
+   */
+  #refusedStart(refused: CtxStartChildAns["refused"], declaredErrors: readonly AnyErrorDefinition[]): object | undefined {
+    if (refused === null) {
+      return undefined;
+    }
+
+    const failure = recordedFailure(
+      { ...STEP_FAILURE, site: "ctx.startChild" },
+      {
+        code: refused.errorCode,
+        message: refused.errorMessage ?? undefined,
+        data: undefined,
+        ended: endedFactsOf({ endedAt: refused.endedAt, cancelCause: null, deadlineCause: null }),
+      },
+      declaredErrors,
+      this.ledger,
+    );
+
+    if (typeof failure !== "object" || failure === null) {
+      throw new HorsiesDefect("ctx.startChild", `the refusal ${refused.errorCode} of a child start gives no outcome`);
+    }
+
+    return failure;
+  }
+
+  /** The body gets the outcome of the child of `pending` from a wait, or stops the child: its refusal is not hidden. */
+  #forgetRefusedStart(pending: PendingInternal<unknown>): void {
+    if (pending._refusedStart !== undefined) {
+      this.ledger?.looked(pending._refusedStart);
+    }
+  }
+
   async runStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -2445,6 +2482,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         def._signature.errors ?? [],
       ),
       run,
+      _refusedStart: this.#refusedStart(ans.refused, def._signature.errors ?? []),
     };
 
     return Object.freeze(pending);
@@ -3223,6 +3261,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
         const pending = members[ans.member] as unknown as PendingInternal<unknown>;
 
+        this.#forgetRefusedStart(pending);
+
         return decodeStepOutcome(
           ans.outcome,
           pending._outputSchema,
@@ -3313,6 +3353,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             // SAFETY: runtime check and wire contract guarantee this narrowed type.
             const pending = member as unknown as PendingInternal<unknown>;
 
+            this.#forgetRefusedStart(pending);
+
             results.push(
               decodeStepOutcome(
                 item.outcome,
@@ -3388,6 +3430,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     const call = encodeCtxStopSteps({ handles });
     await this.#dispatch(call, decodeCtxStopStepsAnswer, "CANCEL_RUN");
+
+    for (const stopped of pending) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      this.#forgetRefusedStart(stopped as unknown as PendingInternal<unknown>);
+    }
   }
 
   async sleep(until: Duration | Date): Promise<void> {

@@ -366,6 +366,8 @@ pipeline bad-x: rejected bad-x; squares 14
 
 `run_child` has no such argument: the parent waits, so the child ends before the parent can.
 
+A full run limit with `WhenFull.REFUSE`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `run_child` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stop_steps` ends with `UNHANDLED_FAILED_OUTCOME`.
+
 `deadline` is a `timedelta` for this child. Omitted, the child uses its own definition. `ctx.stop_steps(*pending)` asks open children to stop: each ends `Cancelled(CANCELLED_BY_PARENT)`.
 
 A signal goes only to the run that it names. A parent forwards a signal to its own child with `await ctx.signal(pending.run, payload)`. A signal sent to the parent is never routed to the child.

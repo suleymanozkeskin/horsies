@@ -601,6 +601,30 @@ pub struct DurableHandle {
     pub child_workflow_run_id: Option<Uuid>,
 }
 
+/// A child whose start a body asked for: its handle, and whether a run began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedChild {
+    pub handle: DurableHandle,
+    pub start: ChildStart,
+}
+
+/// Whether the start of a child began a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildStart {
+    Began,
+    /// The child was refused at its start (its full run limit, the nesting
+    /// depth): its step ended failed with this failure and has no run.
+    Refused(ChildRefusal),
+}
+
+/// The failure of a child that was refused at its start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRefusal {
+    pub error_code: String,
+    pub error_message: Option<String>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
 /// Decoded outcome of a completed, failed, cancelled, or released durable step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DurableStepOutcome {
