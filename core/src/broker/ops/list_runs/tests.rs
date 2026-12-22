@@ -785,12 +785,20 @@ async fn a_list_of_open_runs_reads_no_ended_run() {
     assert!(active_runs.items.is_empty());
 
     let client = crate::test_support::connect(h.db.url()).await;
-    let active = "NULL, NULL, '{1}', NULL, NULL, NULL, 11, NULL";
+    // One version: PostgreSQL gives the removed rows as a rounded mean of the
+    // loops, and the statement loops once for each version.
+    let active_of =
+        |workflow: &str| format!("'{workflow}', 1, '{{1}}', NULL, NULL, NULL, 11, NULL");
     let statement = super::read::workflow_runs_statement(WorkflowRunScope::InState(
         WorkflowRunStateCode::Active,
     ));
-    let read = run_rows_read_by(&client, statement, active).await;
-    assert_eq!(read, 1.0, "the paused run is the one open run");
+    let of_ended = run_rows_read_by(&client, statement, &active_of("wf.main")).await;
+    assert_eq!(of_ended, 0.0, "both runs of the version ended");
+    let of_paused = run_rows_read_by(&client, statement, &active_of("wf.grandchild")).await;
+    assert_eq!(
+        of_paused, 1.0,
+        "the paused run is the one open run of the version"
+    );
     h.teardown().await;
 }
 
