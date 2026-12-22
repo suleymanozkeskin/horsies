@@ -191,9 +191,8 @@ describe("a shared async body", () => {
       });
     }, TIMEOUT_MS);
 
-    // It fails. At the timeout of an inline step the engine ends the attempt and suspends the run. It does not wait for
-    // the body, which goes on. The first claim after the delay of the retry starts the next attempt beside that body.
-    test.failing(`that goes on after its timeout as an inline step does not work any more when its retry starts [${runtime}]`, async () => {
+    // The wake-up writes the end of the attempt when its body ended, so the retry starts after that.
+    test(`that goes on after its timeout as an inline step does not work any more when its retry starts [${runtime}]`, async () => {
       await served(runtime, runtimePath, async (program) => {
         const { app, file } = program;
         const started = await app.start(RUNS_INLINE, file);

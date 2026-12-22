@@ -80,10 +80,6 @@ async def test_a_body_that_leaves_a_call_in_a_thread_completes_with_what_it_retu
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='the core drops the body of an inline step at its timeout and starts the retry, while a body that caught the cancel goes on',
-)
 async def test_a_retry_of_an_inline_step_starts_only_after_the_body_of_the_earlier_attempt_stopped(
     db_url: str, tmp_path: pathlib.Path
 ) -> None:

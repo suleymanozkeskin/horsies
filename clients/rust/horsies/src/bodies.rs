@@ -174,11 +174,10 @@ fn first_event_of_run() -> FirstEvent {
 
 /// The result of a task body that returned `returned`.
 ///
-/// The encode is the work of horsies, not of the body: the timeout of the run does not count it, and it holds back no
-/// other run of the process. One timeout counts it: the one of a blocking inline step, because the wake-up counts the
-/// time until the thread of the body ends. After a timeout or a stop nothing is encoded: `StopRequested` leaves the end
-/// of the run to that stop. A body that answered a stop request itself keeps its answer, and the core reads it against
-/// the stop.
+/// The encode is the work of horsies, not of the body: the timeout of the run or of the inline step does not count it,
+/// and it holds back no other run of the process. After a timeout or a stop nothing is encoded: `StopRequested` leaves
+/// the end of the run to that stop. A body that answered a stop request itself keeps its answer, and the core reads it
+/// against the stop.
 fn result_of_return<T: serde::Serialize, E: HorsiesError>(
     returned: Result<T, AttemptStop<E>>,
 ) -> RawTaskResult {
