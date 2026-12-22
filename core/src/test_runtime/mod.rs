@@ -961,6 +961,8 @@ mod limit_deadline_tests;
 #[cfg(test)]
 mod lost_reply_tests;
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod seat_tests;

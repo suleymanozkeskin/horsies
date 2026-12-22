@@ -52,6 +52,7 @@ use std::collections::BTreeMap;
 pub(super) mod app_relay_bodies;
 pub(super) mod left_call_bodies;
 pub(super) mod loss_bodies;
+pub(crate) mod parity_app;
 pub(super) mod relay_bodies;
 pub(super) mod segment_bodies;
 pub(super) mod step_bodies;
@@ -295,6 +296,7 @@ fn test_app() -> ChildApp {
     segment_bodies::register(&mut registry, &mut workflows);
     let mut database_steps = BTreeMap::new();
     step_bodies::register(&mut database_steps, &mut workflows);
+    parity_app::register(&mut registry, &mut database_steps, &mut workflows);
     let code = AppCode::new(AppCodeParts {
         tasks: registry,
         database_steps,

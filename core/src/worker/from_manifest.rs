@@ -112,6 +112,8 @@ mod notices;
 mod ops_drain_tests;
 #[cfg(test)]
 mod own_stop_served_tests;
+#[cfg(test)]
+pub(crate) mod parity_worker;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
@@ -167,6 +169,8 @@ pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;
 pub use supervision::{ServiceLoop, ServiceLoopCause, ServiceLoopDeath};
+#[cfg(test)]
+pub(crate) use test_child::parity_app;
 pub use wake_ups::UnhostedWakeUps;
 
 use std::sync::Arc;
