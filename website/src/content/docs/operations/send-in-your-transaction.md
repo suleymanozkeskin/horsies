@@ -29,6 +29,8 @@ Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connecti
 
 The caller transaction has the calls `send`, `send_keyed`, `send_batch`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun` and `rerun_keyed`. Each takes the arguments of the same call of the app.
 
+To start a run once and give it a signal in the same transaction, use `signal_or_start`. A `start_keyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
+
 A call in a caller transaction gives one of these:
 
 | Outcome | Meaning |
