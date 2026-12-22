@@ -239,6 +239,22 @@ async def test_a_program_that_a_task_of_horsies_worker_starts_serves_its_own_app
     assert isinstance(ended, horsies.Completed) and ended.value == 0, (ended, pathlib.Path(program.output_file).read_text())
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_drained_worker_ends_its_serve_with_the_drain_as_the_cause(db_url: str, tmp_path: pathlib.Path) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_async_script.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            health = await app.ops.health()
+            assert isinstance(health, horsies.Found) and len(health.value.workers) == 1, health
+            drained = await app.ops.drain_worker(health.value.workers[0].id, reason='the test drains the worker')
+            assert isinstance(drained, horsies.Applied), drained
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 0, (code, out)
+    assert 'serve ended: Ok(WorkerStopped(cause=<WorkerStopCause.DRAIN_REQUEST:' in out, out
+
+
 def _rename_database(admin_url: str, name: str, new_name: str) -> None:
     with psycopg.connect(admin_url, autocommit=True) as connection:
         connection.execute(
