@@ -39,7 +39,9 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::broker::terminalization::{
+    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, ErrorDataOverLimit,
+};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
@@ -6245,13 +6247,31 @@ struct DeclaredEndError<'a> {
     data_plain: Option<&'a [u8]>,
 }
 
+/// The size of the error data `plain` of the run when it is above its stored value limit
+/// once the codec encoded it. Calls the codec.
+fn error_data_over_limit(ctx: &DurableContext, plain: &[u8]) -> Option<ErrorDataOverLimit> {
+    let context = CodecContext {
+        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
+        role: CodecRole::ErrorData,
+    };
+    let limit = Some(ctx.stored_value_limit);
+    match encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit) {
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            Some(ErrorDataOverLimit {
+                actual_bytes: actual,
+                limit_bytes: limit,
+            })
+        }
+        Ok(_) | Err(_) => None,
+    }
+}
+
 /// The stored form of the end that a body returned: its result, or its failure with the
-/// code, the message and the error data. `None`: the end has no value. Error data above
-/// the stored value limit is left out, as the end of a task run leaves it out
-/// (`broker::terminalization`). Calls the codec; writes nothing.
+/// code, the message and the error data. `None`: the end has no value. The caller
+/// replaced a value above the stored value limit with the failure `RESULT_TOO_LARGE`.
+/// Calls the codec; writes nothing.
 ///
-/// Errors: the quarantine of a run whose value the codec does not encode for another cause
-/// than its size.
+/// Errors: the quarantine of a run whose value the codec does not encode.
 fn stored_end_of_return(
     ctx: &DurableContext,
     intended_end: i16,
@@ -6286,11 +6306,10 @@ fn stored_end_of_return(
     else {
         return Ok(None);
     };
-    let data_stored = match data_plain.map(|plain| encode(plain, CodecRole::ErrorData)) {
-        None | Some(Err(ValueCodecError::StoredSizeExceeded { .. })) => None,
-        Some(Ok(stored)) => Some(stored),
-        Some(Err(cause)) => return Err(refused("the error data", cause)),
-    };
+    let data_stored = data_plain
+        .map(|plain| encode(plain, CodecRole::ErrorData))
+        .transpose()
+        .map_err(|cause| refused("the error data", cause))?;
     Ok(Some(encode_step_error_envelope(
         code,
         message,
@@ -6315,6 +6334,19 @@ async fn settle_durable_terminal_return(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
+    // Error data above the limit ends the run as a result above the limit does.
+    let too_large = error_spec.and_then(|error| {
+        let over = error_data_over_limit(ctx, error.data_plain?)?;
+        Some(over.message_of(error.code))
+    });
+    let error_spec = match &too_large {
+        Some(message) => Some(DeclaredEndError {
+            code: BuiltInCode::ResultTooLarge.as_str(),
+            message: Some(message.as_str()),
+            data_plain: None,
+        }),
+        None => error_spec,
+    };
     let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
     if stored_end.is_err() {
         // The refused value quarantines the run, and a quarantine waits for the rounds.

@@ -24,7 +24,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `RETURN_TYPE_MISMATCH` | The body returned a value that does not fit the declared output or error types. |
 | `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult`. |
 | `STORED_INPUT_UNREADABLE` | The stored input could not be decoded into the input type. |
-| `RESULT_TOO_LARGE` | The result is over the size limit of a stored value. |
+| `RESULT_TOO_LARGE` | The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. |
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |

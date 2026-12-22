@@ -2689,7 +2689,7 @@ promise = "stored_value_limit refuses oversized values."
 id = "T04p"
 area = "Task additions and schedules"
 status = "planned"
-promise = "A result over the limit ends RESULT_TOO_LARGE, never retried."
+promise = "A result over the limit ends RESULT_TOO_LARGE, never retried. So does an error whose data is over the limit, and the message names that error."
 
 [[promises]]
 id = "T05p"

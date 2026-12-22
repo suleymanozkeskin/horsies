@@ -76,7 +76,6 @@ impl EndBatchWriter for MockWriter {
                             next_attempt: None,
                             retry_due_at: None,
                             converted_to_result_too_large: false,
-                            dropped_oversized_error_data: false,
                         },
                     )
                 })
@@ -498,7 +497,6 @@ pub(super) fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
                     next_attempt: None,
                     retry_due_at: None,
                     converted_to_result_too_large: false,
-                    dropped_oversized_error_data: false,
                 },
             )
         })
@@ -1151,7 +1149,6 @@ impl EndBatchWriter for BadAnswerWriter {
             next_attempt: None,
             retry_due_at: None,
             converted_to_result_too_large: false,
-            dropped_oversized_error_data: false,
         };
         let results = match self.mode {
             BadWriterMode::TooFew => Vec::new(),
@@ -1247,7 +1244,6 @@ impl EndBatchWriter for RecordingDeadlineWriter {
                         next_attempt: None,
                         retry_due_at: None,
                         converted_to_result_too_large: false,
-                        dropped_oversized_error_data: false,
                     },
                 )
             })

@@ -1483,9 +1483,8 @@ CREATE TABLE horsies_task_run_ends (
                                           -- row)
     error_data bytea NULL,                -- origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error
                                           -- other than its message (the declared data value, retry_after, the
-                                          -- expected and the actual type of RETURN_TYPE_MISMATCH;: message_cut_bytes
-                                          -- when the message was cut, and data_not_stored_bytes when the data was not
-                                          -- stored); written by the end batch only; NULL on every other end path. Not
+                                          -- expected and the actual type of RETURN_TYPE_MISMATCH). Data over the stored
+                                          -- value limit ends the attempt with RESULT_TOO_LARGE; written by the end batch only; NULL on every other end path. Not
                                           -- a feed column
     CONSTRAINT horsies_task_run_ends_pkey PRIMARY KEY (task_run_id, retention_class_id),
     CONSTRAINT horsies_task_run_ends_outcome_known CHECK (outcome IN (1, 2, 3, 4)),

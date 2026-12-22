@@ -100,7 +100,7 @@ use crate::broker::outbox::task_caller::send_in_caller_with_origin;
 use crate::broker::outbox::{CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
-    EndTaskRunRetry,
+    EndTaskRunRetry, ErrorDataOverLimit,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
@@ -1950,8 +1950,8 @@ async fn end_failed(
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     let named = RollbackLog::of_open(call, step, open);
-    let error_data = match stored_error_data(call, failure.error_data.as_deref()) {
-        Ok(error_data) => error_data,
+    let (failure, error_data, then) = match failure_to_store(call, failure, then) {
+        Ok(to_store) => to_store,
         Err(error) => {
             roll_back_attempt(tx, named, deadline).await;
             return Err(error);
@@ -2076,15 +2076,18 @@ async fn undo_body_in(
     restore_engine_session(tx, log, deadline).await
 }
 
-/// The stored form of a failure's error data. Data above the stored value
-/// limit is dropped (the rule of every attempt end); any other codec
-/// failure quarantines the run.
-fn stored_error_data(
+/// `failure` with the stored form of its error data, and what follows it. Data
+/// above the stored value limit ends the step with `RESULT_TOO_LARGE`, as an
+/// output does (the rule of every attempt end).
+///
+/// Errors: any other codec failure quarantines the run.
+fn failure_to_store(
     call: &DatabaseStepCall<'_>,
-    plain: Option<&[u8]>,
-) -> Result<Option<Vec<u8>>, DurableBodyError> {
-    let Some(plain) = plain else {
-        return Ok(None);
+    failure: AttemptFailure,
+    then: AfterFailure,
+) -> Result<(AttemptFailure, Option<Vec<u8>>, AfterFailure), DurableBodyError> {
+    let Some(plain) = failure.error_data.as_deref() else {
+        return Ok((failure, None, then));
     };
     let context = CodecContext {
         root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
@@ -2092,8 +2095,20 @@ fn stored_error_data(
     };
     let limit = Some(call.req.config.stored_value_limit);
     match encode_stored_bytes(Some(call.codec), plain, &context, limit) {
-        Ok(stored) => Ok(Some(stored)),
-        Err(ValueCodecError::StoredSizeExceeded { .. }) => Ok(None),
+        Ok(stored) => Ok((failure, Some(stored), then)),
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            let over = ErrorDataOverLimit {
+                actual_bytes: actual,
+                limit_bytes: limit,
+            };
+            let too_large = AttemptFailure {
+                seat_end: failure.seat_end,
+                error_code: ErrorCodeText::engine_written(BuiltInCode::ResultTooLarge.as_str()),
+                error_message: Some(over.message_of(failure.error_code.as_str())),
+                error_data: None,
+            };
+            Ok((too_large, None, AfterFailure::EndStep))
+        }
         Err(error) => Err(DurableBodyError::Quarantine(
             QuarantineDetail::record_unreadable(
                 UnreadableRecord::ValueToStore,
