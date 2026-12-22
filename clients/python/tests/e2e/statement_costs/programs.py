@@ -164,7 +164,7 @@ async def fan_out(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wo
 async def stops(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for _ in range(value.count):
         pending = await ctx.start_step(slow, STOPPED_STEP_SECONDS)
-        horsies.ignore(await ctx.stop_steps(pending))
+        await ctx.stop_steps(pending)
     return horsies.Ok(value.count)
 
 
@@ -175,7 +175,7 @@ async def stops(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Work
 async def first_waits(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         pending = await ctx.start_step(echo, number)
-        await ctx.wait_first(pending)
+        assert isinstance(await ctx.wait_first(pending, until=SIGNAL_WINDOW), horsies.First)
     return horsies.Ok(value.count)
 
 
