@@ -23,7 +23,7 @@ import sys
 import threading
 from types import FrameType
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, Literal, NoReturn
 
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
@@ -39,8 +39,14 @@ _LOOP_TICK_SECONDS: Final[float] = 0.1
 _HOST_THREAD_STACK_BYTES: Final[int] = 8 * 1024 * 1024
 _HOST_THREAD_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
 
-type AppParts = tuple[Definitions, Worker | None, ValueCodec | None, list[tuple[str, Callable[[object], None]]]]
-"""`(definitions, worker, value_codec, notice_handlers)` of an app."""
+type AppParts = tuple[
+    Definitions,
+    Worker | None,
+    ValueCodec | None,
+    list[tuple[str, Callable[[object], None]]],
+    Literal['TEXT', 'JSON'],
+]
+"""`(definitions, worker, value_codec, notice_handlers, log_format)` of an app. `log_format` is its `Telemetry.logs`."""
 
 
 def _sigterm_noop(_signum: int, _frame: FrameType | None) -> None:
@@ -54,22 +60,28 @@ def install_child_signal_handlers() -> None:
         signal.signal(signal.SIGTERM, _sigterm_noop)
 
 
-# SAFETY: `app_obj` is the object that the locator names, of any type; the isinstance check below refuses anything but `AsyncHorsies` or `Horsies`.
-def _extract_app_parts(app_obj: object) -> AppParts:
-    """Extract `(definitions, worker, value_codec, notice_handlers)` from `AsyncHorsies` or `Horsies`."""
+# SAFETY: `app_obj` is the object that the locator names, of any type; the match below refuses anything but `AsyncHorsies` or `Horsies`.
+def extract_app_parts(app_obj: object) -> AppParts:
+    """Extract `(definitions, worker, value_codec, notice_handlers, log_format)` from `AsyncHorsies` or `Horsies`."""
     from horsies._app import AsyncHorsies
     from horsies._blocking import Horsies
 
-    if isinstance(app_obj, (AsyncHorsies, Horsies)):
-        return (
-            app_obj._definitions,
-            app_obj._worker,
-            app_obj._value_codec,
-            list(app_obj._notice_handlers),
-        )
-    raise HorsiesDefect(
-        'worker',
-        f'the loaded app object must be AsyncHorsies or Horsies, got {type(app_obj).__name__}',
+    match app_obj:
+        case AsyncHorsies():
+            log_format = app_obj._core.log_format()
+        case Horsies():
+            log_format = app_obj._core.client.log_format()
+        case _:
+            raise HorsiesDefect(
+                'worker',
+                f'the loaded app object must be AsyncHorsies or Horsies, got {type(app_obj).__name__}',
+            )
+    return (
+        app_obj._definitions,
+        app_obj._worker,
+        app_obj._value_codec,
+        list(app_obj._notice_handlers),
+        log_format,
     )
 
 
@@ -118,13 +130,13 @@ def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
     os._exit(_core.protocol_numbers().boot_failed_exit_code)
 
 
-# SAFETY: `app_obj` is the object that the locator names, of any type; `_extract_app_parts` refuses anything but `AsyncHorsies` or `Horsies`.
+# SAFETY: `app_obj` is the object that the locator names, of any type; `extract_app_parts` refuses anything but `AsyncHorsies` or `Horsies`.
 def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     """Serve a child host on `socket_fd` for `worker_pid` using an already-loaded app object. The signal
     dispositions are installed here only on the main thread; `child_entry` installs them before it uses a thread."""
     if threading.current_thread() is threading.main_thread():
         install_child_signal_handlers()
-    definitions, worker, value_codec, notice_handlers = _extract_app_parts(app_obj)
+    definitions, worker, value_codec, notice_handlers, log_format = extract_app_parts(app_obj)
     host_loop = _core.CoreHostLoop()
 
     try:
@@ -150,6 +162,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
                 code_dict,
                 notice_handlers,
                 host_loop,
+                log_format,
             )
             result_box[0] = exit_code
         except BaseException as error:

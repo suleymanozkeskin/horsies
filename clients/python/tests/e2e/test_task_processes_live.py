@@ -380,3 +380,6 @@ async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_
     assert set(codes) == {horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS}, codes
     assert later == horsies.Completed(8)
 
+
+# Public names of the shared live-worker helpers: other test modules import these.
+until = _until
