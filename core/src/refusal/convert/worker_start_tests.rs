@@ -102,6 +102,45 @@ fn a_setting_that_the_check_passes_and_the_start_refuses_is_a_defect() {
     );
 }
 
+#[test]
+fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_then() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let cases = [
+        (
+            registry(RegistrationError::InvalidDeclaration(
+                "schedule `s` invalid pattern".to_owned(),
+            )),
+            "schedule `s` invalid pattern",
+        ),
+        (
+            WorkerStartRefused::Scheduler(SchedulerConfigError::CheckIntervalOutOfRange {
+                seconds: 0,
+            }),
+            "check_interval_seconds must be within",
+        ),
+        (
+            WorkerStartRefused::BeatThreads(std::io::Error::other("no more threads")),
+            "no more threads",
+        ),
+    ];
+    let expected: Vec<&str> = cases.iter().map(|(_, text)| *text).collect();
+    for (refused, _) in cases {
+        let _defect = defect_cause_of(refused);
+    }
+    let _code = deploy_code_of(registry(RegistrationError::HostNameInvalid {
+        bytes: 0,
+        maximum: 255,
+    }));
+    let records = capture.events();
+    assert_eq!(records.len(), expected.len(), "{records:?}");
+    for (record, text) in records.iter().zip(expected) {
+        assert_eq!(record.level, tracing::Level::ERROR);
+        let cause = record.field("cause").expect("the record has the cause");
+        assert!(cause.contains(text), "{cause}");
+    }
+}
+
 /// The deploy code of a refused start.
 fn deploy_code_of(refused: WorkerStartRefused) -> DeployCode {
     let RefusalKind::Deploy(code) = kind_of(refused) else {
