@@ -32,6 +32,8 @@
     clippy::unused_result_ok
 )]
 
+use std::fmt::Display;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -44,6 +46,7 @@ use super::{
     Transaction, WorkDeadline, RELEASE_SAVEPOINT_FIRE_SLOT, ROLLBACK_SAVEPOINT_FIRE_SLOT,
     SAVEPOINT_FIRE_SLOT,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::column;
 use crate::broker::registries::{RetentionFamily, RunLimitScope};
 use crate::catalog::WorkflowOrigin;
@@ -247,9 +250,10 @@ async fn read_run_limit_max_open_in_tx(
         .await
         .map_err(BrokerError::from)?;
     let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "run limit {limit_name:?} refused a fire and has no row"
-        ))
+        ContractBreach::row_missing(
+            format!("run limit {limit_name:?}, which refused a fire,"),
+            "horsies_run_limits",
+        )
     })?;
     Ok(column(&row, &READ_RUN_LIMIT_MAX_OPEN, "max_open").map_err(BrokerError::from)?)
 }
@@ -320,6 +324,21 @@ impl<'a> UnwrittenFire<'a> {
     }
 }
 
+impl UnwrittenFire<'_> {
+    /// The error of a fire whose send or start was refused for `cause`, which a
+    /// fire of a registered definition does not meet. Pure.
+    fn refused_by(&self, cause: impl Display) -> ScheduleError {
+        ContractBreach::impossible(
+            format!(
+                "the fire of schedule {:?} at {}",
+                self.schedule, self.fire_time
+            ),
+            format!("its run was refused: {cause}"),
+        )
+        .into()
+    }
+}
+
 /// Why the write of a fire's run did not apply.
 enum FireFailure {
     Refused(FireRefusal),
@@ -354,7 +373,7 @@ async fn load_probe_scope_in_tx(
     def: &StoredScheduleDefRow,
     deadline: WorkDeadline,
 ) -> Result<ProbeScope, ScheduleError> {
-    let kind = FireTargetKind::of_stored(def.target_kind, &def.name);
+    let kind = FireTargetKind::of_stored(def.target_kind, &def.name)?;
     let target_classes =
         load_family_retention_classes_in_tx(tx, log, kind.family(), deadline).await?;
     let other_classes =
@@ -372,8 +391,8 @@ async fn load_probe_scope_in_tx(
 /// Errors: `ScheduleTargetNotRegistered` (no queued task of the id, no
 /// version of the workflow); `InputFieldRunLimitNotSupported` (the target's
 /// run limit keys on an input field, which the scheduler cannot read); a
-/// failed statement. Panics on a definition whose target id does not match
-/// its kind (its CHECK pairs them).
+/// failed statement; a definition whose target id does not match its kind (its
+/// CHECK pairs them).
 async fn load_target_runs_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -403,11 +422,16 @@ async fn load_target_runs_in_tx(
             load_workflow_fire_target_in_tx(tx, log, def, (workflow_id, version), codec, deadline)
                 .await?,
         ),
-        (FireTargetKind::Task | FireTargetKind::Workflow, task, workflow) => panic!(
-            "schedule {:?}: target kind {kind:?} with task {task:?} and workflow and version \
-             {workflow:?} breaks its definition CHECK",
-            def.name
-        ),
+        (FireTargetKind::Task | FireTargetKind::Workflow, task, workflow) => {
+            return Err(ContractBreach::impossible(
+                format!("schedule {:?}", def.name),
+                format!(
+                    "its target kind {kind:?} comes with the task {task:?} and the workflow and \
+                     version {workflow:?}"
+                ),
+            )
+            .into())
+        }
     };
     Ok(runs)
 }
@@ -463,9 +487,9 @@ async fn load_workflow_fire_target_in_tx(
 /// The run limit that a fire of `version` declares: the whole limit, or the
 /// creating run's limit with no creating run (a fire is a root start).
 ///
-/// Errors: `InputFieldRunLimitNotSupported` for a limit keyed on an input
-/// field. Panics on a limit with no scope or a scope with no limit (the
-/// version's CHECK pairs them) or an unknown scope.
+/// Errors: a key field that the stored input does not hold as a key text; a
+/// limit with no scope or a scope with no limit (the version's CHECK pairs
+/// them), an unknown scope, or a limit keyed on an input field that names none.
 fn declared_fire_limit(
     workflow_name: &str,
     version: i16,
@@ -475,29 +499,32 @@ fn declared_fire_limit(
     (schedule_name, stored_input): (&str, &[u8]),
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<Option<DeclaredRunLimitBinding>, ScheduleError> {
+    let target = format!("version {version} of workflow {workflow_name:?}");
     let (scope, limit_name) = match (scope, limit_name) {
         (None, None) => return Ok(None),
         (Some(scope), Some(limit_name)) => (scope, limit_name),
-        (scope, limit_name) => panic!(
-            "version {version} of workflow {workflow_name:?}: run limit {limit_name:?} and scope \
-             {scope:?} break the run limit shape CHECK"
-        ),
+        (scope, limit_name) => {
+            return Err(ContractBreach::impossible(
+                target,
+                format!("it has the run limit {limit_name:?} with the scope {scope:?}"),
+            )
+            .into())
+        }
     };
-    let scope = RunLimitScope::from_i16(scope).unwrap_or_else(|cause| {
-        panic!("version {version} of workflow {workflow_name:?}: run limit scope: {cause}")
-    });
+    let scope = RunLimitScope::from_i16(scope)
+        .map_err(|cause| ContractBreach::does_not_decode(&target, cause))?;
     match scope {
         RunLimitScope::WholeLimit => Ok(Some(DeclaredRunLimitBinding::whole(limit_name))),
         RunLimitScope::CreatingRun => Ok(Some(DeclaredRunLimitBinding::creating_run(
             limit_name, None,
         ))),
         RunLimitScope::InputField => {
-            let Some(field) = key_field else {
-                panic!(
-                    "version {version} of workflow {workflow_name:?}: run limit {limit_name:?} \
-                     has scope InputField and no key field"
-                );
-            };
+            let field = key_field.ok_or_else(|| {
+                ContractBreach::fact_missing(
+                    format!("run limit {limit_name:?} of {target}"),
+                    "key field, and its scope is an input field",
+                )
+            })?;
             let key_json =
                 schedule_input_field_key_json(codec, schedule_name, stored_input, field)?;
             Ok(Some(DeclaredRunLimitBinding::input_field(
@@ -582,14 +609,17 @@ fn prepared_workflow_fire(
 /// Whether a found run of the target's family `kind` is this schedule's fire
 /// of this definition. Pure.
 ///
-/// Panics on an origin outside the run table's CHECK.
+/// Errors: an origin outside the CHECK of the run table.
 fn holder_of(
     kind: FireTargetKind,
     existing: &ExistingFireRun,
     fire_id: Uuid,
     schedule_name_id: i32,
     request_digest: Uuid,
-) -> FireHolder {
+) -> Result<FireHolder, ContractBreach> {
+    let outside = |run: &str| {
+        ContractBreach::outside_its_set(format!("{run} {fire_id}"), "origin", existing.origin)
+    };
     let fired_by_a_schedule = match kind {
         FireTargetKind::Task => match TaskRunOrigin::from_db_code(existing.origin) {
             Some(TaskRunOrigin::ScheduleFire) => true,
@@ -602,10 +632,7 @@ fn holder_of(
                 | TaskRunOrigin::SentByDurableFunction
                 | TaskRunOrigin::SentByTaskRun,
             ) => false,
-            None => panic!(
-                "a task run has origin {}, outside its CHECK",
-                existing.origin
-            ),
+            None => return Err(outside("task run")),
         },
         FireTargetKind::Workflow => match WorkflowOrigin::from_db_code(existing.origin) {
             Some(WorkflowOrigin::ScheduleFire) => true,
@@ -617,20 +644,16 @@ fn holder_of(
                 | WorkflowOrigin::EndHook
                 | WorkflowOrigin::StartedByTaskRun,
             ) => false,
-            None => panic!(
-                "a workflow run has origin {}, outside its CHECK",
-                existing.origin
-            ),
+            None => return Err(outside("workflow run")),
         },
     };
     let this_fire = fired_by_a_schedule
         && existing.schedule_name_id == Some(schedule_name_id)
         && existing.request_digest == Some(request_digest);
-    if this_fire {
-        FireHolder::ThisFire
-    } else {
-        FireHolder::AnotherRun(FiredRun::of_target(kind, fire_id))
-    }
+    Ok(match this_fire {
+        true => FireHolder::ThisFire,
+        false => FireHolder::AnotherRun(FiredRun::of_target(kind, fire_id)),
+    })
 }
 
 /// Reads who holds the fixed fire id of `slot`: the run table of the
@@ -661,7 +684,7 @@ async fn probe_holder_in_tx(
             slot.fire_id,
             slot.schedule_name_id,
             def.request_digest,
-        ));
+        )?);
     }
     let other = scope.kind.other();
     let in_other_family = probe_existing_fire_run_in_tx(
@@ -781,6 +804,9 @@ fn task_fire_failure(fire: &UnwrittenFire<'_>, error: SendTaskError) -> FireFail
         }),
         SendTaskError::TaskRunIdConflict { .. } => FireFailure::RunIdTaken,
         SendTaskError::Broker(error) => FireFailure::Error(ScheduleError::Broker(error)),
+        SendTaskError::OutcomeUnknown { source, .. } => {
+            FireFailure::Error(BrokerError::from(source).into())
+        }
         other @ (SendTaskError::Validation(_)
         | SendTaskError::ClusterSettingsNotRegistered
         | SendTaskError::ClientClockSkewTooLarge { .. }
@@ -791,14 +817,7 @@ fn task_fire_failure(fire: &UnwrittenFire<'_>, error: SendTaskError) -> FireFail
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::RunLimitOfDefinitionDiffers { .. }
-        | SendTaskError::KeyConflict { .. }
-        | SendTaskError::OutcomeUnknown { .. }) => FireFailure::Error(
-            BrokerError::HistoryReadContract(format!(
-                "unexpected send refusal firing schedule {:?} at {}: {other}",
-                fire.schedule, fire.fire_time
-            ))
-            .into(),
-        ),
+        | SendTaskError::KeyConflict { .. }) => FireFailure::Error(fire.refused_by(other)),
     }
 }
 
@@ -845,13 +864,9 @@ fn workflow_fire_failure(fire: &UnwrittenFire<'_>, error: StartWorkflowError) ->
         }
         StartWorkflowError::Broker(error) => FireFailure::Error(ScheduleError::Broker(error)),
         other @ (StartWorkflowError::Validation(_)
-        | StartWorkflowError::ClusterSettingsNotRegistered) => FireFailure::Error(
-            BrokerError::HistoryReadContract(format!(
-                "unexpected start refusal firing schedule {:?} at {}: {other}",
-                fire.schedule, fire.fire_time
-            ))
-            .into(),
-        ),
+        | StartWorkflowError::ClusterSettingsNotRegistered) => {
+            FireFailure::Error(fire.refused_by(other))
+        }
         defect @ (StartWorkflowError::OutcomeUnknown { .. }
         | StartWorkflowError::KeyConflict { .. }
         | StartWorkflowError::ClientClockSkewTooLarge { .. }
@@ -1000,20 +1015,65 @@ mod pure_tests {
         for kind in [FireTargetKind::Task, FireTargetKind::Workflow] {
             let held = FiredRun::of_target(kind, fire_id);
             let this = holder_of(kind, &found(2, Some(4), Some(digest)), fire_id, 4, digest);
-            assert!(matches!(this, FireHolder::ThisFire));
-            let other_digest = holder_of(
-                kind,
-                &found(2, Some(4), Some(Uuid::nil())),
-                fire_id,
-                4,
-                digest,
+            assert!(matches!(this, Ok(FireHolder::ThisFire)));
+            for another in [
+                found(2, Some(4), Some(Uuid::nil())),
+                found(2, Some(5), Some(digest)),
+                found(1, None, Some(digest)),
+            ] {
+                let holder = holder_of(kind, &another, fire_id, 4, digest);
+                assert!(matches!(holder, Ok(FireHolder::AnotherRun(run)) if run == held));
+            }
+        }
+    }
+
+    #[test]
+    fn a_found_run_with_an_origin_outside_its_check_is_an_error_that_names_the_run() {
+        let fire_id = Uuid::from_u128(9);
+        for (kind, run) in [
+            (FireTargetKind::Task, "task run"),
+            (FireTargetKind::Workflow, "workflow run"),
+        ] {
+            let Err(refused) = holder_of(kind, &found(99, None, None), fire_id, 4, Uuid::nil())
+            else {
+                panic!("the origin 99 of a {run} has no meaning");
+            };
+            assert_eq!(
+                refused.to_string(),
+                format!("{run} {fire_id} has the origin 99, outside its CHECK")
             );
-            assert!(matches!(other_digest, FireHolder::AnotherRun(run) if run == held));
-            let other_schedule =
-                holder_of(kind, &found(2, Some(5), Some(digest)), fire_id, 4, digest);
-            assert!(matches!(other_schedule, FireHolder::AnotherRun(run) if run == held));
-            let a_send = holder_of(kind, &found(1, None, Some(digest)), fire_id, 4, digest);
-            assert!(matches!(a_send, FireHolder::AnotherRun(run) if run == held));
+        }
+    }
+
+    #[test]
+    fn a_version_whose_run_limit_columns_do_not_fit_is_an_error_that_names_the_version() {
+        for (scope, limit, text) in [
+            (
+                Some(1),
+                None,
+                "it has the run limit None with the scope Some(1)",
+            ),
+            (
+                None,
+                Some("lim"),
+                "it has the run limit Some(\"lim\") with the scope None",
+            ),
+            (Some(9), Some("lim"), "holds the unknown code 9"),
+            (
+                Some(2),
+                Some("lim"),
+                "has no key field, and its scope is an input field",
+            ),
+        ] {
+            let limit = limit.map(str::to_owned);
+            let refused = declared_fire_limit("wf", 1, scope, limit, None, ("sched", b"{}"), None)
+                .expect_err(text)
+                .to_string();
+            assert!(
+                refused.contains("version 1 of workflow \"wf\""),
+                "{refused}"
+            );
+            assert!(refused.contains(text), "{refused}");
         }
     }
 

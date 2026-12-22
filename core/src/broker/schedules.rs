@@ -39,6 +39,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     required_column, roll_back, RowDecodeError, StatementLog,
@@ -80,6 +81,8 @@ use crate::worker::scheduler::calculator::{
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
+#[cfg(test)]
+mod broken_row_tests;
 #[cfg(test)]
 mod fire_batch_tests;
 mod fire_list;
@@ -803,15 +806,18 @@ enum FireTargetKind {
 }
 
 impl FireTargetKind {
-    /// The kind of a stored `target_kind`. Panics on another code: the
-    /// definitions table's CHECK keeps it to 1 and 2.
-    fn of_stored(target_kind: i16, schedule: &str) -> Self {
+    /// The kind of the stored `target_kind` of the schedule `schedule`. Pure.
+    ///
+    /// Errors: a code outside the CHECK of the definitions table.
+    fn of_stored(target_kind: i16, schedule: &str) -> Result<Self, ContractBreach> {
         match target_kind {
-            SCHEDULE_TARGET_TASK => Self::Task,
-            SCHEDULE_TARGET_WORKFLOW => Self::Workflow,
-            other => panic!(
-                "schedule {schedule:?} has target_kind {other}, outside its definition CHECK"
-            ),
+            SCHEDULE_TARGET_TASK => Ok(Self::Task),
+            SCHEDULE_TARGET_WORKFLOW => Ok(Self::Workflow),
+            other => Err(ContractBreach::outside_its_set(
+                format!("schedule {schedule:?}"),
+                "target kind",
+                other,
+            )),
         }
     }
 
@@ -1115,6 +1121,12 @@ pub enum ScheduleError {
 
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for ScheduleError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1897,6 +1909,17 @@ pub(crate) fn prepare_schedule_definition(
     })
 }
 
+/// The fixed id of the run that the schedule `schedule` makes at `fire_time`.
+/// Pure.
+///
+/// Errors: no id carries the time (before 1970, or after the year 10889).
+fn fire_id_of(schedule: &str, fire_time: DateTime<Utc>) -> Result<Uuid, ContractBreach> {
+    try_mint_schedule_fire_id(schedule, fire_time).map_err(|cause| {
+        let id = format!("the fire id of schedule {schedule:?} at {fire_time}");
+        ContractBreach::does_not_encode(id, cause)
+    })
+}
+
 fn check_cluster_value_limit(
     encoded_len: usize,
     cluster_limit: Option<i64>,
@@ -1909,11 +1932,7 @@ fn check_cluster_value_limit(
         .ok()
         .filter(|_| in_range)
         .ok_or_else(|| {
-            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
-                "the stored value limit of the cluster is {limit} bytes, outside \
-                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
-                 horsies_cluster_settings_stored_value_limit_range)"
-            )))
+            ContractBreach::outside_its_set("the cluster", "stored value limit", limit)
         })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
@@ -4699,12 +4718,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 continue;
             }
         };
-        let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
-            BrokerError::HistoryReadContract(format!(
-                "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
-                def.name
-            ))
-        })?;
+        let fire_id = fire_id_of(&def.name, fire_time)?;
         let slot = fire_targets::SlotToFire {
             schedule_name_id,
             fire_id,
@@ -5012,13 +5026,7 @@ async fn fire_schedule_now_in_tx(
         });
     }
 
-    let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time.get()).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot mint fire_id for schedule {:?} at {}: {err}",
-            def.name,
-            request.fire_time.get()
-        ))
-    })?;
+    let fire_id = fire_id_of(&def.name, request.fire_time.get())?;
     let slot = fire_targets::SlotToFire {
         schedule_name_id,
         fire_id,
