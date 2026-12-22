@@ -145,7 +145,8 @@ fn advice(
     CheckProblem::new(code, CheckSeverity::Finding, subject, detail, location)
 }
 
-fn owner_subject(owner: &StoredValueOwner) -> String {
+/// The owner of a stored value, as the subject of a problem names it. Pure.
+pub(super) fn owner_subject(owner: &StoredValueOwner) -> String {
     match owner {
         StoredValueOwner::TaskOutcome(name) => format!("task {}", name.as_str()),
         StoredValueOwner::WorkflowOutcome { name, version } => {

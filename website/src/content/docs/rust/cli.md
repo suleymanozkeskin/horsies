@@ -36,7 +36,7 @@ command line, so a `cli::run` binary is a complete worker.
 |---|---|
 | `worker` | Serves the worker until a stop signal or a drain request. The config must have a `Worker`. |
 | `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, and each problem and finding on standard error. |
-| `check --live` | Runs the static check; when it passes, runs the live check against the database. |
+| `check --live` | Runs the static check; when it passes, runs the live check against the database. Warnings of the core go to standard error in the log format of `Telemetry`, unless the process has a global `tracing` subscriber of its own. |
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
 

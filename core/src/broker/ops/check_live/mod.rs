@@ -15,8 +15,12 @@
 //!   a workflow of another form, a workflow version with other settings, run
 //!   hooks or wait edges, a schedule name that data owns;
 //! - a run limit whose live `max_open` differs from this build's seed;
-//! - a stored task result that the app's codec cannot decode (a bounded
-//!   sample);
+//! - a stored task result that the app's codec cannot decode, and a stored
+//!   outcome that does not fit the type of this build (of the newest values of
+//!   each owner);
+//! - a data schedule whose stored input does not fit the type of this build,
+//!   and an open graph run with a pending child whose graph this build would
+//!   build in another shape;
 //! - a separate app database that has no outbox table, or is the horsies
 //!   database;
 //! - a worker whose connections, with the relays of the separate app
@@ -37,32 +41,12 @@
     clippy::unused_result_ok
 )]
 
-/// The `SELECT` columns of a sample of stored task results: the three facts
-/// of [`crate::core::value_codec::value_tree_root`], the one rule of the codec
-/// root. The sample reads the facts and applies the rule in Rust; the SQL
-/// holds no second form of it.
-macro_rules! stored_result_sample_columns {
-    () => {
-        "e.task_run_id, e.result, \
-         w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id "
-    };
-}
-
-/// The `FROM` clause that gives the columns of [`stored_result_sample_columns`].
-macro_rules! stored_result_sample_from {
-    () => {
-        "FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_task_runs t \
-           ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
-         LEFT JOIN horsies.horsies_workflow_runs w ON w.id = t.workflow_run_id "
-    };
-}
-
 mod host_values;
 mod problems;
 mod registry;
 mod registry_conflicts;
 mod routes;
+mod samples;
 mod servers;
 mod settings;
 mod workers;
@@ -394,10 +378,11 @@ pub async fn check_live(
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
 ) -> Result<LiveCheckAnswer, CheckLiveError> {
+    let bounds = samples::ScanBounds::of_check(pool);
     let mut findings = registry::registry_findings(pool, log, inputs.declared).await?;
-    findings.extend(registry::codec_findings(pool, log, inputs.codec, inputs.sample).await?);
+    findings.extend(host_values::codec_findings(pool, log, inputs, bounds).await?);
     findings.extend(registry_conflicts::conflict_findings(pool, log, inputs.declared).await?);
-    findings.extend(host_values::host_findings(pool, log, inputs).await?);
+    findings.extend(host_values::host_findings(pool, log, inputs, bounds).await?);
     findings.extend(servers::database_findings(pool, log, inputs).await?);
     findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
     findings.extend(

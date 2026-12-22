@@ -57,6 +57,8 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 
+mod samples;
+
 fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     vec![
         RetentionClassDeclaration {

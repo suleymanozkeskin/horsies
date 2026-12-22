@@ -65,6 +65,18 @@ The command exits with 2 when it prints a problem and with 1 when it prints find
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
 ```
 
+### The Samples of Stored Values
+
+The live check judges the newest 100 stored values of each owner: the results of each task, the results of each workflow version, the outcomes of each step of a durable function, and the open runs of each graph version that have a pending child. The codec check decodes the newest 100 task results.
+
+The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
+
+```text
+the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
+```
+
+The line does not change the exit code. The outcomes of such an owner that are older were not compared with the types of this build.
+
 ## Workflow Versions
 
 A durable function or a graph names its `version` (1 to 32,767). A run keeps the version that it started on. To change the code of a workflow that has open runs:

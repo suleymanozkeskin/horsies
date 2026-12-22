@@ -155,6 +155,7 @@ impl CliApp for Client {
     }
 
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+        let _installed = crate::calls::install_check_logs(&self.inner);
         self.ops().check_live()
     }
 
@@ -376,7 +377,8 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard
 ///   output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
-///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it.
+///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core
+///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
@@ -650,6 +652,35 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
         assert_eq!(stderr, "");
         assert_eq!(*app.calls.borrow(), vec!["check_definitions", "check_live"]);
+    }
+
+    /// The command writes the warnings of the core to standard error, and not its lines of a lower level. A process of
+    /// its own runs it, because the log output belongs to the process. The database port has no server.
+    #[test]
+    fn a_live_check_writes_the_warnings_of_the_core_to_standard_error() {
+        const IN_CHILD: &str = "HORSIES_TEST_CHECK_LOG_CHILD";
+        const TEST_NAME: &str =
+            "cli::tests::a_live_check_writes_the_warnings_of_the_core_to_standard_error";
+        if std::env::var_os(IN_CHILD).is_some() {
+            let database = crate::Database::new("postgresql://postgres:unused@127.0.0.1:1/horsies");
+            let client = Client::create(crate::Definitions::new(), crate::Config::new(database))
+                .expect("a valid config");
+            let answer = CliApp::check_live(&client);
+            assert!(answer.is_err(), "the port has no server: {answer:?}");
+            tracing::warn!(target: "horsies.broker", "a warning of the core");
+            tracing::info!(target: "horsies.broker", "an info line of the core");
+            client.close();
+            return;
+        }
+        let ran = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(IN_CHILD, "1")
+            .output()
+            .expect("the child process runs");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{stderr}");
+        assert!(stderr.contains("a warning of the core"), "{stderr}");
+        assert!(!stderr.contains("an info line of the core"), "{stderr}");
     }
 
     #[test]
