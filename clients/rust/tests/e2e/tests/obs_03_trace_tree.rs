@@ -118,7 +118,7 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
     "horsies.worker.id",
     "horsies.execution",
     "horsies.workflow.id",
-    "horsies.workflow.node_index",
+    "horsies.step.seq",
     "horsies.workflow.root_id",
     "horsies.seat_end",
     "error.type",
@@ -127,7 +127,7 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
 
 const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
 
-const TREE_ATTRIBUTE_KEYS: [&str; 19] = [
+const TREE_ATTRIBUTE_KEYS: [&str; 18] = [
     "horsies.workflow.id",
     "horsies.workflow.name",
     "horsies.workflow.form",
@@ -143,7 +143,6 @@ const TREE_ATTRIBUTE_KEYS: [&str; 19] = [
     "horsies.step.seq",
     "horsies.step.kind",
     "horsies.step.end",
-    "horsies.workflow.node_index",
     "horsies.wait.kind",
     "horsies.wait.outcome",
     "error.type",
@@ -433,14 +432,19 @@ fn check_tree_links(result: &RunResult) {
             "step of the step span: {}",
             span.name
         );
-        let node_index = |found: &CollectedSpan| {
+        let step_number = |found: &CollectedSpan| {
             found
                 .attributes
-                .get("horsies.workflow.node_index")
+                .get("horsies.step.seq")
                 .map(AttributeValue::text)
         };
         // guarantee: E09p
-        assert_eq!(node_index(step_span), node_index(span), "{}", span.name);
+        assert_eq!(
+            step_number(span),
+            step_number(step_span),
+            "step number of the attempt span: {}",
+            span.name
+        );
     }
     for span in by_id
         .values()

@@ -71,7 +71,7 @@ const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "horsies.worker.id",
   "horsies.execution",
   "horsies.workflow.id",
-  "horsies.workflow.node_index",
+  "horsies.step.seq",
   "horsies.workflow.root_id",
   "horsies.seat_end",
   "error.type",
@@ -200,7 +200,6 @@ const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "horsies.step.seq",
   "horsies.step.kind",
   "horsies.step.end",
-  "horsies.workflow.node_index",
   "horsies.wait.kind",
   "horsies.wait.outcome",
   "error.type",
@@ -438,9 +437,9 @@ function checkTreeLinks(result: RunResult): void {
     assert.equal(stepOf(stepSpan), `${String(made?.run)} ${String(made?.seq)}`, `step of the step span: ${span.name}`);
     // guarantee: E09p
     assert.equal(
-      stepSpan.attributes.get("horsies.workflow.node_index"),
-      span.attributes.get("horsies.workflow.node_index"),
-      span.name,
+      span.attributes.get("horsies.step.seq"),
+      stepSpan.attributes.get("horsies.step.seq"),
+      `step number of the attempt span: ${span.name}`,
     );
   }
 

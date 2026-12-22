@@ -8,19 +8,20 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::*;
-use crate::worker::executor::protocol::{RunWorkflow, WorkflowNodeIndex};
+use crate::events::StepNumber;
+use crate::worker::executor::protocol::RunWorkflow;
 
 fn in_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0x61),
-        node_index: WorkflowNodeIndex::try_from(3).unwrap(),
+        step_seq: StepNumber::try_from(3).unwrap(),
         root_workflow_id: Uuid::from_u128(0x62),
     }
 }
 
 const IN_WORKFLOW_TEXT: &str = concat!(
     r#""workflow":{"kind":"in_workflow","workflow_id":"00000000-0000-0000-0000-000000000061","#,
-    r#""node_index":3,"root_workflow_id":"00000000-0000-0000-0000-000000000062"},"#,
+    r#""step_seq":3,"root_workflow_id":"00000000-0000-0000-0000-000000000062"},"#,
 );
 
 const NOT_IN_WORKFLOW_TEXT: &str = r#""workflow":{"kind":"not_in_workflow"},"#;
@@ -143,21 +144,26 @@ fn a_run_frame_without_the_workflow_member_is_malformed() {
 
 #[test]
 fn a_run_frame_with_a_workflow_member_that_breaks_its_rule_is_refused() {
-    let cases: [(&str, Value); 6] = [
+    let cases: [(&str, Value); 7] = [
         ("an unknown kind", json!({"kind": "in_a_tree"})),
         (
-            "a negative node index",
+            "a negative step number",
             json!({"kind": "in_workflow", "workflow_id": Uuid::from_u128(1),
-                   "node_index": -1, "root_workflow_id": Uuid::from_u128(2)}),
+                   "step_seq": -1, "root_workflow_id": Uuid::from_u128(2)}),
         ),
         (
-            "no node index",
+            "a step number below 1",
+            json!({"kind": "in_workflow", "workflow_id": Uuid::from_u128(1),
+                   "step_seq": 0, "root_workflow_id": Uuid::from_u128(2)}),
+        ),
+        (
+            "no step number",
             json!({"kind": "in_workflow", "workflow_id": Uuid::from_u128(1),
                    "root_workflow_id": Uuid::from_u128(2)}),
         ),
         (
             "no tree root",
-            json!({"kind": "in_workflow", "workflow_id": Uuid::from_u128(1), "node_index": 0}),
+            json!({"kind": "in_workflow", "workflow_id": Uuid::from_u128(1), "step_seq": 1}),
         ),
         (
             "a workflow member on a task outside a workflow",

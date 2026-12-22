@@ -595,8 +595,7 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
         claimed_workflow_of(&attempt),
         RunWorkflow::InWorkflow {
             workflow_id,
-            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::try_from(4)
-                .expect("step 4 is a node index"),
+            step_seq: crate::events::StepNumber::try_from(4).expect("step 4 is a node index"),
             root_workflow_id: root_id,
         }
     );

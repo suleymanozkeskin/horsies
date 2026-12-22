@@ -230,15 +230,21 @@ fn assert_chain_spans_name_their_nodes(
 ) -> TestResult<String> {
     let mut nodes: Vec<&SpanFacts> = spans.values().flatten().collect();
     assert_eq!(nodes.len(), CHAIN_NODE_TASKS.len(), "{nodes:?}");
-    nodes.sort_by_key(|span| span.number("horsies.workflow.node_index"));
+    nodes.sort_by_key(|span| span.number("horsies.step.seq"));
     let indexes: Vec<Option<u64>> = nodes
         .iter()
-        .map(|span| span.number("horsies.workflow.node_index"))
+        .map(|span| span.number("horsies.step.seq"))
         .collect();
     assert!(indexes.iter().all(Option::is_some), "{indexes:?}");
     assert!(
+        nodes
+            .iter()
+            .all(|span| span.number("horsies.workflow.node_index").is_none()),
+        "{nodes:?}"
+    );
+    assert!(
         indexes.windows(2).all(|pair| pair[0] < pair[1]),
-        "the nodes share an index: {indexes:?}"
+        "the nodes share a step number: {indexes:?}"
     );
     let task_names: Vec<Option<&str>> = nodes
         .iter()

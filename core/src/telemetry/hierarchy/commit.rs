@@ -57,7 +57,7 @@ const READ_ENDED_WAKE_UPS: &str = "SELECT wu.workflow_run_id, wu.span_id, wu.wak
 
 const READ_ENDED_STEPS: &str = "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
      s.step_seq, s.kind, s.state, s.started_at, s.ended_at, r.run_trace_id, \
-     r.root_workflow_run_id, r.form \
+     r.root_workflow_run_id \
      FROM horsies.horsies_workflow_run_steps s \
      JOIN horsies.horsies_workflow_runs r \
        ON r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id \
@@ -493,7 +493,6 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
     let run_id: Uuid = get(row, "workflow_run_id")?;
     let trace_id: Uuid = get(row, "run_trace_id")?;
     let root_id: Uuid = get(row, "root_workflow_run_id")?;
-    let form: i16 = get(row, "form")?;
     let span_id: i64 = get(row, "span_id")?;
     let wake_up_span_id: i64 = get(row, "wake_up_span_id")?;
     let step_seq: i32 = get(row, "step_seq")?;
@@ -515,12 +514,6 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
         run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.step.seq", i64::from(step_seq)),
     ];
-    if form == 1 {
-        attrs.push(KeyValue::new(
-            "horsies.workflow.node_index",
-            i64::from(step_seq - 1),
-        ));
-    }
     if is_wait {
         attrs.push(KeyValue::new("horsies.wait.kind", kind_text.to_owned()));
         attrs.push(KeyValue::new("horsies.wait.outcome", end_text.to_owned()));

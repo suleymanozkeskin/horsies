@@ -71,7 +71,7 @@ ALLOWED_ATTRIBUTE_KEYS: Final = frozenset({
     'horsies.worker.id',
     'horsies.execution',
     'horsies.workflow.id',
-    'horsies.workflow.node_index',
+    'horsies.step.seq',
     'horsies.workflow.root_id',
     'horsies.seat_end',
     'error.type',
@@ -294,7 +294,6 @@ TREE_ATTRIBUTE_KEYS: Final = frozenset({
     'horsies.step.seq',
     'horsies.step.kind',
     'horsies.step.end',
-    'horsies.workflow.node_index',
     'horsies.wait.kind',
     'horsies.wait.outcome',
     'error.type',
@@ -372,8 +371,8 @@ def check_trace_tree(result: RunResult) -> None:
             span.name, step_span.attributes, made_by
         )
         # guarantee: E09p
-        assert step_span.attributes.get('horsies.workflow.node_index') == span.attributes.get('horsies.workflow.node_index'), (
-            span.name, step_span.attributes, span.attributes
+        assert span.attributes.get('horsies.step.seq') == step_span.attributes['horsies.step.seq'], (
+            'step number of the attempt span', span.name, step_span.attributes, span.attributes
         )
     for span in run_spans:
         if span is root:

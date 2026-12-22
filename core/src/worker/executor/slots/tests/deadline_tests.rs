@@ -163,7 +163,7 @@ async fn the_run_frame_carries_the_claim_fields() {
     let claimed = ClaimedTask {
         workflow: RunWorkflow::InWorkflow {
             workflow_id: uuid::Uuid::from_u128(0x57),
-            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
+            step_seq: crate::events::StepNumber::SMALLEST,
             root_workflow_id: uuid::Uuid::from_u128(0x58),
         },
         ..task(ExecutionMode::Isolated, "{}")

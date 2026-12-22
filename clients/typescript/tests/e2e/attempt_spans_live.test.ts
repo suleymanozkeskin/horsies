@@ -251,16 +251,17 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       assert.equal(span.attributes.get("horsies.workflow.root_id"), expected.rootId);
       assert.equal(span.attributes.get("horsies.attempt.end"), "returned");
 
-      const index = span.attributes.get("horsies.workflow.node_index");
+      const index = span.attributes.get("horsies.step.seq");
 
       assert.equal(typeof index, "number");
+      assert.equal(span.attributes.has("horsies.workflow.node_index"), false);
       indexes.push(index as number);
     }
 
     const byIndex = [...nodeSpans].sort(
       (a, b) =>
-        (a.attributes.get("horsies.workflow.node_index") as number) -
-        (b.attributes.get("horsies.workflow.node_index") as number),
+        (a.attributes.get("horsies.step.seq") as number) -
+        (b.attributes.get("horsies.step.seq") as number),
     );
 
     assert.deepEqual(

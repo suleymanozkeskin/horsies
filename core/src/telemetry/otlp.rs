@@ -231,7 +231,7 @@ fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
     match facts.workflow {
         RunWorkflow::InWorkflow {
             workflow_id,
-            node_index,
+            step_seq,
             root_workflow_id,
         } => {
             attrs.push(id_attribute(
@@ -239,10 +239,7 @@ fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
                 IdField::WorkflowRun,
                 &FieldForm::Text(workflow_id.to_string()),
             ));
-            attrs.push(KeyValue::new(
-                "horsies.workflow.node_index",
-                i64::from(node_index.as_i32()),
-            ));
+            attrs.push(KeyValue::new("horsies.step.seq", i64::from(step_seq.get())));
             attrs.push(id_attribute(
                 "horsies.workflow.root_id",
                 IdField::WorkflowRun,
@@ -468,8 +465,8 @@ mod tests {
     use crate::core::task::error::{OperationalCode, TaskErrorCode};
     use crate::core::task::ExecutionMode;
     use crate::events::AttemptNumber;
+    use crate::events::StepNumber;
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
-    use crate::worker::executor::child_host::WorkflowNodeIndex;
 
     /// The API text of a workflow run id, as a span attribute and a log line show it.
     fn run_text(run_id: uuid::Uuid) -> String {
@@ -541,7 +538,7 @@ mod tests {
             ended_at,
             RunWorkflow::InWorkflow {
                 workflow_id,
-                node_index: WorkflowNodeIndex::try_from(3).expect("node 3"),
+                step_seq: StepNumber::try_from(3).expect("step 3"),
                 root_workflow_id: root_id,
             },
         );
@@ -582,7 +579,8 @@ mod tests {
             attr("horsies.workflow.id").as_deref(),
             Some(run_text(workflow_id).as_str())
         );
-        assert_eq!(attr("horsies.workflow.node_index").as_deref(), Some("3"));
+        assert_eq!(attr("horsies.step.seq").as_deref(), Some("3"));
+        assert_eq!(attr("horsies.workflow.node_index"), None);
         assert_eq!(
             attr("horsies.workflow.root_id").as_deref(),
             Some(run_text(root_id).as_str())
@@ -715,7 +713,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             RunWorkflow::InWorkflow {
                 workflow_id,
-                node_index: WorkflowNodeIndex::try_from(3).expect("node 3"),
+                step_seq: StepNumber::try_from(3).expect("step 3"),
                 root_workflow_id: root_id,
             },
         );
@@ -748,10 +746,8 @@ mod tests {
             attribute_of(span, "horsies.workflow.id").as_deref(),
             Some(run_text(workflow_id).as_str())
         );
-        assert_eq!(
-            attribute_of(span, "horsies.workflow.node_index").as_deref(),
-            Some("3")
-        );
+        assert_eq!(attribute_of(span, "horsies.step.seq").as_deref(), Some("3"));
+        assert_eq!(attribute_of(span, "horsies.workflow.node_index"), None);
         assert_eq!(
             attribute_of(span, "horsies.workflow.root_id").as_deref(),
             Some(run_text(root_id).as_str())
@@ -775,7 +771,7 @@ mod tests {
         assert_eq!(exported.len(), 1);
         for key in [
             "horsies.workflow.id",
-            "horsies.workflow.node_index",
+            "horsies.step.seq",
             "horsies.workflow.root_id",
         ] {
             assert_eq!(attribute_of(&exported[0], key), None, "{key}");

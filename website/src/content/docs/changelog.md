@@ -498,6 +498,9 @@ deployment.
   `horsies.worker.id`) holds the text of `to_text()` of the id (`wr_...`,
   `tr_...`, `wk_...`), the form of the log fields. `horsies.worker.id` is text
   on every span, also on a wake-up span.
+- **One step number on the attempt span.** `horsies.step.seq` replaces
+  `horsies.workflow.node` of 0.8.2. It counts from 1: the step number of
+  `app.steps` and of the log field `step_seq`.
 - **JSON logs in the Python worker.** `Telemetry(logs=LogFormat.JSON)` makes
   the Python worker and its child processes write the core records as JSON
   lines on standard error, with the keys of the Rust worker. Python `logging`

@@ -17,7 +17,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::body_scope::{BodyCarrier, RunWorkflow, WorkflowNodeIndex};
+use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans};
 use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
@@ -26,6 +26,7 @@ use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
 use crate::core::task::ExecutionMode;
+use crate::events::StepNumber;
 use crate::events::{
     notice_of, AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
     SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
@@ -97,7 +98,7 @@ fn hex_bytes(text: &str) -> Vec<u8> {
 fn graph_node() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0x61),
-        node_index: WorkflowNodeIndex::try_from(3).unwrap(),
+        step_seq: StepNumber::try_from(3).unwrap(),
         root_workflow_id: Uuid::from_u128(0x62),
     }
 }
