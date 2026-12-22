@@ -29,6 +29,9 @@
 //!   next attempt begins at the later of its retry time and the end of that
 //!   work. Work that does not stop makes its wake-up a stuck occupant of its
 //!   seat.
+//! - No attempt begins in a wake-up that is over: its time limit passed, or its
+//!   worker stops. The begin writes nothing, and the next wake-up begins the
+//!   attempt, as for a database step.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -463,10 +466,15 @@ where
     drop(conn);
 
     {
+        let time = WakeUpTimeLeft {
+            limit: wake_up.deadline,
+            stop: wake_up.cancel,
+        };
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
         //    + horsies_task_runs + horsies_feed_pending before running body).
         let begin_res = {
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+            time.for_a_new_attempt(req)?;
             begin_inline_attempt_tx(
                 pool,
                 log,
@@ -479,6 +487,7 @@ where
                 options_id,
                 max_attempts,
                 &encoded_input,
+                &time,
                 deadline,
             )
             .await?
@@ -492,10 +501,6 @@ where
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
-        let time = WakeUpTimeLeft {
-            limit: wake_up.deadline,
-            stop: wake_up.cancel,
-        };
         let bounds = InlineAttemptBounds {
             timeout: req.config.attempt_timeout,
             cancel_grace: cancel_grace_of(&stored_options),
@@ -728,8 +733,8 @@ where
 /// Where the wake-up time limit fired for an inline step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitFiredAt {
-    /// Before the inline body started, during `begin_inline_attempt_tx`
-    /// (a Horsies DB call).
+    /// Before the inline body started, while the begin of its attempt was
+    /// committed (a Horsies DB call).
     BeforeBody,
     /// While the inline body ran under `WakeUpPhase::InlineStep`.
     InBody,
@@ -987,14 +992,28 @@ enum NextEndWrite {
 }
 
 impl WakeUpTimeLeft<'_> {
-    /// The time up to the time limit; zero when it passed.
+    /// The time up to the time limit; zero when it passed. It reads the clock of
+    /// the timers that stop the body.
     fn left(&self) -> Duration {
-        self.limit.saturating_duration_since(Instant::now())
+        self.limit
+            .saturating_duration_since(tokio::time::Instant::now().into_std())
     }
 
     /// Whether the wake-up passed its time limit, or was stopped.
     fn is_over(&self) -> bool {
         self.stop.is_cancelled() || self.left().is_zero()
+    }
+
+    /// Whether an attempt of the step `req` may begin now.
+    ///
+    /// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over.
+    fn for_a_new_attempt(&self, req: &InlineStepRequest) -> Result<(), DurableBodyError> {
+        match self.is_over() {
+            false => Ok(()),
+            true => Err(DurableBodyError::WakeUpTimeLimit {
+                step_seq: req.step_seq,
+            }),
+        }
     }
 
     /// Waits for `wait`, or for the time left when that is shorter, before the
@@ -1066,6 +1085,13 @@ enum InlineBeginStatus {
     RunAbsent,
 }
 
+/// Writes the begin of the next attempt of the step `req` in one transaction.
+/// It is not committed when the time `time` of the wake-up is over by then.
+///
+/// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over: the
+/// transaction is rolled back, and the next wake-up begins the attempt.
+/// [`DurableBodyError::RunNotActive`] for a run that is paused or in its ending,
+/// and a failed statement.
 #[allow(clippy::too_many_arguments)]
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
@@ -1079,6 +1105,7 @@ async fn begin_inline_attempt_tx(
     options_id: i32,
     max_attempts: i16,
     encoded_input: &[u8],
+    time: &WakeUpTimeLeft<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -1323,6 +1350,7 @@ async fn begin_inline_attempt_tx(
             .await?;
         }
 
+        time.for_a_new_attempt(req)?;
         Ok(InlineBeginStatus::Begun { attempt, began_at })
     }
     .await;
