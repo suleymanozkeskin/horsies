@@ -196,7 +196,7 @@ subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
 - Match every outcome of a write. A call whose result is dropped hides the third fact.
 - Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
 - A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
-- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.call_answer`) has no `to_text()` for a type checker, and the call is a defect.
 
 ## Next Steps
 

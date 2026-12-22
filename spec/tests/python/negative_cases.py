@@ -633,5 +633,13 @@ def read_failure_is_not_read(outcome: NotRead) -> NotSent:
     return outcome  # pyright: ignore[reportReturnType]  # NEG P51: a failed read is NotRead, never NotSent
 
 
+def lost_reply_has_a_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], LostReplyCallAgain]) -> str:
+    return maybe.to_text()
+
+
+def unknowable_outcome_has_no_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], horsies.OutcomeUnknowable]) -> str:
+    return maybe.to_text()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P53: only a lost reply has a text
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)
