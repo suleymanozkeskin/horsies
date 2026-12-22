@@ -199,7 +199,6 @@ impl InvalidDurableCall {
             | Self::WaitMemberCountOutOfRange { .. }
             | Self::WaitAllWithoutMainMember
             | Self::WaitUntilNotAboveZero
-            | Self::WaitOtherRunsAboveFrontier { .. }
             | Self::EndHooksAboveMaximum { .. }
             | Self::EndHookDeadlineRefused { .. }
             | Self::WireValueRefused { .. }
