@@ -300,6 +300,9 @@ fn cancel_cause_name(cause: CancelCause) -> &'static str {
     match cause {
         CancelCause::Deadline => "DEADLINE",
         CancelCause::Operator => "OPERATOR",
+        CancelCause::WorkflowEnding => "WORKFLOW_RUN_ENDING",
+        CancelCause::WorkflowStopSteps => "STOPPED_BY_WORKFLOW_CODE",
+        CancelCause::RunCancel => "TASK_RUN_CANCEL_BY_RUN",
         CancelCause::ClaimLost => "CLAIM_LOST",
         CancelCause::WakeUpTimeLimit => "WAKE_UP_TIME_LIMIT",
         CancelCause::WorkerDraining => "WORKER_DRAINING",
@@ -361,6 +364,9 @@ mod tests {
         for cause in [
             CancelCause::Deadline,
             CancelCause::Operator,
+            CancelCause::WorkflowEnding,
+            CancelCause::WorkflowStopSteps,
+            CancelCause::RunCancel,
             CancelCause::ClaimLost,
             CancelCause::WakeUpTimeLimit,
             CancelCause::WorkerDraining,

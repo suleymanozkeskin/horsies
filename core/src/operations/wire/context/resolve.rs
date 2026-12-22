@@ -56,7 +56,7 @@ use crate::workflow_engine::durable::waits::{
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableContext, InvalidDurableCall, RecordBegun,
 };
-use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind};
+use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::signals::SentSignalRef;
 
 /// An answer that has had any internal registry ids resolved to their wire
@@ -90,6 +90,67 @@ async fn resolve_retention_id(
     }
 }
 
+fn unregistered_task_send_quarantine(
+    step_seq: i32,
+    task_name: &str,
+    call: StepCallKind,
+    deploy_code: DeployCode,
+) -> DurableBodyError {
+    if deploy_code == DeployCode::TaskNotRegistered && matches!(call, StepCallKind::Send) {
+        return DurableBodyError::Quarantine(QuarantineDetail::SentRunNotInDefinitions {
+            step_seq,
+            call: SentCall::Send,
+            target: DetailTarget::task(task_name),
+        });
+    }
+    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
+        step_seq,
+        call,
+        deploy_code,
+    })
+}
+
+fn unregistered_workflow_start_quarantine(
+    step_seq: i32,
+    workflow_name: &str,
+    version: Option<i16>,
+    call: StepCallKind,
+) -> DurableBodyError {
+    let sent_call = match call {
+        StepCallKind::Start => Some(SentCall::Start),
+        StepCallKind::SignalOrStart => Some(SentCall::SignalOrStart),
+        StepCallKind::RunStep
+        | StepCallKind::RunChild
+        | StepCallKind::RunInlineStep
+        | StepCallKind::RunDatabaseStep
+        | StepCallKind::Send
+        | StepCallKind::GraphNode
+        | StepCallKind::Signal
+        | StepCallKind::RequestEnd
+        | StepCallKind::CommandWorkflowRun
+        | StepCallKind::CancelTaskRun
+        | StepCallKind::ReadOtherRun
+        | StepCallKind::WaitFirst
+        | StepCallKind::WaitAll => None,
+    };
+    if let Some(sent_call) = sent_call {
+        let target = match version {
+            Some(v) => DetailTarget::workflow_version(workflow_name, v),
+            None => DetailTarget::workflow(workflow_name),
+        };
+        return DurableBodyError::Quarantine(QuarantineDetail::SentRunNotInDefinitions {
+            step_seq,
+            call: sent_call,
+            target,
+        });
+    }
+    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
+        step_seq,
+        call,
+        deploy_code: DeployCode::WorkflowVersionNotRegistered,
+    })
+}
+
 async fn resolve_task_send_retention_id(
     context: &DurableContext,
     task_name: &str,
@@ -107,12 +168,11 @@ async fn resolve_task_send_retention_id(
         .await?
     {
         Ok(id) => Ok(id),
-        Err(deploy_code) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq: context.next_step_seq(),
-                call,
-                deploy_code,
-            },
+        Err(deploy_code) => Err(unregistered_task_send_quarantine(
+            context.next_step_seq(),
+            task_name,
+            call,
+            deploy_code,
         )),
     }
 }
@@ -135,13 +195,75 @@ async fn resolve_workflow_start_retention_id(
         .await?
     {
         Some(id) => Ok(id),
-        None => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq: context.next_step_seq(),
-                call,
-                deploy_code: DeployCode::WorkflowVersionNotRegistered,
-            },
+        None => Err(unregistered_workflow_start_quarantine(
+            context.next_step_seq(),
+            workflow_name,
+            version,
+            call,
         )),
+    }
+}
+
+#[cfg(test)]
+mod missing_definition_tests {
+    use super::*;
+    use crate::catalog::QuarantineReason;
+
+    #[test]
+    fn unregistered_send_and_start_default_retention_quarantine_as_sent_run_not_in_definitions() {
+        let send_err = unregistered_task_send_quarantine(
+            1,
+            "missing_task",
+            StepCallKind::Send,
+            DeployCode::TaskNotRegistered,
+        );
+        match send_err {
+            DurableBodyError::Quarantine(detail) => {
+                assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
+                assert!(matches!(
+                    detail,
+                    QuarantineDetail::SentRunNotInDefinitions {
+                        step_seq: 1,
+                        call: SentCall::Send,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected quarantine, got {other:?}"),
+        }
+
+        let start_err =
+            unregistered_workflow_start_quarantine(2, "missing_wf", Some(1), StepCallKind::Start);
+        match start_err {
+            DurableBodyError::Quarantine(detail) => {
+                assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
+                assert!(matches!(
+                    detail,
+                    QuarantineDetail::SentRunNotInDefinitions {
+                        step_seq: 2,
+                        call: SentCall::Start,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected quarantine, got {other:?}"),
+        }
+
+        let non_queued = unregistered_task_send_quarantine(
+            3,
+            "db_task",
+            StepCallKind::Send,
+            DeployCode::TaskNotQueued,
+        );
+        match non_queued {
+            DurableBodyError::Quarantine(detail) => {
+                assert_eq!(
+                    detail.reason(),
+                    QuarantineReason::StepStartDeploymentProblem
+                );
+            }
+            other => panic!("expected quarantine, got {other:?}"),
+        }
     }
 }
 

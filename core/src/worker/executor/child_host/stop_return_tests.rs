@@ -439,3 +439,33 @@ async fn a_shared_thread_body_that_returns_a_stop_request_at_a_cancel_ends_cance
     .await;
     assert_eq!(seen.end, SeatEnd::Cancelled(CancelledBody::Ran));
 }
+
+/// Every cancel run cause keeps its own child stop cause in both the signal
+/// mapper and the thread run gate.
+#[test]
+fn each_cancel_run_cause_keeps_its_own_stop_cause() {
+    use super::end_path::EndPathEntry;
+    use super::seats::{cancel_cause_of, BodyStart, GateCancel, GateEnd, RunGate};
+
+    let cases = [
+        (CancelRunCause::Operator, CancelCause::Operator),
+        (CancelRunCause::WorkflowEnding, CancelCause::WorkflowEnding),
+        (
+            CancelRunCause::WorkflowStopSteps,
+            CancelCause::WorkflowStopSteps,
+        ),
+        (CancelRunCause::RunCancel, CancelCause::RunCancel),
+    ];
+    for (wire, expected) in cases {
+        assert_eq!(cancel_cause_of(wire), expected, "{wire:?}");
+
+        let gate = RunGate::new();
+        assert_eq!(gate.begin_body(), BodyStart::Start);
+        assert_eq!(gate.cancel(wire), GateCancel::BodyRunning);
+        assert_eq!(
+            gate.enter_end_path(),
+            EndPathEntry::AlreadyStopped { cause: expected }
+        );
+        assert_eq!(gate.finish(), GateEnd::CancelFired { cause: wire });
+    }
+}
