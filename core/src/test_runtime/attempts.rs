@@ -7,6 +7,10 @@
 //! a test armed. A stand-in of a test is behind the registered body
 //! ([`super::bodies::overridable_task`]).
 //!
+//! The ending of a workflow run stops the running steps of the run in a
+//! wake-up. A worker runs that wake-up beside the body of the step, and this
+//! runtime does it too ([`Stepper::beside_the_ending_of`]).
+//!
 //! An end that is not written is no error of the step: it is logged, and the
 //! next step ends the attempt ([`super::recovery::end_left_attempts`]).
 
@@ -19,16 +23,22 @@
     clippy::unused_result_ok
 )]
 
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
+
+use uuid::Uuid;
 
 use super::crash::{crash_pending, crash_site};
 use super::faults::AttemptFaults;
-use super::stepping::{StepError, Stepper};
+use super::stepping::{broker_error, StepError, Stepper};
 use super::CrashPoint;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, Connected, FaultSeam};
+use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::worker::cancel_router::PoolAttemptStopPoller;
 use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::slots::child_exit::{trigger_of_loss, SlotOccupant};
@@ -43,6 +53,17 @@ use crate::worker::from_manifest::child_exits::{settle_exit_share, Dispatched, D
 use crate::worker::from_manifest::claimed::{child_run_of, ChildRun};
 use crate::worker::from_manifest::log_settlement;
 use crate::worker::worker::{EndBeforeLaunch, NoLaunchCause};
+
+/// How often the runtime reads whether the workflow run of a running body is
+/// ending. Engine tuning: a longer time only stops the body later.
+const ENDING_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// One row when the workflow run is ending (`ENDING` is state 4).
+static WORKFLOW_RUN_IS_ENDING: TypedStatement = TypedStatement::new(
+    "test_runtime_workflow_run_is_ending",
+    "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 AND state = 4",
+    &[ParameterType::Uuid],
+);
 
 impl Stepper<'_> {
     /// Runs the begun attempt `attempt` to its end, and writes the end.
@@ -110,8 +131,9 @@ impl Stepper<'_> {
 
     /// Runs the body of `attempt` on a child, and gives the end of the attempt.
     ///
-    /// Errors: [`StepError::Engine`] when the child did not start. No body ran,
-    /// and the attempt is released, as by a worker.
+    /// Errors: [`StepError::Engine`] when the child did not start: no body ran,
+    /// and the attempt is released, as by a worker. As
+    /// [`Self::beside_the_ending_of`] too.
     async fn end_of_body(
         &self,
         attempt: &PreparedBegunAttempt,
@@ -129,12 +151,60 @@ impl Stepper<'_> {
             log: StatementLog::Off,
             worker_id: attempt.worker_id,
         };
-        match self.worker.slots.run(run, Arc::new(stops)).await {
+        let body = self.worker.slots.run(run, Arc::new(stops));
+        let ended = match attempt.workflow_run_id {
+            Some(run) => self.beside_the_ending_of(run, body).await?,
+            None => body.await,
+        };
+        match ended {
             Ok(end) => Ok(end),
             Err(not_started) => Err(self
                 .release_without_child(attempt, &task, &not_started)
                 .await),
         }
+    }
+
+    /// Awaits `body`, the body of a step of the workflow run `run`. While the
+    /// workflow run is ending, a due wake-up runs beside the body: the wake-up of
+    /// the ending asks the running steps to stop, and the body can wait for that.
+    ///
+    /// Errors: [`StepError`] of the read of the workflow run or of the wake-up. The
+    /// body is ended then, and the next step ends its attempt.
+    async fn beside_the_ending_of<T>(
+        &self,
+        run: Uuid,
+        body: impl Future<Output = T>,
+    ) -> Result<T, StepError> {
+        let mut body = std::pin::pin!(body);
+        loop {
+            tokio::select! {
+                biased;
+                ended = &mut body => return Ok(ended),
+                () = tokio::time::sleep(ENDING_POLL_INTERVAL) => {}
+            }
+            if self.is_ending(run).await? {
+                // Boxed: the future of a wake-up is large.
+                let _work = Box::pin(self.wake_up_turn()).await?;
+            }
+        }
+    }
+
+    /// Whether the workflow run `run` is ending now.
+    ///
+    /// Errors: [`StepError::Engine`] when the read failed.
+    async fn is_ending(&self, run: Uuid) -> Result<bool, StepError> {
+        let pool = &self.worker.pool;
+        let rows = pool
+            .query(
+                CheckoutClass::Reserved,
+                &WORKFLOW_RUN_IS_ENDING.bind().value(&run).finish(),
+                pool.worker_parent_work_deadline(),
+            )
+            .await
+            .map_err(|failure| {
+                broker_error("read of an ending", &BrokerError::Statement(failure))
+            })?;
+        Ok(!rows.is_empty())
     }
 
     /// Releases `attempt`, which got no child, as a worker does; answers the

@@ -149,7 +149,7 @@ fn confirmation_error(error: &ConfirmationBeginError) -> StepError {
     }
 }
 
-fn broker_error(stage: &'static str, error: &BrokerError) -> StepError {
+pub(super) fn broker_error(stage: &'static str, error: &BrokerError) -> StepError {
     StepError::Engine {
         stage,
         cause: error.to_string(),
@@ -301,7 +301,7 @@ impl Stepper<'_> {
 
     /// The release of the wake-ups that a step left, then the due wake-up of a
     /// workflow run.
-    async fn wake_up_turn(&self) -> Result<StepWork, StepError> {
+    pub(super) async fn wake_up_turn(&self) -> Result<StepWork, StepError> {
         super::recovery::release_left_wake_ups(self.worker)
             .await
             .map_err(|error| {
