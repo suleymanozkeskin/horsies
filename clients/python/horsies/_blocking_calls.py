@@ -2119,11 +2119,14 @@ def _tracked(call: Callable[..., Any], name: str) -> Callable[..., Any]:
     return tracked
 
 
-def _track_failed_outcomes(app_class: type) -> None:
-    """Each public call of the no-wait app lists its failed outcome in the ledger of the body that makes the call."""
+def _track_failed_outcomes(app_class: type, prefix: str = '') -> None:
+    """Each public call of `app_class` lists its failed outcome in the ledger of the body that makes the call. `prefix`
+    names the object of the call in the text of an unhandled outcome."""
     for name, member in list(vars(app_class).items()):
         if not name.startswith('_') and inspect.isfunction(member):
-            setattr(app_class, name, _tracked(member, name))
+            setattr(app_class, name, _tracked(member, f'{prefix}{name}'))
 
 
 _track_failed_outcomes(NoWaitApp)
+# The transaction of a database step is given to a body too; outside a body there is no ledger.
+_track_failed_outcomes(CallerTransaction, 'tx.')
