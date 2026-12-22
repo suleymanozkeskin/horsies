@@ -1,5 +1,5 @@
 //! The static rules about the configuration of a client: the database
-//! settings, the app databases, the worker, the scheduler.
+//! settings, the app databases, the worker, the scheduler, the telemetry.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,7 +19,7 @@ use crate::check::CheckProblemCode;
 use crate::check::DefinitionSite;
 use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{
-    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, WorkerChoice,
+    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint, WorkerChoice,
 };
 use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabasesManifest, RelayWakeManifest,
@@ -28,6 +28,7 @@ use crate::core::config::app_databases::{
 use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_LENGTH};
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment};
+use crate::telemetry::otlp::check_endpoint;
 use crate::worker_manifest::{
     scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest,
     Isolated, Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice,
@@ -201,6 +202,20 @@ fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Fou
         ),
         worker_site.location(),
     );
+/// The problem of an OTLP trace endpoint to which no span can be sent. A
+/// process with no worker has it too: a client exports the spans of its calls.
+pub(crate) fn telemetry_problems(config: &ClientConfigData, found: &mut Found) {
+    let OtlpEndpoint::Endpoint(endpoint) = &config.telemetry.otlp_trace else {
+        return;
+    };
+    if let Err(unusable) = check_endpoint(endpoint) {
+        found.add(
+            CheckProblemCode::ValueOutOfBound,
+            "telemetry",
+            &unusable.to_string(),
+            config.sites.telemetry.location(),
+        );
+    }
 }
 
 /// The code of the refusal of a worker setting, by its cause. Pure.

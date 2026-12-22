@@ -74,6 +74,9 @@ impl EndedSpanScope {
     }
 
     /// Builds the handler child span scope from the worker manifest setting.
+    ///
+    /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+    /// cannot be built. The child then boots with [`EndedSpanScope::NoSpans`].
     pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
         match spans {
             WorkerEndedSpans::NoSpans => Ok(Self::NoSpans),

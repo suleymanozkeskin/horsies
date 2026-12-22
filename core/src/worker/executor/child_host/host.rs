@@ -1071,7 +1071,8 @@ fn boot_and_serve(
 /// `runtime`.
 ///
 /// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
-/// cannot be built. The cause repeats, so the boot fails.
+/// cannot be built. The child then runs its bodies with no span
+/// ([`log_no_spans`]).
 fn body_scope_of(
     runtime: &tokio::runtime::Runtime,
     source: &BodyScopeSource,
@@ -1084,6 +1085,16 @@ fn body_scope_of(
             BodyScope::from_manifest(worker_setting)
         }
     }
+}
+
+/// Logs that this child exports no attempt span, with the cause. A task needs
+/// no span, so the child boots and serves without them: a host with no CA
+/// certificates builds no exporter in any child.
+pub(super) fn log_no_spans(error: &OtlpTraceError) {
+    tracing::warn!(
+        %error,
+        "this child exports no attempt span; it serves its tasks and handlers: {error}",
+    );
 }
 
 /// Boot a task child of `kind` and serve its runs until the stop frame or
@@ -1105,12 +1116,8 @@ fn boot_and_serve_tasks(
     let body_scope = match body_scope_of(runtime, &app.host.body_scope, &init.ended_spans) {
         Ok(scope) => scope,
         Err(error) => {
-            return boot_failed(
-                socket,
-                ReportedBootCause::AppLoadFailed,
-                "SpanExporterUnusable",
-                &error.to_string(),
-            );
+            log_no_spans(&error);
+            BodyScope::NoScope
         }
     };
     if let WorkerEndedSpans::MakeSpans { endpoint } = &init.ended_spans {

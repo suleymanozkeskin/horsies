@@ -35,7 +35,9 @@ use crate::client::{
     SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
     WorkerSettings, WorkflowPolicySettings,
 };
-use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
+use crate::client::{
+    ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
+};
 use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::task::fn_trait::{
@@ -321,6 +323,7 @@ struct Fixture {
     session_url: Option<String>,
     app_databases: BTreeMap<String, AppDatabaseManifest>,
     scheduler: SchedulerSettings,
+    otlp_trace: OtlpEndpoint,
     config_sites: crate::client::ConfigSites,
     host_problems: Vec<crate::check::ClientCheckProblem>,
 }
@@ -347,6 +350,7 @@ impl Fixture {
             session_url: None,
             app_databases: BTreeMap::new(),
             scheduler: SchedulerSettings::NoScheduler,
+            otlp_trace: OtlpEndpoint::Off,
             config_sites: crate::client::ConfigSites::not_captured(),
             host_problems: Vec::new(),
         }
@@ -390,7 +394,7 @@ impl Fixture {
             telemetry: TelemetrySettings {
                 logs: LogFormat::Text,
                 metrics: MetricsPort::Off,
-                otlp_trace: OtlpEndpoint::Off,
+                otlp_trace: self.otlp_trace,
             },
             codec: AppCodec::PlainValues,
             sends_and_starts: SendsAndStarts::Allowed,
@@ -4009,6 +4013,71 @@ fn a_configuration_problem_carries_the_captured_site_of_the_configuration_part()
         .find(|problem| problem.code == CheckProblemCode::DatabaseUrlMalformed)
         .expect("the database URL is refused");
     assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+/// The clean fixture of a client that exports its spans to `endpoint`.
+fn fixture_with_endpoint(endpoint: &str) -> Fixture {
+    let text = OtlpEndpointText::new(endpoint.to_owned()).expect("a text in the bounds");
+    Fixture {
+        otlp_trace: OtlpEndpoint::Endpoint(text),
+        ..Fixture::clean()
+    }
+}
+
+/// An endpoint to which no span can be sent is a problem of the telemetry
+/// setting, with a worker and without one. The problem does not repeat the
+/// text: it can hold a password.
+#[test]
+fn an_otlp_endpoint_that_is_no_absolute_http_url_is_value_out_of_bound() {
+    let site = source_location("app/settings.py", 12, 1);
+    for (endpoint, worker_presence) in [
+        (
+            "http://user:pw@collector:4318/v1/traces\n",
+            WorkerPresence::Present,
+        ),
+        (
+            "http://user:pw@collector:4318/v1/traces\n",
+            WorkerPresence::Absent,
+        ),
+        ("http://user:pw@a b/v1/traces", WorkerPresence::Present),
+        ("user:pw@collector:4318", WorkerPresence::Present),
+        ("collector:4318", WorkerPresence::Present),
+        ("/v1/traces", WorkerPresence::Present),
+        ("ftp://user:pw@collector/v1/traces", WorkerPresence::Present),
+    ] {
+        let mut fixture = fixture_with_endpoint(endpoint);
+        fixture.worker_presence = worker_presence;
+        fixture.config_sites.telemetry = DefinitionSite::Captured(site.clone());
+
+        let problems = problems_with_location(fixture);
+
+        let [problem] = problems.as_slice() else {
+            panic!("one problem of {endpoint:?}, not {problems:?}");
+        };
+        assert_eq!(problem.code, CheckProblemCode::ValueOutOfBound);
+        assert_eq!(problem.subject.as_str(), "telemetry");
+        assert_eq!(problem.location, ProblemLocation::at_source(site.clone()));
+        assert!(!problem.detail.as_str().contains("pw"), "{problem:?}");
+    }
+}
+
+/// An `http` or `https` URL with a host passes, also with no path, with a
+/// password and with an address in place of a name.
+#[test]
+fn an_otlp_endpoint_that_is_an_absolute_http_url_has_no_problem() {
+    for endpoint in [
+        "http://127.0.0.1:4318",
+        "http://collector:4318/v1/traces",
+        "https://user:pw@collector.example/v1/traces?tenant=a",
+        "http://[::1]:4318/v1/traces",
+        "HTTP://collector:4318/v1/traces",
+    ] {
+        assert_eq!(
+            problems_with_location(fixture_with_endpoint(endpoint)),
+            Vec::new(),
+            "{endpoint:?}"
+        );
+    }
 }
 
 #[test]

@@ -80,6 +80,38 @@ pub enum OtlpTraceError {
     ShutdownFailed { detail: String },
 }
 
+/// Why no span can be sent to an OTLP trace endpoint, whatever the collector
+/// does.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OtlpEndpointUnusable {
+    /// The exporter does not parse the text. A text read from a file with a
+    /// line end after it is one.
+    #[error("the OTLP trace endpoint is no URI: {0}; a URI has no space and no line end")]
+    NotAUri(#[from] http::uri::InvalidUri),
+    /// The URI has another scheme, no scheme or no host.
+    #[error(
+        "the OTLP trace endpoint is no absolute http or https URL, as \
+         http://localhost:4318/v1/traces is"
+    )]
+    NotAbsoluteHttp,
+}
+
+/// Checks that spans can be sent to `endpoint`: an absolute `http` or `https`
+/// URL. It reads the text with the URI type of the exporter, so it refuses each
+/// text that the exporter refuses. The error does not repeat the text, which
+/// can hold a password. Pure.
+///
+/// Errors: [`OtlpEndpointUnusable`].
+pub(crate) fn check_endpoint(endpoint: &OtlpEndpointText) -> Result<(), OtlpEndpointUnusable> {
+    let uri: http::Uri = endpoint.as_str().parse()?;
+    let over_http = matches!(uri.scheme_str(), Some("http" | "https"));
+    let names_a_host = uri.host().is_some_and(|host| !host.is_empty());
+    match over_http && names_a_host {
+        true => Ok(()),
+        false => Err(OtlpEndpointUnusable::NotAbsoluteHttp),
+    }
+}
+
 /// An [`EndedSpanMaker`] that exports each worker-ended attempt as an
 /// OpenTelemetry span over OTLP/HTTP (binary protobuf) and logs its
 /// `trace_id`/`span_id` on the active `tracing` subscriber.

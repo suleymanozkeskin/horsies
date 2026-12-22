@@ -86,6 +86,8 @@ mod wake_up_seat;
 mod workflows;
 
 #[cfg(test)]
+mod boot_without_spans_tests;
+#[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
 mod deadline_hold;
