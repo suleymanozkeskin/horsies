@@ -63,9 +63,11 @@ use crate::core::value_codec::{
 };
 use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::claim_release::{log_claim_release, ClaimRelease};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
+use crate::worker::executor::slots::AttemptLog;
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
@@ -161,6 +163,12 @@ pub struct PreparedBegunAttempt {
 }
 
 impl PreparedBegunAttempt {
+    /// The log fields of this attempt.
+    pub fn log(&self) -> AttemptLog {
+        let step = LoggedStep::of_columns(self.workflow_run_id, self.step_seq);
+        AttemptLog::of_columns(self.attempt, step, self.trace_id)
+    }
+
     /// Whether this attempt runs alone in a fresh isolated child: it is the
     /// fresh-process confirmation of an attempt lost in a reused child
     /// (seat end 16, read from the stored superseded attempt rows behind
@@ -199,6 +207,14 @@ pub struct ReadAttempt {
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.
     pub replaced_attempt: ReplacedAttempt,
+}
+
+impl ReadAttempt {
+    /// The log fields of this attempt.
+    pub fn log(&self) -> AttemptLog {
+        let step = LoggedStep::of_columns(self.claimed.workflow_run_id, self.step_seq);
+        AttemptLog::of_columns(self.claimed.attempt, step, self.trace_id)
+    }
 }
 
 /// The fresh-process confirmation of an attempt lost in a reused child
@@ -422,7 +438,8 @@ impl DroppedClaimCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DroppedClaim {
     pub task_run_id: Uuid,
-    pub attempt: i16,
+    /// The log fields of the claimed attempt.
+    pub log: AttemptLog,
     pub cause: DroppedClaimCause,
 }
 
@@ -681,17 +698,17 @@ impl ClaimPass<'_> {
         match released {
             Ok(answer) => {
                 let release = ClaimRelease::of_unbegun(answer);
-                log_claim_release(
-                    claim.claimed.task_run_id,
-                    i64::from(claim.claimed.attempt),
-                    &release,
-                );
+                let named = AttemptLog::of_claim(&claim.claimed);
+                log_claim_release(claim.claimed.task_run_id, named, &release);
                 claim.hold.settled_as(release.settlement());
             }
             Err(error) => {
+                let named = AttemptLog::of_claim(&claim.claimed);
                 tracing::warn!(
                     task_run_id = %claim.claimed.task_run_id,
-                    attempt = i64::from(claim.claimed.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
                     %error,
                     "the release of a claimed attempt failed ({error}); it is sent again"
                 );
@@ -753,9 +770,12 @@ impl ClaimPass<'_> {
         match self.read_rows(std::slice::from_ref(&claim)).await {
             Ok(row) => with_rows(vec![claim], row, outcome).pop(),
             Err(error) => {
+                let named = AttemptLog::of_claim(&claim.claimed);
                 tracing::warn!(
                     task_run_id = %claim.claimed.task_run_id,
-                    attempt = i64::from(claim.claimed.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
                     %error,
                     "the read of the task run of a claimed attempt failed ({error}); the worker \
                      releases its claim"
@@ -788,6 +808,8 @@ impl ClaimPass<'_> {
         outcome: &mut ClaimPassOutcome,
     ) -> Option<ReadyForBegin> {
         let claimed = &claim.claimed;
+        let step = LoggedStep::of_columns(claimed.workflow_run_id, input_row.step_seq);
+        let named = AttemptLog::of_columns(claimed.attempt, step, input_row.trace_id);
         let sent = Instant::now();
         let input = claimed_input(self.pool, self.log, claimed, input_row, self.scope.codec).await;
         let decoded_input = match input {
@@ -796,7 +818,10 @@ impl ClaimPass<'_> {
             Ok(ClaimedInput::NotDecoded(err)) => {
                 tracing::warn!(
                     task_run_id = %claimed.task_run_id,
-                    attempt = i64::from(claimed.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
+                    trace_id = named.trace_id.log_field(),
                     error = %err,
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
@@ -807,7 +832,10 @@ impl ClaimPass<'_> {
             Err(error) => {
                 tracing::warn!(
                     task_run_id = %claimed.task_run_id,
-                    attempt = i64::from(claimed.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
+                    trace_id = named.trace_id.log_field(),
                     %error,
                     "the read of the input of a claimed attempt failed ({error}); the worker \
                      releases its claim"
@@ -846,9 +874,13 @@ impl ClaimPass<'_> {
         let place = begin_room.take(read.claimed.execution_mode);
         match (decoded_input, place) {
             (decoded_input, PlaceTaken::NotServed) => {
+                let named = read.log();
                 tracing::warn!(
                     task_run_id = %read.claimed.task_run_id,
-                    attempt = i64::from(read.claimed.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
+                    trace_id = named.trace_id.log_field(),
                     execution_mode = %read.claimed.execution_mode,
                     "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
                 );
@@ -999,7 +1031,7 @@ impl ClaimPassOutcome {
     fn dropped(&mut self, item: &ReadyForBegin, cause: DroppedClaimCause) {
         self.dropped_claims.push(DroppedClaim {
             task_run_id: item.read.claimed.task_run_id,
-            attempt: item.read.claimed.attempt,
+            log: item.read.log(),
             cause,
         });
         self.reconciled_without_dispatch += 1;

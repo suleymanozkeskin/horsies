@@ -11,6 +11,7 @@
 //! - [`listen`]: the `HOST:PORT` address of a metrics endpoint.
 //! - [`logs`]: the `TEXT` and `JSON` log lines, their correlation fields, and
 //!   the subscriber that writes them.
+//! - `logged_step`: the step of a workflow run that a log record names.
 //! - `endpoint` (feature `metrics-endpoint`): the HTTP server of a metrics
 //!   endpoint.
 //! - [`trace_carrier`]: the carrier that a client hands the core at a send,
@@ -31,6 +32,9 @@ pub mod fleet;
 pub(crate) mod hierarchy;
 pub mod labels;
 pub mod listen;
+pub(crate) mod logged_step;
+#[cfg(test)]
+mod logged_step_tests;
 pub mod logs;
 #[cfg(test)]
 mod logs_tests;

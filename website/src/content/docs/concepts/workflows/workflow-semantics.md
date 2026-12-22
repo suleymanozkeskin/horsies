@@ -290,6 +290,15 @@ The engine quarantines a run when it cannot go on while the run is active. The c
 - `app.unblock(run, quarantine=id, reason=)` returns the run to the state that it had before, after the cause is fixed: a deployment of the missing task, or a fixed body. If the cause is still there, the next wake-up quarantines the run again with a new id.
 - `app.fail` and `app.cancel` end a quarantined run.
 
+The `detail` of a quarantine says what to look for. For a replay that differs from the record, it names the step and the difference:
+
+| Reason | Example of the detail |
+|--------|-----------------------|
+| `JOURNAL_MISMATCH` | `step 2: the record has the task step "assess_claim", and the code now has the task step "review_claim"` |
+| `STEP_INPUT_CHANGED` | `step 2: the task step "assess_claim" has another input than in the record. Changed: rules.` |
+
+The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/horsies/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
+
 ## Deadlines
 
 A workflow definition has a `deadline`: a `timedelta` from the start of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.

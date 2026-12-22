@@ -52,6 +52,7 @@ use crate::events::AttemptNumber;
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::WireCall;
 use crate::operations::{CallOrigin, QueuedAttempt};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptOccupant, AttemptReply, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
     ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
@@ -62,11 +63,11 @@ pub type AttemptCallFuture<'a> = Pin<Box<dyn Future<Output = AttemptReply> + Sen
 
 /// The runner of the relayed calls of a worker.
 pub trait AttemptCalls: Send + Sync {
-    /// Runs `call` as the attempt `attempt` and gives the reply for the
+    /// Runs `call` as the attempt of `run` and gives the reply for the
     /// child. It never fails: a refusal of the operation is a reply, and a
     /// defect that the call or the parent met is [`AttemptReply::ParentDefect`]
     /// after the runner logged it.
-    fn run(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptCallFuture<'_>;
+    fn run(&self, run: AdmittedRun, call: WireCall) -> AttemptCallFuture<'_>;
 }
 
 /// What a channel does with an `attempt_call` frame of its child.
@@ -88,9 +89,17 @@ impl std::fmt::Debug for AttemptRoute {
     }
 }
 
+/// One run that the slot admits: the attempt that its calls run as, and the
+/// step that the log records of its calls name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmittedRun {
+    pub attempt: QueuedAttempt,
+    pub step: LoggedStep,
+}
+
 /// The facts that one admitted run holds for its calls.
 struct Admitted {
-    attempt: QueuedAttempt,
+    run: AdmittedRun,
     in_flight: AtomicUsize,
     ended: AtomicBool,
 }
@@ -108,12 +117,11 @@ impl Admissions {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admits the run of `occupant` as the attempt `attempt`. The admission
-    /// ends when the returned guard drops, which the slot does when the run
-    /// ends.
-    pub fn admit(&self, occupant: AttemptOccupant, attempt: QueuedAttempt) -> Admission {
+    /// Admits the run `run` of `occupant`. The admission ends when the
+    /// returned guard drops, which the slot does when the run ends.
+    pub fn admit(&self, occupant: AttemptOccupant, run: AdmittedRun) -> Admission {
         let admitted = Arc::new(Admitted {
-            attempt,
+            run,
             in_flight: AtomicUsize::new(0),
             ended: AtomicBool::new(false),
         });
@@ -175,7 +183,8 @@ pub fn attempt_of_frame(
     Ok(QueuedAttempt { fence, tree_root })
 }
 
-/// The facts of a run frame that fence its calls.
+/// The facts of a run frame that fence its calls, and the step that the log
+/// records of its calls name.
 #[derive(Debug, Clone, Copy)]
 pub struct RunFenceFacts {
     pub occupant: AttemptOccupant,
@@ -183,6 +192,7 @@ pub struct RunFenceFacts {
     pub worker_id: i32,
     pub attempt: AttemptNumber,
     pub tree_root: crate::core::value_codec::CodecRoot,
+    pub step: LoggedStep,
 }
 
 /// `held` with the calls of the run admitted for as long as `held` lives.
@@ -203,11 +213,19 @@ pub fn admit_run(
         facts.tree_root,
     );
     match attempt {
-        Ok(attempt) => held.with_admission(admissions.admit(facts.occupant, attempt)),
+        Ok(attempt) => {
+            let run = AdmittedRun {
+                attempt,
+                step: facts.step,
+            };
+            held.with_admission(admissions.admit(facts.occupant, run))
+        }
         Err(refused) => {
             tracing::error!(
                 task_run_id = %task_id,
                 attempt = facts.attempt.get(),
+                workflow_run_id = facts.step.run_field(),
+                step_seq = facts.step.seq_field(),
                 refused = %refused,
                 "the claim of a run is outside the range of a fence; its relayed calls are not run",
             );
@@ -304,8 +322,11 @@ impl<L: ReplyLine> ChannelRelay<L> {
         tracing::warn!(
             pid = self.pid,
             task_run_id = %call.occupant.task_id(),
-            // The worker holds no run for this call, and the frame names no attempt.
+            // The worker holds no run for this call, and the frame names no
+            // attempt and no step.
             attempt = tracing::field::Empty,
+            workflow_run_id = tracing::field::Empty,
+            step_seq = tracing::field::Empty,
             call_id = call.call_id.get(),
             "a child made a relayed call for a run that the worker does not hold; \
              nothing ran, and the child got a parent defect",
@@ -339,16 +360,16 @@ impl<L: ReplyLine> RunningCall<L> {
     async fn run(self, call: AttemptCallFrame) {
         let call_id = call.call_id;
         let task_id = call.occupant.task_id();
-        let reply = self
-            .runner
-            .run(self.admitted.attempt, call.into_call())
-            .await;
+        let run = self.admitted.run;
+        let reply = self.runner.run(run, call.into_call()).await;
         let _done = self.admitted.in_flight.fetch_sub(1, Ordering::SeqCst);
         if self.admitted.ended.load(Ordering::SeqCst) {
             tracing::warn!(
                 pid = self.pid,
                 task_run_id = %task_id,
-                attempt = self.admitted.attempt.fence.attempt,
+                attempt = run.attempt.fence.attempt,
+                workflow_run_id = run.step.run_field(),
+                step_seq = run.step.seq_field(),
                 call_id = call_id.get(),
                 "the run of a relayed call ended before its reply; the reply is dropped",
             );
@@ -359,7 +380,9 @@ impl<L: ReplyLine> RunningCall<L> {
             tracing::warn!(
                 pid = self.pid,
                 task_run_id = %task_id,
-                attempt = self.admitted.attempt.fence.attempt,
+                attempt = run.attempt.fence.attempt,
+                workflow_run_id = run.step.run_field(),
+                step_seq = run.step.seq_field(),
                 call_id = call_id.get(),
                 not_sent = ?not_sent,
                 "the child of a relayed call is gone; the reply is dropped",
@@ -411,13 +434,13 @@ impl WorkerAttemptCalls {
         self.permits.available_permits()
     }
 
-    async fn run_one(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptReply {
+    async fn run_one(&self, run: AdmittedRun, call: WireCall) -> AttemptReply {
         let Ok(_place) = self.permits.acquire().await else {
             tracing::error!("the semaphore of the relayed calls is closed");
             return AttemptReply::ParentDefect;
         };
         let handle = AttemptHandle::direct(
-            CallOrigin::Attempt(attempt),
+            CallOrigin::Attempt(run.attempt),
             Arc::clone(&self.connected),
             self.faults.clone(),
         )
@@ -426,8 +449,10 @@ impl WorkerAttemptCalls {
             Ok(reply) => AttemptReply::Reply(reply),
             Err(panicked) => {
                 tracing::error!(
-                    task_run_id = %attempt.fence.task_run_id,
-                    attempt = attempt.fence.attempt,
+                    task_run_id = %run.attempt.fence.task_run_id,
+                    attempt = run.attempt.fence.attempt,
+                    workflow_run_id = run.step.run_field(),
+                    step_seq = run.step.seq_field(),
                     defect = %panicked.0,
                     "a relayed call ended in a defect; the child gets a parent defect",
                 );
@@ -438,7 +463,7 @@ impl WorkerAttemptCalls {
 }
 
 impl AttemptCalls for WorkerAttemptCalls {
-    fn run(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptCallFuture<'_> {
-        Box::pin(self.run_one(attempt, call))
+    fn run(&self, run: AdmittedRun, call: WireCall) -> AttemptCallFuture<'_> {
+        Box::pin(self.run_one(run, call))
     }
 }

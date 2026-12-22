@@ -21,6 +21,8 @@ from tests.e2e.generated.case import (
     Event,
     Fault,
     Mode,
+    OnFailContinue,
+    RunStep,
     ScriptDeclaredError,
     ScriptOk,
     SendSignal,
@@ -142,6 +144,19 @@ async def test_an_unwaited_step_of_a_blocked_root_is_cancelled_and_a_kept_child_
     _judged(case, observation)
     assert observation['works']['r.s0']['view'] == {'class': 'cancelled', 'cause': 'parent_ended'}
     assert observation['runs']['r.s1']['end']['end'] == 'COMPLETED'
+
+
+@pytest.mark.asyncio
+async def test_a_retry_that_becomes_due_while_the_root_is_blocked_does_not_begin() -> None:
+    """D34p: an open step keeps its state. `r.s0` fails its first attempt in window 0, before the second waited step is queued.
+    Its retry is due in window 1, when the root is blocked. The cancel of window 2 ends the step after one attempt."""
+    step = Work('r.s0', 'gen_task_slow', (ScriptDeclaredError('ERR_A'), ScriptOk()))
+    waited = [RunStep('queued', Work(path, 'gen_task_none', (ScriptOk(),)), OnFailContinue()) for path in ('r.s1', 'r.s2')]
+    case = blocked_root(StartStep('L1', step), *waited, closing=2)
+    observation = await _observed(case)
+    _judged(case, observation)
+    assert [attempt['n'] for attempt in observation['works']['r.s0']['attempts']] == [1]
+    assert observation['works']['r.s0']['view'] == {'class': 'cancelled', 'cause': 'parent_ended'}
 
 
 @pytest.mark.asyncio

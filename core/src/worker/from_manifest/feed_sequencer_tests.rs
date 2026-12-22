@@ -14,6 +14,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
+use crate::catalog::{WorkflowEventKind, WorkflowOrigin};
+use crate::core::task::TaskRunOrigin;
 use crate::feed::health::{PendingGroups, PendingSnapshot};
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
@@ -21,6 +23,7 @@ use crate::feed::support::{
     counter_next_position, event_of, feed_fixture, pending_groups, write_group,
 };
 use crate::telemetry::catalog::MetricId;
+use crate::telemetry::labels::{RunFamily, SignalOutcome};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 
@@ -169,6 +172,58 @@ async fn a_pass_gives_its_last_position_and_the_kinds_of_its_groups_are_counted_
     .await
     .expect("the sequencer");
     assert_eq!(second_pass, SequencerOutcome::NothingPending);
+}
+
+/// The head count reads the origin of a sent and of a started run, and the
+/// event kind of a workflow event, from the packed bytes.
+#[tokio::test]
+async fn the_heads_of_a_pass_name_the_started_end_hooks_and_the_signals() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let with_code = |kind: FeedEventKind, code: i16| PackedEvent {
+        code,
+        ..event_of(kind, Uuid::new_v4(), Utc::now())
+    };
+    write_group(
+        &observer,
+        &[
+            with_code(
+                FeedEventKind::TaskRunSent,
+                TaskRunOrigin::RunHook.to_db_code(),
+            ),
+            with_code(FeedEventKind::TaskRunSent, TaskRunOrigin::Send.to_db_code()),
+            with_code(
+                FeedEventKind::WorkflowRunStarted,
+                WorkflowOrigin::EndHook.to_db_code(),
+            ),
+            with_code(
+                FeedEventKind::WorkflowRunEvent,
+                WorkflowEventKind::SignalConsumed.to_db_code(),
+            ),
+        ],
+    )
+    .await;
+    let pass = sequence_once(&fx.core, StatementLog::Off, SequenceBatch::DESIGN, None)
+        .await
+        .expect("the sequencer");
+    assert_eq!(
+        pass,
+        SequencerOutcome::Moved {
+            groups: 1,
+            last_position: 1
+        }
+    );
+
+    let heads = count_heads(&fx.core, StatementLog::Off, 1, 1)
+        .await
+        .expect("the heads");
+
+    assert_eq!(
+        heads.hooks_started,
+        vec![(RunFamily::Task, 1), (RunFamily::Workflow, 1)]
+    );
+    assert_eq!(heads.signals, vec![(SignalOutcome::Consumed, 1)]);
+    assert!(heads.unrecognised.is_empty(), "{:?}", heads.unrecognised);
 }
 
 #[tokio::test]

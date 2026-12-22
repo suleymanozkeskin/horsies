@@ -1,4 +1,5 @@
-//! Scenario OBS-01 metrics: the worker metrics endpoint compared with the history of one composed run.
+//! Scenario OBS-01 metrics: the worker metrics endpoint compared with the history of one composed run, and the series
+//! of open waits, signals and end hooks compared with one run that takes one of two signals.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, RunningSteps, SignalOutcome, StartOutcome, StepFacts, StepKind,
-    WaitError,
+    WaitError, WebUi, WorkflowRef,
 };
 use horsies_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
@@ -20,7 +21,9 @@ use horsies_e2e::programs::fulfilment::{
     self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE, Plan,
     Prices, UNIT_PRICE_CENTS, order_input,
 };
-use horsies_e2e::programs::observed_metrics::{self, METRICS_PORT_VARIABLE};
+use horsies_e2e::programs::observed_metrics::{
+    self, LETTER, Letter, METRICS_PORT_VARIABLE, ReceiverIn, ReceiverOut,
+};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
@@ -166,6 +169,41 @@ fn scrape(port: u16) -> Option<Series> {
     }
     let parsed = parse_metrics(&String::from_utf8_lossy(&body));
     parsed.contains_key("horsies_worker_info").then_some(parsed)
+}
+
+/// The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
+/// request, and then at most once in 15 seconds.
+async fn open_waits(web: &WebUi) -> BTreeMap<String, f64> {
+    let (status, body) = web.handle("GET", "/metrics").await;
+    assert_eq!(status, 200, "{body}");
+    parse_metrics(&body)
+        .remove("horsies_workflow_open_waits")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(mut labels, value)| (labels.remove("kind").unwrap_or_default(), value))
+        .collect()
+}
+
+/// The open waits by kind when only `WAIT_FOR_FIRST` waits may be open, and `waits` of them are.
+fn waits_for_first(waits: f64) -> BTreeMap<String, f64> {
+    [
+        ("SLEEP", 0.0),
+        ("SIGNAL_WAIT", 0.0),
+        ("WAIT_FOR_FIRST", waits),
+        ("WAIT_FOR_ALL", 0.0),
+        ("STOP_STEPS", 0.0),
+    ]
+    .into_iter()
+    .map(|(kind, value)| (kind.to_owned(), value))
+    .collect()
+}
+
+/// Whether a wait for the first of some arrivals is open in `run`.
+async fn wait_open(app: &Client, run: &impl WorkflowRef) -> bool {
+    invariants::steps(app, run)
+        .await
+        .iter()
+        .any(|step| matches!(step, StepFacts::Open(open) if open.kind == StepKind::WaitForFirst))
 }
 
 struct CatalogMetric {
@@ -757,6 +795,151 @@ async fn obs_01_ended_runs_are_counted_by_their_end() {
             counted.get("horsies_runs_ended_total")
         );
     }
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a_run() {
+    let mut scenario = Scenario::start(WORKER, "obs01_receiver")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let port = free_port();
+    let port_text = port.to_string();
+    let selection = Selection {
+        program: Program::ObservedMetrics,
+        mode: Mode::Isolated,
+        build: Build::Standard,
+    };
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[(METRICS_PORT_VARIABLE, &port_text)])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let app = producer(observed_metrics::receiver_definitions(), &url).expect("the app");
+    let _worker = live_worker_id(&app, worker_pid).await;
+    let web = app.ops().web_ui(false);
+
+    let started = when_range_open(async || {
+        app.start(observed_metrics::receiver_call(ReceiverIn {
+            awaited: "second".to_owned(),
+        }))
+        .await
+    })
+    .await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start obs01_receiver: {other:?}"),
+    };
+    wait_until(
+        async || wait_open(&app, &run).await.then_some(()),
+        STEP_BOUND,
+        "the wait for a letter open",
+    )
+    .await;
+    // guarantee: E10p
+    assert_eq!(open_waits(&web).await, waits_for_first(1.0));
+
+    // No wait of the run takes the first letter; the second one ends the run.
+    for match_key in ["first", "second"] {
+        let sent = app
+            .signal(
+                &run,
+                LETTER
+                    .with(Letter {
+                        text: match_key.to_owned(),
+                    })
+                    .match_key(match_key),
+            )
+            .await;
+        assert!(
+            matches!(&sent, SignalOutcome::Signaled(_)),
+            "{match_key}: {sent:?}"
+        );
+    }
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    let taken = ReceiverOut {
+        text: "second".to_owned(),
+    };
+    assert_eq!(end, Ok(taken), "the end of obs01_receiver");
+
+    // The run and the task run of its end hook.
+    wait_until(
+        async || {
+            let parsed = scrape(port)?;
+            let ready = metric_total(&parsed, "horsies_runs_ended_total", &[]) >= 2.0
+                && metric_total(&parsed, "horsies_feed_pending_groups", &[]) == 0.0;
+            ready.then_some(())
+        },
+        STEP_BOUND,
+        "the metrics counters of the run and its end hook",
+    )
+    .await;
+    let metrics = scrape(port).expect("the metrics of the worker");
+    for (name, label, expected) in [
+        (
+            "horsies_workflow_signals_total",
+            ("outcome", "CONSUMED"),
+            1.0,
+        ),
+        (
+            "horsies_workflow_signals_total",
+            ("outcome", "NOT_CONSUMED_AT_END"),
+            1.0,
+        ),
+        (
+            "horsies_workflow_hooks_started_total",
+            ("family", "task"),
+            1.0,
+        ),
+        (
+            "horsies_workflow_hooks_started_total",
+            ("family", "workflow"),
+            0.0,
+        ),
+    ] {
+        // guarantee: E10p
+        assert_eq!(
+            metric_total(&metrics, name, &[label]),
+            expected,
+            "{name} {label:?}: {:?}",
+            metrics.get(name)
+        );
+    }
+    // guarantee: E10p
+    assert_eq!(
+        metric_total(&metrics, "horsies_workflow_hooks_not_started_total", &[]),
+        0.0
+    );
+    wait_until(
+        async || (open_waits(&web).await == waits_for_first(0.0)).then_some(()),
+        STEP_BOUND,
+        "the metrics route giving no open wait of any kind",
+    )
+    .await;
+    // guarantee: E10p
+    assert_eq!(open_waits(&web).await, waits_for_first(0.0));
+
+    let exit = scenario
+        .workers
+        .get(worker)
+        .terminate()
+        .expect("the worker stops");
+    assert!(
+        matches!(exit, WorkerExit::Code(0)),
+        "{exit:?}: {}",
+        scenario.workers.get(worker).log_tail()
+    );
+    assert_eq!(
+        scenario
+            .workers
+            .get(worker)
+            .leaked_children()
+            .expect("check leaked children"),
+        Vec::<u32>::new(),
+        "w1 left child processes"
+    );
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

@@ -109,7 +109,7 @@ use super::panic::PanicRecord;
 use super::rss::read_rss;
 use super::run::{
     async_body_in, checked_stop_return, kind_mismatch_end, prepare, refusal_end, result_end,
-    run_blocking_body, HostContext, Prepared, RunFacts,
+    run_blocking_body, HostContext, Prepared, RunFacts, RunLog,
 };
 use super::run_work::{
     in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
@@ -304,17 +304,22 @@ pub(super) async fn serve_isolated(
             }
             Some(
                 ParentFrame::WakeUpLingerWake {
-                    workflow_run_id, ..
+                    workflow_run_id,
+                    claim_generation,
                 }
                 | ParentFrame::SuspendLingerNow {
-                    workflow_run_id, ..
+                    workflow_run_id,
+                    claim_generation,
                 }
                 | ParentFrame::CancelWakeUp {
-                    workflow_run_id, ..
+                    workflow_run_id,
+                    claim_generation,
+                    ..
                 },
             ) => {
                 tracing::debug!(
                     workflow_run_id = %workflow_run_id,
+                    wake_up_generation = claim_generation,
                     "a wake-up control frame came with no wake-up in flight; the wake-up ended \
                      first, and the frame is ignored",
                 );
@@ -558,7 +563,8 @@ pub(super) async fn run_isolated(
                             workflow,
                         },
                     );
-                    let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
+                    let mut reports =
+                        IsolatedReports::to(&context.writer, facts.log(workflow), scope);
                     let calls = context
                         .relay
                         .attempt_of(AttemptOccupant::Isolated { task_id });
@@ -1405,7 +1411,7 @@ async fn async_body(
     let deadline = tokio::time::sleep(Duration::from_micros(timeout.get()));
     tokio::pin!(deadline);
     let cancel = scope.cancel_signal();
-    let mut progress = AsyncProgress::new(run_ref, cancel.clone());
+    let mut progress = AsyncProgress::new(run_ref, facts.log(span.workflow), cancel.clone());
     let mut deadline_applies = DeadlineApplies::Yes;
     let outcome = loop {
         // An arm that ends the run breaks out of the loop with its end; an
@@ -2427,6 +2433,7 @@ fn wait_for_cancel_report(
     runtime: &tokio::runtime::Handle,
     report: &watch::Sender<CancelReport>,
     run_ref: RunRef,
+    log: RunLog,
 ) {
     let mut queued = report.subscribe();
     let waited = runtime.block_on(async move {
@@ -2443,6 +2450,9 @@ fn wait_for_cancel_report(
         Ok(Err(_)) | Err(_) => tracing::warn!(
             dispatch = run_ref.dispatch.get(),
             task_run_id = %run_ref.task_id,
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             "the cancel_fired frame of a cancelled thread run was not queued within {} ms; the \
              end of the run goes out now",
             CANCEL_REPORT_WAIT.as_millis(),
@@ -2519,6 +2529,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         runtime.clone(),
         context.writer.clone(),
         run_ref,
+        facts.log(span.workflow),
         cancel.signal.clone(),
     ));
     let latch = BlockingLatch::Gate(ThreadEndPath::new(
@@ -2567,7 +2578,8 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         GateEnd::CancelFired { cause } => {
             timer.abort();
             open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
-            wait_for_cancel_report(runtime, &cancel.report, run_ref);
+            let log = facts.log(span.workflow);
+            wait_for_cancel_report(runtime, &cancel.report, run_ref, log);
             (SeatEnd::Cancelled(CancelledBody::Ran), PostBodyCheck::Skip)
         }
         // A stop came in the end path: the end path stopped, so the report

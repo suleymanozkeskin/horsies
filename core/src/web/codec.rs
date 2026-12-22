@@ -1,7 +1,9 @@
-//! The codec of the web reads. The web has no key of the app's codec, so it
-//! cannot read a value that the codec wrapped. It must not fail on one
-//! either: this codec hands back the stored bytes of such a value, whose
-//! length is all that a view reports.
+//! The codec of the run detail reads of the web.
+//!
+//! A view shows the text of the run key, so the codec of the app reads it. Of
+//! every other value that these reads give, a view reports only the size of
+//! the stored form. Such a value keeps its stored bytes: a value that the app
+//! cannot read now does not fail the view of its run.
 
 #![deny(
     clippy::too_many_lines,
@@ -12,39 +14,79 @@
     clippy::unused_result_ok
 )]
 
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use std::sync::Arc;
 
-/// Reads every stored value as present. A view reports the size of the
-/// stored form and never the value.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WebPresenceCodec;
+use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 
-impl ValueCodec for WebPresenceCodec {
+/// Reads the run key with the codec of the app, and every other stored value
+/// as its stored bytes.
+pub(crate) struct RunDetailCodec {
+    app: Arc<dyn ValueCodec>,
+}
+
+impl RunDetailCodec {
+    pub(crate) fn new(app: Arc<dyn ValueCodec>) -> Self {
+        Self { app }
+    }
+}
+
+impl ValueCodec for RunDetailCodec {
+    /// The web writes no value: the bytes stay as they are.
     fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
         data.to_vec()
     }
 
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        match context.role {
+            CodecRole::KeyText => self.app.decode(data, context),
+            CodecRole::Input
+            | CodecRole::Output
+            | CodecRole::ErrorData
+            | CodecRole::SignalPayload
+            | CodecRole::Reply
+            | CodecRole::PublishedValue
+            | CodecRole::RecordedValue
+            | CodecRole::OutputChunk
+            | CodecRole::StoredScheduleInput
+            | CodecRole::MatchKeyText => Some(data.to_vec()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::core::value_codec::{decode_stored_bytes, CodecRole, CODEC_HEADER_CUSTOM};
     use uuid::Uuid;
 
+    use super::*;
+    use crate::core::value_codec::{decode_stored_bytes, CodecRoot, CODEC_HEADER_CUSTOM};
+
+    /// A codec whose every value reads as one text.
+    struct OneText;
+
+    impl ValueCodec for OneText {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.to_vec()
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(b"the plain text".to_vec())
+        }
+    }
+
     #[test]
-    fn a_value_of_a_custom_codec_reads_as_present_with_its_stored_size() {
-        let context = CodecContext::new(
-            CodecRole::Output,
-            crate::core::value_codec::CodecRoot::task_run(Uuid::nil()),
-        );
+    fn only_the_run_key_goes_to_the_codec_of_the_app() {
+        let codec = RunDetailCodec::new(Arc::new(OneText));
         let mut stored = vec![CODEC_HEADER_CUSTOM];
         stored.extend_from_slice(b"sealed");
-        let read = decode_stored_bytes(Some(&WebPresenceCodec), &stored, &context)
-            .expect("the presence codec reads every custom value");
-        assert_eq!(read.len(), 6);
+        for role in CodecRole::ALL {
+            let context = CodecContext::new(role, CodecRoot::task_run(Uuid::nil()));
+            let read = decode_stored_bytes(Some(&codec), &stored, &context)
+                .unwrap_or_else(|error| panic!("{role:?}: {error}"));
+            let expected: &[u8] = match role == CodecRole::KeyText {
+                true => b"the plain text",
+                false => b"sealed",
+            };
+            assert_eq!(read, expected, "{role:?}");
+        }
     }
 }

@@ -120,9 +120,9 @@ pub(crate) enum ApiCode {
 }
 
 #[derive(Debug, Serialize)]
-struct ErrorBody {
-    code: ApiCode,
-    detail: String,
+pub(super) struct ErrorBody {
+    pub(super) code: ApiCode,
+    pub(super) detail: String,
 }
 
 /// A refusal: status, code and a detail text.

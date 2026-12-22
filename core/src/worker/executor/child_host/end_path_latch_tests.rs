@@ -15,8 +15,11 @@ use super::end_path::{
 };
 use super::frame_writer::ProgressSet;
 use super::link::FrameWriter;
+use super::run::RunLog;
 use super::run_work::{CancelCause, Fire, RunCancelSignal, SignalState};
 use super::seats::{BodyStart, DeadlineFire, GateCancel, GateEnd, RunGate};
+use crate::events::AttemptNumber;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
     CancelRunCause, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, RunRef, SeatEnd,
     SharedResultFrame, END_PROGRESS_INTERVAL, END_WORK_BOUND,
@@ -39,6 +42,15 @@ fn run(number: u64) -> RunRef {
     RunRef {
         dispatch: DispatchNumber::new(number).expect("a dispatch number"),
         task_id: Uuid::from_u128(u128::from(number)),
+    }
+}
+
+/// The log fields of the run `run(number)`: a first attempt, no step.
+fn log_of(number: u64) -> RunLog {
+    RunLog {
+        task_id: run(number).task_id,
+        attempt: AttemptNumber::SMALLEST,
+        step: LoggedStep::NotAStep,
     }
 }
 
@@ -356,7 +368,7 @@ fn seat_result(number: u64) -> ChildFrame {
 #[tokio::test(start_paused = true)]
 async fn an_end_path_shorter_than_one_interval_sets_no_progress_entry() {
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(1), signal.clone());
+    let mut progress = AsyncProgress::new(run(1), log_of(1), signal.clone());
     assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
     let before_the_tick = END_PROGRESS_INTERVAL - SHORT_OF_THE_INTERVAL;
     assert!(timeout(before_the_tick, progress.next_tick())
@@ -370,7 +382,7 @@ async fn an_end_path_shorter_than_one_interval_sets_no_progress_entry() {
 async fn the_first_progress_entry_comes_after_one_interval_with_any_count() {
     let (writer, mut queued) = FrameWriter::without_thread(LANES_BOUND);
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(1), signal.clone());
+    let mut progress = AsyncProgress::new(run(1), log_of(1), signal.clone());
     assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
     timeout(END_PROGRESS_INTERVAL, progress.next_tick())
         .await
@@ -385,7 +397,7 @@ async fn the_first_progress_entry_comes_after_one_interval_with_any_count() {
 async fn one_progress_entry_per_interval_while_the_work_grows() {
     let (writer, mut queued) = FrameWriter::without_thread(LANES_BOUND);
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(1), signal.clone());
+    let mut progress = AsyncProgress::new(run(1), log_of(1), signal.clone());
     assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
     assert_eq!(signal.end_path_step(4), EndPathStep::Continue);
     timeout(END_PROGRESS_INTERVAL, progress.next_tick())
@@ -411,7 +423,7 @@ async fn one_progress_entry_per_interval_while_the_work_grows() {
 async fn no_progress_entry_is_set_after_a_stop() {
     let (writer, queued) = FrameWriter::without_thread(LANES_BOUND);
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(1), signal.clone());
+    let mut progress = AsyncProgress::new(run(1), log_of(1), signal.clone());
     assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
     assert_eq!(signal.end_path_step(4), EndPathStep::Continue);
     assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
@@ -427,7 +439,7 @@ async fn no_progress_entry_is_set_after_a_stop() {
 async fn no_progress_entry_is_set_before_the_latch() {
     let (writer, queued) = FrameWriter::without_thread(LANES_BOUND);
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(1), signal);
+    let mut progress = AsyncProgress::new(run(1), log_of(1), signal);
     assert_eq!(progress.report(&writer), ProgressReport::NotInEndPath);
     assert_eq!(queued.count(), 0);
 }
@@ -436,7 +448,7 @@ async fn no_progress_entry_is_set_before_the_latch() {
 #[tokio::test(start_paused = true)]
 async fn no_progress_entry_follows_a_later_frame_of_its_run() {
     let (writer, mut queued) = FrameWriter::without_thread(LANES_BOUND);
-    let mut sender = ProgressSender::new(run(1));
+    let mut sender = ProgressSender::new(run(1), log_of(1));
     assert_eq!(sender.report(&writer, work(3)), ProgressReport::Set);
     writer.send(seat_result(1)).await;
     assert_eq!(queued.take().await, seat_result(1));
@@ -447,7 +459,7 @@ async fn no_progress_entry_follows_a_later_frame_of_its_run() {
 #[test]
 fn a_sender_sets_an_entry_only_with_a_larger_count() {
     let (writer, queued) = FrameWriter::without_thread(LANES_BOUND);
-    let mut sender = ProgressSender::new(run(1));
+    let mut sender = ProgressSender::new(run(1), log_of(1));
     assert_eq!(sender.report(&writer, work(3)), ProgressReport::Set);
     assert_eq!(sender.report(&writer, work(3)), ProgressReport::NotLarger);
     assert_eq!(sender.report(&writer, work(2)), ProgressReport::NotLarger);
@@ -466,7 +478,7 @@ fn a_sender_reports_a_full_slot() {
         }),
         ProgressSet::Set
     );
-    let mut sender = ProgressSender::new(run(1));
+    let mut sender = ProgressSender::new(run(1), log_of(1));
     assert_eq!(sender.report(&writer, work(3)), ProgressReport::SlotsFull);
     assert_eq!(queued.count(), 1);
 }
@@ -514,7 +526,7 @@ impl Sequence {
 async fn check_one_random_run(number: u64, random: RandomRun) {
     let (writer, mut queued) = FrameWriter::without_thread(LANES_BOUND);
     let signal = RunCancelSignal::new();
-    let mut progress = AsyncProgress::new(run(number), signal.clone());
+    let mut progress = AsyncProgress::new(run(number), log_of(number), signal.clone());
     assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
     let mut last_set: Option<u64> = None;
     let mut stopped = random.stop_after == Some(0);
@@ -557,7 +569,7 @@ async fn check_one_random_run(number: u64, random: RandomRun) {
         }
     }
     // A later frame of the run leaves no entry behind.
-    let mut sender = ProgressSender::new(run(number));
+    let mut sender = ProgressSender::new(run(number), log_of(number));
     let _set = sender.report(&writer, signal.end_work());
     writer.send(seat_result(number)).await;
     assert_eq!(queued.take().await, seat_result(number));
@@ -587,6 +599,7 @@ async fn the_ticker_of_a_thread_run_sets_entries_until_it_is_stopped() {
         tokio::runtime::Handle::current(),
         writer.clone(),
         run(1),
+        log_of(1),
         signal.clone(),
     ));
     assert_eq!(signal.end_path_step(2), EndPathStep::Continue);
@@ -617,6 +630,7 @@ async fn the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_p
         tokio::runtime::Handle::current(),
         writer.clone(),
         run(1),
+        log_of(1),
         signal.clone(),
     ));
     assert_eq!(signal.end_path_step(2), EndPathStep::Continue);
@@ -648,6 +662,7 @@ async fn a_stop_ends_the_ticker_without_the_next_interval() {
     let ticker = tokio::spawn(report_until_stopped(
         writer,
         run(1),
+        log_of(1),
         signal.clone(),
         stopped,
     ));

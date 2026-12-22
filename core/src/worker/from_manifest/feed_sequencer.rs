@@ -62,10 +62,11 @@ const PENDING_READ_INTERVAL: Duration = Duration::from_secs(1);
 /// fixed head of each packed event: kind (bytes 0 to 1), code (34 to 35),
 /// detail (36 to 37), the data length at byte 54, the reason length after the
 /// data, and steps over the event (58 bytes and the two lengths). It reads no
-/// payload. The code and the detail are kept for the kinds that name a fact
-/// in them (2 task run ended, 8 workflow run event); the trailer state is the
-/// last byte of the data of a workflow run event (its trailer is the last 6
-/// bytes).
+/// payload. The code is kept for the kinds that name a fact in it (1 task run
+/// sent and 4 workflow run started: the origin; 2 task run ended; 8 workflow
+/// run event), and the detail for a workflow run event. The trailer state is
+/// the last byte of the data of a workflow run event (its trailer is the last
+/// 6 bytes).
 static COUNT_HEADS: TypedStatement = TypedStatement::new(
     "feed_loop_count_heads",
     "WITH RECURSIVE g AS MATERIALIZED ( \
@@ -92,7 +93,7 @@ static COUNT_HEADS: TypedStatement = TypedStatement::new(
                      THEN get_byte(bytes, at + 55 + data_length) ELSE 0 END AS state_after \
          FROM w) \
      SELECT kind::int2 AS kind, \
-            (CASE WHEN kind IN (2, 8) THEN code ELSE 0 END)::int2 AS code, \
+            (CASE WHEN kind IN (1, 2, 4, 8) THEN code ELSE 0 END)::int2 AS code, \
             (CASE WHEN kind = 8 THEN detail ELSE 0 END)::int2 AS detail, \
             state_after::int2 AS state_after, \
             count(*)::int8 AS events \

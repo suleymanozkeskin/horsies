@@ -43,6 +43,7 @@ use super::confirmations::{dispatch_confirmation, Confirmation};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::SeatEndCode;
 use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::cancel_router::WakeUpFenceKey;
 use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpEndedFrame};
@@ -307,6 +308,7 @@ pub(super) async fn settle_end(
         WakeUpEnd::EndUnknown { pid } => {
             tracing::error!(
                 workflow_run_id = %wake_up.workflow_run_id,
+                wake_up_generation = wake_up.claim_generation,
                 pid = pid.get(),
                 "the worker stops while the exit of the killed child of the wake-up is not seen; \
                  the child may still run the wake-up, so nothing is written, and the reaper \
@@ -346,6 +348,7 @@ async fn write_not_written(
 ) -> StepsOfEnd {
     tracing::warn!(
         workflow_run_id = %wake_up.workflow_run_id,
+        wake_up_generation = wake_up.claim_generation,
         detail = not_written.detail.as_str(),
         "the child could not commit the end of the wake-up ({}); the worker writes it",
         not_written.detail.as_str()
@@ -356,7 +359,7 @@ async fn write_not_written(
     {
         Ok(_written) => StepsOfEnd::InTheRecord,
         Err(error) => {
-            log_left_to_the_reaper(wake_up.workflow_run_id, &error);
+            log_left_to_the_reaper(key_of(wake_up), &error);
             StepsOfEnd::NothingToRead
         }
     }
@@ -394,11 +397,16 @@ async fn release_unhosted(
     cause: NotRunCause,
 ) {
     let released = dispatch.coordinator.release_unhosted_wake_up(wake_up).await;
-    count_release(dispatch, wake_up.workflow_run_id, cause, released);
+    count_release(dispatch, key_of(wake_up), cause, released);
 }
 
-/// Counts the release `released` of the wake-up of `run` that no child took
-/// for `cause`.
+/// The run and the generation that name `wake_up`. Pure.
+fn key_of(wake_up: &PreparedBegunWakeUp) -> WakeUpFenceKey {
+    WakeUpFenceKey::new(wake_up.workflow_run_id, wake_up.claim_generation)
+}
+
+/// Counts the release `released` of the wake-up `key` that no child took for
+/// `cause`.
 ///
 /// # Panics
 ///
@@ -407,7 +415,7 @@ async fn release_unhosted(
 /// the claim and no child had the wake-up.
 pub(super) fn count_release(
     dispatch: &WakeUpDispatch,
-    run: Uuid,
+    key: WakeUpFenceKey,
     cause: NotRunCause,
     released: Result<WakeUpReleaseOutcome, WorkerCoordinatorError>,
 ) {
@@ -428,23 +436,26 @@ pub(super) fn count_release(
             | WakeUpReleaseOutcome::RunAbsent,
         ) => unhosted.not_held += 1,
         Ok(WakeUpReleaseOutcome::Defect) => panic!(
-            "the unhosted release of the wake-up of workflow run {run} ({cause:?}) answered \
-             Defect: a newer generation began or another worker holds this one, yet no child had \
-             the wake-up"
+            "the unhosted release of the wake-up of workflow run {} ({cause:?}) answered Defect: \
+             a newer generation began or another worker holds this one, yet no child had the \
+             wake-up",
+            key.workflow_run_id
         ),
         Err(error) => {
-            log_left_to_the_reaper(run, &error);
+            log_left_to_the_reaper(key, &error);
             unhosted.left_to_the_reaper += 1;
         }
     }
 }
 
-/// Logs a wake-up end that the worker could not write: its sends were
-/// refused for good, or the worker stops by the liveness rule (the end was
-/// held for `T_self`, or did not fit the held end store).
-pub(super) fn log_left_to_the_reaper(run: Uuid, error: &WorkerCoordinatorError) {
+/// Logs an end of the wake-up `key` that the worker could not write: its
+/// sends were refused for good, or the worker stops by the liveness rule (the
+/// end was held for `T_self`, or did not fit the held end store).
+pub(super) fn log_left_to_the_reaper(key: WakeUpFenceKey, error: &WorkerCoordinatorError) {
+    let run = key.workflow_run_id;
     tracing::error!(
         workflow_run_id = %run,
+        wake_up_generation = key.claim_generation,
         %error,
         "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \
          releases its entry once the worker is declared dead"

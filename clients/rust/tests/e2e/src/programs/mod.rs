@@ -232,10 +232,14 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         return surface_reasons::create_worker_client(selection, database_url);
     }
     if matches!(selection.program, Program::ObservedLogs) {
-        return observed_logs::client(database_url);
+        return observed_logs::client(selection.mode, database_url);
     }
     if matches!(selection.program, Program::ObservedMetrics) {
-        return observed_metrics::client(database_url, observed_metrics::port_from_environment());
+        return observed_metrics::client(
+            selection.mode,
+            database_url,
+            observed_metrics::port_from_environment(),
+        );
     }
     if matches!(selection.program, Program::ObservedBlocked) {
         return observed_blocked::client(database_url, observed_metrics::port_from_environment());

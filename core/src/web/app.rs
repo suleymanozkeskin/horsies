@@ -146,9 +146,7 @@ impl WebState {
     /// again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
         let connected = self.connect().await?;
-        connected
-            .open_pools()
-            .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
+        open_pools_of(&connected)
     }
 
     /// Runs the operation `op` through the client and answers its refusal
@@ -178,6 +176,14 @@ impl WebState {
             Err(failed) => Err(panic_answer(failed, DefectSite::Call)),
         }
     }
+}
+
+/// The open pools of `connected`, or 503 `DATABASE_UNAVAILABLE` when they
+/// cannot open.
+pub(crate) fn open_pools_of(connected: &Connected) -> Result<Arc<OpenPools>, ApiError> {
+    connected
+        .open_pools()
+        .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
 }
 
 /// Why the connect gate gave no connected client.

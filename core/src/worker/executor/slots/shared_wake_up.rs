@@ -164,8 +164,16 @@ pub(super) enum WakeUpStep {
         rss: RssReading,
         child: ChildAfterFrame,
     },
-    /// The wake-up is stuck: the child drains.
-    Stuck { workflow_run_id: Uuid },
+    /// The wake-up `key` is stuck: the child drains.
+    Stuck { key: WakeUpFenceKey },
+}
+
+/// A frame of the wake-up `key` that did not reach the child, because of
+/// `failure`.
+#[derive(Debug)]
+pub(super) struct WakeUpFrameNotSent {
+    pub(super) key: WakeUpFenceKey,
+    pub(super) failure: SendFailure,
 }
 
 /// The wake-ups on the seats of one shared child.
@@ -331,22 +339,20 @@ impl SeatWakeUps {
             }
             WakeUpReport::Stuck(_) => {
                 self.wake_ups[at].on_seat = OnSeat::Stuck;
-                Ok(WakeUpStep::Stuck {
-                    workflow_run_id: key.workflow_run_id,
-                })
+                Ok(WakeUpStep::Stuck { key })
             }
         }
     }
 
     /// Marks stuck each running wake-up whose report bound passed at
-    /// `now`, and gives their runs.
-    pub(super) fn note_bounds(&mut self, now: Instant) -> Vec<Uuid> {
+    /// `now`, and gives them.
+    pub(super) fn note_bounds(&mut self, now: Instant) -> Vec<WakeUpFenceKey> {
         self.wake_ups
             .iter_mut()
             .filter(|wake_up| wake_up.on_seat == OnSeat::Running && wake_up.report_by <= now)
             .map(|wake_up| {
                 wake_up.on_seat = OnSeat::Stuck;
-                wake_up.key.workflow_run_id
+                wake_up.key
             })
             .collect()
     }
@@ -354,18 +360,22 @@ impl SeatWakeUps {
     /// Sends, to the child of `channel`, the linger signal that waits for
     /// each held wake-up.
     ///
-    /// Errors: [`SendFailure`] of the first frame that failed; the slot
-    /// handles it as for a run frame.
+    /// Errors: [`WakeUpFrameNotSent`] of the first frame that failed; the
+    /// slot handles it as for a run frame.
     pub(super) async fn forward_signals(
         &self,
         channel: &mut ChildChannel,
-    ) -> Result<(), SendFailure> {
+    ) -> Result<(), WakeUpFrameNotSent> {
         for wake_up in &self.wake_ups {
             let Some(held) = &wake_up.held else {
                 continue;
             };
             if let Some(signal) = held.take_signal() {
-                channel.send(&linger_frame(wake_up.key, signal)).await?;
+                let key = wake_up.key;
+                channel
+                    .send(&linger_frame(key, signal))
+                    .await
+                    .map_err(|failure| WakeUpFrameNotSent { key, failure })?;
             }
         }
         Ok(())
@@ -374,22 +384,26 @@ impl SeatWakeUps {
     /// Sends `cancel_wake_up` for the worker's stop once to each running
     /// wake-up of the child of `channel`.
     ///
-    /// Errors: [`SendFailure`] of the first frame that failed.
+    /// Errors: [`WakeUpFrameNotSent`] of the first frame that failed.
     pub(super) async fn cancel_at_stop(
         &mut self,
         channel: &mut ChildChannel,
-    ) -> Result<(), SendFailure> {
+    ) -> Result<(), WakeUpFrameNotSent> {
         if self.stop_sent {
             return Ok(());
         }
         self.stop_sent = true;
         for wake_up in &self.wake_ups {
+            let key = wake_up.key;
             let cancel = ParentFrame::CancelWakeUp {
-                workflow_run_id: wake_up.key.workflow_run_id,
-                claim_generation: wake_up.key.claim_generation,
+                workflow_run_id: key.workflow_run_id,
+                claim_generation: key.claim_generation,
                 cause: WakeUpCancelCause::WorkerStop,
             };
-            channel.send(&cancel).await?;
+            channel
+                .send(&cancel)
+                .await
+                .map_err(|failure| WakeUpFrameNotSent { key, failure })?;
         }
         Ok(())
     }
@@ -498,7 +512,7 @@ mod tests {
         assert_eq!(
             wake_ups.on_report(stuck),
             Ok(WakeUpStep::Stuck {
-                workflow_run_id: Uuid::from_u128(8)
+                key: WakeUpFenceKey::new(Uuid::from_u128(8), 3)
             })
         );
         assert_eq!(wake_ups.stuck_count(), 1);
@@ -538,7 +552,10 @@ mod tests {
             let now = Instant::now();
             assert!(wake_ups.note_bounds(now).is_empty());
             let bound = wake_ups.next_bound().expect("a running wake-up");
-            assert_eq!(wake_ups.note_bounds(bound), vec![Uuid::from_u128(7)]);
+            assert_eq!(
+                wake_ups.note_bounds(bound),
+                vec![WakeUpFenceKey::new(Uuid::from_u128(7), 3)]
+            );
             assert_eq!(wake_ups.next_bound(), None);
         });
     }
