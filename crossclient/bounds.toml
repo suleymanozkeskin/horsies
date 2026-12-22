@@ -1376,3 +1376,17 @@ file = "clients/typescript/horsies/src/engine/ids.ts"
 scopes = ["encodedValueDefect"]
 values = [16, 2]
 reason = "The hexadecimal text of one byte in the defect message: radix 16, two digits."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_class_markers.py"
+scopes = ["signal_site_of"]
+values = [3]
+reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_sites.py"
+scopes = ["source_site_of"]
+values = [3]
+reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
