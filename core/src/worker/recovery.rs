@@ -759,6 +759,27 @@ fn collect_step<T, E: std::fmt::Display>(
     }
 }
 
+/// The reap step: it fails also when a release of a dead worker failed on its
+/// own, although the pass reaped the others.
+fn collect_reap_step(
+    outcome: &StepOutcome<ReapWorkersReport, BrokerError>,
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    let step = RecoveryStep::ReapDeadWorkers;
+    let failed_releases = outcome.done().map(|report| &report.failed_releases);
+    match failed_releases.and_then(|failed| Some((failed.count(), failed.first()?))) {
+        Some((count, first)) => failures.push(RecoveryStepFailure {
+            step,
+            cause: format!(
+                "failed releases of dead workers: {count}; the first, of worker {}: {}",
+                first.worker_id, first.cause
+            ),
+        }),
+        None => collect_step(step, outcome, failures, succeeded),
+    }
+}
+
 fn collect_partition_sub_step<T>(
     step: RecoveryStep,
     outcome: &SubStepOutcome<T>,
@@ -803,12 +824,7 @@ impl ReaperPassReport {
             &mut failures,
             &mut succeeded,
         );
-        collect_step(
-            RecoveryStep::ReapDeadWorkers,
-            &self.reaped,
-            &mut failures,
-            &mut succeeded,
-        );
+        collect_reap_step(&self.reaped, &mut failures, &mut succeeded);
         collect_step(
             RecoveryStep::LeaseExpiry,
             &self.lease_expired_returned,
@@ -1012,7 +1028,9 @@ impl PassRun<'_> {
     }
 }
 
-/// Runs the death declaration and the reap of the dead workers' entries.
+/// Runs the death declaration and the reap of the dead workers' entries. The
+/// worker stop cuts the reap, which can hold many releases: the next pass of
+/// any worker goes on with the rest.
 async fn run_worker_steps(
     context: &ReaperPassContext<'_>,
     memory: &mut ReaperPassMemory,
@@ -1032,14 +1050,17 @@ async fn run_worker_steps(
         run.report.declared_dead = run.settle(declared);
     }
     if run.may_run() {
-        let reaped = reap_unreaped_workers(
+        let reap = reap_unreaped_workers(
             context.main_pool,
             context.log,
             options.reap,
             Some(context.release_hook),
-        )
-        .await;
-        run.report.reaped = run.settle(reaped);
+        );
+        tokio::select! {
+            biased;
+            () = context.stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            reaped = reap => run.report.reaped = run.settle(reaped),
+        }
     }
 }
 
@@ -1754,8 +1775,8 @@ mod dead_worker_releaser_tests {
             .get(0);
         assert_eq!(free_before, 0);
 
-        // Observe dead worker, then advance past death_span with max_entries_per_step = 1
-        // so first reap pass releases ONLY 1 of 2 wake-ups and MUST keep reaped_at NULL!
+        // Observe the dead worker, then advance past its death span. The reap reads one entry at a
+        // time, and one pass releases both wake-ups and stamps reaped_at.
         let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
@@ -1801,35 +1822,9 @@ mod dead_worker_releaser_tests {
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(
             p2.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
+            2
         );
-        assert!(
-            p2.reaped.expect_done().workers[0].reaped_at.is_none(),
-            "reaped_at MUST remain NULL while dead worker still owns a state-2 wake-up"
-        );
-
-        // Second reap pass releases the remaining wake-up and stamps reaped_at!
-        let p3 = run_reaper_pass(
-            ReaperPassContext {
-                main_pool: &pool,
-                session_pool: &pool,
-                log: StatementLog::Off,
-                self_worker_id: Some(peer.worker_id),
-                release_hook: &releaser,
-                relay_inputs: ReaperRelayInputs { codec: None },
-                stop: &CancellationToken::new(),
-            },
-            &mut memory,
-            t0 + Duration::from_millis(200),
-            &opts,
-        )
-        .await
-        .expect_no_failed_step();
-        assert_eq!(
-            p3.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
-        );
-        assert!(p3.reaped.expect_done().workers[0].reaped_at.is_some());
+        assert!(p2.reaped.expect_done().workers[0].reaped_at.is_some());
 
         // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
         let free_after: i64 = db

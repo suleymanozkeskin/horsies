@@ -103,7 +103,9 @@ fn command_digest_input(action: WorkflowRunCommandAction, reason: &str) -> Vec<u
 ///
 /// Panics (a defect, with the command and the cause): an error of the command
 /// body that it never gives inside a caller's transaction (a refusal or an
-/// absence as an error, a validation error, a lost commit reply).
+/// absence as an error, a validation error, a lost commit reply); a command id
+/// of another command, since the id of a recorded command is made from its run
+/// and its step.
 fn recorded_command_of(
     command: &WorkflowRunCommand,
     outcome: Result<CommandOutcome, CommandError>,
@@ -121,11 +123,16 @@ fn recorded_command_of(
         Ok(CommandOutcome::NothingWritten(NoWriteAnswer::Absent(reason))) => {
             Ok(RecordedWorkflowCommand::Absent(reason))
         }
+        Ok(CommandOutcome::NothingWritten(NoWriteAnswer::IdOfAnotherCommand(stored))) => panic!(
+            "recorded {:?} command {} on workflow run {}: its id names another command, {stored:?}",
+            command.action, command.command_id, command.target.workflow_run_id
+        ),
         Err(CommandError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
         Err(
             other @ (CommandError::Refused(_)
             | CommandError::Absent(_)
             | CommandError::Invalid(_)
+            | CommandError::CommandIdReused { .. }
             | CommandError::OutcomeUnknown { .. }),
         ) => panic!(
             "recorded {:?} command {} on workflow run {}: the command body gave {other}, \
@@ -353,6 +360,7 @@ fn task_cancel_record_of(
             })
         }
         other @ (CancelTaskRunOutcome::CommandOnOwnRun
+        | CancelTaskRunOutcome::CommandIdReused { .. }
         | CancelTaskRunOutcome::RequestRecordLostToRetention { .. }) => panic!(
             "recorded cancel {} of task run {}: the cancel gave {other:?}, which a cancel from a \
              durable function run never gives",

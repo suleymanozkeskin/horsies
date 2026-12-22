@@ -13,6 +13,8 @@
     clippy::unused_result_ok
 )]
 
+mod ending_runs;
+
 use std::time::Duration;
 
 use serde_json::json;

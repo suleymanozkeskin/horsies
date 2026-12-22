@@ -64,7 +64,7 @@ use crate::db::{
 use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
-    CommandRecordKey, OperatorCommandKind, StoredAnswer,
+    CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
 };
 use crate::workflow_engine::signals::wait_for_replication;
 
@@ -259,6 +259,8 @@ pub enum CancelTaskRunOutcome {
     TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
     /// A task run's cancel named the task run itself.
     CommandOnOwnRun,
+    /// The command id names another command; nothing was written.
+    CommandIdReused { stored: OtherCommand },
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
     /// The end leaf of the task run does not exist yet.
@@ -532,8 +534,8 @@ async fn peek_entry(
     }
 }
 
-/// The answer of the command id probe that ends the cancel: a repeat, or a
-/// lost record; `None` for a first call.
+/// The answer of the command id probe that ends the cancel: a repeat, an id
+/// of another command, or a lost record; `None` for a first call.
 async fn probe_answer(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -545,6 +547,9 @@ async fn probe_answer(
             CommandProbe::NotRecorded => None,
             CommandProbe::AlreadyApplied { applied_at, answer } => {
                 Some(CancelTaskRunOutcome::AlreadyApplied { applied_at, answer })
+            }
+            CommandProbe::IdOfAnotherCommand(stored) => {
+                Some(CancelTaskRunOutcome::CommandIdReused { stored })
             }
             CommandProbe::LostToRetention { deleted_below } => {
                 Some(CancelTaskRunOutcome::RequestRecordLostToRetention { deleted_below })

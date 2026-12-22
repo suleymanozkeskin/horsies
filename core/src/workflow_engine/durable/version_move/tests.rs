@@ -683,6 +683,7 @@ async fn a_move_to_a_version_that_does_not_accept_a_buffered_signal_is_refused_a
             CommandError::Refused(refusal) => refusal,
             other @ (CommandError::Absent(_)
             | CommandError::Invalid(_)
+            | CommandError::CommandIdReused { .. }
             | CommandError::OutcomeUnknown { .. }
             | CommandError::Broker(_)) => panic!("expected a refusal, got {other:?}"),
         }),

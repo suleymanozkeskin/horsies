@@ -21,9 +21,96 @@
 --   - Every `INSERT` supplies every column explicitly (no column defaults).
 
 ------------------------------------------------------------------------------------------------------------------------
--- Internal helper: return held queue/cluster permit stripes in ascending (pool_id, stripe) order
+-- Internal helpers: return held queue/cluster permits to their stripes
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once.
+--
+-- The capacities of a pool sum to its permit limit, or to the permits in use while more entries run than the limit
+-- allows: a registration lowered the limit, or it gave a cap to a queue whose entries run. Such a pool has no free
+-- permit, and it gives up each returned permit above its limit, so no claim takes it. A stripe with no row belonged to
+-- a pool that a registration removed: nothing is returned to it.
+--
+-- Locks: each named stripe in ascending (pool_id, stripe) order, then the row of each pool above its limit in ascending
+-- order. A registration locks every stripe of a pool before it changes the pool, so what a statement here reads after
+-- the stripe locks holds until the commit.
+CREATE FUNCTION horsies_return_permits(
+    p_pool_ids smallint[],
+    p_stripes smallint[],
+    p_counts integer[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_rec record;
+    v_pool_id smallint;
+    v_pool_ids smallint[] := '{}';
+    v_stripes smallint[] := '{}';
+    v_counts integer[] := '{}';
+    v_above bigint;
+    v_given_up integer;
+BEGIN
+    FOR v_rec IN
+        SELECT r.pool_id, r.stripe, r.returned
+        FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned)
+        ORDER BY r.pool_id, r.stripe
+    LOOP
+        UPDATE horsies_queue_permit_stripes
+        SET free = free + v_rec.returned
+        WHERE pool_id = v_rec.pool_id
+          AND stripe = v_rec.stripe;
+        IF FOUND THEN
+            v_pool_ids := array_append(v_pool_ids, v_rec.pool_id);
+            v_stripes := array_append(v_stripes, v_rec.stripe);
+            v_counts := array_append(v_counts, v_rec.returned);
+        END IF;
+    END LOOP;
+
+    FOR v_pool_id IN
+        SELECT p.pool_id
+        FROM horsies_queue_permit_pools p
+        WHERE p.pool_id = ANY (v_pool_ids)
+          AND p.permit_limit < (
+              SELECT sum(s.capacity)
+              FROM horsies_queue_permit_stripes s
+              WHERE s.pool_id = p.pool_id
+          )
+        ORDER BY p.pool_id
+    LOOP
+        -- One return at a time counts the permits above the limit: two that read the same sum would both give up the
+        -- last one, and the pool would stay below its limit.
+        PERFORM 1
+        FROM horsies_queue_permit_pools
+        WHERE pool_id = v_pool_id
+        FOR UPDATE;
+
+        SELECT sum(s.capacity) - min(p.permit_limit)
+        INTO v_above
+        FROM horsies_queue_permit_pools p
+        JOIN horsies_queue_permit_stripes s ON s.pool_id = p.pool_id
+        WHERE p.pool_id = v_pool_id;
+
+        FOR v_rec IN
+            SELECT r.stripe, r.returned
+            FROM unnest(v_pool_ids, v_stripes, v_counts) AS r(pool_id, stripe, returned)
+            WHERE r.pool_id = v_pool_id
+            ORDER BY r.stripe
+        LOOP
+            EXIT WHEN v_above <= 0;
+            v_given_up := least(v_above, v_rec.returned);
+            UPDATE horsies_queue_permit_stripes
+            SET capacity = capacity - v_given_up,
+                free = free - v_given_up
+            WHERE pool_id = v_pool_id
+              AND stripe = v_rec.stripe;
+            v_above := v_above - v_given_up;
+        END LOOP;
+    END LOOP;
+END;
+$horsies$;
+
+-- Returns the permits that one attempt entry of route p_route_id held.
 CREATE FUNCTION horsies_return_attempt_permits(
     p_route_id integer,
     p_queue_stripe smallint,
@@ -32,35 +119,25 @@ CREATE FUNCTION horsies_return_attempt_permits(
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
-DECLARE
-    v_rec record;
 BEGIN
     IF p_queue_stripe IS NULL AND p_cluster_stripe IS NULL THEN
         RETURN;
     END IF;
 
-    FOR v_rec IN
-        SELECT pool_id, stripe
-        FROM (
-            SELECT p.pool_id, p_queue_stripe AS stripe
-            FROM horsies_claim_routes r
-            JOIN horsies_queue_permit_pools p
-              ON p.kind = 1 AND p.queue_id = r.queue_id
-            WHERE p_queue_stripe IS NOT NULL
-              AND r.route_id = p_route_id
-            UNION ALL
-            SELECT p.pool_id, p_cluster_stripe AS stripe
-            FROM horsies_queue_permit_pools p
-            WHERE p_cluster_stripe IS NOT NULL
-              AND p.kind = 2
-        ) s
-        ORDER BY pool_id, stripe
-    LOOP
-        UPDATE horsies_queue_permit_stripes
-        SET free = free + 1
-        WHERE pool_id = v_rec.pool_id
-          AND stripe = v_rec.stripe;
-    END LOOP;
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
+    FROM (
+        SELECT p.pool_id, p_queue_stripe AS stripe
+        FROM horsies_claim_routes r
+        JOIN horsies_queue_permit_pools p
+          ON p.kind = 1 AND p.queue_id = r.queue_id
+        WHERE p_queue_stripe IS NOT NULL
+          AND r.route_id = p_route_id
+        UNION ALL
+        SELECT p.pool_id, p_cluster_stripe AS stripe
+        FROM horsies_queue_permit_pools p
+        WHERE p_cluster_stripe IS NOT NULL
+          AND p.kind = 2
+    ) h;
 END;
 $horsies$;
 
@@ -877,7 +954,6 @@ DECLARE
     v_key_update_ids uuid[] := '{}';
     v_key_update_outcomes smallint[] := '{}';
     v_key_update_ats timestamptz[] := '{}';
-    v_stripe record;
     v_permit_route_id integer;
 
     -- Output arrays indexed 1..v_n matching input ordinal order.
@@ -1497,10 +1573,11 @@ BEGIN
             END IF;
         END LOOP;
 
-        -- Return held queue/cluster permit stripes in aggregated ascending (pool_id, stripe) order.
+        -- Return the held queue/cluster permits, aggregated by (pool_id, stripe).
         IF v_has_permits THEN
-            FOR v_stripe IN
-                SELECT pool_id, stripe, count(*)::integer AS delta
+            PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+            FROM (
+                SELECT s.pool_id, s.stripe, count(*)::integer AS held
                 FROM (
                     SELECT p.pool_id, u.qstripe AS stripe
                     FROM unnest(v_del_routes, v_del_qstripes) AS u(route_id, qstripe)
@@ -1514,14 +1591,8 @@ BEGIN
                     JOIN horsies_queue_permit_pools p ON p.kind = 2
                     WHERE u.cstripe IS NOT NULL
                 ) s
-                GROUP BY pool_id, stripe
-                ORDER BY pool_id, stripe
-            LOOP
-                UPDATE horsies_queue_permit_stripes
-                SET free = free + v_stripe.delta
-                WHERE pool_id = v_stripe.pool_id
-                  AND stripe = v_stripe.stripe;
-            END LOOP;
+                GROUP BY s.pool_id, s.stripe
+            ) h;
 
             FOR v_permit_route_id IN
                 SELECT DISTINCT u.route_id
@@ -2519,7 +2590,6 @@ DECLARE
     v_now timestamptz := horsies_now();
     v_returned integer := 0;
     v_route_id integer;
-    v_stripe record;
     v_routes integer[] := '{}';
     v_pool_ids smallint[] := '{}';
     v_stripes smallint[] := '{}';
@@ -2583,18 +2653,12 @@ BEGIN
         RETURN 0;
     END IF;
 
-    -- Return aggregated permits in ascending (pool_id, stripe) order.
-    FOR v_stripe IN
-        SELECT u.pool_id, u.stripe, count(*)::integer AS delta
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+    FROM (
+        SELECT u.pool_id, u.stripe, count(*)::integer AS held
         FROM unnest(v_pool_ids, v_stripes) AS u(pool_id, stripe)
         GROUP BY u.pool_id, u.stripe
-        ORDER BY u.pool_id, u.stripe
-    LOOP
-        UPDATE horsies_queue_permit_stripes
-        SET free = free + v_stripe.delta
-        WHERE pool_id = v_stripe.pool_id
-          AND stripe = v_stripe.stripe;
-    END LOOP;
+    ) h;
 
     -- Owe one route notice per distinct affected route.
     FOR v_route_id IN

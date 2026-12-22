@@ -3,7 +3,8 @@
 --
 -- Scope:
 --   1. Leaf-name resolution helper (`horsies_workflow_fact_leaf_name`) for the
---      eight partitioned workflow-family fact tables.
+--      eight partitioned workflow-family fact tables, and the rule of a run that
+--      is about to end (`horsies_workflow_run_is_ending`).
 --   2. Queue/cluster permit return helper (`horsies_return_wake_up_permits`) in
 --      ascending `(pool_id, stripe)` order.
 --   3. Wake-up queue lifecycle helpers (`horsies_next_wake_up_route`,
@@ -93,6 +94,29 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- The rule of a run that is about to end
+------------------------------------------------------------------------------------------------------------------------
+
+-- Whether the next wake-up of a run runs none of its code: the run is ending (state 4), or a cancel or a fail
+-- (commands 3 and 5) waits in its inbox, which the wake-up applies before any code of the run. Such a wake-up needs no
+-- fresh child process, whatever happened to an older one.
+CREATE FUNCTION horsies_workflow_run_is_ending(p_workflow_run_id uuid, p_state smallint) RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SET search_path = horsies, pg_temp
+AS $horsies$
+BEGIN
+    RETURN p_state = 4 OR EXISTS (
+        SELECT 1
+        FROM horsies_workflow_run_inbox i
+        WHERE i.workflow_run_id = p_workflow_run_id
+          AND i.kind = 4
+          AND i.command IN (3, 5)
+    );
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Internal helper: return held wake-up queue/cluster permit stripes in ascending (pool_id, stripe) order
 ------------------------------------------------------------------------------------------------------------------------
 
@@ -134,35 +158,25 @@ CREATE FUNCTION horsies_return_wake_up_permits(
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
-DECLARE
-    v_rec record;
 BEGIN
     IF p_queue_stripe IS NULL AND p_cluster_stripe IS NULL THEN
         RETURN;
     END IF;
 
-    FOR v_rec IN
-        SELECT pool_id, stripe
-        FROM (
-            SELECT p.pool_id, p_queue_stripe AS stripe
-            FROM horsies_claim_routes r
-            JOIN horsies_queue_permit_pools p
-              ON p.kind = 1 AND p.queue_id = r.queue_id
-            WHERE p_queue_stripe IS NOT NULL
-              AND r.route_id = p_route_id
-            UNION ALL
-            SELECT p.pool_id, p_cluster_stripe AS stripe
-            FROM horsies_queue_permit_pools p
-            WHERE p_cluster_stripe IS NOT NULL
-              AND p.kind = 2
-        ) s
-        ORDER BY pool_id, stripe
-    LOOP
-        UPDATE horsies_queue_permit_stripes
-        SET free = free + 1
-        WHERE pool_id = v_rec.pool_id
-          AND stripe = v_rec.stripe;
-    END LOOP;
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
+    FROM (
+        SELECT p.pool_id, p_queue_stripe AS stripe
+        FROM horsies_claim_routes r
+        JOIN horsies_queue_permit_pools p
+          ON p.kind = 1 AND p.queue_id = r.queue_id
+        WHERE p_queue_stripe IS NOT NULL
+          AND r.route_id = p_route_id
+        UNION ALL
+        SELECT p.pool_id, p_cluster_stripe AS stripe
+        FROM horsies_queue_permit_pools p
+        WHERE p_cluster_stripe IS NOT NULL
+          AND p.kind = 2
+    ) h;
 END;
 $horsies$;
 

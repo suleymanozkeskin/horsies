@@ -31,6 +31,7 @@ use crate::core::defaults::{
     MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
 };
 use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
@@ -288,15 +289,45 @@ static LIST_PENDING_GROWTHS: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// Waits for each limit key lock that another transaction holds when the
+/// statement starts, one after the other, and keeps none: it gives a lock back
+/// before it asks for the next one. A lock key does not name its limit, so the
+/// locks of every limit count.
+static WAIT_FOR_HELD_KEY_LOCKS: TypedStatement = TypedStatement::new(
+    "run_limit_wait_for_held_key_locks",
+    "SELECT pg_catalog.pg_advisory_lock($1, h.lock_key), \
+            pg_catalog.pg_advisory_unlock($1, h.lock_key) AS given_back \
+     FROM ( \
+         SELECT DISTINCT \
+             (l.objid::bigint \
+              - CASE WHEN l.objid::bigint > 2147483647 THEN 4294967296 ELSE 0 END \
+             )::integer AS lock_key \
+         FROM pg_catalog.pg_locks l \
+         WHERE l.locktype = 'advisory' \
+           AND l.database = ( \
+               SELECT d.oid FROM pg_catalog.pg_database d \
+               WHERE d.datname = pg_catalog.current_database() \
+           ) \
+           AND l.classid::bigint = $1 \
+           AND l.objsubid = 2 \
+           AND l.granted \
+           AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
+     ) h",
+    &[ParameterType::Int4],
+);
+
+/// The next keys of a limit whose oldest waiters can take a new place.
 static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_scan_growth_keys",
-    "SELECT key_digest, \
-            horsies.horsies_run_limit_lock_key($1, key_digest) AS lock_key \
-     FROM horsies.horsies_run_limit_keys \
-     WHERE run_limit_id = $1 \
-       AND waiters > 0 \
-       AND ($2::uuid IS NULL OR key_digest > $2) \
-     ORDER BY key_digest \
+    "SELECT k.key_digest, \
+            horsies.horsies_run_limit_lock_key($1, k.key_digest) AS lock_key \
+     FROM horsies.horsies_run_limit_keys k \
+     JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
+     WHERE k.run_limit_id = $1 \
+       AND k.waiters > 0 \
+       AND k.places < l.max_open \
+       AND ($2::uuid IS NULL OR k.key_digest > $2) \
+     ORDER BY k.key_digest \
      LIMIT $3",
     &[
         ParameterType::Int4,
@@ -1136,12 +1167,51 @@ async fn commit_or_outcome_unknown(
     }
 }
 
+/// The longest wait for one held limit key lock at the start of a sweep.
+/// Engine tuning: a longer wait holds the recovery turn longer beside a long
+/// caller transaction, a shorter one leaves more raises for the next turn. No
+/// waiter depends on it: the growth row stays until a pass met no open arrival.
+const OPEN_ARRIVAL_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether the arrivals that were open when a sweep started have ended.
+///
+/// A raise takes no limit key lock, so an arrival that read the old maximum may
+/// commit its waiter after the raise, and until then no scan sees that waiter.
+/// Such an arrival holds its key lock from before that read to its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenArrivals {
+    Ended,
+    /// One of them held its key lock longer than [`OPEN_ARRIVAL_WAIT`].
+    StillOpen,
+}
+
+/// One raise whose limit still has keys to grow.
+#[derive(Debug, Clone, Copy)]
+struct PendingGrowth {
+    run_limit_id: i32,
+    command_id: Uuid,
+    /// The sweep has grown every key up to this one; `None`: it starts. It is
+    /// set only by a pass that met [`OpenArrivals::Ended`], so a sweep that has
+    /// a cursor misses no waiter below it.
+    grown_below: Option<Uuid>,
+}
+
+/// How far a batch of keys brought the sweep of its limit.
+#[derive(Debug, Clone, Copy)]
+enum SweepReach {
+    EveryKey,
+    KeysUpTo(Uuid),
+}
+
 /// Processes at most `grow_batch` (default [`DEFAULT_GROW_BATCH`] = 64) waiting
 /// keys per pending row in `horsies_run_limit_growths`, each in its own
 /// synchronous transaction.
 ///
 /// Advances `grown_below` when a full batch of `grow_batch` keys was scanned,
-/// and deletes the growth row when fewer than `grow_batch` keys remained.
+/// and deletes the growth row when fewer than `grow_batch` keys remained. A
+/// sweep starts when the arrivals that may have read the old maximum have
+/// ended; while one of them is open, the pass grows the keys that it sees and
+/// leaves the growth row as it is, so the next pass starts the sweep again.
 pub async fn run_grow_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -1150,93 +1220,165 @@ pub async fn run_grow_pass(
     if grow_batch == 0 {
         return Ok(GrowPassReport::default());
     }
-    let batch_limit = i64::try_from(grow_batch).unwrap_or(DEFAULT_GROW_BATCH as i64);
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LIST_PENDING_GROWTHS, deadline).await?;
-    let growth_rows = query_on(
-        &mut conn,
-        log,
-        &LIST_PENDING_GROWTHS.bind().finish(),
-        deadline,
-    )
-    .await?;
-
-    let mut pending = Vec::with_capacity(growth_rows.len());
-    for row in &growth_rows {
-        let run_limit_id: i32 = column(row, &LIST_PENDING_GROWTHS, "run_limit_id")?;
-        let command_id: Uuid = column(row, &LIST_PENDING_GROWTHS, "command_id")?;
-        let grown_below: Option<Uuid> = column(row, &LIST_PENDING_GROWTHS, "grown_below")?;
-        pending.push((run_limit_id, command_id, grown_below));
-    }
-
+    let pending = read_pending_growths(&mut conn, log, deadline).await?;
+    let arrivals = match pending.iter().any(|growth| growth.grown_below.is_none()) {
+        true => wait_for_open_arrivals(&mut conn, log, deadline).await?,
+        false => OpenArrivals::Ended,
+    };
     let mut report = GrowPassReport::default();
-
-    for (run_limit_id, command_id, grown_below) in pending {
+    for growth in &pending {
         report.limits_scanned += 1;
-
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let scan_stmt = SCAN_GROWTH_KEYS
-            .bind()
-            .value(&run_limit_id)
-            .value(&grown_below)
-            .value(&batch_limit)
-            .finish();
-        let key_rows = query_in(&mut tx, log, &scan_stmt, deadline).await?;
-
-        let mut digests = Vec::with_capacity(key_rows.len());
-        let mut lock_keys = Vec::with_capacity(key_rows.len());
-        for row in &key_rows {
-            let key_digest: Uuid = column(row, &SCAN_GROWTH_KEYS, "key_digest")?;
-            let lock_key: i32 = column(row, &SCAN_GROWTH_KEYS, "lock_key")?;
-            digests.push(key_digest);
-            lock_keys.push(lock_key);
-        }
-
-        if !lock_keys.is_empty() {
-            acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
-        }
-
-        for &key_digest in &digests {
-            let grow_stmt = GROW_SINGLE_KEY
-                .bind()
-                .value(&run_limit_id)
-                .value(&key_digest)
-                .finish();
-            let grown_rows = query_in(&mut tx, log, &grow_stmt, deadline).await?;
-            let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
-            let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
-            report.keys_grown += 1;
-            let promoted: usize = count_column(GROW_SINGLE_KEY.name(), "promoted", promoted)?;
-            report.waiters_promoted += promoted;
-        }
-
-        if digests.len() < grow_batch {
-            let del_stmt = DELETE_COMPLETED_GROWTH
-                .bind()
-                .value(&run_limit_id)
-                .value(&command_id)
-                .value(&grown_below)
-                .finish();
-            let deleted = execute_in(&mut tx, log, &del_stmt, deadline).await?;
-            if deleted > 0 {
-                report.growths_completed += 1;
+        let reach =
+            grow_next_keys_in(&mut tx, log, growth, grow_batch, &mut report, deadline).await?;
+        match (growth.grown_below, arrivals) {
+            (None, OpenArrivals::StillOpen) => {}
+            (None, OpenArrivals::Ended)
+            | (Some(_), OpenArrivals::Ended | OpenArrivals::StillOpen) => {
+                report.growths_completed +=
+                    record_sweep_in(&mut tx, log, growth, reach, deadline).await?;
             }
-        } else if let Some(&last_digest) = digests.last() {
-            let adv_stmt = ADVANCE_GROWTH_CURSOR
-                .bind()
-                .value(&run_limit_id)
-                .value(&command_id)
-                .value(&grown_below)
-                .value(&last_digest)
-                .finish();
-            let _ = execute_in(&mut tx, log, &adv_stmt, deadline).await?;
         }
-
         tx.commit(deadline).await?;
     }
-
     Ok(report)
+}
+
+async fn read_pending_growths(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<PendingGrowth>, BrokerError> {
+    let list = LIST_PENDING_GROWTHS.bind().finish();
+    let rows = query_on(conn, log, &list, deadline).await?;
+    rows.iter()
+        .map(|row| -> Result<PendingGrowth, BrokerError> {
+            Ok(PendingGrowth {
+                run_limit_id: column(row, &LIST_PENDING_GROWTHS, "run_limit_id")?,
+                command_id: column(row, &LIST_PENDING_GROWTHS, "command_id")?,
+                grown_below: column(row, &LIST_PENDING_GROWTHS, "grown_below")?,
+            })
+        })
+        .collect()
+}
+
+/// Waits until each limit key lock that is held now was given up once, at most
+/// [`OPEN_ARRIVAL_WAIT`] for each. Holds no lock at its end.
+async fn wait_for_open_arrivals(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<OpenArrivals, BrokerError> {
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let longest = postgres_millis_setting(OPEN_ARRIVAL_WAIT);
+    let bound = crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT
+        .bind()
+        .value(&longest)
+        .finish();
+    let _set = query_in(&mut tx, log, &bound, deadline).await?;
+    let wait = WAIT_FOR_HELD_KEY_LOCKS
+        .bind()
+        .value(&LOCK_NS_LIMIT_KEY)
+        .finish();
+    match query_in(&mut tx, log, &wait, deadline)
+        .await
+        .map_err(BrokerError::from)
+    {
+        Ok(_given_back) => {
+            tx.commit(deadline).await?;
+            Ok(OpenArrivals::Ended)
+        }
+        Err(error) if error.is_lock_not_available() => {
+            roll_back(tx, deadline).await?;
+            Ok(OpenArrivals::StillOpen)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Grows the next `grow_batch` keys of the limit of `growth` that have waiters
+/// beside free places, under their key locks, and counts them in `report`. The
+/// caller commits.
+async fn grow_next_keys_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    growth: &PendingGrowth,
+    grow_batch: usize,
+    report: &mut GrowPassReport,
+    deadline: WorkDeadline,
+) -> Result<SweepReach, BrokerError> {
+    let batch_limit = i64::try_from(grow_batch).unwrap_or(i64::MAX);
+    let scan_stmt = SCAN_GROWTH_KEYS
+        .bind()
+        .value(&growth.run_limit_id)
+        .value(&growth.grown_below)
+        .value(&batch_limit)
+        .finish();
+    let key_rows = query_in(tx, log, &scan_stmt, deadline).await?;
+
+    let mut digests: Vec<Uuid> = Vec::with_capacity(key_rows.len());
+    let mut lock_keys: Vec<i32> = Vec::with_capacity(key_rows.len());
+    for row in &key_rows {
+        digests.push(column(row, &SCAN_GROWTH_KEYS, "key_digest")?);
+        lock_keys.push(column(row, &SCAN_GROWTH_KEYS, "lock_key")?);
+    }
+    acquire_limit_key_locks(tx, log, &lock_keys, deadline).await?;
+
+    for key_digest in &digests {
+        let grow_stmt = GROW_SINGLE_KEY
+            .bind()
+            .value(&growth.run_limit_id)
+            .value(key_digest)
+            .finish();
+        let grown_rows = query_in(tx, log, &grow_stmt, deadline).await?;
+        let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
+        let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
+        let promoted: usize = count_column(GROW_SINGLE_KEY.name(), "promoted", promoted)?;
+        report.keys_grown += 1;
+        report.waiters_promoted += promoted;
+    }
+
+    Ok(match digests.last() {
+        Some(last) if digests.len() >= grow_batch => SweepReach::KeysUpTo(*last),
+        Some(_) | None => SweepReach::EveryKey,
+    })
+}
+
+/// Records how far the sweep of `growth` came: moves its cursor, or deletes its
+/// row after the last key. Returns the rows deleted (0 or 1). A row that a
+/// newer raise wrote meanwhile stays as it is.
+async fn record_sweep_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    growth: &PendingGrowth,
+    reach: SweepReach,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    match reach {
+        SweepReach::EveryKey => {
+            let del_stmt = DELETE_COMPLETED_GROWTH
+                .bind()
+                .value(&growth.run_limit_id)
+                .value(&growth.command_id)
+                .value(&growth.grown_below)
+                .finish();
+            let deleted = execute_in(tx, log, &del_stmt, deadline).await?;
+            Ok(usize::from(deleted > 0))
+        }
+        SweepReach::KeysUpTo(last_digest) => {
+            let adv_stmt = ADVANCE_GROWTH_CURSOR
+                .bind()
+                .value(&growth.run_limit_id)
+                .value(&growth.command_id)
+                .value(&growth.grown_below)
+                .value(&last_digest)
+                .finish();
+            let _advanced = execute_in(tx, log, &adv_stmt, deadline).await?;
+            Ok(0)
+        }
+    }
 }
 
 /// Bounded sweep deleting idle run-limit keys (`holders = 0 AND waiters = 0 AND

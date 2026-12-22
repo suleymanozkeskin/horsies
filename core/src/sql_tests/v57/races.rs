@@ -39,6 +39,7 @@ mod lock_order;
 mod max_open;
 mod older_demos;
 mod output_writes;
+mod permit_returns;
 mod published_values;
 mod queue_pause;
 mod range_close;
