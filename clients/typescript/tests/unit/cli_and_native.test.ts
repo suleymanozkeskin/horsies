@@ -192,6 +192,33 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
     assert.match(missingModule.stderr, /Usage:/);
   });
 
+  it("exits 70 (WORKER_DEFECT, EX_SOFTWARE of sysexits.h) when serve throws, and writes the defect", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-defect-"));
+
+    try {
+      const module = path.join(tmpDir, "app.ts");
+
+      writeFileSync(
+        module,
+        [
+          `import { Definitions, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `const created = Horsies.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
+          `if (created.kind !== "OK") { throw new Error("create"); }`,
+          `export const app = created.value;`,
+          `Object.defineProperty(app, "serve", { value: async () => { throw new Error("planned end of a service loop"); } });`,
+        ].join("\n"),
+        "utf8",
+      );
+
+      const ended = runCli(["worker", module]);
+
+      assert.equal(ended.status, 70, ended.stderr);
+      assert.match(ended.stderr, /planned end of a service loop/u);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("exits 64 on a second module path and on an unknown command, and imports no module", () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-words-"));
 

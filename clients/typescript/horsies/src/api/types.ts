@@ -1671,7 +1671,8 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
+ * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`.
+ * - `70` `WORKER_DEFECT`: a defect ended the worker, for example a service loop of it that died. The settings were accepted, and a start of the worker again can repair it; 70 is `EX_SOFTWARE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
   | "CONFIG_INVALID"
@@ -1680,7 +1681,8 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "USAGE_INVALID";
+  | "USAGE_INVALID"
+  | "WORKER_DEFECT";
 
 // =====================================================================================================================
 // Events: one family for `app.history` and `app.feed` (each event is written once and never changes)

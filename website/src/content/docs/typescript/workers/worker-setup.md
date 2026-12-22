@@ -248,6 +248,7 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
+| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. |
 
 | `horsies check` exit code | Meaning |
 |---------------------------|---------|

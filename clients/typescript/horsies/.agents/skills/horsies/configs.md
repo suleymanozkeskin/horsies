@@ -204,6 +204,7 @@ The CLI has no installation reset.
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. |
 
 `horsies worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
