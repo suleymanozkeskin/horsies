@@ -14,6 +14,7 @@ import {
   implement,
   ok,
   PROCESS_LOSS_CODES,
+  Queue,
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
@@ -27,7 +28,7 @@ import type {
   WorkflowContext,
   WorkflowImplementation,
 } from "../../horsies/src/index.ts";
-import type { TaskExecution } from "../../horsies/src/api/types.ts";
+import type { ExecutionKind, TaskExecution } from "../../horsies/src/api/types.ts";
 import { bodiesOfRun, LINE_EVERY_MS, startBody, type BodyWriter } from "./body_end_lines.ts";
 
 const BODIES = ["SHARED_ASYNC_TASK", "SHARED_THREAD_TASK", "ISOLATED_TASK", "INLINE_STEP", "BLOCKING_INLINE_STEP", "DATABASE_STEP", "DURABLE_BODY", "BLOCKING_DURABLE_BODY"] as const;
@@ -72,15 +73,17 @@ export interface BodyEndCases {
 /** The limit of the time of a wake-up in the worker of the cases. */
 export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 
-const TIMEOUT_MS = 1_000;
+/** The timeout that stops a body. */
+export const TIMEOUT_MS = 1_000;
 
 /** The timeouts that no body reaches: of a task, and of a step, which has to be below the limit of its wake-up. */
 const FAR_TIMEOUT_MS = 60_000;
 const FAR_STEP_TIMEOUT_MS = WAKE_UP_TIME_LIMIT_MS - TIMEOUT_MS;
 
-/** How long a body goes on after its stop, and how long the work that a body left runs: the times of the list. */
+/** How long a body goes on after its stop, and how long the work that a body left runs: the times of the list. Each is
+ * longer than the shortest wait of a retry (1 s), and shorter than the default grace (5 s). */
 const GOES_ON_MS = 3_000;
-const LEFT_WORK_MS = 1_000;
+const LEFT_WORK_MS = 3_000;
 
 /** A body that stops after this time is stuck: shorter than the time that a body goes on. */
 const SHORT_GRACE_MS = 500;
@@ -90,6 +93,12 @@ const SUSPEND_MS = 100;
 
 /** The time of a durable body before the call in which its time limit passes. */
 const BEFORE_THE_CALL_MS = 2_000;
+
+/** How long a run holds its seat that only waits for one. */
+const WAITING_RUN_MS = 200;
+
+/** The time of a body before it ends its process: the test sends the runs that wait for a seat in it. */
+const BEFORE_THE_PROCESS_ENDS_MS = 1_000;
 
 /** A body that blocks its loop gives up after this time, when no worker ends its process. */
 const LONGEST_BLOCK_MS = 60_000;
@@ -201,22 +210,37 @@ function leavesTimers(writer: BodyWriter, milliseconds: number): void {
 
   const next = (): void => {
     if (Date.now() < until) {
-      writer.runs();
+      writer.workRuns();
       setTimeout(next, LINE_EVERY_MS);
     } else {
-      writer.ends();
+      writer.workEnds();
     }
   };
 
   setTimeout(next, LINE_EVERY_MS);
 }
 
-/** Reads its stop request until one is there, ends, and gives it. */
+/** Whether the body was asked to stop. */
+type StopReader = () => boolean;
+
+/** Runs until it sees its stop, and `milliseconds` longer. */
+async function goesOnAfterItsStop(writer: BodyWriter, isStopped: StopReader, milliseconds: number): Promise<void> {
+  while (!isStopped()) {
+    writer.runs();
+    await sleep(LINE_EVERY_MS);
+  }
+
+  writer.seesItsStop();
+  await goesOn(writer, milliseconds);
+}
+
+/** Runs until its stop request, ends, and gives the request. */
 async function stopsAtTheRequest(attempt: Attempt, writer: BodyWriter): Promise<StopRequested> {
   for (;;) {
     const request = attempt.stopRequest();
 
     if (request.kind === "STOP_REQUESTED") {
+      writer.seesItsStop();
       writer.ends();
 
       return request;
@@ -227,15 +251,12 @@ async function stopsAtTheRequest(attempt: Attempt, writer: BodyWriter): Promise<
   }
 }
 
-/** How long a body that goes on after its stop runs in all. A body does not see an operator, nor the drain of its worker:
- * the test makes that stop at its first line. Pure. */
-function lengthOfABodyThatGoesOn(stop: BodyEndCase["stop"]): number {
-  return stop === "TIMEOUT" ? TIMEOUT_MS + GOES_ON_MS : GOES_ON_MS;
-}
+/** The act of the first body of a run. It writes its own lines. */
+type Deed = (writer: BodyWriter, isStopped: StopReader) => Promise<Ok<null>>;
 
-/** The act of the first body of a run. It writes its own last line. `READS_ITS_REQUEST`: the act needs the attempt of the
- * body. A promise takes no cancel, so no TypeScript body ends at one. Pure. */
-function actOf({ stop, does }: BodyEndCase): ((writer: BodyWriter) => Promise<Ok<null>>) | "READS_ITS_REQUEST" | NoProgram {
+/** The deed of a body with the act `does`. `READS_ITS_REQUEST`: the act gives back the stop request of its attempt. A
+ * promise takes no cancel, so no TypeScript body ends at one. Pure. */
+function deedOf(does: Act): Deed | "READS_ITS_REQUEST" | NoProgram {
   switch (does) {
     case "RETURNS":
       return async (writer) => {
@@ -253,21 +274,21 @@ function actOf({ stop, does }: BodyEndCase): ((writer: BodyWriter) => Promise<Ok
 
     case "ENDS_ITS_PROCESS":
       return async (writer) => {
-        await goesOn(writer, LINE_EVERY_MS);
+        await runsFor(writer, BEFORE_THE_PROCESS_ENDS_MS);
 
         process.exit(3);
       };
 
     case "GOES_ON_FOR_A_TIME":
-      return async (writer) => {
-        await goesOn(writer, lengthOfABodyThatGoesOn(stop));
+      return async (writer, isStopped) => {
+        await goesOnAfterItsStop(writer, isStopped, GOES_ON_MS);
 
         return ok(null);
       };
 
     case "NEVER_ENDS":
-      return async (writer) => {
-        await goesOn(writer, Number.POSITIVE_INFINITY);
+      return async (writer, isStopped) => {
+        await goesOnAfterItsStop(writer, isStopped, Number.POSITIVE_INFINITY);
 
         return ok(null);
       };
@@ -282,13 +303,15 @@ function actOf({ stop, does }: BodyEndCase): ((writer: BodyWriter) => Promise<Ok
     case "LEAVES_WORK":
       return async (writer) => {
         leavesTimers(writer, LEFT_WORK_MS);
+        writer.ends();
 
         return ok(null);
       };
 
     case "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL":
       return async (writer) => {
-        setInterval(writer.runs, LINE_EVERY_MS);
+        setInterval(writer.workRuns, LINE_EVERY_MS);
+        writer.ends();
 
         return ok(null);
       };
@@ -302,14 +325,14 @@ function actOf({ stop, does }: BodyEndCase): ((writer: BodyWriter) => Promise<Ok
 
 /** What the first durable body of a run does before the call of its context that stops it, and with the signal of that
  * call. The signal then ends the body. */
-interface ActsAtACall {
-  readonly beforeTheCall: (writer: BodyWriter) => void;
+interface DeedsAtACall {
+  readonly beforeTheCall: (writer: BodyWriter) => Promise<void>;
   readonly withItsSignal: (writer: BodyWriter) => Promise<void>;
 }
 
-/** The acts of a durable body that a call of its context stops. Pure. */
-function actsAtACall(does: Act): ActsAtACall | NoProgram {
-  const nothing = (): void => undefined;
+/** The deeds of a durable body with the act `does` that a call of its context stops. Pure. */
+function deedsAtACall(does: Act): DeedsAtACall | NoProgram {
+  const nothing = async (): Promise<void> => undefined;
 
   switch (does) {
     case "ENDS_AT_THE_CANCEL":
@@ -319,7 +342,14 @@ function actsAtACall(does: Act): ActsAtACall | NoProgram {
     case "NEVER_ENDS":
       return { beforeTheCall: nothing, withItsSignal: (writer) => goesOn(writer, Number.POSITIVE_INFINITY) };
     case "LEAVES_WORK":
-      return { beforeTheCall: (writer) => leavesTimers(writer, LEFT_WORK_MS), withItsSignal: async () => undefined };
+      return {
+        beforeTheCall: async (writer) => {
+          leavesTimers(writer, LEFT_WORK_MS);
+          // The work writes lines before the end of the body: its host may stop it there.
+          await runsFor(writer, 3 * LINE_EVERY_MS);
+        },
+        withItsSignal: async (writer) => writer.ends(),
+      };
     case "RETURNS":
     case "RAISES":
     case "ENDS_ITS_PROCESS":
@@ -333,6 +363,10 @@ function actsAtACall(does: Act): ActsAtACall | NoProgram {
 // ---------------------------------------------------------------------------------------------------------------------
 // The programs
 // ---------------------------------------------------------------------------------------------------------------------
+
+/** The runs of the cases take a free seat before the runs that wait for one. */
+const CASES = Queue("body_end_cases", { priority: 1 });
+const WAITING = Queue("waiting_runs", { priority: 100 });
 
 const PARTS = { input: PLACE, output: h.none(), retention: Retention.days(1) } as const;
 
@@ -379,13 +413,13 @@ interface AttemptedTask {
 
 /** The task of `bodyCase`. The attempts after the first one return at once. */
 function attemptedTask(bodyCase: BodyEndCase, execution: TaskExecution, timeout: Duration): AttemptedTask | NoProgram {
-  const act = actOf(bodyCase);
+  const deed = deedOf(bodyCase.does);
 
-  if (act === "NO_PROGRAM") {
-    return act;
+  if (deed === "NO_PROGRAM") {
+    return deed;
   }
 
-  const task = defineTask({ ...PARTS, ...execution, name: bodyCase.id, timeout, retry: RETRY });
+  const task = defineTask({ ...PARTS, ...execution, queue: CASES, name: bodyCase.id, timeout, retry: RETRY });
 
   const implementation = implement(task, async (attempt, place) => {
     const writer = startBody({ ...place, caseId: bodyCase.id, number: attempt.number });
@@ -396,7 +430,7 @@ function attemptedTask(bodyCase: BodyEndCase, execution: TaskExecution, timeout:
       return ok(null);
     }
 
-    return act === "READS_ITS_REQUEST" ? stopsAtTheRequest(attempt, writer) : act(writer);
+    return deed === "READS_ITS_REQUEST" ? stopsAtTheRequest(attempt, writer) : deed(writer, () => attempt.stopRequest().kind === "STOP_REQUESTED");
   });
 
   return { task, implementation };
@@ -409,7 +443,7 @@ function taskProgram(bodyCase: BodyEndCase, execution: TaskExecution): Program |
 }
 
 function durableFunction(name: string): DurableFunctionDefinition<Place, null, never> {
-  return defineDurableFunction({ ...PARTS, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
 }
 
 /** The durable function that runs the step of `bodyCase` with `runStep`. When the case names a next wake-up, the durable
@@ -444,9 +478,9 @@ function inlineStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
 }
 
 function databaseStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
-  const act = actOf(bodyCase);
+  const deed = deedOf(bodyCase.does);
 
-  if (act === "NO_PROGRAM" || act === "READS_ITS_REQUEST") {
+  if (deed === "NO_PROGRAM" || deed === "READS_ITS_REQUEST") {
     return "NO_PROGRAM";
   }
 
@@ -461,7 +495,10 @@ function databaseStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
       return ok(null);
     }
 
-    return act(writer);
+    // The body of a database step gets no stop request: it knows when its timeout passes.
+    const stopsAt = Date.now() + TIMEOUT_MS;
+
+    return deed(writer, () => bodyCase.stop === "TIMEOUT" && Date.now() >= stopsAt);
   });
 
   return stepProgram(bodyCase, step, async (ctx, place) => {
@@ -473,6 +510,7 @@ function databaseStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
  * ends at once in a later one. It writes no line. */
 const UNTIL_THE_TIME_LIMIT = defineTask({
   name: "until_the_time_limit",
+  queue: CASES,
   input: h.object({ caseId: h.string(), place: PLACE }),
   output: h.none(),
   execution: "SHARED_ASYNC",
@@ -485,7 +523,9 @@ const RUNS_UNTIL_THE_TIME_LIMIT = implement(UNTIL_THE_TIME_LIMIT, async (attempt
     return ok(null);
   }
 
-  return stopsAtTheRequest(attempt, { number: attempt.number, runs: () => undefined, ends: () => undefined });
+  const noLine = (): void => undefined;
+
+  return stopsAtTheRequest(attempt, { number: attempt.number, runs: noLine, seesItsStop: noLine, ends: noLine, workRuns: noLine, workEnds: noLine });
 });
 
 /** The call of the context in which the first durable body of a case stops. The next wake-up gets its answer. */
@@ -498,31 +538,31 @@ async function callThatStops(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_UP_T
   }
 }
 
-/** The durable function that no call stops: its body does its act and returns. */
+/** The durable function that no call stops: its body does its deed and returns. */
 function durableProgramWithNoStop(bodyCase: BodyEndCase, workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
-  const act = actOf(bodyCase);
+  const deed = deedOf(bodyCase.does);
 
-  if (act === "NO_PROGRAM" || act === "READS_ITS_REQUEST") {
+  if (deed === "NO_PROGRAM" || deed === "READS_ITS_REQUEST") {
     return "NO_PROGRAM";
   }
 
-  return implement(workflow, async (_ctx, place) => act(startBody({ ...place, caseId: bodyCase.id, number: "COUNTED" })));
+  return implement(workflow, async (_ctx, place) => deed(startBody({ ...place, caseId: bodyCase.id, number: "COUNTED" }), () => false));
 }
 
 /** The durable function whose first body stops in a call of its context. The call answers in the next wake-up, and the body
  * returns. */
 function durableProgramWithStop(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_UP_TIME_LIMIT", workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
-  const acts = actsAtACall(bodyCase.does);
+  const deeds = deedsAtACall(bodyCase.does);
 
-  if (acts === "NO_PROGRAM") {
-    return acts;
+  if (deeds === "NO_PROGRAM") {
+    return deeds;
   }
 
   return implement(workflow, async (ctx, place) => {
     const writer = startBody({ ...place, caseId: bodyCase.id, number: "COUNTED" });
 
     if (writer.number === 1) {
-      acts.beforeTheCall(writer);
+      await deeds.beforeTheCall(writer);
 
       if (stop === "WAKE_UP_TIME_LIMIT") {
         await runsFor(writer, BEFORE_THE_CALL_MS);
@@ -532,7 +572,8 @@ function durableProgramWithStop(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_U
     try {
       await callThatStops(bodyCase, stop, ctx, place);
     } catch (signal) {
-      await acts.withItsSignal(writer);
+      writer.seesItsStop();
+      await deeds.withItsSignal(writer);
 
       throw signal;
     }
@@ -585,28 +626,52 @@ export function programOf(bodyCase: BodyEndCase): Program | NoProgram {
   }
 }
 
-/** The tasks of short runs, one on each kind of shared seat. The test sends them all the time. Each run takes a free seat at
- * once, so a seat that is free while a body runs shows. Each send wakes the worker, so a wake-up or a retry that is due
- * starts at once. */
-export const SHORT_RUNS: readonly TaskDefinition<Place, null, never>[] = [
-  defineTask({ ...PARTS, name: "short_run_on_an_async_seat", execution: "SHARED_ASYNC", timeout: Duration.milliseconds(FAR_TIMEOUT_MS) }),
-  defineTask({ ...PARTS, name: "short_run_on_a_thread_seat", execution: "SHARED_THREAD", timeout: Duration.milliseconds(FAR_TIMEOUT_MS) }),
-];
+/** The kind of the seat that the body of `bodyCase` holds. A step runs on the seat of its wake-up. Pure. */
+export function seatKindOf({ body }: BodyEndCase): ExecutionKind {
+  switch (body) {
+    case "SHARED_ASYNC_TASK":
+    case "INLINE_STEP":
+    case "BLOCKING_INLINE_STEP":
+    case "DATABASE_STEP":
+    case "DURABLE_BODY":
+    case "BLOCKING_DURABLE_BODY":
+      return "SHARED_ASYNC";
+    case "SHARED_THREAD_TASK":
+      return "SHARED_THREAD";
+    case "ISOLATED_TASK":
+      return "ISOLATED";
+  }
+}
 
-/** The definitions of the worker and of the test for the programs of `cases`. */
-export function definitionsOf(cases: readonly BodyEndCase[]): Definitions {
+/** The task of the runs that wait for a seat of the kind `kind`. More of them wait all the time than the worker has seats,
+ * so one takes each seat as soon as it is free. */
+export function waitingTask(kind: ExecutionKind): TaskDefinition<Place, null, never> {
+  return defineTask({ ...PARTS, queue: WAITING, name: `waits_for_a_seat_${kind.toLowerCase()}`, execution: kind, timeout: Duration.milliseconds(FAR_TIMEOUT_MS) });
+}
+
+/** What a worker of the suite serves: the cases, the kinds of its seats, and its child processes. */
+export interface WorkerPlan {
+  readonly cases: readonly BodyEndCase[];
+  readonly kinds: readonly ExecutionKind[];
+  readonly processes: "MANY_WITH_ONE_SEAT" | "ONE_WITH_TWO_SEATS";
+}
+
+/** The definitions of the worker with `plan`, and of the test. */
+export function definitionsOf({ cases, kinds }: WorkerPlan): Definitions {
   const programs = cases.map((bodyCase) => programOf(bodyCase)).filter((program) => program !== "NO_PROGRAM");
 
-  const shortRuns = SHORT_RUNS.map((task) =>
-    implement(task, async (attempt, place) => {
-      startBody({ ...place, caseId: task.name, number: attempt.number }).ends();
+  const waitingRuns = kinds.map((kind) => {
+    const task = waitingTask(kind);
+
+    return implement(task, async (attempt, place) => {
+      await goesOn(startBody({ ...place, caseId: task.name, number: attempt.number }), WAITING_RUN_MS);
 
       return ok(null);
-    }),
-  );
+    });
+  });
 
   return Definitions({
-    tasks: [...programs.flatMap((program) => program.tasks), RUNS_UNTIL_THE_TIME_LIMIT, ...shortRuns],
+    tasks: [...programs.flatMap((program) => program.tasks), RUNS_UNTIL_THE_TIME_LIMIT, ...waitingRuns],
     workflows: programs.flatMap((program) => program.workflows),
   });
 }

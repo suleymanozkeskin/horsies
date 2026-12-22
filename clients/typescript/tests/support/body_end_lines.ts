@@ -1,8 +1,8 @@
-// The lines that the bodies of the cases `core/tests/fixtures/body_ends/cases.toml` write, and the rule that these lines
-// keep: no body of a run, and no body on a seat, starts beside a body that still runs.
+// The lines that the bodies of the cases `core/tests/fixtures/body_ends/cases.toml` write, and what they say of a body.
 //
-// A body writes one line at its start, about every 50 ms while it runs, and at its end. Work that a body left writes in
-// the name of its body. A line is one JSON object, and each case has a file of its own.
+// A body writes one line at its start, about every 50 ms while it runs, when it sees its stop, and at its end. The work that
+// a body starts and does not wait for writes in the name of its body: a line about every 50 ms, and one when it ends by
+// itself. A host that stops such work gives it no last line. A line is one JSON object, and each case has a file of its own.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -27,36 +27,40 @@ interface StartLine extends BodyFacts {
   readonly processesGone: readonly number[];
 }
 
+/** `WORK_RUNS` and `WORK_ENDS` come from work that the body started, the other lines from the body. */
 interface LaterLine extends BodyFacts {
-  readonly kind: "RUNS" | "ENDS";
+  readonly kind: "RUNS" | "SEES_ITS_STOP" | "ENDS" | "WORK_RUNS" | "WORK_ENDS";
   readonly at: number;
 }
 
 /** One line of a body. `at`: the time of the wall clock, in milliseconds. */
 export type BodyLine = StartLine | LaterLine;
 
-/** What the lines say of one body. `lastLine`: the kind of its last line; it is not `ENDS` when the process of the body
- * went away first, and when the host stopped the last work of the body. */
-export interface BodyLife extends BodyFacts {
+/** The lines of the work that a body started and did not wait for. `isOver`: the work ended by itself. */
+interface WorkOfABody {
   readonly startedAt: number;
   readonly lastLineAt: number;
-  readonly lastLine: BodyLine["kind"];
+  readonly isOver: boolean;
+}
+
+/** What the lines say of one body. `lastLineAt`: the last line of the body or of its work. */
+export interface BodyLife extends BodyFacts {
+  readonly startedAt: number;
+  readonly stopSeenAt: number | "NOT_SEEN";
+  readonly endedAt: number | "NOT_ENDED";
+  readonly work: WorkOfABody | "NO_WORK";
+  readonly lastLineAt: number;
   readonly processesGone: readonly number[];
 }
 
-/** A body that started beside another one. `SAME_RUN`: both belong to one run. `SAME_PROCESS`: both ran in one process,
- * and the processes of the test have one seat each. */
-export interface BodiesBesideEachOther {
-  readonly shared: "SAME_RUN" | "SAME_PROCESS";
-  readonly earlier: string;
-  readonly later: string;
-}
-
-/** Writes the lines of one body. */
+/** Writes the lines of one body, and of its work. */
 export interface BodyWriter {
   readonly number: number;
   readonly runs: () => void;
+  readonly seesItsStop: () => void;
   readonly ends: () => void;
+  readonly workRuns: () => void;
+  readonly workEnds: () => void;
 }
 
 /** Whether the process `processId` lives. A process of another user is no process of the test. */
@@ -68,10 +72,69 @@ export function processLives(processId: number): boolean {
   }
 }
 
-/** Reads the lines of a directory again and again. It parses each line once. */
-export class LineReader {
+/** The body after its line `line`. Pure. */
+function afterLine(body: BodyLife, { kind, at }: LaterLine): BodyLife {
+  switch (kind) {
+    case "RUNS":
+      return { ...body, lastLineAt: at };
+    case "SEES_ITS_STOP":
+      return { ...body, lastLineAt: at, stopSeenAt: at };
+    case "ENDS":
+      return { ...body, lastLineAt: at, endedAt: at };
+    case "WORK_RUNS":
+    case "WORK_ENDS":
+      return { ...body, lastLineAt: at, work: { startedAt: body.work === "NO_WORK" ? at : body.work.startedAt, lastLineAt: at, isOver: kind === "WORK_ENDS" } };
+  }
+}
+
+/** Collects the bodies of lines. The lines of one body come in the order of their times. Two starts are two bodies, also
+ * when all their facts are the same; a later line then belongs to the last of them. */
+class BodyCollector {
+  readonly #bodies: BodyLife[] = [];
+  readonly #lastWithTheseFacts = new Map<string, number>();
+
+  add(line: BodyLine): void {
+    const { caseId, run, number, processId, at } = line;
+    const facts = JSON.stringify([caseId, run, number, processId]);
+
+    if (line.kind === "STARTS") {
+      this.#lastWithTheseFacts.set(facts, this.#bodies.length);
+      this.#bodies.push({ caseId, run, number, processId, startedAt: at, stopSeenAt: "NOT_SEEN", endedAt: "NOT_ENDED", work: "NO_WORK", lastLineAt: at, processesGone: line.processesGone });
+
+      return;
+    }
+
+    const index = this.#lastWithTheseFacts.get(facts);
+    const body = index === undefined ? undefined : this.#bodies[index];
+
+    if (index === undefined || body === undefined) {
+      throw new Error(`a line of a body that did not start: ${JSON.stringify(line)}`);
+    }
+
+    this.#bodies[index] = afterLine(body, line);
+  }
+
+  /** The bodies so far, in the order of their starts. */
+  bodies(): readonly BodyLife[] {
+    return this.#bodies.toSorted((one, other) => one.startedAt - other.startedAt);
+  }
+}
+
+/** The bodies that wrote `lines`, in the order of their starts. Pure. */
+export function bodiesOf(lines: readonly BodyLine[]): readonly BodyLife[] {
+  const collector = new BodyCollector();
+
+  for (const line of lines) {
+    collector.add(line);
+  }
+
+  return collector.bodies();
+}
+
+/** Reads the bodies of a directory again and again. It parses each line once. */
+export class BodyReader {
   readonly #directory: string;
-  readonly #lines: BodyLine[] = [];
+  readonly #collector = new BodyCollector();
   /** How many characters of each file are read. */
   readonly #read = new Map<string, number>();
 
@@ -79,19 +142,22 @@ export class LineReader {
     this.#directory = directory;
   }
 
-  /** Every whole line that stands in the files of the directory now. */
-  lines(): readonly BodyLine[] {
+  /** The bodies of every whole line that stands in the files of the directory now, in the order of their starts. */
+  bodies(): readonly BodyLife[] {
     for (const name of readdirSync(this.#directory)) {
       if (name.endsWith(FILE_END)) {
         const read = this.#read.get(name) ?? 0;
         const whole = wholeLinesOf(readFileSync(path.join(this.#directory, name), "utf8").slice(read));
 
         this.#read.set(name, read + whole.length);
-        this.#lines.push(...parsedLines(whole));
+
+        for (const line of parsedLines(whole)) {
+          this.#collector.add(line);
+        }
       }
     }
 
-    return this.#lines;
+    return this.#collector.bodies();
   }
 }
 
@@ -139,82 +205,25 @@ export function startBody({ directory, caseId, run, number }: RunPlace & { reado
     appendFileSync(file, `${JSON.stringify(line)}\n`);
   };
 
+  const writerOf = (kind: LaterLine["kind"]) => (): void => {
+    write({ kind, ...facts, at: Date.now() });
+  };
+
   write({ kind: "STARTS", ...facts, at: Date.now(), processesGone });
 
   return {
     number: facts.number,
-    runs: () => {
-      write({ kind: "RUNS", ...facts, at: Date.now() });
-    },
-    ends: () => {
-      write({ kind: "ENDS", ...facts, at: Date.now() });
-    },
+    runs: writerOf("RUNS"),
+    seesItsStop: writerOf("SEES_ITS_STOP"),
+    ends: writerOf("ENDS"),
+    workRuns: writerOf("WORK_RUNS"),
+    workEnds: writerOf("WORK_ENDS"),
   };
 }
 
-/** The bodies that wrote `lines`, in the order of their starts. Two starts are two bodies, also when all their facts are
- * the same; a later line then belongs to the last of them. Pure. */
-export function bodiesOf(lines: readonly BodyLine[]): readonly BodyLife[] {
-  const bodies: BodyLife[] = [];
-  const lastWithTheseFacts = new Map<string, number>();
+/** The body in the words of a failure text. The times count from its start. Pure. */
+export function textOfBody({ caseId, run, number, processId, startedAt, stopSeenAt, endedAt, lastLineAt, work }: BodyLife): string {
+  const after = (at: number | string): string => (typeof at === "number" ? `+${String(at - startedAt)}` : at);
 
-  for (const line of [...lines].sort((one, other) => one.at - other.at)) {
-    const { caseId, run, number, processId, at } = line;
-    const facts = JSON.stringify([caseId, run, number, processId]);
-
-    if (line.kind === "STARTS") {
-      lastWithTheseFacts.set(facts, bodies.length);
-      bodies.push({ caseId, run, number, processId, startedAt: at, lastLineAt: at, lastLine: "STARTS", processesGone: line.processesGone });
-      continue;
-    }
-
-    const index = lastWithTheseFacts.get(facts);
-    const body = index === undefined ? undefined : bodies[index];
-
-    if (index === undefined || body === undefined) {
-      throw new Error(`a line of a body that did not start: ${JSON.stringify(line)}`);
-    }
-
-    bodies[index] = { ...body, lastLineAt: at, lastLine: line.kind };
-  }
-
-  return bodies;
-}
-
-/** The body in the words of a failure text. Pure. */
-export function textOfBody(body: BodyLife): string {
-  return `${body.caseId} number ${String(body.number)} of ${body.run} in process ${String(body.processId)}, ${String(body.startedAt)} to ${String(body.lastLineAt)} (${body.lastLine})`;
-}
-
-/**
- * The bodies that started beside an earlier one:
- * - of the same run: the earlier body wrote a line after the start of the later one, or its last line is not `ENDS` and
- *   its process still lived at that start;
- * - in the same process, when each process has one seat: the earlier body wrote a line after the start of the later one.
- *
- * Pure.
- */
-export function bodiesBesideEachOther(lines: readonly BodyLine[]): readonly BodiesBesideEachOther[] {
-  const bodies = bodiesOf(lines);
-
-  return bodies.flatMap((later, index) =>
-    bodies.slice(0, index).flatMap((earlier): readonly BodiesBesideEachOther[] => {
-      const shared = sharedBy(earlier, later);
-
-      return shared === "NOTHING" ? [] : [{ shared, earlier: textOfBody(earlier), later: textOfBody(later) }];
-    }),
-  );
-}
-
-/** What `later` shares with `earlier`, which could still run at the start of `later`. Pure. */
-function sharedBy(earlier: BodyLife, later: BodyLife): BodiesBesideEachOther["shared"] | "NOTHING" {
-  const wroteAfterTheStart = earlier.lastLineAt > later.startedAt;
-
-  if (earlier.run === later.run) {
-    const couldStillRun = earlier.lastLine !== "ENDS" && !later.processesGone.includes(earlier.processId);
-
-    return wroteAfterTheStart || couldStillRun ? "SAME_RUN" : "NOTHING";
-  }
-
-  return earlier.processId === later.processId && wroteAfterTheStart ? "SAME_PROCESS" : "NOTHING";
+  return `${caseId} number ${String(number)} of ${run} in process ${String(processId)} at ${String(startedAt)}: stop ${after(stopSeenAt)}, end ${after(endedAt)}, last line ${after(lastLineAt)}${work === "NO_WORK" ? "" : `, work ${after(work.startedAt)} to ${after(work.lastLineAt)}`}`;
 }
