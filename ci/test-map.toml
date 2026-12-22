@@ -497,7 +497,8 @@ targets = ["operations::wire::"]
 
 [groups.core-operations]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations:: -- --test-threads 4"
-timeout_seconds = 420
+# 910 tests took 415 s on a host with a load of 30. The bound is there for a row that hangs.
+timeout_seconds = 1200
 runner = "cargo"
 targets = ["operations::"]
 
@@ -569,13 +570,15 @@ targets = ["worker::worker::"]
 
 [groups.core-worker]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker:: -- --test-threads 4"
-timeout_seconds = 480
+# 2,128 of 2,184 tests took 480 s on a host with a load of 30. The bound is there for a row that hangs.
+timeout_seconds = 1200
 runner = "cargo"
 targets = ["worker::"]
 
 [groups.core-workflow-engine]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib workflow_engine:: -- --test-threads 4"
-timeout_seconds = 420
+# 924 tests took 410 s with 6 threads on a host with a load of 30. The bound is there for a row that hangs.
+timeout_seconds = 1200
 runner = "cargo"
 targets = ["workflow_engine::"]
 
