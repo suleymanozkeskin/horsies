@@ -36,6 +36,9 @@ pub const FEED_END_BOUND: Duration = Duration::from_secs(30);
 /// One read of the feed waits this long for events: the end event is already committed when this check runs.
 pub const FEED_READ_WAIT: Duration = Duration::from_secs(1);
 
+/// Engine tuning: health commits on worker beats (1 s), so the poll stays below one beat.
+const WAKE_UP_POLL: Duration = Duration::from_millis(250);
+
 /// How much unread feed a reader of a check may lag (the API minimum is one minute).
 pub const FEED_READER_MAX_LAG: Duration = Duration::from_secs(300);
 
@@ -371,6 +374,73 @@ pub async fn check_refusals(url: &str, expected: &[(&str, &str, u32)]) -> Vec<le
     refusals
 }
 
+/// The attempts of one step carry the same operation key across retries and wake-up replays.
+pub async fn check_operation_key_stable(url: &str, body: &str, key: &str) -> String {
+    let starts: Vec<ledger::BodyStart> = ledger_starts(url, Some(body))
+        .await
+        .into_iter()
+        .filter(|start| start.key == key)
+        .collect();
+    assert!(!starts.is_empty(), "{body} {key}: no body starts");
+    let keys: BTreeSet<String> = starts
+        .iter()
+        .map(|start| start.operation_key.clone())
+        .collect();
+    assert_eq!(
+        keys.len(),
+        1,
+        "{body} {key}: operation keys differ across attempts: {keys:?}"
+    );
+    keys.into_iter().next().expect("one operation key")
+}
+
+/// The ended wake-ups of one run never overlap in time and name one generation each.
+pub fn check_wake_ups_serial<W: WorkflowRef>(rows: &[HistoryRow], run: &W) -> Vec<u64> {
+    let mut wake_ups: Vec<(
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        u64,
+    )> = rows
+        .iter()
+        .filter_map(|row| match &row.event {
+            WorkflowRunEvent::WakeUpEnded {
+                began_at,
+                ended_at,
+                generation,
+                ..
+            } => Some((*began_at, *ended_at, *generation)),
+            _ => None,
+        })
+        .collect();
+    wake_ups.sort_by_key(|(began_at, _, _)| *began_at);
+    for pair in wake_ups.windows(2) {
+        let (previous_began, previous_ended, _) = pair[0];
+        let (current_began, _, _) = pair[1];
+        assert!(
+            previous_began <= previous_ended,
+            "{}: wake-up ended before it began",
+            run.id()
+        );
+        assert!(
+            current_began >= previous_ended,
+            "{}: wake-up ended at {previous_ended}, next wake-up began at {current_began}",
+            run.id()
+        );
+    }
+    let generations: Vec<u64> = wake_ups
+        .iter()
+        .map(|(_, _, generation)| *generation)
+        .collect();
+    let distinct: BTreeSet<u64> = generations.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        generations.len(),
+        "{}: wake-ups repeat a generation: {generations:?}",
+        run.id()
+    );
+    generations
+}
+
 /// bodies_bounded: each body started exactly as often as the faults and the retry policies give.
 pub async fn check_body_starts(url: &str, expected: &BTreeMap<BodyKey, usize>) {
     let counted = start_counts(&ledger_starts(url, None).await);
@@ -521,6 +591,23 @@ pub fn check_attempt_starts(starts: &[ledger::BodyStart], facts: &[AttemptRead],
 
 /// no_stuck_run: no task run is claimed or running, no task run waits for a workflow run, no workflow run is open or
 /// quarantined in any open state, and no wake-up is open on a live worker.
+async fn open_wake_up_count(app: &Client) -> u32 {
+    let health = match app.ops().health().await {
+        Ok(health) => health,
+        Err(reason) => panic!("read the health of the workers: {reason}"),
+    };
+    health
+        .workers
+        .iter()
+        .filter_map(|entry| match entry {
+            WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => {
+                Some(facts.wake_ups_running)
+            }
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+        .sum()
+}
+
 pub async fn check_no_stuck_run(app: &Client) {
     async fn every_page(
         app: &Client,
@@ -578,20 +665,12 @@ pub async fn check_no_stuck_run(app: &Client) {
             "task runs still {task_code:?}: {waiting:?}"
         );
     }
-    let health = match app.ops().health().await {
-        Ok(health) => health,
-        Err(reason) => panic!("read the health of the workers: {reason}"),
-    };
-    let running_wake_ups: u32 = health
-        .workers
-        .iter()
-        .filter_map(|entry| match entry {
-            WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => {
-                Some(facts.wake_ups_running)
-            }
-            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
-        })
-        .sum();
+    let deadline = Instant::now() + FEED_END_BOUND;
+    let mut running_wake_ups = open_wake_up_count(app).await;
+    while running_wake_ups > 0 && Instant::now() < deadline {
+        tokio::time::sleep(WAKE_UP_POLL).await;
+        running_wake_ups = open_wake_up_count(app).await;
+    }
     assert_eq!(
         running_wake_ups, 0,
         "{running_wake_ups} wake-ups still open on live workers"

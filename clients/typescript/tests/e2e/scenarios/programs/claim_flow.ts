@@ -32,7 +32,8 @@ export const FIRST_BUILD = 1;
 export const REORDERED_BUILD = 2;
 export const FIXED_BUILD = 3;
 export const CHANGED_INPUT_BUILD = 4;
-export const BUILDS = [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD] as const;
+export const EARLY_RETURN_BUILD = 5;
+export const BUILDS = [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD] as const;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const DECISION_WINDOW = Duration.minutes(10);
 
@@ -188,11 +189,25 @@ export function program(mode: Mode, build: number): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     signals: [Decision],
+    ...(build === EARLY_RETURN_BUILD ? { waitsOn: [intake, assess, review, pay] } : {}),
   });
 
   const claimBody = implement(claimFlow, async (ctx, value) => {
     const assessment: Assessment = { claimId: value.claimId, rules };
     const first = await ctx.runStep(intake, value);
+
+    if (build === EARLY_RETURN_BUILD) {
+      if (first.kind === "NOT_COMPLETED") {
+        return first;
+      }
+
+      if (first.kind !== "COMPLETED") {
+        throw new Error(`claim ${value.claimId}: step ended ${JSON.stringify(first)}`);
+      }
+
+      return ok({ claimId: value.claimId, adjuster: "returned-early" });
+    }
+
     let second;
     let third;
 

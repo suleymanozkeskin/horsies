@@ -332,13 +332,20 @@ async fn scenario(plan: Plan) {
             let _previous = pack_task_runs.insert(key, program::pack_item_ref(id));
         }
     }
+    let damaged_key = batch().orders.iter().find_map(|order| {
+        order
+            .damaged_item
+            .as_ref()
+            .map(|item| format!("{}:{item}", order.order_id))
+    });
     for (key, run) in &pack_task_runs {
         let facts = invariants::attempts(&app, run).await;
+        let last_completed = Some(key) != damaged_key.as_ref();
         let lost = invariants::check_lost_then_retried(
             &facts,
             &killed_worker,
             &format!("pack {key}"),
-            true,
+            last_completed,
         );
         if gated_at_kill.contains(key) {
             // guarantee: G07p

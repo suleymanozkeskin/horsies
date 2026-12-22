@@ -5,11 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, RunEndKind, WorkerEntry, WorkerId,
-    WorkerStateCode,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, RunEndKind, StepKind, WakeUpEndCode,
+    WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_e2e::flt_helpers::{DEATH_SPAN_OF_PROFILE, check_fresh_read, start_run};
-use horsies_e2e::harness::{Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until};
+use horsies_e2e::harness::{
+    Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
+};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{
     self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id,
@@ -375,3 +377,643 @@ scenario_per_mode!(
     scenario,
     [Isolated => flt_04_isolated, SharedAsync => flt_04_shared_async]
 );
+
+const DB_STEP_BACKEND_QUERY: &str = "SELECT a.pid FROM pg_stat_activity a \
+JOIN pg_locks l ON l.pid = a.pid JOIN pg_class c ON c.oid = l.relation \
+WHERE a.datname = current_database() AND a.pid <> pg_backend_pid() \
+  AND a.state = 'idle in transaction' AND l.locktype = 'relation' AND l.granted \
+  AND c.relname = 'e2e_ledger_rows' AND l.mode = 'RowExclusiveLock' ORDER BY a.pid LIMIT 1";
+
+const FROZEN_ENTRY: &str = "frozen-inline";
+
+fn frozen_posted() -> program_ledger::Posted {
+    program_ledger::Posted {
+        entry_id: FROZEN_ENTRY.to_owned(),
+        fee: "COMPLETED Fee".to_owned(),
+        fx: "COMPLETED FxQuote".to_owned(),
+        limits: "FEE_SERVICE_BUSY".to_owned(),
+        sign: "COMPLETED Signed".to_owned(),
+        stamp: "COMPLETED Stamped".to_owned(),
+        entry: "COMPLETED EntryPosted".to_owned(),
+        reject: "ENTRY_REJECTED".to_owned(),
+        flaky: "COMPLETED EntryFlaked".to_owned(),
+        bad: "UNHANDLED_EXCEPTION".to_owned(),
+    }
+}
+
+use horsies_e2e::programs::ledger_posting as program_ledger;
+
+async fn wait_db_step_backend(url: &str, what: &str) -> i32 {
+    let client = ledger::connect(url)
+        .await
+        .expect("connect for the backend read");
+    wait_until(
+        async || {
+            let rows = client
+                .query(DB_STEP_BACKEND_QUERY, &[])
+                .await
+                .expect("the database-step backend query");
+            rows.first().map(|row| row.get::<_, i32>(0))
+        },
+        RECOVERY_BOUND,
+        what,
+    )
+    .await
+}
+
+async fn wait_backend_gone(url: &str, backend_pid: i32, what: &str) {
+    let client = ledger::connect(url)
+        .await
+        .expect("connect for the backend read");
+    let _wait = wait_until(
+        async || {
+            let rows = client
+                .query(
+                    "SELECT pid FROM pg_stat_activity WHERE pid = $1",
+                    &[&backend_pid],
+                )
+                .await
+                .expect("the backend read");
+            rows.is_empty().then_some(())
+        },
+        DEATH_SPAN_OF_PROFILE,
+        what,
+    )
+    .await;
+}
+
+async fn wait_starts_after(
+    url: &str,
+    body: &str,
+    prior: usize,
+    pid_check: impl Fn(u32) -> bool,
+    what: &str,
+) -> Vec<ledger::BodyStart> {
+    wait_until(
+        async || {
+            let starts = invariants::ledger_starts(url, Some(body)).await;
+            if starts.len() < prior + 1 {
+                return None;
+            }
+            let fresh = &starts[prior..];
+            fresh
+                .iter()
+                .all(|start| pid_check(start.pid))
+                .then_some(starts)
+        },
+        RECOVERY_BOUND,
+        what,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced() {
+    let mut scenario = Scenario::start(WORKER, "flt04_inline")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let mode = Mode::SharedAsync;
+    let selection = Selection::standard(Program::LedgerPosting, mode);
+    program_ledger::install_rows(&url).await;
+    ledger::open_gate(&url, program_ledger::GATE_SIGN)
+        .await
+        .expect("sign gate opens");
+    ledger::open_gate(&url, program_ledger::GATE_POST_ENTRY)
+        .await
+        .expect("db gate opens");
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let app = producer(program_ledger::definitions(mode), &url).expect("the producer");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let started = when_range_open(async || {
+        app.start(program_ledger::post_ledger_call(
+            mode,
+            program_ledger::PostingRef {
+                entry_id: FROZEN_ENTRY.to_owned(),
+            },
+        ))
+        .await
+    })
+    .await;
+    let run = match started {
+        horsies::StartOutcome::Started(started) => started.run,
+        other => panic!("start post_ledger: {other:?}"),
+    };
+    let first = wait_until(
+        async || {
+            let starts = invariants::ledger_starts(&url, Some("stamp")).await;
+            (starts.len() >= 1).then_some(starts)
+        },
+        RECOVERY_BOUND,
+        "the stamp body of W1 at its gate",
+    )
+    .await;
+    // guarantee: D09p
+    assert_eq!(first[0].attempt, 1, "{first:?}");
+    let w1_pids = worker_tree_pids(scenario.workers.get(w1));
+    assert!(w1_pids.contains(&first[0].pid), "{first:?}");
+    let stopped_at = Instant::now();
+    scenario
+        .workers
+        .get(w1)
+        .signal_tree(Signal::Stop)
+        .expect("the freeze of W1");
+    let w2 = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    let starts = wait_until(
+        async || {
+            let starts = invariants::ledger_starts(&url, Some("stamp")).await;
+            (starts.len() >= 2).then_some(starts)
+        },
+        RECOVERY_BOUND,
+        "the retried stamp body of W2 at its gate",
+    )
+    .await;
+    let w2_pids = worker_tree_pids(scenario.workers.get(w2));
+    let second = starts[1..]
+        .iter()
+        .find(|start| w2_pids.contains(&start.pid))
+        .cloned()
+        .expect("the retried stamp body ran in W2's tree");
+    assert!(
+        stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
+        "W1 was declared dead before its death span"
+    );
+    assert!(
+        process_is_stopped(scenario.workers.pid(w1)),
+        "W1 was not frozen at the recovery"
+    );
+    // guarantee: D10p
+    assert_eq!(second.operation_key, first[0].operation_key);
+    let w2_id = live_worker_id(&app, scenario.workers.pid(w2)).await;
+    ledger::open_gate(&url, program_ledger::GATE_STAMP)
+        .await
+        .expect("stamp gate opens");
+    let end = match wait_for_end(&app, &run, RECOVERY_BOUND).await {
+        Ok(end) => end,
+        Err(failure) => panic!("the frozen inline run did not complete: {failure}"),
+    };
+    let expected = frozen_posted();
+    assert_eq!(end, expected, "the posting value");
+    let end_text = completed_text(&expected);
+    invariants::check_workflow_end(&app, &run, RunEndKind::Completed, &end_text).await;
+    check_fresh_read(program_ledger::definitions(mode), &url, &run, &end_text).await;
+    let entry_keys = [FROZEN_ENTRY];
+    let expected_effects = effect_set(&[
+        ("fee", &entry_keys),
+        ("fx", &entry_keys),
+        ("sign", &entry_keys),
+        ("stamp", &entry_keys),
+        ("notify", &entry_keys),
+        ("reconcile", &entry_keys),
+    ]);
+    invariants::check_effects_once(&url, &expected_effects).await;
+    let mut starts = BTreeMap::new();
+    for (body, count) in [
+        ("compute_fee", 3),
+        ("quote_fx", 2),
+        ("check_limits", 2),
+        ("sign", 1),
+        ("stamp", 2),
+        ("notify", 1),
+        ("reconcile", 1),
+        (program_ledger::POST_ENTRY_OPEN, 1),
+    ] {
+        let _ = starts.insert(body_key(body, FROZEN_ENTRY), count);
+    }
+    invariants::check_body_starts(&url, &starts).await;
+    let stable = invariants::check_operation_key_stable(&url, "stamp", FROZEN_ENTRY).await;
+    // guarantee: D10p
+    assert!(!stable.is_empty(), "the stamp operation key is empty");
+    let inline_numbers: Vec<u32> = invariants::steps(&app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::InlineTask)
+        .map(|step| step.number())
+        .collect();
+    assert_eq!(inline_numbers.len(), 5, "{inline_numbers:?}");
+    let made = invariants::step_run_id(&app, &run, StepAddress::Number(inline_numbers[4]))
+        .await
+        .unwrap_or_else(|| panic!("the stamp step made no run"));
+    let stamp_ref = program_ledger::stamp_ref(task_id(made, "stamp"));
+    let attempts = invariants::attempts(&app, &stamp_ref).await;
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    match &attempts[0] {
+        AttemptFacts::Ended(ended) => {
+            assert_eq!(ended.worker, w1_id, "{ended:?}");
+            match &ended.end {
+                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                    assert_eq!(
+                        *code,
+                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                    );
+                    assert_eq!(*ended_by, EndedBy::Recovery);
+                }
+                other => panic!("stamp end: {other:?}"),
+            }
+        }
+        other => panic!("stamp attempt: {other:?}"),
+    }
+    match &attempts[1] {
+        AttemptFacts::Ended(ended) => {
+            assert!(
+                matches!(ended.end, AttemptEnd::Completed { .. }),
+                "{ended:?}"
+            );
+            // guarantee: D59p
+            assert_eq!(ended.worker, w2_id, "{ended:?}");
+        }
+        other => panic!("stamp retry attempt: {other:?}"),
+    }
+    let wake_ups_before =
+        invariants::check_wake_ups_serial(&invariants::history(&app, &run).await, &run);
+    assert!(!wake_ups_before.is_empty(), "the run has no end wake-up");
+    let lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &run,
+        &w1_id,
+        LostWakeUpExpectation {
+            expected_code: WakeUpEndCode::WorkerLost,
+            attempts: &[&attempts],
+            require_loss: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        lost, 1,
+        "the frozen run lost {lost} wake-ups on W1, expected 1"
+    );
+    check_attempts_match_ledger(
+        &url,
+        &[AttemptsOfBody {
+            label: body_key("stamp", FROZEN_ENTRY),
+            attempts: attempts.clone(),
+        }],
+        &[],
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    let effects_before = ledger::effects(&url).await.expect("effects read");
+    let body_starts_before = invariants::ledger_starts(&url, None).await;
+    let attempts_before = invariants::attempts(&app, &stamp_ref).await;
+    let events_before = format!("{:?}", invariants::history(&app, &run).await);
+    scenario
+        .workers
+        .get(w1)
+        .signal_tree(Signal::Continue)
+        .expect("the continuation of W1");
+    let exit = wait_process_exit(&mut scenario, w1, WORKER_STOP_BOUND).await;
+    match exit {
+        WorkerExit::Code(code) => {
+            assert_eq!(code, SELF_STOPPED_BY_LIVENESS_EXIT, "W1 exit code {code}")
+        }
+        other => panic!("W1 exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(w1)
+        .leaked_children()
+        .expect("leaked children");
+    assert!(leaked.is_empty(), "W1 left child processes: {leaked:?}");
+    let state = read_worker_state(&app, &w1_id).await;
+    assert!(
+        state.is_none() || state == Some(WorkerStateCode::DeclaredDead),
+        "W1 state after resume: {state:?}"
+    );
+    assert_eq!(
+        ledger::effects(&url).await.expect("effects read"),
+        effects_before,
+        "W1 applied an effect after it resumed"
+    );
+    assert_eq!(
+        invariants::ledger_starts(&url, None).await,
+        body_starts_before,
+        "W1 started a body after it resumed"
+    );
+    // guarantee: C20
+    assert_eq!(
+        invariants::attempts(&app, &stamp_ref).await,
+        attempts_before,
+        "W1 changed the stamp attempts after it resumed"
+    );
+    // guarantee: E1
+    assert_eq!(
+        format!("{:?}", invariants::history(&app, &run).await),
+        events_before,
+        "W1 committed a late event after it resumed"
+    );
+    assert!(
+        ledger::repeats(&url)
+            .await
+            .expect("repeats read")
+            .is_empty()
+    );
+    invariants::check_effects_once(&url, &expected_effects).await;
+    let w2_exit = scenario
+        .workers
+        .get(w2)
+        .terminate()
+        .expect("the exit status of W2");
+    match w2_exit {
+        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "W2 exit code {code}"),
+        other => panic!("W2 exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(w2)
+        .leaked_children()
+        .expect("leaked children");
+    assert!(leaked.is_empty(), "W2 left child processes: {leaked:?}");
+    wait_worker_state(
+        &app,
+        &w2_id,
+        WorkerStateCode::Stopped,
+        "W2 STOPPED after a clean stop",
+    )
+    .await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_04_frozen_worker_holding_database_step_transaction_recovers_after_server_ends_its_session()
+ {
+    let mut scenario = Scenario::start(WORKER, "flt04_dbstep")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let mode = Mode::SharedAsync;
+    let selection = Selection::standard(Program::LedgerPosting, mode);
+    program_ledger::install_rows(&url).await;
+    ledger::open_gate(&url, program_ledger::GATE_SIGN)
+        .await
+        .expect("sign gate opens");
+    ledger::open_gate(&url, program_ledger::GATE_STAMP)
+        .await
+        .expect("stamp gate opens");
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let app = producer(program_ledger::definitions(mode), &url).expect("the producer");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let started = when_range_open(async || {
+        app.start(program_ledger::post_ledger_call(
+            mode,
+            program_ledger::PostingRef {
+                entry_id: FROZEN_ENTRY.to_owned(),
+            },
+        ))
+        .await
+    })
+    .await;
+    let run = match started {
+        horsies::StartOutcome::Started(started) => started.run,
+        other => panic!("start post_ledger: {other:?}"),
+    };
+    let first_open = wait_until(
+        async || {
+            let starts =
+                invariants::ledger_starts(&url, Some(program_ledger::POST_ENTRY_OPEN)).await;
+            (starts.len() >= 1).then_some(starts)
+        },
+        RECOVERY_BOUND,
+        "post_entry holding its transaction open",
+    )
+    .await;
+    let w1_pids = worker_tree_pids(scenario.workers.get(w1));
+    assert!(w1_pids.contains(&first_open[0].pid), "{first_open:?}");
+    let backend_pid = wait_db_step_backend(&url, "the database-step transaction open").await;
+    let stopped_at = Instant::now();
+    scenario
+        .workers
+        .get(w1)
+        .signal_tree(Signal::Stop)
+        .expect("the freeze of W1");
+    let w2 = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    wait_backend_gone(
+        &url,
+        backend_pid,
+        "the server ends the frozen W1 session of the open database step",
+    )
+    .await;
+    let starts_count = wait_until(
+        async || {
+            let count = program_ledger::db_step_starts(&url)
+                .await
+                .get("post_entry")
+                .copied()
+                .unwrap_or(0);
+            (count >= 2).then_some(count)
+        },
+        RECOVERY_BOUND,
+        "the retried post_entry body of W2 in its transaction",
+    )
+    .await;
+    assert_eq!(starts_count, 2);
+    assert!(
+        stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
+        "W1 was declared dead before its death span"
+    );
+    assert!(
+        process_is_stopped(scenario.workers.pid(w1)),
+        "W1 was not frozen at the recovery"
+    );
+    assert!(
+        program_ledger::ledger_rows(&url).await.is_empty(),
+        "a database step row committed while its gate stayed closed"
+    );
+    let w2_id = live_worker_id(&app, scenario.workers.pid(w2)).await;
+    ledger::open_gate(&url, program_ledger::GATE_POST_ENTRY)
+        .await
+        .expect("db gate opens");
+    let end = match wait_for_end(&app, &run, RECOVERY_BOUND).await {
+        Ok(end) => end,
+        Err(failure) => panic!("the frozen database-step run did not complete: {failure}"),
+    };
+    let expected = frozen_posted();
+    assert_eq!(end, expected, "the posting value");
+    let end_text = completed_text(&expected);
+    invariants::check_workflow_end(&app, &run, RunEndKind::Completed, &end_text).await;
+    check_fresh_read(program_ledger::definitions(mode), &url, &run, &end_text).await;
+    let rows = program_ledger::ledger_rows(&url).await;
+    // guarantee: O13p
+    assert_eq!(
+        rows,
+        vec![
+            (FROZEN_ENTRY.to_owned(), "flaky".to_owned(), 2),
+            (FROZEN_ENTRY.to_owned(), "post".to_owned(), 2),
+        ],
+        "{rows:?}"
+    );
+    let expected_db_starts = BTreeMap::from([
+        ("post_entry".to_owned(), 2i64),
+        ("reject_entry".to_owned(), 1),
+        ("flaky_entry".to_owned(), 2),
+        ("bad_entry".to_owned(), 1),
+    ]);
+    // guarantee: O13p
+    assert_eq!(
+        program_ledger::db_step_starts(&url).await,
+        expected_db_starts
+    );
+    let entry_keys = [FROZEN_ENTRY];
+    let expected_effects = effect_set(&[
+        ("fee", &entry_keys),
+        ("fx", &entry_keys),
+        ("sign", &entry_keys),
+        ("stamp", &entry_keys),
+        ("notify", &entry_keys),
+        ("reconcile", &entry_keys),
+    ]);
+    invariants::check_effects_once(&url, &expected_effects).await;
+    let mut starts = BTreeMap::new();
+    for (body, count) in [
+        ("compute_fee", 3),
+        ("quote_fx", 2),
+        ("check_limits", 2),
+        ("sign", 1),
+        ("stamp", 1),
+        ("notify", 1),
+        ("reconcile", 1),
+        (program_ledger::POST_ENTRY_OPEN, 2),
+    ] {
+        let _ = starts.insert(body_key(body, FROZEN_ENTRY), count);
+    }
+    invariants::check_body_starts(&url, &starts).await;
+    let db_numbers: Vec<u32> = invariants::steps(&app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::DatabaseStep)
+        .map(|step| step.number())
+        .collect();
+    assert_eq!(db_numbers.len(), 4, "{db_numbers:?}");
+    let post_made = invariants::step_run_id(&app, &run, StepAddress::Number(db_numbers[0]))
+        .await
+        .unwrap_or_else(|| panic!("the post_entry step made no run"));
+    let post_ref = program_ledger::post_entry_ref(task_id(post_made, "post_entry"));
+    let post_attempts = invariants::attempts(&app, &post_ref).await;
+    assert_eq!(post_attempts.len(), 1, "{post_attempts:?}");
+    match &post_attempts[0] {
+        AttemptFacts::Ended(ended) => {
+            assert!(
+                matches!(ended.end, AttemptEnd::Completed { .. }),
+                "{ended:?}"
+            );
+            // guarantee: O13p
+            // guarantee: D59p
+            assert_eq!(ended.worker, w2_id, "{ended:?}");
+        }
+        other => panic!("post_entry attempt: {other:?}"),
+    }
+    let wake_ups_before =
+        invariants::check_wake_ups_serial(&invariants::history(&app, &run).await, &run);
+    assert!(!wake_ups_before.is_empty());
+    let lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &run,
+        &w1_id,
+        LostWakeUpExpectation {
+            expected_code: WakeUpEndCode::WorkerLost,
+            attempts: &[&post_attempts],
+            require_loss: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        lost, 1,
+        "the frozen run lost {lost} wake-ups on W1, expected 1"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    let rows_before = program_ledger::ledger_rows(&url).await;
+    let db_starts_before = program_ledger::db_step_starts(&url).await;
+    let body_starts_before = invariants::ledger_starts(&url, None).await;
+    let effects_before = ledger::effects(&url).await.expect("effects read");
+    let attempts_before = invariants::attempts(&app, &post_ref).await;
+    let events_before = format!("{:?}", invariants::history(&app, &run).await);
+    scenario
+        .workers
+        .get(w1)
+        .signal_tree(Signal::Continue)
+        .expect("the continuation of W1");
+    let exit = wait_process_exit(&mut scenario, w1, WORKER_STOP_BOUND).await;
+    match exit {
+        WorkerExit::Code(code) => {
+            assert_eq!(code, SELF_STOPPED_BY_LIVENESS_EXIT, "W1 exit code {code}")
+        }
+        other => panic!("W1 exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(w1)
+        .leaked_children()
+        .expect("leaked children");
+    assert!(leaked.is_empty(), "W1 left child processes: {leaked:?}");
+    let state = read_worker_state(&app, &w1_id).await;
+    assert!(
+        state.is_none() || state == Some(WorkerStateCode::DeclaredDead),
+        "W1 state after resume: {state:?}"
+    );
+    assert_eq!(
+        program_ledger::ledger_rows(&url).await,
+        rows_before,
+        "W1 committed a database step row after it resumed"
+    );
+    assert_eq!(
+        program_ledger::db_step_starts(&url).await,
+        db_starts_before,
+        "W1 started a database step after it resumed"
+    );
+    assert_eq!(
+        invariants::ledger_starts(&url, None).await,
+        body_starts_before,
+        "W1 started a body after it resumed"
+    );
+    assert_eq!(
+        ledger::effects(&url).await.expect("effects read"),
+        effects_before,
+        "W1 applied an effect after it resumed"
+    );
+    assert_eq!(
+        invariants::attempts(&app, &post_ref).await,
+        attempts_before,
+        "W1 changed the post_entry attempts after resume"
+    );
+    assert_eq!(
+        format!("{:?}", invariants::history(&app, &run).await),
+        events_before,
+        "W1 committed a late event after it resumed"
+    );
+    let w2_exit = scenario
+        .workers
+        .get(w2)
+        .terminate()
+        .expect("the exit status of W2");
+    match w2_exit {
+        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "W2 exit code {code}"),
+        other => panic!("W2 exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(w2)
+        .leaked_children()
+        .expect("leaked children");
+    assert!(leaked.is_empty(), "W2 left child processes: {leaked:?}");
+    wait_worker_state(
+        &app,
+        &w2_id,
+        WorkerStateCode::Stopped,
+        "W2 STOPPED after a clean stop",
+    )
+    .await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
