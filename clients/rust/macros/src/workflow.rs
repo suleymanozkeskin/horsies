@@ -196,20 +196,32 @@ const FLOOR: &[FloorEntry] = &[
     any_under(FloorList::Concurrency, &["rayon"]),
 ];
 
-/// The methods of the context that take the call of a step or a child as their first argument.
-const STEP_METHODS: &[&str] = &[
-    "run_step",
-    "start_step",
-    "run_inline_step",
-    "run_database_step",
-    "run_child",
-    "start_child",
-    "run_step_with_end_hooks",
-    "start_step_with_end_hooks",
-    "run_inline_step_with_end_hooks",
-    "run_database_step_with_end_hooks",
-    "run_child_with_end_hooks",
-    "start_child_with_end_hooks",
+/// What the first argument of a step method names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepTarget {
+    /// A queued task or a database step.
+    Task,
+    /// A task that runs in the seat of the wake-up.
+    InlineTask,
+    /// A child workflow.
+    Child,
+}
+
+/// The methods of the context that take the call of a step or a child as their first argument, each with what that
+/// argument names.
+const STEP_METHODS: &[(&str, StepTarget)] = &[
+    ("run_step", StepTarget::Task),
+    ("start_step", StepTarget::Task),
+    ("run_inline_step", StepTarget::InlineTask),
+    ("run_database_step", StepTarget::Task),
+    ("run_child", StepTarget::Child),
+    ("start_child", StepTarget::Child),
+    ("run_step_with_end_hooks", StepTarget::Task),
+    ("start_step_with_end_hooks", StepTarget::Task),
+    ("run_inline_step_with_end_hooks", StepTarget::InlineTask),
+    ("run_database_step_with_end_hooks", StepTarget::Task),
+    ("run_child_with_end_hooks", StepTarget::Child),
+    ("start_child_with_end_hooks", StepTarget::Child),
 ];
 
 /// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`, when the call is the whole
@@ -231,17 +243,12 @@ fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     Some(tokens[..end - 3].iter().cloned().collect())
 }
 
-/// Whether a step method starts a child workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChildMethod {
-    Yes,
-    No,
-}
-
-fn is_child_method(method: &str) -> ChildMethod {
-    match method.contains("child") {
-        true => ChildMethod::Yes,
-        false => ChildMethod::No,
+/// The name that is the whole first argument of a call: its only token, or the one before the first comma.
+fn name_argument(argument: &[TokenTree]) -> Option<String> {
+    match argument {
+        [name] => ident_text(Some(name)),
+        [name, after, ..] if is_punct(Some(after), ',') => ident_text(Some(name)),
+        _ => None,
     }
 }
 
@@ -268,6 +275,8 @@ pub(crate) struct BodyScan {
     pub(crate) patches: Vec<TokenStream>,
     /// The type path of each task or database step that a step method names as `X::call(..)` or `X::inline_call(..)`.
     pub(crate) task_targets: Vec<TokenStream>,
+    /// The type paths of `task_targets` that the body runs as inline steps.
+    pub(crate) inline_targets: Vec<TokenStream>,
     /// The type path of each child workflow that `run_child` or `start_child` names as `X::call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
     /// The step methods whose argument is not `X::call(..)` or a name bound to it, so no task is named.
@@ -579,8 +588,8 @@ impl Scanner<'_> {
         if name == "patch_applies" {
             self.read_patch_argument(&argument_tokens);
         }
-        if STEP_METHODS.contains(&name.as_str()) {
-            self.read_step_target(&name, &argument_tokens);
+        if let Some((_method, target)) = STEP_METHODS.iter().find(|(method, _)| *method == name) {
+            self.read_step_target(*target, &argument_tokens);
         }
         let inner_region = if name == "record" {
             Region::RecordCompute
@@ -642,18 +651,22 @@ impl Scanner<'_> {
     }
 
     /// The first argument of a step method: `X::call(..)`, `X::inline_call(..)` or a name bound to one gives a fact
-    /// `X`, a task target for a step method and a child target for `run_child` and `start_child` (with or without end
-    /// hooks). Any other argument is an unresolved site of that kind.
-    fn read_step_target(&mut self, method: &str, argument: &[TokenTree]) {
-        let named = call_type_path(argument).or_else(|| match argument {
-            [TokenTree::Ident(name)] => self.bound_calls.get(&name.to_string()).cloned(),
-            _ => None,
-        });
-        match (is_child_method(method), named) {
-            (ChildMethod::Yes, Some(type_path)) => self.scan.child_targets.push(type_path),
-            (ChildMethod::No, Some(type_path)) => self.scan.task_targets.push(type_path),
-            (ChildMethod::Yes, None) => self.scan.unresolved_child_sites += 1,
-            (ChildMethod::No, None) => self.scan.unresolved_task_sites += 1,
+    /// `X`: a task target for a step method (an inline step also gives an inline target), and a child target for
+    /// `run_child` and `start_child` (with or without end hooks). Any other argument is an unresolved site of that kind.
+    fn read_step_target(&mut self, target: StepTarget, argument: &[TokenTree]) {
+        let named = call_type_path(argument)
+            .or_else(|| self.bound_calls.get(&name_argument(argument)?).cloned());
+        match (target, named) {
+            (StepTarget::Child, Some(type_path)) => self.scan.child_targets.push(type_path),
+            (StepTarget::Task, Some(type_path)) => self.scan.task_targets.push(type_path),
+            (StepTarget::InlineTask, Some(type_path)) => {
+                self.scan.inline_targets.push(type_path.clone());
+                self.scan.task_targets.push(type_path);
+            }
+            (StepTarget::Child, None) => self.scan.unresolved_child_sites += 1,
+            (StepTarget::Task | StepTarget::InlineTask, None) => {
+                self.scan.unresolved_task_sites += 1;
+            }
         }
     }
 
@@ -883,6 +896,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     );
     let patches = &scan.patches;
     let task_targets = &scan.task_targets;
+    let inline_targets = &scan.inline_targets;
     let child_targets = &scan.child_targets;
     let facts = match scan.end {
         ScanEnd::Finished => {
@@ -894,6 +908,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                 const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
                     &[ #(#patches),* ],
                     &[ #(#task_targets::NAME),* ],
+                    &[ #(#inline_targets::NAME),* ],
                     &[ #(#child_targets::NAME),* ],
                     #unresolved_task_sites,
                     #unresolved_child_sites,
@@ -906,6 +921,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_cut_short(
                 &[ #(#patches),* ],
                 &[ #(#task_targets::NAME),* ],
+                &[ #(#inline_targets::NAME),* ],
                 &[ #(#child_targets::NAME),* ],
                 #NESTING_BOUND,
             );
@@ -1074,6 +1090,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inline_step_is_a_task_target_and_an_inline_target() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.run_step(Charge::call(i)).await; ctx.run_inline_step(Quote::inline_call(i)).await; let fee = Fee::inline_call(i); ctx.run_inline_step(fee).await; ctx.run_inline_step_with_end_hooks(Tax::inline_call(i), []).await; ctx.run_inline_step(pick(i)).await; }",
+        );
+        let text = |targets: &[TokenStream]| -> Vec<String> {
+            targets.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(text(&found.task_targets), ["Charge", "Quote", "Fee", "Tax"]);
+        assert_eq!(text(&found.inline_targets), ["Quote", "Fee", "Tax"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+    }
+
+    #[test]
     fn a_name_bound_to_a_call_names_its_target_and_another_argument_is_an_unresolved_site() {
         let found = scan(
             ImplKind::DurableFunction,
@@ -1089,6 +1119,24 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 1);
+    }
+
+    #[test]
+    fn a_name_bound_to_a_call_names_its_target_beside_end_hooks_too() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let first = Charge::call(i); let second = Settle::call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
+        );
+        let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
+        let children: Vec<String> = found
+            .child_targets
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(tasks, ["Charge"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+        assert_eq!(found.unresolved_child_sites, 0);
     }
 
     #[test]

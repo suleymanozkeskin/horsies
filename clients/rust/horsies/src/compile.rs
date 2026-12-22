@@ -10,16 +10,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
-    CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
-    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionSite, NoSourceCause, ProblemLocation, RecordUnionDeclaration, RetryCodeDeclaration,
+    BodyKind, BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem,
+    CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity, CheckSubject,
+    ClientCheckCode, ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
+    DeclaredOnStopRequest, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionSite, DurableBodyScan, NoSourceCause, ProblemLocation,
+    RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -35,9 +36,9 @@ use horsies_core::refusal::RegisteredName;
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
 use crate::registry::{
-    CallSpecs, CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, ExecutionData, PatternData,
-    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind, ScopeData,
-    StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry, WorkflowKindEntry,
+    CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
+    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind,
+    ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry, WorkflowKindEntry,
 };
 
 /// Unit factor: the nanoseconds of one day (86,400 seconds of 10^9 nanoseconds).
@@ -67,6 +68,8 @@ pub(crate) struct Compiled {
     /// The record union shapes of the declared types: the Rust client cannot inspect serde types, so its check
     /// states the rule `RECORD_UNION_MEMBERS_OVERLAP` in its docs and sends an empty list.
     pub(crate) record_unions: Vec<RecordUnionDeclaration>,
+    /// What the attribute scan found in the body of each durable function version.
+    pub(crate) body_scans: Vec<DurableBodyScan>,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
     /// The problems with a code of the core that this client finds in what the core does not receive: a schedule
     /// pattern that the core's pattern parse refuses (the core receives the schedules whose pattern it reads), and a
@@ -598,6 +601,61 @@ fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientChec
     ))
 }
 
+/// `PATCH_NOT_DECLARED` for each patch that the body of a durable function reads and its spec does not list
+/// (`.patch(..)`). A patch that the body reads more than once gives one problem.
+fn patch_not_declared_problems(
+    entry: &WorkflowEntry,
+    spec: &DurableFunctionSpecData,
+) -> Vec<ClientCheckProblem> {
+    let mut not_declared: Vec<&'static str> = Vec::new();
+    for patch in spec.body_patches.iter().copied() {
+        if !spec.patches.contains(&patch) && !not_declared.contains(&patch) {
+            not_declared.push(patch);
+        }
+    }
+    not_declared
+        .into_iter()
+        .map(|patch| {
+            ClientCheckProblem::new(
+                ClientCheckCode::PatchNotDeclared,
+                CheckSubject::WorkflowVersion {
+                    name: entry.name.to_owned(),
+                    version: declared_version(entry.version),
+                },
+                &format!(
+                    "the body reads the patch `{patch}`, and the spec does not list it with `.patch(..)`"
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The scan of the body of a durable function version, for the core's rules of inline steps. Its lists of the other
+/// calls are empty: `durable_step_targets` puts every step target of the scan into the step definitions of the version,
+/// so the core's rules that compare the two have nothing to find.
+fn body_scan_of(
+    entry: &WorkflowEntry,
+    spec: &DurableFunctionSpecData,
+    body_kind: BodyKind,
+) -> DurableBodyScan {
+    let mut inline_step_tasks: Vec<ScannedCall> = Vec::new();
+    for name in &spec.body_inline_tasks {
+        let call = ScannedCall::new(WaitTarget::Task((*name).to_owned()), entry.site.clone());
+        if !inline_step_tasks.contains(&call) {
+            inline_step_tasks.push(call);
+        }
+    }
+    DurableBodyScan {
+        workflow_name: entry.name.to_owned(),
+        version: declared_version(entry.version),
+        body_kind,
+        step_calls: Vec::new(),
+        observed_calls: Vec::new(),
+        sent_calls: Vec::new(),
+        inline_step_tasks,
+    }
+}
+
 /// The version number of a workflow definition that the code keys hold; none for a version outside 1 to 32,767.
 ///
 /// The rule for such a version: its body or builder is not registered, its builder does not run on its check inputs,
@@ -649,6 +707,7 @@ struct WorkflowOutputs<'a> {
     error_codes: &'a mut Vec<DeclaredErrorCode>,
     workflow_code: WorkflowCode,
     value_types: &'a mut ValueTypes,
+    body_scans: Vec<DurableBodyScan>,
     blueprints: Vec<BuiltBlueprint>,
     problems: &'a mut Vec<CheckProblem>,
     client_problems: &'a mut Vec<ClientCheckProblem>,
@@ -860,11 +919,15 @@ fn version_body(
     out.client_problems.extend(body_scan_bound_problem(entry));
     match &entry.kind {
         WorkflowKindEntry::Durable {
+            blocking,
             spec,
             error_codes,
             body,
-            ..
         } => {
+            let body_kind = match blocking {
+                true => BodyKind::Blocking,
+                false => BodyKind::Async,
+            };
             push_unique_error_codes(out.error_codes, error_codes);
             if let Some(key) = &key {
                 // A second body of one version is not registered: the core reports the version listed twice.
@@ -885,6 +948,9 @@ fn version_body(
             };
             out.client_problems
                 .extend(wait_targets_not_declared_problem(entry));
+            out.client_problems
+                .extend(patch_not_declared_problems(entry, spec));
+            out.body_scans.push(body_scan_of(entry, spec, body_kind));
             let step_definitions = durable_step_targets(entry);
             if let Some(key) = &key {
                 for target in &step_definitions {
@@ -1492,6 +1558,7 @@ pub(crate) fn compile(
         error_codes: &mut declared.error_codes,
         workflow_code: WorkflowCode::new(),
         value_types: &mut value_types,
+        body_scans: Vec::new(),
         blueprints: Vec::new(),
         problems: &mut problems,
         client_problems: &mut client_problems,
@@ -1499,6 +1566,7 @@ pub(crate) fn compile(
     let (workflows, workflow_versions) = compile_workflows(registry, &mut outputs);
     let WorkflowOutputs {
         workflow_code,
+        body_scans,
         blueprints,
         ..
     } = outputs;
@@ -1539,6 +1607,7 @@ pub(crate) fn compile(
         definitions,
         parts,
         record_unions: Vec::new(),
+        body_scans,
         blueprints,
         refusals: problems,
         client_problems,

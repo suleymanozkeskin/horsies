@@ -195,14 +195,34 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) patches: Vec<&'static str>,
     pub(crate) max_steps_per_segment: u32,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The patches that the body reads (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) body_patches: Vec<&'static str>,
     /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) body_targets: Vec<WaitTargetData>,
+    /// The tasks of `body_targets` that the body runs as inline steps.
+    pub(crate) body_inline_tasks: Vec<&'static str>,
     /// Whether the body can call a task that its call sites do not name.
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
     pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
+}
+
+impl DurableFunctionSpecData {
+    /// Takes what `#[horsies::workflow]` recorded about the body.
+    pub(crate) fn take_body_facts(&mut self, facts: &crate::definitions::BodyFacts) {
+        self.body_patches = facts
+            .patches()
+            .iter()
+            .map(crate::definitions::Patch::name)
+            .collect();
+        self.body_targets = facts.step_targets();
+        self.body_inline_tasks = facts.inline_targets().to_vec();
+        self.body_unnamed_tasks = facts.unnamed_tasks();
+        self.body_unnamed_children = facts.unnamed_children();
+        self.body_read = facts.read();
+    }
 }
 
 /// The spec of a graph version.
@@ -419,11 +439,8 @@ pub(crate) struct TaskCallSpec {
     pub(crate) name: &'static str,
     pub(crate) retention: DeclaredRetention,
     pub(crate) run_limit: Option<RunLimitData>,
-    pub(crate) max_attempts: u32,
     pub(crate) timeout: Duration,
     pub(crate) stored_options: Option<String>,
-    /// The priority of the queue of the task, 1 (highest) to 100.
-    pub(crate) queue_priority: u8,
     /// The name of the queue of the task.
     pub(crate) queue_name: &'static str,
 }
@@ -497,26 +514,6 @@ impl CallSpecs {
         self.workflows
             .iter()
             .find(|entry| entry.name == name && entry.version == version)
-    }
-
-    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowCallSpec> {
-        self.workflows
-            .iter()
-            .filter(|entry| entry.name == name)
-            .max_by_key(|entry| entry.version)
-    }
-
-    pub(crate) fn task_retention(&self, name: &str) -> Retention {
-        self.task(name)
-            .map(|spec| spec.retention.resolved())
-            .unwrap_or_else(Retention::forever)
-    }
-
-    pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
-        self.workflow(name, version)
-            .or_else(|| self.latest_workflow(name))
-            .map(|spec| spec.retention.resolved())
-            .unwrap_or_else(Retention::forever)
     }
 }
 
@@ -642,10 +639,8 @@ impl Registry {
                 name: entry.name,
                 retention: entry.spec.retention,
                 run_limit: entry.spec.run_limit.clone(),
-                max_attempts: entry.spec.retry.max_attempts(),
                 timeout: entry.spec.timeout,
                 stored_options: task_options.get(entry.name).cloned(),
-                queue_priority: entry.spec.execution.queue.priority(),
                 queue_name: entry.spec.execution.queue.name(),
             })
             .collect();

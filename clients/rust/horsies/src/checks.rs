@@ -206,7 +206,7 @@ pub(crate) fn check_definitions_only(
         definitions: &compiled.definitions,
         code: &code,
         blueprints: &compiled.blueprints,
-        body_scans: &[],
+        body_scans: &compiled.body_scans,
         record_unions: &compiled.record_unions,
         host_problems: &compiled.client_problems,
     };
@@ -272,7 +272,7 @@ pub(crate) fn check_config(
         code: AppCode::new(compiled.parts),
         host_problems: compiled.client_problems,
         blueprints: compiled.blueprints,
-        body_scans: Vec::new(),
+        body_scans: compiled.body_scans,
         record_unions: compiled.record_unions,
     };
     answer_with_refusals(CallName::Create, check_client(inputs), &refusals, |_| &[])
@@ -318,7 +318,7 @@ mod tests {
             definitions: &compiled.definitions,
             code: &code,
             blueprints: &compiled.blueprints,
-            body_scans: &[],
+            body_scans: &compiled.body_scans,
             record_unions: &record_unions,
             host_problems: &compiled.client_problems,
         };
