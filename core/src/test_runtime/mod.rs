@@ -64,7 +64,7 @@ pub(crate) use crash::{crash_site, current_crash_plan, is_crash_payload, with_cr
 pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
 pub use stepping::StepError;
 
-use bodies::OverridableDatabaseStep;
+use bodies::{overridable_task, OverridableDatabaseStep};
 pub use connection::ConnectionRefused;
 use connection::{plan_of, DirectConnection};
 pub use engine::WorkerBootRefused;
@@ -362,6 +362,19 @@ fn wrap_database_steps(
     }
 }
 
+/// Wraps the body of each task of `parts`, so that a stand-in of the test
+/// comes first where a workflow runs the task as an inline step.
+fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
+    let mut wrapped = crate::core::TaskRegistry::new();
+    for (name, registered) in parts.tasks.iter() {
+        let body = overridable_task(name, registered, stand_ins);
+        if let Err(refused) = wrapped.register(name, body) {
+            unreachable!("a registry holds each name once: {refused}");
+        }
+    }
+    parts.tasks = wrapped;
+}
+
 impl TestRuntime {
     /// Makes a fresh horsies schema in the test database at `url` and
     /// registers the definitions of `inputs`. Refuses inputs that do not pass
@@ -612,7 +625,7 @@ impl TestRuntime {
             stand_ins: &self.stand_ins,
             code: &code,
             shared: &self.shared,
-            attempt_app: self.app.attempt_app(),
+            app_facts: self.app.attempt_app_facts(),
         };
         let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
         match outcome {
@@ -758,6 +771,7 @@ fn checked_inputs_of(
         record_unions,
     } = inputs;
     wrap_database_steps(&mut code, &definitions, stand_ins);
+    wrap_tasks(&mut code, stand_ins);
     let kit = CodeKit::of(&code);
     let workflows = code.workflows.clone();
     let checked = check_client(ClientInputs {
@@ -937,6 +951,8 @@ async fn boot_worker(
 mod app_tests;
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod inline_step_app_tests;
 #[cfg(test)]
 mod lost_reply_tests;
 #[cfg(test)]

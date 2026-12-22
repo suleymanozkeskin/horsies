@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::bodies::{AttemptView, StandInFailure, StandInResult, StandIns, TaskStandIn};
+use super::bodies::{run_stand_in, AttemptView, StandInFailure, StandInResult, StandIns};
 use super::crash::{crash_pending, crash_site};
 use super::faults::{AttemptFaults, RuntimeShared};
 use super::{CrashPoint, Worker};
@@ -35,11 +35,11 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{CodeEnum, SeatEndCode};
 use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{AttemptLineage, RawTaskResult, RegisteredTask};
 use crate::core::OperationalCode;
-use crate::events::{AttemptNumber, MaxRetries};
+use crate::events::MaxRetries;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
@@ -162,7 +162,8 @@ pub(crate) struct Stepper<'a> {
     /// The code of the app that the runtime runs now.
     pub(crate) code: &'a Arc<AppCode>,
     pub(crate) shared: &'a Arc<RuntimeShared>,
-    pub(crate) attempt_app: AttemptApp,
+    /// What the `attempt.app` calls of the bodies read of the app.
+    pub(crate) app_facts: AttemptAppFacts,
 }
 
 impl Stepper<'_> {
@@ -355,7 +356,8 @@ impl Stepper<'_> {
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),
-            ids: crate::client::IdClock::DatabaseClock,
+            app_facts: self.app_facts.clone(),
+            faults: self.attempt_faults(),
         };
         let report = run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
@@ -452,6 +454,14 @@ impl Stepper<'_> {
         Ok(())
     }
 
+    /// The fault seam of the attempt of a body, queued or inline: the lost
+    /// reply of the runtime.
+    fn attempt_faults(&self) -> FaultSeam {
+        FaultSeam::TestRuntime(Arc::new(AttemptFaults {
+            shared: Arc::clone(self.shared),
+        }))
+    }
+
     /// The handle of the body of `attempt`: its fence, a direct path on the
     /// pools of the in-process worker, and the lost reply of the runtime.
     fn attempt_handle(&self, attempt: &PreparedBegunAttempt) -> Result<AttemptHandle, StepError> {
@@ -473,18 +483,15 @@ impl Stepper<'_> {
             value_codec_of(self.code.codec()),
             0,
         ));
-        let faults = FaultSeam::TestRuntime(Arc::new(AttemptFaults {
-            shared: Arc::clone(self.shared),
-        }));
         Ok(AttemptHandle::direct(
             CallOrigin::Attempt(QueuedAttempt {
                 fence,
                 tree_root: attempt.tree_root,
             }),
             connected,
-            faults,
+            self.attempt_faults(),
         )
-        .serving_app(self.attempt_app.clone()))
+        .serving_app(AttemptApp::OfClient(self.app_facts.clone())))
     }
 
     /// Runs the body that the app registers for the task of `view`, with
@@ -609,24 +616,6 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
     }
 }
 
-/// Runs the stand-in body: an async body on this task, a blocking body on a
-/// thread of the blocking pool.
-async fn run_stand_in(
-    stand_in: TaskStandIn,
-    handle: AttemptHandle,
-    view: AttemptView,
-) -> StandInResult {
-    match stand_in {
-        TaskStandIn::Async(body) => body(handle, view).await,
-        TaskStandIn::Blocking(body) => {
-            match tokio::task::spawn_blocking(move || body(handle, view)).await {
-                Ok(result) => result,
-                Err(joined) => std::panic::resume_unwind(joined.into_panic()),
-            }
-        }
-    }
-}
-
 /// Runs the registered body of a task as the child host runs it: the body
 /// gets the attempt in its scope, and a panic of the body is an unhandled
 /// exception of the attempt.
@@ -673,10 +662,7 @@ async fn run_registered_task(
 /// A view that holds a number outside its bound is a defect of the claim
 /// that built it: the claim checked the number when it read the row.
 fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
-    let attempt = u32::try_from(view.attempt)
-        .ok()
-        .and_then(|number| AttemptNumber::try_from(number).ok())
-        .expect("the claimed attempt number is inside its bound");
+    let attempt = view.attempt_number();
     let max_retries = u32::try_from(view.max_attempts.saturating_sub(1))
         .ok()
         .and_then(|retries| MaxRetries::try_from(retries).ok())
