@@ -40,7 +40,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. |
-| `app.history(&run, PageRequest::first(n))` | The events of the run with UTC times, in order. |
+| `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
 | `app.end_hooks(&workflow_run)` | `EndHooksAnswer::Found(runs)` or `SubjectNotEnded`. |
 | `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: a workflow ref from its id alone. |
@@ -137,6 +137,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 - `app.schedules().state("name")`, `pause`, `resume`, `fire` and `fires(name, from, to, page)` work on schedules. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 
 ## Commands, Cancel and Rerun
+
+A command whose reply was lost gives `MaybeApplied` with `OnlyAsRepeat`, and `app.repeat` does not take it. A command sets a state, so the same command again is safe, and its answer shows whether the first call was applied. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 ```rust
 use horsies::Reason;

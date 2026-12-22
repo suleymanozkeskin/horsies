@@ -26,7 +26,7 @@ pub async fn read_web_meta(app: &Client) -> (u16, String) {
 - `allow_commands: false` is read only: an action route answers 403.
 - The handler takes no request body and no `x-horsies-intent` header. An action from your UI is a route of your server that calls the matching client command, such as `app.cancel`, `app.pause`, `app.resume` or `app.unblock`, after your own authorization.
 - Put authentication and authorization in front of your route: the handler has none. A route that serves commands with `allow_commands: true` must check the permission of the caller itself.
-- `handle` only reads and renders; it runs no schema step. A process that only monitors builds a normal `Client`; its first operation installs or validates the schema, or reads a schema that is already installed. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
+- `handle` only reads and renders; it runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server
 

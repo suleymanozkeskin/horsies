@@ -13,7 +13,7 @@ run the worker. The task body, the sender and the worker all use the same `Defin
 ## Prerequisites
 
 - Rust 1.95 or later.
-- A PostgreSQL 16 to 18 database for the app. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that the Python client installed.
+- A PostgreSQL 16 to 18 database for the app. Older servers are refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`. A database belongs to one client: the core refuses a database that another client family installed (Python or TypeScript).
 
 ## Add the Crate
 
@@ -22,6 +22,8 @@ cargo add horsies
 cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
+
+A schedule takes a `chrono_tz::Tz` zone, which horsies does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 
 Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/horsies/rust/).
 
@@ -101,13 +103,13 @@ use std::process::ExitCode;
 async fn main() -> ExitCode {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is not set");
-        return ExitCode::from(2);
+        return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
     };
     let app = match build_app(&database_url) {
         Ok(app) => app,
         Err(invalid) => {
             eprintln!("invalid config: {:?}", invalid.problems);
-            return ExitCode::from(2);
+            return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
         }
     };
     let served = app.serve().await;
@@ -119,7 +121,7 @@ async fn main() -> ExitCode {
         }
         Err(reason) => {
             eprintln!("worker not served: {reason:?}");
-            ExitCode::from(1)
+            ExitCode::from(horsies::WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
 }

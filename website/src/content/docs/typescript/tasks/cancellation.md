@@ -58,7 +58,6 @@ export const tidy = defineTask({
   output: h.string(),
   execution: "ISOLATED",
   timeout: Duration.minutes(1),
-  cancelGrace: Duration.seconds(5),
   onStopRequest: "LEAVE_TO_BODY",
   retention: RETENTION,
 });
@@ -269,7 +268,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (5 definitions, 0 builders run)
+check passed: 5 definitions, 0 builders
 waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
 running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING
 running run, STOP_IF_RUNNING: APPLIED | again: ALREADY_IN_TARGET_STATE -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
@@ -296,7 +295,7 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 | `APPLIED` | The cancel was recorded. |
 | `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. |
 | `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), or a call fault. |
-| `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. |
+| `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. A second cancel answers `NOT_APPLIED` with `RUN_ALREADY_ENDED` after the end of the run. `app.repeat` does not take this outcome. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 
 ## How a Running Body Stops
 

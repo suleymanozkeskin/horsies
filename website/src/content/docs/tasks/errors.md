@@ -10,11 +10,11 @@ tags: [errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code never equals a code of this page: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code may not equal a built-in code or `WORKFLOW_STOPPED`: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The three that carry no value are `SystemFailure(code=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `SystemFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -43,9 +43,9 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `CHILD_DEPTH_LIMIT_REACHED` | A child workflow was not started: its nesting depth would pass 32. |
 | `SIGNAL_WAIT_TIMED_OUT` | The `until` of a signal wait node of a graph passed before the signal came. |
 | `UNHANDLED_FAILED_OUTCOME` | The body returned while a failed outcome of one of its calls was never looked at. |
-| `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `detail` names the call. |
+| `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `cause` holds the returned outcome. |
 | `UNHANDLED_MAYBE_OUTCOME` | The body returned while a `Maybe...` outcome of one of its calls was never looked at. |
-| `TASK_EXCEPTION` | A task body raised an exception declared by its error type. |
+| `TASK_EXCEPTION` | The worker caught an exception outside the task wrapper, or a validator raised on a default. |
 | `WORKER_CRASHED` | The worker process that ran the attempt crashed. |
 | `DATABASE_ERROR` | A database statement of a task or step failed. |
 | `WORKER_RESOLUTION_ERROR` | The worker could not resolve a definition for the run. |
@@ -67,9 +67,9 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `NODE_NOT_FOUND` | The graph node was not found. |
 | `RESULT_NOT_AVAILABLE` | The result of the run is not available. |
 | `RESULT_NOT_READY` | The result of the run is not ready. |
-| `ASYNC_CONTEXT` | An async context call was made where no async context exists. |
+| `ASYNC_CONTEXT` | A sync get was called on a thread that runs an event loop, so this call site cannot wait for the value. |
 | `INVALID_INPUT` | The input of a call or body was invalid. |
-| `WAIT_INSIDE_TASK` | A task body used a workflow wait. |
+| `WAIT_INSIDE_TASK` | A result wait was called in a process that runs task bodies, so it returns at once and waits for nothing. |
 | `UNKNOWN_CUSTOM_CODE` | A custom error code is not declared by the error type. |
 | `TASK_CANCELLED` | The task run was cancelled. |
 | `TASK_EXPIRED` | The task run expired. |
@@ -152,7 +152,7 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
-| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without | The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a schedule name, a command); ONLY_AS_REPEAT when it had none. |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without | The reply of a write was lost after every repeat inside give_up_after; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT when it had none. A command, a schedule create and a schedule fire have no key: their retry is ONLY_AS_REPEAT. |
 | `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | Only from app.repeat and app.call_answer: retention removed the record of the first call, so no call can tell whether it committed. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
@@ -169,7 +169,6 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `CancelRefusedTaskRunning` | `CANCEL_REFUSED_TASK_RUNNING` | `AFTER_TARGET_STATE_CHANGE` | The task body runs and the scope is ONLY_IF_NOT_RUNNING. Nothing changed. |
 | `TaskRunIsStepOfWorkflowRun` | `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` | `AFTER_CALL_CHANGE` | The task run is a step of a workflow run; command the workflow run. |
 | `CommandOnOwnRun` | `COMMAND_ON_OWN_RUN` | `AFTER_CALL_CHANGE` | A run cannot command itself; return or end from its body. |
-| `CommandIdReused` | `COMMAND_ID_REUSED` | `AFTER_CALL_CHANGE` | The command id already names a different command; give each command its own id. |
 | `NotQuarantined` | `NOT_QUARANTINED` | `NEVER` | The run is not quarantined now. |
 | `QuarantineNotCurrent` | `QUARANTINE_NOT_CURRENT` | `NEVER` | The quarantine id is no longer current. |
 | `VersionMoveChangesRunLimit` | `VERSION_MOVE_CHANGES_RUN_LIMIT` | `AFTER_CALL_CHANGE` | The target version declares another run limit. |
@@ -177,7 +176,7 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `ValueErased` | `VALUE_ERASED` | `NEVER` | The stored value was erased (its codec key was destroyed). |
 | `IdRangeClosed` | `ID_RANGE_CLOSED` | `NEVER` | The id window of this call is closed for new writes. |
 | `BatchItemRefused` | `BATCH_ITEM_REFUSED` | `AFTER_CALL_CHANGE` | One item failed its check, so the batch wrote nothing. |
-| `BatchItemKeyConflict` | `BATCH_ITEM_KEY_CONFLICT` | `AFTER_CALL_CHANGE` | The key of one item names a run of another request, so the batch wrote nothing. |
+| `BatchItemKeyConflict` | `BATCH_ITEM_KEY_CONFLICT` | `AFTER_CALL_CHANGE` | The key of one item names a run of another request, so the batch wrote nothing. A sibling of BatchItemRefused; KeyConflict is an outcome, not a reason inside BatchItemRefused.cause. |
 | `BatchItemRunLimitFull` | `BATCH_ITEM_RUN_LIMIT_FULL` | `AFTER_TARGET_STATE_CHANGE` | One item met a full REFUSE run limit, so the batch wrote nothing. |
 | `RepeatRefusedFirstCallNotCommitted` | `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED` | `NEVER` | app.repeat: the first call did not commit and its id window is closed. Make a new call. |
 | `RerunSourceIsChild` | `RERUN_SOURCE_IS_CHILD` | `AFTER_CALL_CHANGE` | The source is a child workflow run; rerun its root. |
@@ -201,13 +200,14 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
 | `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |
-| `SystemFailure` | from a call catalog | `NEVER` | The run failed with a horsies cause. |
-| `FailedOutcomeReturned` | `FAILED_OUTCOME_RETURNED` | `NEVER` | The body returned the failed outcome of one of its calls. |
-| `Cancelled` | from a call catalog | `NEVER` | The run ended cancelled. Work done before stays done. |
-| `DeadlinePassed` | from a call catalog | `NEVER` | The deadline of the run passed before it ended. |
+| `SystemFailure` | a `BuiltInCode` or a `WorkflowFailureCause` | `NEVER` | The run failed with a horsies cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned. |
+| `FailedOutcomeReturned` | `FAILED_OUTCOME_RETURNED` (fixed) | `NEVER` | The body returned the failed outcome of one of its calls. Its fixed code is FAILED_OUTCOME_RETURNED and `cause` is the typed returned outcome. No other reason has this field. |
+| `Cancelled` | a `CancelCause` | `NEVER` | The run ended cancelled. Work done before stays done. |
+| `DeadlinePassed` | a `DeadlineCause` | `NEVER` | The deadline of the run passed before it ended. |
 | `EndJoinNotMet` | `END_JOIN_NOT_MET` | `NEVER` | Graph run: every node ended and completes_when did not hold. |
 | `NodeSkipped` | `NODE_SKIPPED` | `NEVER` | Graph node: the node never ran because its waits_for join could no longer hold. |
 | `ChildStepReleased` | `CHILD_STEP_RELEASED` | `NEVER` | Child workflow step: the parent run ended and released the child run (ChildAtParentEnd.KEEP_RUNNING), which keeps running. |
+| `CommandIdReused` | `COMMAND_ID_REUSED` | `AFTER_CALL_CHANGE` | The command id was used for another command. A command id belongs to one command. |
 
 ### The Retry Conditions
 
@@ -218,10 +218,34 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `AFTER_DEPLOYMENT_CHANGE` | The same call can work after a deployment change (registration, grant, schema, setting, build). |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | Nothing was written. The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe. |
-| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a batch send, a start, a batch start, a signal or a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe`. A command, a schedule write and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied (see [The Same Call Again](#the-same-call-again)). A `signal_or_start` with no dedup key cannot be repaired. |
+| `SAME_CALL_AGAIN` | The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
+
+### The Same Call Again
+
+A command, a schedule write and a schedule fire have no key. When the reply of such a call is lost, the call gives a `Maybe` outcome with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each of these calls sets a state, so the same call again is safe. Its answer shows whether the first call was applied:
+
+| Call | The same call again, after an applied first call | After a first call that wrote nothing |
+|---|---|---|
+| cancel of a task run | `NotApplied(RunAlreadyEnded)` with end `CANCELLED` after the end; `AlreadyInTargetState` while the stop of a running task run is under way | `Applied` |
+| cancel of a workflow run | `AlreadyInTargetState` while the run is ending; `NotApplied(RunAlreadyEnded)` with end `CANCELLED` after its end | `Applied` |
+| pause, resume of a workflow run | `AlreadyInTargetState`. A resume moves a `QUARANTINED_WHILE_PAUSED` run to `QUARANTINED`, so the second resume answers `NotApplied(CommandNotAllowedInState)` | `Applied` |
+| unblock | `NotApplied(NotQuarantined)`; `NotApplied(QuarantineNotCurrent)` with the id of the new quarantine when the run was quarantined again. The call never lifts a later quarantine | `Applied` |
+| fail | `NotApplied(CommandNotAllowedInState)` with state `ENDING` while the run is ending; `NotApplied(RunAlreadyEnded)` with end `FAILED` after its end | `Applied` |
+| request_end | `EarlierEndRequestKept` with the window of the first request while the run is `ACTIVE`; after the run left `ACTIVE`, the refusal of its state | `EndRequestRecorded` |
+| move_to_version | `VersionMoveRecorded` with the same version | `VersionMoveRecorded` |
+| pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
+| set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
+| drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
+| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `Created` |
+| schedule change | `Applied` (the call writes the same values again) | `Applied` |
+| schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
+| pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
+| schedule fire | `AlreadyFired` with the run of the first fire; `NotFired(FireTimeTakenByAnotherRun)` with that run when the input or the target of the schedule changed since | `Fired` |
+
+A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not take `MaybeSignaledOrStarted`, and after an applied first call the same call again signals the open run of the key once more: the run holds the signal twice. Give a dedup key. Then the `Maybe` outcome has `retry` `SAME_CALL_AGAIN`, and after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
 
 ### The Coded Reasons
 
@@ -234,6 +258,16 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 
 ## Configuration Problems
 
-`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` (151 codes):
+`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` (148 codes):
 
 `NODE_ID_REPEATED`, `NODE_ID_INVALID`, `NODE_VALUE_USED_OUTSIDE_INPUT`, `NODE_INPUT_NOT_A_DEPENDENCY`, `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`, `NODE_OF_ANOTHER_BUILDER`, `QUORUM_ABOVE_DEPENDENCY_COUNT`, `QUORUM_NOT_ABOVE_ZERO`, `GRAPH_TOO_MANY_NODES`, `GRAPH_TOO_LARGE`, `GRAPH_JOIN_TREE_TOO_DEEP`, `GRAPH_JOIN_TREE_TOO_LARGE`, `GRAPH_BUILDER_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SINK_NODE_NOT_IN_END_JOIN`, `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`, `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`, `RUN_LIMIT_WAIT_CYCLE`, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`, `SIGNAL_NAME_RESERVED`, `GRAPH_SIGNAL_WAIT_OF_END_REQUEST`, `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_REPEATED`, `ERROR_CODE_RESERVED`, `TYPE_CANNOT_CROSS_WIRE`, `RETRY_CODE_NOT_DECLARED_BY_TASK`, `RETRY_CODE_NAMED_TWICE`, `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, `VALUE_OUT_OF_BOUND`, `DURATION_NOT_WHOLE_MICROSECONDS`, `NAME_INVALID`, `DEFINITION_REFERENCED_NOT_LISTED`, `END_HOOK_TARGET_NOT_QUEUED_TASK`, `SCHEDULE_TARGET_NOT_QUEUED_TASK`, `DEFINITION_LIST_ABOVE_MAXIMUM`, `DATABASE_URL_MALFORMED`, `POOLER_SESSION_URL_EQUALS_DATABASE_URL`, `WORKFLOW_POLICY_MISSING`, `WORKER_HAS_NO_CHILD_PROCESSES`, `WORKER_SERVES_NO_QUEUE`, `WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT`, `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`, `CLUSTER_CAP_WITH_PREFETCH`, `TASK_NAME_REPEATED`, `WORKFLOW_VERSION_LISTED_TWICE`, `QUEUE_NAME_REPEATED`, `SIGNAL_NAME_REPEATED`, `SIGNAL_BUFFER_LIMIT_CONFLICT`, `PUBLISHED_VALUE_NAME_REPEATED`, `RUN_LIMIT_NAME_REPEATED`, `SCHEDULE_NAME_REPEATED`, `WORKFLOW_NAME_REPEATED`, `WORKFLOW_FORM_MISMATCH`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `END_HOOK_INPUT_TYPE_MISMATCH`, `END_HOOK_COUNT_ABOVE_MAXIMUM`, `SIGNAL_NOT_DECLARED`, `PUBLISHED_VALUE_NOT_DECLARED`, `SLEEP_LONGER_THAN_DEADLINE`, `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`, `NODE_DEFINITION_NOT_IN_DEFINITIONS`, `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `CHILD_NESTING_CANNOT_END`, `RUN_LIMIT_SCOPE_INVALID`, `RUN_LIMIT_KEY_IS_NODE_REFERENCE`, `NODE_INPUT_TOO_LARGE`, `DURATION_NOT_ABOVE_ZERO`, `EXECUTION_MODE_BODY_KIND_MISMATCH`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`, `RETRY_POLICY_HAS_NO_CODES`, `DEFINITION_NOT_LISTED`, `IMPLEMENTATION_NOT_LISTED`, `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE`, `DURABLE_BODY_UNORDERED_ITERATION`, `DURABLE_BODY_CONCURRENCY_PRIMITIVE`, `DURABLE_BODY_SWALLOWS_SUSPEND`, `STEP_CALL_NOT_IN_DEFINITIONS`, `INLINE_STEP_ISOLATION_REFUSED`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `END_HOOK_CYCLE`, `END_HOOK_TARGET_MAXIMUM_REACHED`, `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`, `RECORD_FUNCTION_CALLS_HORSIES`, `RECORD_FUNCTION_DOES_IO`, `PATCH_NOT_DECLARED`, `NEW_SEGMENT_OF_ANOTHER_WORKFLOW`, `INLINE_STEP_TASK_PUBLISHES_VALUE`, `APP_IMPORT_RAISED`, `SCHEDULE_INPUT_TOO_LARGE`, `VERSION_DEFINITION_CONFLICT`, `VERSION_WITH_OPEN_RUNS_REMOVED`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `STORED_OUTCOME_TYPE_CHANGED`, `AWAITED_SIGNAL_REMOVED`, `REFERENCED_TASK_REMOVED`, `BUILDER_WITH_PENDING_CHILD_CHANGED`, `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WAITING_WORK_ON_UNSERVED_ROUTE`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`, `RUN_LIMIT_DEFINITION_CONFLICT`, `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`, `TASK_RUN_LIMIT_CONFLICT`, `SCHEDULE_NAME_OWNED_BY_DATA`, `CHILD_PROCESS_EXIT_NOT_SEEN`, `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `VALUE_CODEC_CANNOT_DECODE`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`, `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE`, `SERVER_CONNECTION_LIMIT_UNREADABLE`, `BODY_SOURCE_NOT_AVAILABLE`, `BODY_SCAN_BOUND_REACHED`, `GRAPH_CHECK_INPUT_DOES_NOT_ENCODE`, `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `DECLARED_ERROR_IS_FINAL`, `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `GRAPH_JOIN_WITHOUT_MEMBERS`, `GRAPH_JOIN_MEMBER_REPEATED`, `OUTPUT_NODE_HAS_NO_VALUE`, `NODE_VALUE_OF_NODE_WITHOUT_VALUE`, `RETRY_WAIT_COUNT_MISMATCH`, `DURATION_NOT_WHOLE_DAYS`, `TEXT_NOT_UTF8`, `APP_DATABASE_NAME_REPEATED`, `RECORD_UNION_MEMBERS_OVERLAP`, `SCHEDULE_LIMIT_KEY_INVALID`, `WAIT_TARGETS_NOT_DECLARED`.
+
+### Codes of the Rust Client Only
+
+The Rust client gives three more codes of a configuration problem:
+
+| Code | Meaning |
+|------|---------|
+| `SCHEDULE_OPTION_NOT_FOR_TARGET` | A schedule names an option that its target does not take: an option of the target call, or `priority` or `deadline_after` on a workflow target. |
+| `PANIC_STRATEGY_IS_ABORT` | The program is built with a panic strategy that does not unwind (`panic = "abort"`). A test build always unwinds, so a check in a `#[test]` does not report it. |
+| `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` | The definitions hold a blocking durable function, and the program is built with a panic strategy that does not unwind (`panic = "abort"`). |

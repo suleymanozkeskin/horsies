@@ -109,7 +109,7 @@ try {
   // signalOrStart: the key names the basket. The first call starts the run with the signal.
   const key = Once("basket-b1", { keep: Duration.hours(1) });
   const input = { basketId: "b1", size: 3 };
-  const first = await app.signalOrStart(basket, input, addItem, { item: "apple" }, { key, matchKey: "b1" });
+  const first = await app.signalOrStart(basket, input, addItem, { item: "apple" }, { key, matchKey: "b1", dedupKey: "apple-1" });
   if (first.kind !== "STARTED_WITH_SIGNAL") throw new Error(`signalOrStart: ${first.kind}`);
   console.log("started with the first item");
   const run = first.run;
@@ -118,7 +118,7 @@ try {
   console.log("reply: position", firstReply.value.position);
 
   // The same call again signals the open run.
-  const again = await app.signalOrStart(basket, input, addItem, { item: "pear" }, { key, matchKey: "b1" });
+  const again = await app.signalOrStart(basket, input, addItem, { item: "pear" }, { key, matchKey: "b1", dedupKey: "pear-1" });
   if (again.kind !== "SIGNALED_OPEN_RUN") throw new Error(`signalOrStart again: ${again.kind}`);
   console.log("signalled the open run");
   const secondReply = await app.waitReply(again.sent, WAIT);
@@ -161,7 +161,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 started with the first item
 reply: position 1
 signalled the open run
@@ -218,7 +218,7 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `STILL_OPEN` | `maxWait` passed. |
 | `NOT_READ` | The wait could not read. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`. List the receiving durable function in `waitsOn`: the body scan does not name it, and `horsies check` does not report a missing entry. A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 
@@ -229,8 +229,8 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `STARTED_WITH_SIGNAL` | No open run had the key. A run started with the signal. |
 | `SIGNALED_OPEN_RUN` | The key named an open run. The signal went to it. |
 | `KEY_CONFLICT` | The key names a run that was made from another request. |
-| `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), or a reason of every call. |
-| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost. The call has a key, so the same call again is safe. |
+| `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), the limit of the run is full (`RUN_LIMIT_FULL`), the signal buffer is full (`SIGNAL_BUFFER_FULL`), the dedup key names a different payload (`SIGNAL_DEDUP_KEY_CONFLICT`), or a reason of every call. |
+| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost. `reason.retry` follows `dedupKey`: `SAME_CALL_AGAIN` with a `dedupKey`, `ONLY_AS_REPEAT` without one. `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedupKey`: the same call again then answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. |
 
 ## The End Request
 

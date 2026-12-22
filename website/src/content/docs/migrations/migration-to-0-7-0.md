@@ -2,7 +2,7 @@
 title: Migrating to 0.7.0
 section: site
 summary: What to change to upgrade from 0.6.x to 0.7.0, in upgrade order - psycopg 3.3.7, worker profiles in place of worker flags, child pools per child kind in place of the PostgresConfig child pool fields, the snapshot interval cap, new error code cases, result waits inside a task, workflow limits, a stop of every 0.6.x worker before schema v58, exit codes, and the changes in behaviour after the upgrade.
-related: [../changelog, ../workers/worker-profiles, ../workers/execution-modes, ../cli, ../configuration/recovery-config, migration-to-0-6-0]
+related: [../changelog, ../workers/execution-modes, ../cli, migration-to-0-6-0]
 tags: [migration, 0.7.0, breaking-changes, worker, profiles, cli, schema, execution]
 ---
 
@@ -199,8 +199,7 @@ built, and names the smallest valid value. With
 0.6.x accepted `RecoveryConfig.worker_state_snapshot_interval_ms` up to
 300,000 ms. In 0.7.0 the cap is 60,000 ms, half of the 120 s window in which a
 worker reads as live. A larger value raises `ConfigurationError` with
-`HRS-204` when the config is built. Set the interval to 60,000 ms or less. See
-[Recovery Config](/horsies/workers/heartbeats-recovery/#settings).
+`HRS-204` when the config is built. Set the interval to 60,000 ms or less. The interval is a setting of `RecoveryConfig` in 0.7.0 to 0.8.x.
 
 ## Matches on error codes
 
@@ -248,7 +247,7 @@ These were not checked before 0.7.0, because the values were command-line flags:
 
 Each bound of the old flags still applies: at least one child, a task limit of at least 1, a memory limit of at least 1 MB, and a drain timeout above 0. New upper bounds: 1024 isolated children, 2,147,483,647 tasks for a task limit, 16,777,216 MB for a memory limit, 24 hours for the drain timeout, and 1000 connections for a child pool, a task-send pool and the pool of the worker process.
 
-See [Worker Profiles](/horsies/workers/concurrency/#seats) for every field and for the validation table.
+The worker profile and its validation table belong to 0.7.0 to 0.8.x. 0.9.0 has no worker profile: see [Running a Worker](/horsies/quick-start/running-a-worker/).
 
 ## Stop 0.6.x workers first
 

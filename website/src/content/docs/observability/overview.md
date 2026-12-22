@@ -1,6 +1,6 @@
 ---
 title: Observability Overview
-section: python
+section: shared
 summary: What horsies gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit.
 related: [metrics, fleet-collector, tracing, logs, events, dashboards-and-alerts, opentelemetry-collector, deployment, metric-reference]
 tags: [observability, overview, metrics, tracing, logs, events, prometheus, opentelemetry]
@@ -8,35 +8,43 @@ tags: [observability, overview, metrics, tracing, logs, events, prometheus, open
 
 # Observability Overview
 
-A worker serves Prometheus metrics. The web UI serves the metrics of the whole fleet. The core writes log records to Python `logging`. A handler of your own gets the events that the worker commits. A Grafana dashboard and Prometheus alert rules ship in `deploy/`.
+A worker serves Prometheus metrics. The web UI serves the metrics of the whole fleet. The core writes log records as text or JSON lines. A handler of your own gets the events that the worker commits. A Grafana dashboard and Prometheus alert rules ship in `deploy/`.
 
 ## What Ships
 
 | Need | What ships | Turn on |
 |------|------------|---------|
-| Metrics of one worker | The metrics endpoint of the worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/horsies/observability/metrics/) | `Telemetry(metrics_port=...)` |
+| Metrics of one worker | The metrics endpoint of the worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/horsies/observability/metrics/) | The metrics port of `Telemetry` |
 | The state of the fleet | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules. See [Fleet Collector](/horsies/observability/fleet-collector/) | `GET <mount>/metrics` of the web UI |
 | Metrics in OpenTelemetry | A Collector config that scrapes the endpoints and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/) | `deploy/otel-collector/collector.yaml` |
-| Spans of attempts | See [Tracing](/horsies/observability/tracing/) and [Tracing Setup](/horsies/observability/tracing-setup/) | `Telemetry(otlp_trace_endpoint=...)` |
-| Log records | The records of the core arrive in Python `logging`. See [Logs](/horsies/observability/logs/) and [Log Setup](/horsies/observability/log-setup/) | Python `logging` configuration |
-| Events | Feed events of this worker, in a function of your own. See [Events](/horsies/observability/events/) | `app.ops.on_notice(handler)` |
+| Spans of runs, wake-ups, steps, waits and attempts | See [Tracing](/horsies/observability/tracing/) and [Tracing Setup](/horsies/observability/tracing-setup/) | The OTLP trace endpoint of `Telemetry` |
+| Log records | The records of the core, as text lines or JSON lines on stderr. In Python, text records arrive in Python `logging`. See [Logs](/horsies/observability/logs/) and [Log Setup](/horsies/observability/log-setup/) | Python `logging` configuration, or the log format of `Telemetry` |
+| Events | Feed events of this worker, in a function of your own. See [Events](/horsies/observability/events/) | `app.ops.on_notice(handler)` (TypeScript `app.ops.onNotice(handler)`, Rust `app.ops().on_notice(handler)`) |
 | Dashboard and alerts | See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) | Files in `deploy/` |
 
 ## The Telemetry Setting
 
-`AsyncHorsies.create(..., telemetry=Telemetry(...))` takes the setting. `Telemetry()` with no argument turns the metrics endpoint and the spans off.
+The `telemetry` argument of the app takes the setting. A `Telemetry` with no field set turns the metrics endpoint and the spans off. These are the forms:
+
+| Client | Form |
+|--------|------|
+| Python | `AsyncHorsies.create(..., telemetry=Telemetry(metrics_port=9464, otlp_trace_endpoint=URL, logs=LogFormat.JSON))` |
+| TypeScript | `Horsies.create(definitions, { database, telemetry: { metricsPort: 9464, otlpTraceEndpoint: URL, logs: "JSON" } })` |
+| Rust | `Config::new(database).telemetry(Telemetry::new().metrics_port(9464).otlp_trace_endpoint(URL).logs(LogFormat::Json))` |
+
+The table below uses the Python field names.
 
 | Field | Values | Effect |
 |-------|--------|--------|
 | `metrics_port` | `None` (default), or 1 to 65535 | The worker serves its metrics endpoint on `localhost` and this port. `None`: no endpoint. |
 | `otlp_trace_endpoint` | `None` (default), or a text of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
-| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | The Python worker writes its records through Python `logging`. This field does not change them. See [Logs](/horsies/observability/logs/). |
+| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/horsies/observability/logs/). |
 
 `Telemetry` has no other field. The setting belongs to the app of the worker. A process that only sends needs none of it.
 
 ## The Program
 
-The pages of this section use this program. `tasks.py` holds two tasks. `explode` fails with an unhandled exception.
+The pages of this section use this Python program. `tasks.py` holds two tasks. `explode` fails with an unhandled exception.
 
 `tasks.py`:
 

@@ -45,7 +45,7 @@ A database belongs to one client: the core refuses a database that another clien
   <FeatureCard title="Graphs and durable functions, one engine" icon="/horsies/icons/network.svg" href="/horsies/quick-start/first-durable-function/" description="Declare the nodes of a graph, or write a durable function as ordinary async code that suspends at a wait and replays. Both run on the same engine, and each can start the other as a child." />
   <FeatureCard title="Three execution modes" icon="/horsies/icons/cpu.svg" href="/horsies/quick-start/running-a-worker/" description="Run a task on an async seat or a thread seat of a shared child process, or alone in an isolated child process. A crash or a timeout ends the seat or the child, not the worker." />
   <FeatureCard title="No unclear state" icon="/horsies/icons/postgresql.svg" href="/horsies/concepts/task-lifecycle/" description="Every state of a run is a row in PostgreSQL, except a result between the return of the body and its commit. Work is claimed under a lease, and a fencing token stops a lost attempt from writing." />
-  <FeatureCard title="Monitoring comes with it" icon="/horsies/icons/activity.svg" href="/horsies/monitoring/web-ui-overview/" description="The web UI is an ASGI app that reads the same records the workers write. It needs no agent or exporter. Health, workers, queues, run limits and schedules are also calls in code." />
+  <FeatureCard title="Monitoring comes with it" icon="/horsies/icons/activity.svg" href="/horsies/monitoring/web-ui-overview/" description="The web UI is a page and an API that you mount in your own server (an ASGI app in Python) and that reads the same records the workers write. It needs no agent or exporter. Health, workers, queues, run limits and schedules are also calls in code." />
   <FeatureCard title="No invalid boot" icon="/horsies/icons/circle-check.svg" href="/horsies/cli/" description="horsies check validates the definitions with no worker and no database, and replays each graph builder on its example inputs. A worker with an invalid configuration does not start." />
   <FeatureCard title="Many schedulers, one fire" icon="/horsies/icons/clock.svg" href="/horsies/scheduling/scheduler-overview/" description="Run a scheduler in every worker for high availability. The run id of a fire comes from the schedule and the fire time, so a fire time makes one run." />
 </CardGrid>
@@ -136,4 +136,4 @@ python app.py             # terminal 2
 
 ## For AI agents
 
-[`llms.txt`](/horsies/llms.txt) lists every page of these docs with keywords; [`rust/llms.txt`](/horsies/rust/llms.txt) and [`typescript/llms.txt`](/horsies/typescript/llms.txt) list the pages of each client.
+[`llms.txt`](/horsies/llms.txt) lists every page of these docs with its summary; [`rust/llms.txt`](/horsies/rust/llms.txt) and [`typescript/llms.txt`](/horsies/typescript/llms.txt) list the pages of each client.

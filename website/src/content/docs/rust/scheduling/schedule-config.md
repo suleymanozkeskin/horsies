@@ -89,14 +89,15 @@ pub fn scheduler() -> Scheduler {
 
 `Schedule::new(name, call, pattern, zone, catch_up)` takes the schedule name, a task, durable-function or graph call,
 a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and `catch_up` (1 to 2,147,483,647): the number of missed fires
-that run after downtime, oldest first; older ones are skipped and counted. A task target may take `.priority(n)` and
-`.deadline_after(duration)`. A `delay` on the call is refused.
+that run after downtime, oldest first; older ones are skipped and counted. The target call takes no option
+(`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set
+`.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
 
 ## SchedulePattern
 
 | Variant | Rule |
 |---|---|
-| `SchedulePattern::interval(every)` | Whole seconds, 1 second to 365 days (`INTERVAL_EVERY_SECONDS`) |
+| `SchedulePattern::interval(every)` | Whole seconds, 1 second or more (`INTERVAL_EVERY_SECONDS`) |
 | `SchedulePattern::hourly(minute, second)` | Each 0 to 59 |
 | `SchedulePattern::daily(hour, minute)` | `hour` 0 to 23, `minute` 0 to 59 |
 | `SchedulePattern::weekly(&[Weekday], hour, minute)` | At least one day, no repeat; `Weekday` is `Monday` to `Sunday` |
@@ -157,6 +158,8 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
     }
 }
 ```
+
+A schedule call whose reply was lost gives a `Maybe...` outcome with `OnlyAsRepeat`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 See [App Config](/horsies/rust/configuration/app-config/) for the client settings and the shared
 [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for catch-up and firing rules.

@@ -97,7 +97,7 @@ const basketTotalsBody = implement(basketTotals, {
 
 Rules of a graph:
 
-- Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
+- Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
   `horsies check` runs the builder on each sample and validates the graph, with no database.
 - The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
@@ -106,9 +106,10 @@ Rules of a graph:
 - A node with no `waitsFor` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
   `valuesOf(nodes)` and `outcomesOf(nodes)` stand for an array in order. Use them only inside the input of a later node.
-  A node whose input reads `value()` of another node must wait for it (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`).
+  A node whose input reads `value()` or `outcome()` of another node lists that node in its `waitsFor` (`NODE_INPUT_NOT_A_DEPENDENCY`).
+  For `value()`, the join must also need that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`).
 - Joins: `AllOf([...members])`, `AnyOf([...members])`, `QuorumOf(minCompleted, [...members])`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
-- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`) or `"NODE_NOT_ENDED"`.
+- `h.nodeOutcome(definition)` is the schema of a node outcome. A value of it has `kind` `"COMPLETED"` (with `value`), the code of a declared error, `"NOT_COMPLETED"` (with `reason`: `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`; a child-graph node adds `END_JOIN_NOT_MET`) or `"NODE_NOT_ENDED"`.
 - `g.end({ output: node, completesWhen: join })`: every sink node must be in `completesWhen`. If the join cannot hold, the run ends `NOT_COMPLETED` with the reason `END_JOIN_NOT_MET`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
@@ -171,7 +172,9 @@ const orderFlowBody = implement(orderFlow, async (ctx, input): Promise<WorkflowR
 Rules of a durable function:
 
 - Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline` (`null` is a written choice).
-  Options: `errors`, `queue`, `retention`, `signals`, `published`, `endHooks`, `runLimit`, `patches`, `maxStepsPerSegment` (default 1,000), `waitsOn`.
+  Options: `errors`, `queue`, `retention`, `signals`, `published`, `endHooks`, `runLimit`, `patches`, `maxStepsPerSegment` (1 to 10,000, default 1,000), `waitsOn`.
+  A segment holds at most `maxStepsPerSegment` steps. A run past that limit is quarantined (`SEGMENT_FULL`). Read `ctx.segmentStepsLeft()`, and return the value of `ctx.newSegment(...)` before the limit.
+  A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - Write the return type of the body: `Promise<WorkflowResult<O, E>>`.
   A body returns `ok(value)`, `err(declaredError)`, or a failed outcome of a `ctx` call (`NOT_COMPLETED`, `NOT_SENT`, `NOT_READ`, ...).
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
@@ -184,18 +187,18 @@ Rules of a durable function:
 |---|---|
 | `await ctx.runStep(task, input)` | Run a queued task, wait for its end. Returns `COMPLETED`, a declared error (by its code), or `NOT_COMPLETED`. |
 | `await ctx.startStep(task, input)` | Start a step with no wait. Returns a `Pending`. |
-| `await ctx.runInlineStep(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. |
-| `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction, exactly once. |
+| `await ctx.runInlineStep(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. The retry policy of the task applies. `check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
+| `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction, exactly once. The worker needs `databaseStepConnections` of 1 or more on its group (default 0 runs no database step). |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. `"KEEP_RUNNING"` lets it outlive the parent. |
 | `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. |
-| `await ctx.waitAll([p1, p2, ...])` | Every member (`Pending`, `ChangeOf.end(...)`), 1 to 8. With `{ until, onSignal }` the wait can end early. |
+| `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration` or a `Date`. |
 | `await ctx.stopSteps(pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no horsies. |
 | `await ctx.patchApplies(patch)` | True in runs that started after the patch was declared. |
-| `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. |
+| `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or child.
@@ -210,7 +213,7 @@ const double = defineTask({
   timeout: Duration.seconds(30),
 });
 
-const doubleBody = implement(double, async (_attempt, input) => ok(input.sku.length * 2));
+const doubleBody = implement(double, async (_attempt, input): Promise<TaskResult<number>> => ok(input.sku.length * 2));
 
 const parallelSizes = defineDurableFunction({
   name: "parallel_sizes",
@@ -251,10 +254,10 @@ const parallelSizesBody = implement(parallelSizes, async (ctx, input): Promise<W
 - Declare a signal: `defineSignal({ name, payload, reply?, bufferLimit })` (`bufferLimit` 1 to 10,000). The payload is a plain object that matches its schema.
   List it in `signals: [...]` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval, { by: "ann" }, { matchKey, dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
-  `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`.
+  `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`.
 - `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts it with the signal.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
-- `matchKey` routes: `Approval.arrival({ matchKey: "order-1" })` takes only a signal sent with that key.
+- `matchKey` routes: `Approval.arrival({ matchKey: "order-1" })` takes only a signal sent with that key. `Approval.arrival()` with no `matchKey` takes only a signal sent with no key.
 
 ### Published values
 
@@ -289,7 +292,7 @@ const auditOrder = defineTask({
   timeout: Duration.seconds(30),
 });
 
-const auditOrderBody = implement(auditOrder, async (_attempt, _hook) => ok(null));
+const auditOrderBody = implement(auditOrder, async (_attempt, _hook): Promise<TaskResult<null>> => ok(null));
 
 const auditedFlow = defineDurableFunction({
   name: "audited_flow",
@@ -335,7 +338,8 @@ const wrappedOrderBody = implement(wrappedOrder, {
 A row of a run list names the form of a child run and its id. `definition.ref(id)` makes the typed ref of that definition (a signal or a command takes it).
 A child outcome adds `END_JOIN_NOT_MET` when the child is a graph whose end join was not met.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waitsOn: [...]`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
+The check names the target of a step or child call from the variable at the call site. Name that variable after the definition: `checkStock` for `"check_stock"` (case and `_` are ignored).
+Another variable name, a helper, an unreadable body, or a `ctx` passed on needs `waitsOn: [...]` that lists every possible target. `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waitsOn`.
 
 ## Start, command and wait
 
@@ -361,8 +365,8 @@ async function startAndApprove(app: Horsies): Promise<number | undefined> {
 }
 ```
 
-- `app.start(workflow, input, { deadline, delay, priority, retention })`, `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`, `KEY_CONFLICT`).
-- `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED` or `STILL_OPEN`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
+- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0, not a `Deadline` value as in a send), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`, `KEY_CONFLICT`).
+- `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.
   `runningSteps` is `"STOP_RUNNING_STEPS"` or `"LET_RUNNING_STEPS_FINISH"`. A pause lets running steps finish.

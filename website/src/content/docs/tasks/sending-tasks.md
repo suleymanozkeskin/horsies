@@ -231,6 +231,8 @@ Each call takes these arguments, and each item of a batch takes them too:
 | `retention` | A `Retention` for this run. With no `retention`, the call carries none and the core uses the retention class of the registered task definition (`RETENTION_CLASS_NOT_REGISTERED` if the class is not registered). |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
 
+A client whose clock is more than 5 minutes off the database clock is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE`.
+
 The app's `give_up_after` setting (5 seconds by default) is the bound: a call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`.
 
 ## Keys
@@ -241,7 +243,7 @@ A key is the safe way to send from code that may run twice: a retried HTTP reque
 
 ## Run Limits
 
-A task that names a `run_limit` takes a place when its run is sent. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.per_key(key, field=)` keeps one limit per key that the input gives.
+A task that names a `run_limit` takes a place when its run is sent. A delayed run, or a run of a caller transaction, takes its place when it arrives. With `WhenFull.REFUSE`, a send at a full limit gives `NotSent(RunLimitFull)` and writes nothing. A delayed or caller-transaction run that arrives at a full REFUSE limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. With `WhenFull.WAIT`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.per_key(key, field=)` keeps one limit per key that the input gives.
 
 ## When the Reply Is Lost
 

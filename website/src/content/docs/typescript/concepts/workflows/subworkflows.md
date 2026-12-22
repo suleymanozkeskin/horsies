@@ -191,7 +191,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (4 definitions, 2 builders run)
+check passed: 4 definitions, 2 builders
 total: 12
 failed: value -3: END_JOIN_NOT_MET
 ```
@@ -200,7 +200,7 @@ The value -3 ends the chain badly. The task `double` gives -6. The child `review
 
 ## A Child in a Graph
 
-`g.child(id, workflow, input, options)` makes a node that runs a child. The node takes the same options as a task node: `waitsFor`, `deadline` and `endHooks`. Its `value()` and `outcome()` stand for the output and the outcome of the child.
+`g.child(id, workflow, input, options)` makes a node that runs a child. The node takes `waitsFor`, `deadline` (a `Duration`) and `endHooks`. Its `value()` and `outcome()` stand for the output and the outcome of the child.
 
 - A durable-function child gives `COMPLETED`, its declared errors as themselves, or `NOT_COMPLETED`.
 - A graph child gives `COMPLETED` or `NOT_COMPLETED`. The reasons of a graph child include `END_JOIN_NOT_MET`.
@@ -228,7 +228,7 @@ A node that reads the value of the child must wait for it, as for a task node (s
 A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETED` with a system failure, a cancel or a deadline. The parent reads the end as an answer. It decides what the end means.
 
 - A durable parent that returns a `NOT_COMPLETED` answer ends failed, with the child as the cause.
-- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs.
+- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, and every node that has not started is skipped.
 - A cancel of the parent cancels a running child: its steps and children get `CANCELLED_BY_PARENT`, unless the parent used `KEEP_RUNNING`.
 
 ## Limits

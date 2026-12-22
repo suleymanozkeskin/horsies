@@ -39,7 +39,7 @@ A task body that raises is caught. The run ends with the code `UNHANDLED_EXCEPTI
 
 `AsyncHorsies.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `horsies check <app>` prints the same problems and exits with 2 when it finds a problem. `horsies check <app> --live` also reads the database.
 
-See [Running a Worker](/horsies/quick-start/running-a-worker/#run-it-from-the-command-line) for the exit codes.
+See [CLI Reference](/horsies/cli/) for the exit codes.
 
 ## What happens to other tasks when one task crashes or hangs?
 
@@ -48,7 +48,7 @@ It depends on the execution mode of the task.
 - `Execution.ISOLATED`: the run has a child process of its own. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-After an unexplained death of a shared child process, each suspect run retries alone on an isolated route. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+After an unexplained death of a shared child process, each run that was on it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
 ## What are the two workflow forms?
 
@@ -63,11 +63,11 @@ Yes. An app that is created with a `Scheduler` runs it together with its worker.
 
 ## Does it have monitoring?
 
-Yes. `horsies.core.web.AsgiWebUi` is an ASGI app that you mount in your own server. See [Web UI Overview](/horsies/monitoring/web-ui-overview/).
+Yes. Python: `app.ops.web_ui(allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(allow_commands)` returns a `WebUi` with `handle(method, path)`. See [Web UI Overview](/horsies/monitoring/web-ui-overview/).
 
 ## Does it limit concurrency by queue in one deployment?
 
-Yes. A queue can have a cap. The cap counts claimed and running attempts of the queue across all workers. See [Database Schema](/horsies/internals/database-schema/#horsies_queue_permit_pools).
+Yes. A queue can have a cap. The cap counts claimed and running attempts and workflow wake-ups of the queue across all workers. See [Database Schema](/horsies/internals/database-schema/#horsies_queue_permit_pools).
 
 ## How does it compare with Redis-backed or RabbitMQ-backed queues?
 

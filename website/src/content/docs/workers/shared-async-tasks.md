@@ -53,7 +53,7 @@ The coroutines of one child share one process, one event loop and one memory. On
 2. A coroutine that has not ended `cancel_grace` after that (default 5 s) gets a second cancel.
 3. The attempt ends `TASK_TIMEOUT`.
 
-Measured: a body that sleeps 5 s, with `timeout` 2 s and `cancel_grace` 1 s, ended `TASK_TIMEOUT` 3.1 s after its begin when it caught the first cancel and went on. A body that does not catch the cancel ends at the first cancel. A child that still holds a run that does not end after the second cancel is killed; the codes of its runs follow [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
+A body that sleeps 5 s, with `timeout` 2 s and `cancel_grace` 1 s, that catches the first cancel and goes on, ends `TASK_TIMEOUT` about 3 s after its begin (`timeout` plus `cancel_grace`). A body that does not catch the cancel ends at the first cancel. A child that still holds a run that does not end after the second cancel is killed; the codes of its runs follow [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
 
 A stop request that comes from outside the attempt (an operator cancel, or the end of the workflow run that owns the run) is visible to the body as `attempt.stop_request()`. `cancel_grace` is the time between that request and the cancel of the coroutine.
 

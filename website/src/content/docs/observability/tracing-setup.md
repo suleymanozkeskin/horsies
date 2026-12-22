@@ -77,7 +77,7 @@ check passed: 2 definitions, 0 builders
 horsies_worker_memory_rss_bytes{process="handler_child"} 82608128
 ```
 
-The second line is the value of one run. Its size differs between hosts. With `otlp_trace_endpoint` set, the line shows that the handler child runs.
+The last line is the value of one run. Its size differs between hosts. With `otlp_trace_endpoint` set, the line shows that the handler child runs.
 
 ## The Spans
 

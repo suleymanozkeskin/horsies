@@ -38,7 +38,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 ```
 
 - `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
-- `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)` and `.pooler_session_url(url)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
+- `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
@@ -82,7 +82,7 @@ pub fn definitions() -> Definitions {
 ```
 
 - Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_NOT_LISTED`).
+- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
 - The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
@@ -133,8 +133,9 @@ pub fn full_worker() -> Worker {
 
 `Definitions` is passed to `Client::create`; there is no second registration step in the client. Each send and start
 names its task or workflow by type (`ChargeCard::call(input)`, `FulfilOrder::call(input)`). An app that does not list
-the definition gives `InvalidConfig` at `create` (`DEFINITION_NOT_LISTED`); a call whose type is not listed does not
-compile or is refused at the check. Each process builds its own client, and every worker child runs `main` again to
+a definition that another definition uses gives `InvalidConfig` at `create` (`DEFINITION_REFERENCED_NOT_LISTED`). A send
+of a task that is not listed compiles and passes `create` and `check`. The core refuses it at send time with the
+`DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. Each process builds its own client, and every worker child runs `main` again to
 build it.
 
 `app.ops().on_notice(handler)` registers a local handler for the events of this worker process. Register it before
@@ -143,7 +144,7 @@ is `app.feed()`. See [Event Handlers](/horsies/rust/monitoring/event-handlers/) 
 
 ### Rules That Only a Rust App Has
 
-- Build with `panic = "unwind"` (the default). `panic = "abort"` is a check problem (`PANIC_STRATEGY_IS_ABORT`).
+- Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 - The impl of every task, durable function and graph carries `#[horsies::task]` or `#[horsies::workflow]`. `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
 - The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::run(client)` for its commands. See [CLI Reference](/horsies/rust/cli/).
 
@@ -154,22 +155,20 @@ work claimed or running at once on the queue. `Cap::Unlimited` is the default. `
 name `default`, priority 50, no cap.
 
 A task names its queue in its spec with `.queue(PAYMENTS)`. `.queue(queue)` on a task call overrides the queue for that
-send; the queue must be declared by a registered task (`QueueNotRegistered` deploy problem). A schedule target names
-its queue through the call. A worker serves every queue of its definitions; a paused queue stops new claims while
+send; the queue must be declared by a registered task (`QueueNotRegistered` deploy problem). A schedule fires on the
+queue of its target task. A worker serves every queue of its definitions; a paused queue stops new claims while
 running attempts go on. See [Queues](/horsies/concepts/queue-modes/) and [Queues, Limits and Feed](/horsies/rust/monitoring/monitoring-queries/).
 
 ## Install at Startup
 
-`Client::create` does no I/O. The first operation of a client on the horsies database connects the handle and installs
-the schema of the core, or validates the schema that is there. The live check (`app.ops().check_live().await`) runs
-against the installed schema; a database with no schema refuses the live reads until a worker or another operation has
-installed it.
+`Client::create` does no I/O. The first worker (`serve`) installs the schema of the core, or validates the schema that is
+there. A client with no worker installs nothing. On a database with no schema, its calls give `DeployError`
+`DATABASE_SCHEMA_OBJECT_MISSING`. The live check (`app.ops().check_live().await`) runs against the installed schema.
 
 ## Schema Modes
 
-The Rust client has no separate schema-mode switch: the core installs or validates the schema at the first operation
-and runs DDL only when the schema is missing or needs an update. A monitoring client that must not write connects to a
-database whose schema already does not need an install. The databases of the app are declared with `Config::app_database(..)`,
+The Rust client has no separate schema-mode switch: a worker installs or validates the schema when it starts, and runs
+DDL only when the schema is missing or needs an update. A client with no worker never writes the schema. The databases of the app are declared with `Config::app_database(..)`,
 and their outbox is installed with `app.ops().install_outbox(name).await`. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
 
 ## Schedules
@@ -192,7 +191,7 @@ pub fn schedule_definitions() -> Definitions {
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`, `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone (`chrono_tz::Tz`) that you give.
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
-- A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). A task target may take `.priority(n)` and `.deadline_after(duration)`. A `delay` on the call is refused.
+- A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set `.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
 - Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
 - Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 
@@ -200,7 +199,7 @@ pub fn schedule_definitions() -> Definitions {
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
@@ -240,7 +239,8 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Static
 problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
 `RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`,
-`DEFINITION_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
+`DEFINITION_NOT_LISTED`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
+`PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or
 `LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs

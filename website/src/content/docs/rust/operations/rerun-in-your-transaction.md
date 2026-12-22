@@ -64,7 +64,7 @@ pub async fn rerun_task(app: &Client, run: &horsies::TaskRunRef<String, (), hors
 }
 ```
 
-- `RerunOutcome::Rerun(rerun)` holds the new typed run ref in `rerun.run`. `NotRerun(reason)` writes nothing; `reason.retry()` says when another call can work. `MaybeRerun(maybe)` means the reply was lost: the same call again is safe for a keyed rerun; an unkeyed `MaybeRerun` is repaired with the rerun's repair call.
+- `RerunOutcome::Rerun(rerun)` holds the new typed run ref in `rerun.run`. `NotRerun(reason)` writes nothing; `reason.retry()` says when another call can work. `MaybeRerun(maybe)` means the reply was lost: the same call again is safe for a keyed rerun; an unkeyed `MaybeRerun` is repaired with `app.repeat(maybe)`, which also takes the `MaybeStarted` of a graph start.
 - `app.rerun_keyed(&run, key, reason)` takes a `Once` and gives `KeyedRerunOutcome`: `Rerun(rerun)`, `KeyConflict(conflict)`, `NotRerun(reason)` or `MaybeRerun(maybe)`.
 - A rerun keeps the run limit of its definition. A rerun of a failed, cancelled or deadline-passed run gets a new run id and the origin `Origin::RerunOf`.
 - Only a failed, cancelled or deadline-passed run can be rerun. A rerun of an open run or of a run of another state is refused with the reason's code and retry condition.

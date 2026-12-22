@@ -16,7 +16,7 @@ The repository holds a Grafana dashboard and a set of Prometheus alert rules for
 | `deploy/prometheus/horsies-alerts.yaml` | The alert rules, group `horsies` |
 | `deploy/prometheus/horsies-alerts.test.yaml` | The unit tests of the rules |
 
-A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/horsies/observability/metric-reference/). The tests of the clients check the label values.
+A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/horsies/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
 
 ## The Dashboard
 
@@ -49,7 +49,7 @@ rule_files:
 |-------|------------|-----|----------|
 | `HorsiesOldestWaitingTaskTooOld` | The oldest due `WAITING` task of a queue and execution class waits more than 300 s | 5m | warning |
 | `HorsiesTaskFailureRatioHigh` | More than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
-| `HorsiesNoLiveWorker` | No worker row is alive | 5m | critical |
+| `HorsiesNoLiveWorker` | The fleet collector reports no live worker | 5m | critical |
 | `HorsiesUnservedClass` | A queue and execution class has `WAITING` tasks or due wake-ups, and no live worker serves it | 5m | critical |
 | `HorsiesEventsDropped` | A worker dropped notices in the last 10 minutes | none | warning |
 | `HorsiesTelemetryDown` | Live workers have their metrics endpoint down | 5m | warning |
@@ -67,11 +67,11 @@ rule_files:
 
 **`HorsiesOldestWaitingTaskTooOld`**: a task of this queue and class is due, and no worker claimed it for more than 5 minutes. The workers that serve the class are full, too slow, or gone. Check their seats in use, and `HorsiesUnservedClass`.
 
-**`HorsiesTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. An attempt that an operator cancelled does not count. `horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
+**`HorsiesTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. A cancelled attempt is not a failure. It counts among the attempts. `horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
 
-**`HorsiesNoLiveWorker`**: no task is claimed until a worker starts. The web UI route still answers, so the database is reachable.
+**`HorsiesNoLiveWorker`**: the fleet collector writes 0 for each worker state when no worker is live, so the rule holds. No task is claimed until a worker starts. The web UI route still answers, so the database is reachable.
 
-**`HorsiesUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker whose profile serves the queue and the execution class starts.
+**`HorsiesUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker that serves the queue and the execution class starts.
 
 **`HorsiesEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. `forwarder_queue_full`, `undecodable_group` and `name_read_failed`: the worker could not forward a notice group from a child. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/horsies/observability/events/).
 
@@ -97,13 +97,14 @@ rule_files:
 
 ### Rules of the File
 
+- A counter whose labels are all closed sets has each series at 0 from the start of the worker, so its alert fires on the first event of a label set. A counter with a label whose names the app declares (a task name, a schedule name, a custom error code) starts a series at its first sample, and `increase()` does not count that first sample. So `HorsiesScheduleFireRefused` fires from the second refused fire of a schedule and cause in one worker process, and `HorsiesTaskFailureRatioHigh` does not count the first attempt of each label set in one worker process.
 - The fleet series are aggregated with `max`, so two web processes give one alert. The worker series are added up with `sum`.
 - The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
 - The thresholds are examples that the operator tunes. No measurement sets them. Each one trades alert noise against detection time:
   - 300 s for the oldest waiting task, 5m `for`: a lower value pages on a short burst of work; a higher value pages later on a stuck queue.
   - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
   - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.
-  - The 10 minute windows of the counter alerts set how long an alert stays firing after the last event.
+  - The windows of the counter alerts set how long an alert stays firing after the last event: `[1h]` for `HorsiesSeriesDropped`, `[5m]` for `HorsiesWorkerBeatsFailing`, and 10 minutes for the others.
   - A change of a threshold changes only when the alert fires. It changes no task outcome.
 - To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
 
@@ -123,7 +124,7 @@ promtool check rules deploy/prometheus/horsies-alerts.yaml
 promtool test rules deploy/prometheus/horsies-alerts.test.yaml
 ```
 
-The test file has a case for each alert.
+The test file has a case for each alert. It has cases with no series, too.
 
 ## Things to Avoid
 

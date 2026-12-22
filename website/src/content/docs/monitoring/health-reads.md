@@ -19,7 +19,7 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 | `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
 | `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
 
-Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. A transient cause is safe to repeat, because a read changes nothing.
+Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. `app.state` can also give `RunNotFound`, `RunDroppedByRetention`, `RunNotFoundMayStillCommit` and `RunOfAnotherDefinition`. A transient cause is safe to repeat, because a read changes nothing.
 
 ## The Program
 
@@ -245,9 +245,9 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
-| `ENDING_RUNS` | A workflow run has been ending for 10 minutes. |
+| `ENDING_RUNS` | A workflow run has been ending for 10 minutes, or its end window ended more than 60 seconds ago and the run has not moved to ending. |
 
-`FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_CLOSED`, which also clears when the pass ends; the scheduler defers its own fire until then. Before any worker has registered a retention class, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead` and a send is refused with `RETENTION_CLASS_NOT_REGISTERED`.
+`FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_CLOSED`. The `retry` of that code reads `NEVER`; repeat the call after the pass ends; the scheduler defers its own fire until then. Before any worker has registered a retention class, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead` and a send is refused with `RETENTION_CLASS_NOT_REGISTERED`.
 
 ## `app.state(run)`
 

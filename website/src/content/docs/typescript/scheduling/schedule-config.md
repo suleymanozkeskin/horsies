@@ -115,7 +115,7 @@ horsies worker app.ts
 ```
 
 ```text
-horsies check passed (5 definitions, 1 builders run)
+check passed: 5 definitions, 1 builders
 ```
 
 The worker installs the schedules in the database. Then it fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
@@ -214,6 +214,7 @@ winter time starts
    2027-11-01T01:30:00.000Z
 weekly: 2026-12-18T09:00:00.000Z 2026-12-21T09:00:00.000Z 2026-12-25T09:00:00.000Z 2026-12-28T09:00:00.000Z
 cron that never fires: TEXT_FORM_MALFORMED
+unknown zone: TIME_ZONE_MISSING
 ```
 
 - A local time that does not exist (the hour that summer time skips) has no fire time on that day. The first block shows no fire time on 2027-03-28.
@@ -361,7 +362,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 remove: APPLIED
 ```
 
-Each call takes a `reason` of 1 to 1,024 bytes. The name of the schedule is the key of the call. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `SAME_CALL_AGAIN`. The same call again is safe.
+Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `SCHEDULE_NAME_TAKEN`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `ALREADY_FIRED` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -375,6 +376,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. The name of the schedule is the 
 - `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
 - A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
+- A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it.
 
 ## Closed Codes
 
@@ -382,12 +384,16 @@ Each call takes a `reason` of 1 to 1,024 bytes. The name of the schedule is the 
 |-------|------|-------|
 | `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
-| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the target's `InputField` run-limit key field, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
-| `Horsies.create` | `VALUE_OUT_OF_BOUND` | The time zone is not an IANA name, or the pattern does not parse. The `detail` names the cause (`TIME_ZONE_MISSING` or `TEXT_FORM_MALFORMED`) and the subject names the schedule. |
-| `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input is larger than the stored value limit of the cluster. |
+| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `Horsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name. |
+| `Horsies.create` | `CRON_EXPRESSION_MALFORMED` | The cron expression does not parse. |
+| `Horsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
+| `Horsies.create` | `VALUE_OUT_OF_BOUND` | The pattern breaks another rule. The `detail` names the cause and the subject names the schedule. |
+| `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input of a data schedule does not fit the input type of its target in this build. |
+| `horsies check` | `SCHEDULE_INPUT_TOO_LARGE` | The input of the schedule is larger than the stored value limit. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
-| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |

@@ -7,7 +7,7 @@ tags: [rust, observability, Telemetry, LogFormat, metrics, OTLP tracing]
 
 # Tracing Setup
 
-Observability settings are on `Config::telemetry(telemetry)`. `Telemetry::new()` has logs, metrics and traces off.
+Observability settings are on `Config::telemetry(telemetry)`. `Telemetry::new()` has text logs, no metrics port and no traces.
 Turn on the parts that the process needs with builder calls on `Telemetry`.
 
 ```rust

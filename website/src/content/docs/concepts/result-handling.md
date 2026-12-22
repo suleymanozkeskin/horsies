@@ -8,7 +8,7 @@ tags: [concepts, outcomes, reasons, Sent, NotSent, MaybeSent, retry]
 
 # Outcomes
 
-No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies raises `HorsiesDefect`, with the subject and the cause. A library defect that ends a process prints its subject and cause.
+No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies, or an unrecoverable failure (for example corrupt stored bytes), raises `HorsiesDefect`, with the subject and the cause. A library defect that ends a process prints its subject and cause.
 
 ## The Three Facts of a Write
 
@@ -44,7 +44,7 @@ Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts
 | `AFTER_DEPLOYMENT_CHANGE` | The deployment is not ready: a registration, a grant, a schema or a setting. The same call can work after a change. |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. A command, a schedule write or a schedule fire sets a state: the same call again is safe, and `app.repeat` does not take its `Maybe`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 | `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
@@ -196,7 +196,7 @@ subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
 - Match every outcome of a write. A call whose result is dropped hides the third fact.
 - Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
 - A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
-- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition. The text holds the input of the call: treat it as private data.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`). A lost signal, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data.
 
 ## Next Steps
 

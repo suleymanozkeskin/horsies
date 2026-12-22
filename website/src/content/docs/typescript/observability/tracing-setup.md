@@ -1,13 +1,15 @@
 ---
 title: Telemetry Setup
-summary: Turn on the Prometheus metrics endpoint of a TypeScript worker with the telemetry field of Horsies.create, scrape it, and read the refusal of a port that is not a TCP port.
-related: [../configuration/app-config, event-handlers, health-reads, ../../observability/metrics, ../../observability/metric-reference, ../../observability/tracing]
-tags: [typescript, observability, telemetry, metrics, metricsPort, prometheus]
+summary: Turn on the Prometheus metrics endpoint, JSON logs and OTLP trace export of a TypeScript worker with the telemetry field of Horsies.create, scrape the endpoint, and read the refusal of a port that is not a TCP port.
+related: [../configuration/app-config, ../monitoring/event-handlers, ../monitoring/health-reads, ../../observability/metrics, ../../observability/metric-reference, ../../observability/tracing]
+tags: [typescript, observability, telemetry, metrics, metricsPort, prometheus, logs, otlpTraceEndpoint, tracing]
 ---
 
 # Telemetry Setup
 
 `Horsies.create` takes a `telemetry` field. `telemetry.metricsPort` makes the worker serve its metrics in the Prometheus text format on a TCP port. The metrics are the series of [Metric Reference](/horsies/observability/metric-reference/). The client needs no OpenTelemetry package for them.
+
+`telemetry` has three fields: `metricsPort`, `logs` and `otlpTraceEndpoint`. See [Logs and Traces](#logs-and-traces).
 
 Without `telemetry.metricsPort`, the worker serves no metrics endpoint.
 
@@ -74,8 +76,8 @@ try {
   const waited = await app.wait(sent.run, { maxWait: Duration.seconds(20) });
   console.log(`run: ${waited.kind}`);
 
-  // The endpoint of the worker listens on the loopback address of its host.
-  const response = await fetch("http://[::1]:39464/metrics");
+  // The endpoint of the worker listens on localhost.
+  const response = await fetch("http://localhost:39464/metrics");
   const text = await response.text();
   console.log(`scrape: ${response.status} ${response.headers.get("content-type")}`);
   for (const line of text.split("\n")) {
@@ -107,11 +109,17 @@ horsies_task_run_duration_seconds_count{task="build_report",execution="SHARED_AS
 ```
 
 - The worker binds the port when it starts. The scrape answers 200 with the content type `text/plain; version=0.0.4`.
-- The endpoint listens on the loopback address of the host (`[::1]`). A scraper on another host does not reach it.
+- The endpoint binds `localhost`, on the first address that it resolves to: `127.0.0.1` or `::1`. A scraper on another host does not reach it.
 - The endpoint has no authentication.
 - The `telemetryState` of each worker in `app.ops.health()` is `OFF` (no port), `BINDING`, `SERVING` or `DOWN`. See [Health Reads](/horsies/typescript/monitoring/health-reads/).
 - A port that does not bind never stops the worker. The worker claims tasks, and the endpoint binds again later.
 - Two workers on one host need two ports.
+
+## Logs and Traces
+
+- `telemetry.logs` is `"TEXT"` (the default) or `"JSON"`. `"JSON"` writes one JSON object per line. The core log fields write run ids in the text form of the API (`tr_...`). See [Logs](/horsies/observability/logs/).
+- `telemetry.otlpTraceEndpoint` is the URL of an OTLP collector. The worker sends spans to it. A task attempt runs inside a span. See [Tracing](/horsies/observability/tracing/) and [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/).
+- A producer (a process that sends or starts runs) records the producer metrics `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started` and `horsies.workflow.start.duration` through the optional peer package `@opentelemetry/api`. It also reads the trace context of the caller from that package. A process without the package records nothing and has no error.
 
 ## A Port That Is Not Valid
 

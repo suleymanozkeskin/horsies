@@ -116,7 +116,7 @@ impl DurableFunction for Checkout {
 ## Start Each Checkout Once
 
 A workflow start can carry an idempotency key with `Client::start_keyed(call, Once::keep(key, keep))`. While the run
-is open, and for `keep` after it ends, the same start with the key gives the existing run with `already_sent: true`;
+is open, and for `keep` after it ends, the same start with the key gives the existing run with `already_started: true`;
 another start with the same key gives `KeyConflict`. A lost reply of a keyed start is repaired by the same call again.
 
 ```rust

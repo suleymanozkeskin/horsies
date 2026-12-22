@@ -326,11 +326,11 @@ function unitText(unit) {
 function recorderText(recorder) {
 	switch (recorder) {
 		case 'worker':
-			return 'The core worker of each worker process records them. Its metrics endpoint (`--metrics-listen HOST:PORT`) serves them.';
+			return 'The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them.';
 		case 'producer':
-			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them.';
+			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.';
 		case 'fleet collector':
-			return 'The fleet collector: `horsies metrics`, and `GET /metrics` of the web UI. It reads them from PostgreSQL.';
+			return 'The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL.';
 	}
 }
 
@@ -363,6 +363,34 @@ function metricAnchor(metric) {
 }
 
 /**
+ * The name that a Prometheus exporter writes for an attribute key. Pure.
+ *
+ * @param {string} attribute
+ * @returns {string}
+ */
+function exporterName(attribute) {
+	return attribute.replaceAll('.', '_');
+}
+
+/**
+ * The name of `label` in the label column of the table of `metric`: the
+ * attribute key for a producer metric, the label name otherwise. Pure.
+ *
+ * @param {Metric} metric
+ * @param {Label} label
+ * @returns {string}
+ */
+function labelColumnName(metric, label) {
+	switch (metric.recorder) {
+		case 'producer':
+			return label.attribute;
+		case 'worker':
+		case 'fleet collector':
+			return label.name;
+	}
+}
+
+/**
  * The section of one metric. Pure.
  *
  * @param {Metric} metric
@@ -381,6 +409,14 @@ function metricSection(metric) {
 	lines.push('');
 	if (metric.labels.length === 0) {
 		lines.push('No labels: one series.', '');
+		return lines;
+	}
+	if (metric.recorder === 'producer') {
+		lines.push('| Attribute key and exporter name | Values |', '| ------------------------------- | ------ |');
+		for (const label of metric.labels) {
+			lines.push(`| ${code(label.attribute)} / ${code(exporterName(label.attribute))} | ${cell(valuesText(label.values))} |`);
+		}
+		lines.push('');
 		return lines;
 	}
 	lines.push('| Label and attribute | Values |', '| ------------------- | ------ |');
@@ -431,7 +467,8 @@ export function renderPage(metrics, sourcePath) {
 		'',
 		'- Each metric has an OpenTelemetry name, for example `horsies.task.attempts`, and a Prometheus name, for example `horsies_task_attempts_total`.',
 		'- The Prometheus name is the OpenTelemetry name with each `.` replaced by `_`, then the unit suffix (`_seconds` for `s`, `_bytes` for `By`), then `_total` for a counter.',
-		'- Each label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.',
+		'- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.',
+		'- A producer metric has attributes only. Its attribute keys are `horsies.task.name`, `horsies.queue`, `horsies.result` and `horsies.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `horsies_task_name`. A query on a producer series uses that name, not `task`.',
 		'- A label value that is not in the set of its label is written as the fallback value of the label. A label with no fallback value has a closed set.',
 		'',
 		'## Recorders',
@@ -459,7 +496,7 @@ export function renderPage(metrics, sourcePath) {
 	lines.push(
 		'## Series Bounds',
 		'',
-		`A series exists from its first sample. The ${closedWorker.length} worker metrics whose labels are all closed sets hold at most ${closedTotal.toLocaleString('en-US')} series together. The other worker metrics have labels whose values the app declares, so the app decides their count:`,
+		`A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The ${closedWorker.length} worker metrics whose labels are all closed sets hold at most ${closedTotal.toLocaleString('en-US')} series together. The other worker metrics have labels whose values the app declares, so the app decides their count:`,
 		'',
 	);
 	for (const { metric } of workerBounds.filter((entry) => entry.bound === undefined)) {
@@ -478,7 +515,7 @@ export function renderPage(metrics, sourcePath) {
 		);
 		const recorded = metrics.filter((metric) => metric.recorder === recorder);
 		for (const metric of recorded) {
-			const labels = metric.labels.length === 0 ? 'none' : metric.labels.map((label) => code(label.name)).join(', ');
+			const labels = metric.labels.length === 0 ? 'none' : metric.labels.map((label) => code(labelColumnName(metric, label))).join(', ');
 			lines.push(`| [${code(metric.name)}](#${metricAnchor(metric)}) | ${code(metric.prometheus)} | ${metric.kind} | ${labels} |`);
 		}
 		lines.push('');

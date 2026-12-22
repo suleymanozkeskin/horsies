@@ -8,7 +8,7 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (`app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands), so a command from the page and a command from code have the same effect and the same refusals.
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals.
 
 ## Request
 
@@ -57,7 +57,8 @@ A refusal has one status and one closed code. Two causes never share a code.
 | 400 | `INVALID_INPUT` | The path, the query or the body is not valid. |
 | 403 | `NOT_AUTHORIZED` | Commands are off for this deployment, or your own guard refused. |
 | 403 | `INTENT_HEADER_MISSING` | The intent header is missing. |
-| 404 | `ROUTE_NOT_FOUND`, `OBJECT_NOT_FOUND`, `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` | The route, the queue or schedule, or the run does not exist. |
+| 404 | `ROUTE_NOT_FOUND`, `OBJECT_NOT_FOUND`, `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` | The route, the queue, the schedule or the worker, or the run does not exist. |
+| 404 | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | The run is not there yet. The send that makes it may still commit. |
 | 409 | `RUN_ALREADY_ENDED` | The run ended before the command applied. |
 | 409 | `COMMAND_NOT_ALLOWED_IN_STATE` | The state of the run does not allow the command. |
 | 409 | `NOT_QUARANTINED`, `QUARANTINE_NOT_CURRENT` | An unblock of a run in no quarantine, or of a quarantine that is not the current one. |
@@ -66,7 +67,13 @@ A refusal has one status and one closed code. Two causes never share a code.
 | 409 | `VERSION_MOVE_OF_GRAPH_RUN`, `VERSION_NOT_REGISTERED`, `VERSION_MOVE_CHANGES_RUN_LIMIT`, `VERSION_MOVE_DROPS_BUFFERED_SIGNAL` | A version move that is not allowed. |
 | 409 | `SCHEDULE_WAS_REMOVED` | The schedule was removed. |
 | 409 | `COMMAND_ID_REUSED` | The `command_id` was used for another command. |
+| 409 | `WORKER_DECLARED_DEAD` | The worker was declared dead. |
+| 409 | `REQUEST_RECORD_LOST_TO_RETENTION` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
+| 409 | `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The schema of the database does not fit this build. |
+| 500 | `READ_FAILED` | A failure of the database that stays. |
 | 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. |
+| 503 | `DATABASE_UNAVAILABLE` | A transient database cause. The same request may succeed later. |
+| 503 | `RETENTION_LEAF_MISSING` | The storage for the time of the request does not exist yet. |
 | 503 | `OUTCOME_UNKNOWN` | The commit reply was lost. The command may have been applied. |
 
 A refusal changes nothing, except `OUTCOME_UNKNOWN`, where completion is not known.
@@ -84,7 +91,7 @@ A refusal changes nothing, except `OUTCOME_UNKNOWN`, where completion is not kno
 |---------|--------|
 | Cancel a task run | `STOP_IF_RUNNING`: a running body is asked to stop, and the run ends cancelled when it stopped. `ONLY_IF_NOT_RUNNING`: a running run refuses the cancel with 409 `COMMAND_NOT_ALLOWED_IN_STATE`, and nothing is written. |
 | Pause a workflow run | Nothing new starts. Running work finishes. |
-| Resume a workflow run | Ends a pause. It also resumes a quarantined run. |
+| Resume a workflow run | Ends a pause. On a run quarantined while paused, the quarantine stays: use Unblock. |
 | Cancel a workflow run | Ends the run as cancelled. `running_steps` decides how open task steps end: `INCLUDE_RUNNING` stops running steps too, `WAITING_OR_CLAIMED_ONLY` stops only the steps that wait or are claimed. |
 | Fail a workflow run | Ends the run as failed, with the same `running_steps` choice. |
 | Unblock | Lifts one quarantine after its cause is fixed. |

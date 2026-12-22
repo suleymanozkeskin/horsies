@@ -261,7 +261,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (3 definitions, 0 builders run)
+check passed: 3 definitions, 0 builders
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -284,7 +284,7 @@ The answer of a task run is one of these:
 |---------------|---------|
 | `COMPLETED` | The run completed. `value` has the output type of the task. |
 | a declared error code | The run ended with `err(error)`. The error value is the answer itself: its `kind` is its code, and its data fields sit beside it. |
-| `NOT_COMPLETED` | The run ended with no value and with no declared error. `reason.kind` is `SYSTEM_FAILURE`, `CANCELLED` or `DEADLINE_PASSED`, and `reason.code` says why. |
+| `NOT_COMPLETED` | The run ended with no value and with no declared error. `reason.kind` is `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED`, `CANCELLED` or `DEADLINE_PASSED`, and `reason.code` says why. `FAILED_OUTCOME_RETURNED` also has a typed `cause`, the outcome that the body returned. |
 | `STILL_OPEN` | `maxWait` passed and the run is open. `state` is a task run state code. |
 | `NOT_READ` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. `reason` says which. |
 
@@ -329,7 +329,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.
+A call by an id-only ref does not check the definition of the run, and it reads the values of the run left encoded. Inside a durable function, the core resolves the real retention class of the target run. Replays of recorded reads check the journal before locating the target.
 
 ```ts
 import {

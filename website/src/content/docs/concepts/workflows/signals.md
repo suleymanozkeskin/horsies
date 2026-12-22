@@ -244,7 +244,7 @@ second basket: END_REQUEST_ACCEPTED_BY_CODE
 `@horsies.signal(name, buffer_limit=)` goes on a dataclass that extends `Signal`.
 
 - `name` is the stored name of the signal.
-- `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A definition set holds one limit per signal name: two limits for one name are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+- `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A workflow holds one limit per signal name: two limits for one name in one workflow are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
 - `Signal[R]` names the reply type `R`. `Signal` alone takes no reply.
 - A definition lists the signals that it receives: `signals=(AddItem,)`. A signal that a run does not declare is refused with `SIGNAL_NOT_DECLARED`.
 
@@ -294,8 +294,8 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `StartedWithSignal(run, sent)` | No open run had the key. A run started with the signal. |
 | `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. |
 | `KeyConflict(run)` | The key names a run that was made from another request. |
-| `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), and the reasons of every call. |
-| `MaybeSignaledOrStarted(reason)` | The reply was lost. The call has a key, so the same call again is safe. |
+| `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
+| `MaybeSignaledOrStarted(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: the same call again is safe. Without one, `retry` is `ONLY_AS_REPEAT`, and `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedup_key`: the same call again then answers `SignaledOpenRun` with delivery `DUPLICATE`. |
 
 ## The End Request
 

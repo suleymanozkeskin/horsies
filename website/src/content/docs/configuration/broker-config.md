@@ -32,6 +32,7 @@ database = Database(
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
+| `log_statements` | `False` | Each SQL statement as one INFO record on the logger `horsies.sql`. |
 
 ## The URL
 
@@ -76,7 +77,9 @@ DATABASE_URL_MALFORMED: invalid database_url scheme "<no scheme>": the URL must 
 
 A database needs no preparation, and its other tables stay untouched: the schema of horsies is the PostgreSQL schema `horsies`. The first worker that starts installs the schema into it, under a lock, and registers its definitions. A producer installs nothing. A send to a database with no schema gives `NotSent` with the `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`: `the database holds no schema horsies, or an empty one: it was never installed; a worker installs it`. `horsies check app:app --live` reports a database with no schema as `DATABASE_SCHEMA_OBJECT_MISSING`.
 
-A worker whose build is older than the schema refuses to start with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`.
+Supported PostgreSQL: 16 to 18. A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
+
+A worker whose build is older than the schema refuses to start with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. The command `horsies worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`). A running worker that stops itself because the stored schema serves only newer builds exits with the code 7 (`SELF_STOPPED_BY_SCHEMA`).
 
 ## Next Steps
 

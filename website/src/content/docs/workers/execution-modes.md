@@ -1,6 +1,6 @@
 ---
 title: Choosing an Execution Mode
-section: python
+section: shared
 summary: The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for.
 related: [shared-async-tasks, shared-thread-tasks, worker-architecture, concurrency, heartbeats-recovery, ../quick-start/running-a-worker]
 tags: [workers, execution, isolated, shared-async, shared-thread, seats, crash]
@@ -8,7 +8,19 @@ tags: [workers, execution, isolated, shared-async, shared-thread, seats, crash]
 
 # Choosing an Execution Mode
 
-A task and a workflow declare `execution=` with one word, `Execution.SHARED` or `Execution.ISOLATED`. The kind of the body (`async def` or `def`) completes the choice. The two together give one of three modes. The mode sets which child process group of a worker runs the work.
+A task and a workflow declare where they run. The declaration and the kind of the body together give one of three modes. The mode sets which child process group of a worker runs the work. Each client writes the declaration in its own way.
+
+| Mode | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Shared async | `execution=Execution.SHARED` with an `async def` body | `execution: "SHARED_ASYNC"` | `Execution::Shared` on a `Task` (async body) |
+| Shared thread | `execution=Execution.SHARED` with a `def` body | `execution: "SHARED_THREAD"` | `Execution::Shared` on a `BlockingTask` (blocking body) |
+| Isolated | `execution=Execution.ISOLATED` with an `async def` or `def` body | `execution: "ISOLATED"` | `Execution::Isolated` on a `Task` or a `BlockingTask` |
+
+- Python: the kind of the body (`async def` or `def`) completes the choice. `horsies check` refuses a declaration that does not fit the body with `EXECUTION_MODE_BODY_KIND_MISMATCH`.
+- TypeScript: every body is async, so the word itself names the seat (`"SHARED_ASYNC"` or `"SHARED_THREAD"`).
+- Rust: the trait of the definition (`Task` or `BlockingTask`, `DurableFunction` or `BlockingDurableFunction`) gives the kind of the body.
+
+The code examples on this page are Python.
 
 ## The Three Modes
 
@@ -20,8 +32,10 @@ A task and a workflow declare `execution=` with one word, `Execution.SHARED` or 
 
 - A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
 - An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
-- `horsies check` refuses a declaration that does not fit the body with `EXECUTION_MODE_BODY_KIND_MISMATCH`.
-- A `def` body of a shared task takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`): a thread cannot be cancelled.
+- A shared thread task takes no cancel grace, because a thread cannot be cancelled.
+  - Python: a `def` body of a shared task with `cancel_grace` is refused with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
+  - TypeScript: the type of `"SHARED_THREAD"` has no `cancelGrace` key.
+  - Rust: `cancel_grace` on a shared `BlockingTask` is a check problem, `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
 
 Both workflow forms (graph and durable function) declare `execution=` too. A wake-up of a workflow, which runs the builder or the body, takes a seat of the mode of the workflow in the same way as a task attempt does. Wake-ups and attempts of one mode share the seats of that mode.
 
@@ -29,11 +43,11 @@ Both workflow forms (graph and durable function) declare `execution=` too. A wak
 
 | The work | Mode |
 |----------|------|
-| Waits on the network or a database, with an async client | `Execution.SHARED`, `async def` |
-| Waits on the network or a database, with a blocking client | `Execution.SHARED`, `def` |
-| CPU work in C code that releases the GIL | `Execution.SHARED`, `def` |
-| CPU work in pure Python on a standard build | `Execution.ISOLATED` |
-| Work that needs a process of its own: a native library with global state, a memory spike, code that may crash the process | `Execution.ISOLATED` |
+| Waits on the network or a database, with an async client | shared async |
+| Waits on the network or a database, with a blocking client | shared thread |
+| CPU work in C code that releases the GIL (Python) | shared thread |
+| CPU work in pure Python on a standard build (Python) | isolated |
+| Work that needs a process of its own: a native library with global state, a memory spike, code that may crash the process | isolated |
 
 ## How a Worker Places a Mode That It Has No Group For
 
@@ -44,11 +58,15 @@ A worker gives a run more isolation than it asked for, never less.
 - A run of an isolated task is never claimed into a shared seat.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 
-`SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs. The Python client runs all three for tasks and for both workflow forms.
+`SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
+
+- The Python client runs all three for tasks and for both workflow forms.
+- The Rust client lists all three.
+- The TypeScript client runs all three for tasks. A workflow on `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
 ## What a Crash or a Timeout Does in Each Mode
 
-The program below runs five runs one after the other against one worker with one shared async child, one shared thread child and one isolated child.
+The Python program below runs five runs one after the other against one worker with one shared async child, one shared thread child and one isolated child. The codes in the table hold for every client.
 
 `tasks.py`:
 
@@ -193,10 +211,11 @@ hash_blocking: TASK_STUCK
 
 | Event | Code of the run | Why |
 |-------|-----------------|-----|
-| An isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child: the child is the culprit. |
+| A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
+| A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
-| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A retry of a suspect waits for an isolated seat and runs alone. |
+| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again, alone in an isolated child, only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
 | A thread body is still running at its deadline | `TASK_STUCK` | A thread cannot be cancelled. The worker kills the child when no run in it has time left. |
 | An `async def` body ends at a cancel after its timeout | `TASK_TIMEOUT` | The worker cancels the coroutine. A coroutine that does not end gets a second cancel. |
 

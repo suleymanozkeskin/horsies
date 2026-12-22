@@ -31,7 +31,7 @@ npm install horsies
 
 The package is ES modules only. Its one entry point is `horsies`. The `exports` map allows no other import path. The package declares its `bin`: `horsies`, the command of [CLI Reference](/horsies/typescript/cli/).
 
-Schemas are the `h.*` kinds of the package. The package needs no peer package for them. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+Schemas are the `h.*` kinds of the package. The package needs no peer package for them. The package reads the optional peer package `@opentelemetry/api` when it is installed: it makes spans and producer metrics through it. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/). See [Wire Types](/horsies/typescript/tasks/wire-types/).
 
 ## Platforms
 
@@ -51,16 +51,16 @@ These hosts have no platform package:
 
 ## A Host With No Platform Package
 
-Importing `horsies` loads no native code. The first call that needs the core loads the addon; `Horsies.create` is such a call, because it checks the config in the core. On a host with no platform package, that call throws `RuntimeStartFailed` (code `RUNTIME_START_FAILED`) with the message:
+Importing `horsies` loads no native code. The first call that needs the core loads the addon; `Horsies.create` is such a call, because it checks the config in the core. On a host with no platform package, that call throws `HorsiesDefect` with the subject `horsies.native` and the cause:
 
 ```text
-the core could not start: no native addon of horsies is built for <host>
+unsupported platform <host>
 ```
 
-`<host>` is the platform and the CPU of the process, for example `darwin-x64` or `win32-x64`; on Linux it also names the C library, for example `linux-x64-musl`. When the platform package of the host is supported but missing or does not load, the message names the package and the cause:
+`<host>` is the platform and the CPU of the process, for example `darwin-x64` or `win32-x64`; on Linux it also names the C library, for example `linux-x64-undetected`, when the package cannot find the C library. A musl host maps to the package `@horsies/native-linux-x64-musl`, which does not exist: the call gets the "failed to load" cause below. When the platform package of the host is supported but missing or does not load, the cause is:
 
 ```text
-the core could not start: the native addon did not load from the package @horsies/native-linux-x64-gnu: <cause>
+failed to load native addon: <cause>
 ```
 
 ## TypeScript Setup
@@ -91,15 +91,15 @@ Use a `module` or `moduleResolution` setting that reads the `exports` map: `node
 
 3. Copy `my-app` to the target host and run it. The target host needs no Bun, no Node and no `node_modules`.
 
-Build on a host of the target platform. The compiled file holds only the platform package that is installed, and the package manager installs only the package of the build host. A compiled file that holds no platform package for its host fails at the first call that needs the core, with the `RuntimeStartFailed` message of [A Host With No Platform Package](#a-host-with-no-platform-package).
+Build on a host of the target platform. The compiled file holds only the platform package that is installed, and the package manager installs only the package of the build host. A compiled file that holds no platform package for its host fails at the first call that needs the core, with the `HorsiesDefect` of [A Host With No Platform Package](#a-host-with-no-platform-package).
 
 A compiled executable can send, read and call the operator commands. It cannot be a worker: a worker starts each child process with the command of its own process, and a compiled executable cannot be started again as a script. `serve` refuses it. Run the worker with `horsies worker`.
 
 On Bun, the package opens its platform package with a `require` of the package name, which the Bun bundler follows. On Node, the package finds the platform package at run time. Thus a Node single executable application, or a bundle of another bundler, does not hold the addon. For such a program, install the platform package in a `node_modules` folder that the program file can resolve.
 
-## The Main Thread
+## Threads
 
-Only the main thread of a process loads the addon. A call that needs the core in a `worker_threads` isolate that your code starts throws `AddonOutsideMainThread` (code `ADDON_OUTSIDE_MAIN_THREAD`). Call the app from the main thread.
+The main thread and each `worker_threads` isolate load the addon in their own context. An isolate of a thread seat loads it for the pure functions of a task body. The core runs in the process of the main thread. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
 
 ## Next Steps
 

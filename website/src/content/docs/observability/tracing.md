@@ -40,15 +40,19 @@ Span attributes carry names, ids, codes and times only. They carry no user paylo
 
 Run span attributes: `horsies.workflow.id`, `horsies.workflow.name`, `horsies.workflow.form`, `horsies.workflow.version`, `horsies.workflow.root_id`, `horsies.workflow.depth`, `horsies.workflow.origin`, `horsies.workflow.end`.
 
+`horsies.workflow.version` holds the registry row id of the workflow version, not the version that the definition declares. `horsies.workflow.origin` is an integer: 1 caller start, 2 schedule fire, 3 child start, 4 rerun, 5 durable start, 6 end hook, 7 started by a task run.
+
 Wake-up span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.wake_up.generation`, `horsies.worker.id`, `horsies.wake_up.end`, `horsies.wake_up.steps_recorded`.
 
 Step span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.step.kind`, `horsies.step.end`, and `horsies.workflow.node_index` for a graph node.
 
 Wait span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.wait.kind`, `horsies.wait.outcome`.
 
-Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `error.type`, and `horsies.workflow.id`, `horsies.workflow.node_index`, `horsies.workflow.root_id` when the task belongs to a workflow node.
+Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `horsies.attempt.end`, `error.type`, and `horsies.workflow.id`, `horsies.workflow.node_index`, `horsies.workflow.root_id` when the task belongs to a workflow node.
 
-A failed, cancelled or expired run, wake-up, step or wait has status `ERROR` with its end code.
+A failed, cancelled or expired run, wake-up, step or wait has status `ERROR` with its end code. It has the attribute `error.type` with the same code.
+
+`horsies.seat_end` is on a span that the worker ends itself. `horsies.attempt.end` is on a span that the child ends: `returned`, `failed`, `timed_out`, `stopped_at_drain`, `cancelled` or `claim_lost`. `error.type` is on an attempt span only when the attempt ended in an error.
 
 Signal span events carry no signal payload, match key or sender text:
 
@@ -66,7 +70,7 @@ One span carries at most 128 events. When a run has more signal events than this
 - The endpoint is `otlp_trace_endpoint` in `Telemetry`. Give the full URL, for example `http://localhost:4318/v1/traces`.
 - A span record is built from stored rows and exported after the transaction that writes the end fact commits.
 - Export is best effort. A failed export never changes a run outcome.
-- The export queue holds 1,024 span records. A full queue drops a record and logs it.
+- The export queue holds 1,024 span records. A full queue drops the record. The first drop in a process logs one warning, and later drops are not logged.
 - The stored run facts are `run_trace_id` and `run_span_id` on the workflow run row, `span_id` on each step or wait row, the opening `wake_up_span_id` on each step or wait row, the active `wake_up_span_id` on the run row, and `span_id` on each wake-up fact row. The W3C `traceparent` text is built when a span is exported.
 
 ## Clients

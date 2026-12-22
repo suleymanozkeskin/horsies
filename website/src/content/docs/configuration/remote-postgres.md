@@ -1,6 +1,6 @@
 ---
 title: Remote PostgreSQL
-section: python
+section: shared
 summary: Run workers against a remote or managed PostgreSQL - the server settings that horsies check --live reads, dead connections, transaction poolers and the latency of a claim.
 related: [broker-config, app-config, ../workers/concurrency, ../troubleshooting/pgbouncer]
 tags: [configuration, deployment, postgres, check, latency, pooler]
@@ -10,15 +10,31 @@ tags: [configuration, deployment, postgres, check, latency, pooler]
 
 A worker and a database on different machines add a network round trip to each statement. This page lists the settings that matter for such a deployment and the command that reads them.
 
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Read the server settings | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` (the binary calls `horsies::cli::run(client)`) |
+| The same check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
+| Time limit for lost data on a connection | `Database(tcp_user_timeout=)` | `database: { tcpUserTimeout }` | `Database::new(url).tcp_user_timeout(..)` |
+| Age of a pooled connection | `Database(recycle_after=)` | `database: { recycleAfter }` | `Database::new(url).recycle_after(..)` |
+| Direct URL behind a pooler | `Database(pooler_session_url=)` | `database: { poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
+| Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
+| Cluster cap | `Cluster(cluster_cap=)` | `worker: { cluster: { clusterCap } }` | `Cluster::new().cluster_cap(..)` |
+| Batches at once | `Cluster(batches_at_once=)` | `worker: { cluster: { batchesAtOnce } }` | `Cluster::new().batches_at_once(..)` |
+
+The text of the page names the Python forms. The commands in the code blocks are the Python commands.
+
 ## Read the Server Settings
 
-`horsies check app:app --live` connects, reads the schema and the settings of the server, and prints what it finds. A finding does not stop a worker. A problem does not stop a worker either, and it needs a decision.
+`horsies check app:app --live` connects, reads the schema and the settings of the server, and prints what it finds. A finding does not stop a worker. A live problem does not stop a worker either, and it needs a decision. A static problem is a result of `horsies check` without `--live`, and it refuses `create`.
 
 ```bash
 horsies check app:app --live
 ```
 
 ```text
+installation id: <id>
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s

@@ -269,7 +269,7 @@ bun probe.ts http://127.0.0.1:PORT
 
 ```text
 no token        : 401 Not authorized.
-viewer, meta    : 200 {"horsies_version":"0.8.2","base_path":"/","actions":"DISABLED","can_act":false,
+viewer, meta    : 200 {"horsies_version":"0.9.0","base_path":"/","actions":"DISABLED","can_act":false,
 viewer, queues  : 200 []
 viewer, cancel  : 403 {"code":"NOT_AUTHORIZED","detail":"Not authorized."}
 operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outcome":"APPLIED","at":"2

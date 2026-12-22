@@ -14,7 +14,7 @@ a child with `WorkflowContext::run_child` or `ctx.start_child`; a graph makes a 
 ## Define a Child
 
 A child is an ordinary definition with its own `NAME`, `VERSION` and associated types. List it in `Definitions`
-along with its parent. A parent whose child is not listed fails the check (`DEFINITION_NOT_LISTED`).
+along with its parent. A parent whose child is not listed fails the check (`DEFINITION_REFERENCED_NOT_LISTED`).
 
 <!-- rust-check: skip partial -- CountItems and CountInput are illustrative definitions -->
 ```rust
@@ -51,7 +51,7 @@ impl Graph for ProcessBatch {
 
 ## Run a Child from a Durable Function
 
-- `ctx.run_child(ProcessBatch::call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; deeper nesting is refused at the start (`CHILD_GRAPH_DEPTH_LIMIT_REACHED`).
+- `ctx.run_child(ProcessBatch::call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; the child step at depth 33 fails at once with `CHILD_DEPTH_LIMIT_REACHED`.
 - `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `Pending` that `wait_first`, `wait_all` and `stop_steps` accept. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent.
 - `ctx.stop_steps((pending,)).await` asks an open child or step to stop.
 - A child can be a graph or a durable function. A graph child adds `EndJoinNotMet` to its `NotCompleted` reasons when its end join did not hold (`GraphChildEndReason`).

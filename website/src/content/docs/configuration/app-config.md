@@ -33,10 +33,10 @@ AsyncHorsies.create(
 |----------|----------|---------|
 | `definitions` | yes | The `Definitions` of the program: tasks, workflows and code schedules. |
 | `database` | yes | The horsies database: `Database(url=...)`. See [Database Config](/horsies/configuration/broker-config/). |
-| `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/). |
-| `scheduler` | no | `Scheduler(check_interval=...)` runs the schedules of the definitions inside the worker. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. |
+| `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/), which lists the other settings of the `Worker`, the `WorkflowPolicy` and the `Cluster`. |
+| `scheduler` | no | `Scheduler(check_interval=...)` runs the schedules of the definitions inside the worker. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
 | `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
-| `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. |
+| `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `logs=LogFormat.JSON` writes one JSON object per line. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |
 | `refuse_sends_and_starts` | no | `True` refuses every call that makes a run with `SENDS_AND_STARTS_TURNED_OFF`. It is for a rolling deploy. The default is `False`. |
 | `give_up_after` | no | How long the library repeats a lost or failed write inside one call before it answers `Not...` or `Maybe...`. The default is 5 s. |
@@ -79,10 +79,10 @@ horsies check app:app --live
 | 1 | Findings only. |
 | 2 | At least one problem. |
 | 3 | A transient error. The same command may succeed later. |
-| 4 | The command line is wrong. |
+| 64 | The command line is wrong. |
 | 5 | Importing the app raised. |
 
-A finding does not stop `create` or a worker. A problem does.
+A finding does not stop `create` or a worker. A static problem (a result of `horsies check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 
 ## Example: Stop New Runs During a Deploy
 
