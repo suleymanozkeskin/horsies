@@ -330,7 +330,7 @@ class CrewRun:
                 return first_end, EndedAt(min(run_ended_at.timestamp(), ended_at))
             case Then.SAME_WAKE_UP:
                 return first_end, WakeUpGoesOn(ended_at)
-            case Then.RETRY | Then.NEXT_WAKE_UP:
+            case Then.RETRY | Then.NEXT_WAKE_UP | Then.NEXT_WAKE_UP_WITH_NO_BODY:
                 return first_end, EndedAt(ended_at)
             case _:
                 assert_never(case.then)

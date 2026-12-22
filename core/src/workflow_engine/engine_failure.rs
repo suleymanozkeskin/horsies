@@ -206,7 +206,7 @@ pub(crate) async fn end_failed_wake_up(
         EngineFailure::DatabaseFailed => {
             tracing::warn!(
                 workflow_run_id = %run,
-                claim_generation = failed.begun.claim_generation,
+                wake_up_generation = failed.begun.claim_generation,
                 %error,
                 "a database call of the wake-up of workflow run {run} failed ({error}); the run \
                  is due again"
@@ -220,7 +220,7 @@ pub(crate) async fn end_failed_wake_up(
         Ok(AtTheLimit::Below { failures }) => {
             tracing::error!(
                 workflow_run_id = %run,
-                claim_generation = failed.begun.claim_generation,
+                wake_up_generation = failed.begun.claim_generation,
                 failures,
                 crash_limit = failed.crash_limit,
                 "the wake-up of workflow run {run} cannot go on: {cause}; {failures} wake-ups in \
@@ -232,7 +232,7 @@ pub(crate) async fn end_failed_wake_up(
         Ok(AtTheLimit::Written(write)) => {
             tracing::error!(
                 workflow_run_id = %run,
-                claim_generation = failed.begun.claim_generation,
+                wake_up_generation = failed.begun.claim_generation,
                 crash_limit = failed.crash_limit,
                 "workflow run {run} cannot go on: {cause}; its quarantine answered {write:?}"
             );
@@ -241,7 +241,7 @@ pub(crate) async fn end_failed_wake_up(
         Err(unwritten) => {
             tracing::error!(
                 workflow_run_id = %run,
-                claim_generation = failed.begun.claim_generation,
+                wake_up_generation = failed.begun.claim_generation,
                 error = %unwritten,
                 "workflow run {run} cannot go on: {cause}; its quarantine was not written \
                  ({unwritten}), so the run is due again"

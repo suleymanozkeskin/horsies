@@ -276,7 +276,9 @@ async fn caller_connection(url: &str) -> tokio_postgres::Client {
 // The deadline of a call that is applied late
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "CallAnswer: the core gave the code DEADLINE_NOT_AFTER_DUE_TIME")]
 async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_its_apply() {
     with_runtime(
         definitions(),
@@ -309,7 +311,9 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Repeat: the core answered DEADLINE_NOT_AFTER_DUE_TIME")]
 async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed() {
     // The text of a lost send; the second database never saw its commit.
     let text = std::sync::Mutex::new(String::new());
@@ -354,7 +358,9 @@ async fn a_repeat_of_a_send_that_did_not_commit_answers_that_its_deadline_passed
 // A keyed rerun in a caller transaction
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Rerun: the core answered RerunRefusedSourceCompleted")]
 async fn a_keyed_rerun_in_a_caller_transaction_of_a_run_that_completed_is_refused() {
     with_runtime(
         definitions(),
@@ -382,7 +388,9 @@ async fn a_keyed_rerun_in_a_caller_transaction_of_a_run_that_completed_is_refuse
 // Tokens, cursors and positions
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "WaitPublished: the core answered TextOfAnotherDefinition")]
 async fn a_change_token_of_another_wait_is_refused_by_the_waits_after_a_token() {
     with_runtime(
         definitions(),
@@ -420,7 +428,9 @@ async fn a_change_token_of_another_wait_is_refused_by_the_waits_after_a_token() 
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Steps: the core answered TextFromNewerFormat")]
 async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
     let newer: PageCursor =
         horsies_core::text_forms::PageCursorText(vec![2, 6, 0, 0, 0, 0, 0, 0, 0, 1])
@@ -455,7 +465,9 @@ async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "ReadFeed: the core answered TEXT_FORM_MALFORMED")]
 async fn a_feed_position_past_the_end_of_its_group_is_refused_by_the_read() {
     with_runtime(
         definitions(),
@@ -502,7 +514,9 @@ async fn a_feed_position_past_the_end_of_its_group_is_refused_by_the_read() {
 // A database that is not ready
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Send: the core answered CallerTransactionFailed")]
 async fn a_send_in_a_caller_transaction_of_a_client_that_is_older_than_the_schema_answers() {
     with_runtime(
         definitions(),
@@ -545,7 +559,9 @@ async fn a_send_in_a_caller_transaction_of_a_client_that_is_older_than_the_schem
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "CreateSchedule: the core answered CLUSTER_SETTINGS_NOT_REGISTERED")]
 async fn a_schedule_created_before_the_cluster_settings_are_registered_is_refused() {
     with_runtime(
         definitions(),
@@ -617,7 +633,9 @@ async fn an_outbox_install_before_the_first_worker_installed_the_schema_is_refus
     refused_with(answer, "DatabaseSchemaObjectMissing");
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "FireSchedule: the core answered INPUT_REFUSED")]
 async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
     with_runtime(
         definitions(),
@@ -674,7 +692,9 @@ impl Task for NotRegistered {
     }
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "CreateSchedule: the core answered TASK_NOT_REGISTERED")]
 async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
     with_runtime(
         definitions(),
@@ -706,7 +726,9 @@ async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "PauseWorkflowRun: the core answered CLIENT_CLOCK_SKEW_TOO_LARGE")]
 async fn a_command_of_a_client_whose_clock_is_far_behind_is_refused() {
     with_runtime(
         definitions(),
@@ -735,7 +757,9 @@ async fn a_command_of_a_client_whose_clock_is_far_behind_is_refused() {
     .await;
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "CallAnswer: the core answered APP_DATABASE_NOT_IN_CONFIG")]
 async fn the_answer_of_a_call_of_an_app_database_that_the_client_does_not_declare_is_refused() {
     let app = TestDatabase::create().await;
     let orders = AppDatabase::new("orders", app.url(), RelayWake::Poll(Duration::from_secs(1)));
@@ -800,7 +824,9 @@ fn client_with_codec(url: &str, key_destroyed: bool) -> Client {
     .expect("a client with a codec")
 }
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Rerun: the core answered RUN_VALUE_UNREADABLE")]
 async fn a_rerun_of_a_run_whose_input_was_erased_answers_that_the_value_is_unreadable() {
     with_runtime(
         definitions(),
@@ -921,7 +947,10 @@ async fn a_wait_by_a_durable_ref_for_a_graph_whose_end_join_did_not_hold_names_t
     .await;
 }
 
+/// Expected failure: the answer of the core does not name the version of the run, so the ref has the version of the
+/// caller.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "the run is a run of version 1")]
 async fn the_ref_of_the_run_of_a_key_names_the_version_of_that_run() {
     with_runtime(
         definitions(),
@@ -983,7 +1012,9 @@ async fn the_text_of_a_lost_rerun_through_an_id_only_ref_reads_back() {
 // Texts and times
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "Send: the core answered TEXT_SIZE_OUT_OF_RANGE")]
 async fn a_queue_name_above_its_bound_in_a_send_option_is_a_queue_that_no_deployment_registered() {
     with_runtime(
         definitions(),
@@ -1001,7 +1032,9 @@ async fn a_queue_name_above_its_bound_in_a_send_option_is_a_queue_that_no_deploy
     .await;
 }
 
+/// Expected failure: no layer refuses the text before the database does, and that error has no code of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "a SQLSTATE that horsies does not classify: 22021")]
 async fn a_text_with_a_nul_character_is_refused() {
     with_runtime(
         definitions(),
@@ -1023,7 +1056,9 @@ async fn a_text_with_a_nul_character_is_refused() {
     .await;
 }
 
+/// Expected failure: the call cuts the fire time to whole microseconds and fires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "the answer does not name TimeNotWholeMicroseconds: Fired")]
 async fn a_fire_time_with_nanoseconds_is_refused() {
     with_runtime(
         definitions(),

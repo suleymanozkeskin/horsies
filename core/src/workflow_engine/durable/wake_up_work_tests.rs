@@ -29,7 +29,7 @@ use super::return_settle_tests::{operator_command, CANCEL};
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableRunOptions, DurableStepKind,
-    DurableTurnEnd, DurableTurnOutcome, HeldRunNotActive,
+    DurableSuspendReason, DurableTurnEnd, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState};
@@ -811,10 +811,9 @@ fn body_of_a_cancelled_run(
             let stop = ctx.new_id().await.err();
             assert!(
                 matches!(
-                    stop,
-                    Some(DurableBodyError::RunNotActive {
-                        state: HeldRunNotActive::Ending,
-                    })
+                    &stop,
+                    Some(DurableBodyError::Suspend(signal))
+                        if signal.reason == DurableSuspendReason::StopPending
                 ),
                 "{stop:?}"
             );
@@ -856,6 +855,11 @@ async fn turn_of(
     .expect("the turn has an outcome")
 }
 
+/// The body of a wake-up that must run no code of its function.
+fn runs_no_code(_ctx: DurableContextHandle) -> DurableBodyFuture {
+    panic!("a run in its ending runs no code of its function")
+}
+
 /// A run in its ending whose wake-up holds its claim and wrote no end.
 fn ending_beside_its_body() -> RunNow {
     RunNow {
@@ -864,9 +868,9 @@ fn ending_beside_its_body() -> RunNow {
     }
 }
 
-/// The body of a cancelled run goes on for longer than its cancel grace. The run
-/// ends after the body, and only then its end hook starts: a hook can undo the work
-/// of the body.
+/// The body of a cancelled run goes on for longer than its cancel grace. Its wake-up
+/// gives its claim back after the body, and the next wake-up ends the run. Only then
+/// the end hook starts: a hook can undo the work of the body.
 #[tokio::test]
 async fn a_cancelled_run_ends_and_starts_its_hook_after_the_body_that_goes_on() {
     let h = hooked_harness().await;
@@ -886,7 +890,18 @@ async fn a_cancelled_run_ends_and_starts_its_hook_after_the_body_that_goes_on() 
         "{outcome:?}"
     );
     assert_eq!(left.at_its_end(), Some(ending_beside_its_body()));
+    let given_back = RunNow::after_the_end(WorkflowRunState::Ending);
+    assert_eq!(RunNow::read(url, run).await, given_back);
+
+    let next = h.begin_next_wake_up_of("dur.with_hooks").await;
+    let no_code: Arc<dyn DurableBody> = Arc::new(runs_no_code);
+    let outcome = turn_of(&h.pool, url, &next, &no_code, policy).await;
+    assert!(
+        matches!(outcome, WakeUpTurnOutcome::Ended { .. }),
+        "{outcome:?}"
+    );
     let ended = RunNow {
+        ended_wake_ups: 2,
         hook_runs: 1,
         ..RunNow::after_the_end(WorkflowRunState::Cancelled)
     };
@@ -961,10 +976,7 @@ async fn a_cancelled_run_whose_body_never_ends_ends_after_the_kill_of_its_child(
 
     let found = settle_the_killed_child(&fx, &begun).await;
     assert_eq!(found, WakeUpReleaseOutcome::Released);
-    let no_code = |_ctx: DurableContextHandle| -> DurableBodyFuture {
-        panic!("a run in its ending runs no code of its function")
-    };
-    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &no_code).await;
+    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &runs_no_code).await;
     assert!(
         matches!(outcome, DurableTurnOutcome::Cancelled { .. }),
         "{outcome:?}"

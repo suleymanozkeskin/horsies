@@ -15,8 +15,8 @@ use chrono::{TimeZone, Utc};
 use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Deadline, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
-    RunStop, StartOutcome, StepError, Task, TaskCall, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WorkflowContext, WorkflowRunStatus, blocking,
+    RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    WorkflowContext, WorkflowRunStatus, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -97,13 +97,13 @@ impl Task for Breaks {
     }
 }
 
-/// A step whose deadline passed before its start.
-fn late_step() -> TaskCall<i64, i64, horsies::NoError> {
-    let long_ago = Utc
+/// A deadline that passed before each start of a step.
+fn long_ago() -> Deadline {
+    let time = Utc
         .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
         .single()
         .expect("one time");
-    Breaks::call(1).deadline(Deadline::first_attempt_start_by(long_ago))
+    Deadline::first_attempt_start_by(time)
 }
 
 struct Ends;
@@ -128,7 +128,7 @@ impl DurableFunction for Ends {
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(late_step()).await {
+            match ctx.run_step(Breaks::call(1).deadline(long_ago())).await {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
@@ -163,7 +163,7 @@ impl BlockingDurableFunction for BlockingEnds {
             }
         }
         if input == End::StepAfterItsDeadline {
-            match ctx.run_step(late_step()) {
+            match ctx.run_step(Breaks::call(1).deadline(long_ago())) {
                 Err(StepError::NotCompleted(failure)) => {
                     let code = horsies::Reason::code(&failure.reason);
                     assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
