@@ -25,8 +25,8 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
     RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionBody, WorkflowVersionDeclaration,
+    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -1640,6 +1640,111 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
             .any(|f| matches!(f, LiveFinding::StoredOutcomeTypeChanged { .. })),
         "{changed:?}"
     );
+}
+
+#[tokio::test]
+async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outcome_type_changed() {
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.step")
+    }
+    .with_step_definitions(vec![WaitTarget::Task("t.a".to_owned())]);
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    h.on_task("t.a", |_| {
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
+            &serde_json::json!({"a": 1}),
+        )
+    });
+    let _run = h.start_graph("dur.step", 1, b"{}").await;
+    let first = h
+        .durable_turn_of("dur.step", |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .run_task(crate::workflow_engine::durable::DurableTaskRequest::new(
+                        "t.a",
+                        b"{\"a\":1}".to_vec(),
+                    ))
+                    .await?;
+                Ok(crate::workflow_engine::durable::DurableBodyResult::Completed(b"null".to_vec()))
+            })
+        })
+        .await;
+    assert!(matches!(
+        first.outcome,
+        crate::workflow_engine::durable::DurableTurnOutcome::Suspend { .. }
+    ));
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the step task is due");
+    h.finish_running_attempt(
+        &running,
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
+            &serde_json::json!({"a": 1}),
+        ),
+        None,
+    )
+    .await;
+    let second = h
+        .durable_turn_of("dur.step", |ctx| {
+            Box::pin(async move {
+                let _ = ctx
+                    .run_task(crate::workflow_engine::durable::DurableTaskRequest::new(
+                        "t.a",
+                        b"{\"a\":1}".to_vec(),
+                    ))
+                    .await?;
+                Ok(crate::workflow_engine::durable::DurableBodyResult::Completed(b"null".to_vec()))
+            })
+        })
+        .await;
+    assert!(matches!(
+        second.outcome,
+        crate::workflow_engine::durable::DurableTurnOutcome::Completed { .. }
+    ));
+    let config = config_of(h.db.url());
+    let mut request = declared(&["t.a"], &[("dur.step", &[])]);
+    request.workflows[0].form = WorkflowForm::DurableFunction;
+    request.workflow_versions[0].body = WorkflowVersionBody::DurableFunction {
+        segment_limit: crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS,
+        observed_definitions: Vec::new(),
+        sent_definitions: Vec::new(),
+    };
+    request.workflow_versions[0].step_definitions = vec![WaitTarget::Task("t.a".to_owned())];
+    let owner = StoredValueOwner::DurableStepOutcome {
+        function: name("dur.step"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
+        step: name("t.a"),
+    };
+    let accepting = empty_host();
+    let rejecting = host_with(owner, vec![]);
+    for (host, wanted) in [(&accepting, false), (&rejecting, true)] {
+        let inputs = inputs_with(&request, &config, host);
+        let findings = match check_live(&h.pool, StatementLog::Off, &inputs)
+            .await
+            .expect("the live check runs")
+        {
+            LiveCheckAnswer::Passed { .. } => Vec::new(),
+            LiveCheckAnswer::Problems { findings, .. } => findings,
+        };
+        let changed: Vec<_> = findings
+            .iter()
+            .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
+            .collect();
+        assert_eq!(!changed.is_empty(), wanted, "{findings:?}");
+        if let Some(finding) = changed.first() {
+            let problem = super::live_problems_of(finding, &super::LiveSites::empty());
+            assert_eq!(
+                problem.subject.as_str(),
+                "workflow dur.step version 1 step t.a"
+            );
+            assert_eq!(
+                problem.code,
+                crate::check::CheckProblemCode::StoredOutcomeTypeChanged
+            );
+        }
+    }
+    h.teardown().await;
 }
 
 async fn schedule_input_finding_found(

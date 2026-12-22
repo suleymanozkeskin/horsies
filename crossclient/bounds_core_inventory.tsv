@@ -932,12 +932,12 @@ clients/python/bridge/src/process_core.rs	61	ABORT_LOG_DRAIN_BOUND	std::time::Du
 clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
-clients/typescript/bridge/src/app_code.rs	49	TASK_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	50	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	51	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	52	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	53	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	54	NOTICE_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	50	TASK_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	51	DB_STEP_QUEUE	usize	128	no
+clients/typescript/bridge/src/app_code.rs	52	DURABLE_BODY_QUEUE	usize	256	no
+clients/typescript/bridge/src/app_code.rs	53	GRAPH_BUILDER_QUEUE	usize	64	no
+clients/typescript/bridge/src/app_code.rs	54	CHILD_HOOK_QUEUE	usize	32	no
+clients/typescript/bridge/src/app_code.rs	55	NOTICE_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	65	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	368	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback.rs	372	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no

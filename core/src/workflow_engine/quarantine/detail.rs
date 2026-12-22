@@ -159,6 +159,35 @@ pub enum UnreadableRecord {
     ValueToStore,
 }
 
+impl UnreadableRecord {
+    /// The name of the record in the wire form of a wake-up end.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RunInput => "RUN_INPUT",
+            Self::StepInput => "STEP_INPUT",
+            Self::StepOutcome => "STEP_OUTCOME",
+            Self::RecordedValue => "RECORDED_VALUE",
+            Self::RecordedCall => "RECORDED_CALL",
+            Self::WaitAnswer => "WAIT_ANSWER",
+            Self::ValueToStore => "VALUE_TO_STORE",
+        }
+    }
+
+    /// The record that `name` names, when it is one of the closed set. Pure.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "RUN_INPUT" => Some(Self::RunInput),
+            "STEP_INPUT" => Some(Self::StepInput),
+            "STEP_OUTCOME" => Some(Self::StepOutcome),
+            "RECORDED_VALUE" => Some(Self::RecordedValue),
+            "RECORDED_CALL" => Some(Self::RecordedCall),
+            "WAIT_ANSWER" => Some(Self::WaitAnswer),
+            "VALUE_TO_STORE" => Some(Self::ValueToStore),
+            _ => None,
+        }
+    }
+}
+
 /// The definition that a step, an end hook, a ref or a sent call names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
