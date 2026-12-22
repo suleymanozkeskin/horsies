@@ -410,10 +410,12 @@ def compile_app_definitions(
             'signals': sig_names,
             'site': _site_of(wf_impl),
         }
-        if isinstance(wf, DurableFunction):
-            ver_entry['max_steps_per_segment'] = wf._max_steps_per_segment
+        if isinstance(wf_impl, DurableFunction):
+            ver_entry['max_steps_per_segment'] = wf_impl._max_steps_per_segment
             ver_entry['observed_definitions'] = [_wait_target_dict(w) for w in wf_impl._waits_on]
             ver_entry['sent_definitions'] = []
+        else:
+            ver_entry['check_input_count'] = len(wf_impl._check_inputs)
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:

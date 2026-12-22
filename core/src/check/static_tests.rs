@@ -1122,6 +1122,54 @@ rule_case!(
     }
 );
 
+/// The problems with the number of check inputs of the clean graph, whose
+/// builder answers are those of the fixture.
+fn problems_of_check_inputs(check_input_count: usize) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(move |declared| {
+        declared.workflow_versions[0].body = DeclaredVersionBody::Graph { check_input_count };
+    }));
+    codes_of(fixture)
+}
+
+#[test]
+fn a_graph_has_1_to_100_check_inputs() {
+    assert_eq!(problems_of_check_inputs(1), Vec::new());
+    assert_eq!(
+        problems_of_check_inputs(GRAPH_CHECK_INPUT_MAXIMUM),
+        Vec::new()
+    );
+    assert_eq!(
+        problems_of_check_inputs(0),
+        vec![CheckProblemCode::ValueOutOfBound]
+    );
+    assert_eq!(
+        problems_of_check_inputs(GRAPH_CHECK_INPUT_MAXIMUM + 1),
+        vec![CheckProblemCode::DefinitionListAboveMaximum]
+    );
+}
+
+#[test]
+fn a_list_of_definitions_above_its_maximum_is_one_problem_that_names_the_list() {
+    let mut fixture = Fixture::clean();
+    let listed = fixture.defs.tasks.len();
+    fixture.defs.tasks.extend(
+        (listed..=DEFINITION_LIST_MAXIMUM)
+            .map(|index| task(&format!("t.more_{index}"), ExecutionMode::SharedAsync)),
+    );
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses {} tasks", DEFINITION_LIST_MAXIMUM + 1);
+    };
+    let [problem] = invalid.problems.problems() else {
+        panic!("one problem: {:?}", invalid.problems.problems().len());
+    };
+    assert_eq!(problem.code, CheckProblemCode::DefinitionListAboveMaximum);
+    assert_eq!(
+        problem.detail.as_str(),
+        "`tasks` has 10001 entries; the maximum is 10000"
+    );
+}
+
 rule_case!(
     a_step_list_above_the_maximum_is_definition_list_above_maximum,
     DefinitionListAboveMaximum,

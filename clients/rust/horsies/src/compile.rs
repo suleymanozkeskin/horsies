@@ -10,16 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    BodyKind, BuilderAnswer, BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem,
-    CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity, CheckSubject,
-    ClientCheckCode, ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
-    DeclaredOnStopRequest, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DefinitionSite, DurableBodyScan, NoSourceCause, ProblemLocation,
+    BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode,
+    CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
+    DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
+    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
+    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionSite, DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
     RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
@@ -930,18 +930,7 @@ fn build_check_inputs(
     build_check: &GraphBuildCheck,
     out: &mut WorkflowOutputs<'_>,
 ) -> Vec<WaitTarget> {
-    let owner = format!("workflow {} version {}", entry.name, entry.version);
     let mut step_targets: Vec<WaitTarget> = Vec::new();
-    if spec.check_inputs.len() > CHECK_INPUT_LIST_MAXIMUM {
-        out.problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            &owner,
-            format!(
-                "check_inputs has {} items, above the maximum of {CHECK_INPUT_LIST_MAXIMUM}",
-                spec.check_inputs.len()
-            ),
-        ));
-    }
     let Some(version) = code_version(entry.version) else {
         return step_targets;
     };
@@ -949,7 +938,7 @@ fn build_check_inputs(
         .check_inputs
         .iter()
         .enumerate()
-        .take(CHECK_INPUT_LIST_MAXIMUM)
+        .take(GRAPH_CHECK_INPUT_MAXIMUM)
     {
         let Ok(position) = u16::try_from(index) else {
             break;
@@ -1097,7 +1086,10 @@ fn version_body(
             for target in entry.waits_on().iter().copied().map(wait_target_of) {
                 push_unique_wait_target(&mut step_targets, target);
             }
-            (DeclaredVersionBody::Graph, step_targets)
+            let declared = DeclaredVersionBody::Graph {
+                check_input_count: spec.check_inputs.len(),
+            };
+            (declared, step_targets)
         }
     }
 }

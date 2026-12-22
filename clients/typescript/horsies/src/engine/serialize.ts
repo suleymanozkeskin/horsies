@@ -1059,7 +1059,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH" },
+        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),

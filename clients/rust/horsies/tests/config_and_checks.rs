@@ -537,6 +537,36 @@ impl Graph for LimitedGraphOk {
     }
 }
 
+/// A graph with one check input more than the 100 that a check runs.
+struct ManyCheckInputsGraph;
+impl Graph for ManyCheckInputsGraph {
+    const NAME: &'static str = "many_check_inputs";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let first = GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ());
+        (0..100).fold(first, |spec, _| spec.check_input(()))
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let n = g.task("work", HighQueueTask::call(()));
+        g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+#[test]
+fn a_graph_with_more_than_100_check_inputs_is_refused() {
+    let defs = Definitions::new()
+        .task::<HighQueueTask>()
+        .graph::<ManyCheckInputsGraph>();
+    let err = horsies::check(&defs).expect_err("101 check inputs");
+    assert!(
+        has_code(&err, CheckProblemCode::DefinitionListAboveMaximum),
+        "{err:?}"
+    );
+}
+
 struct BadEndHookUnlistedWf;
 impl DurableFunction for BadEndHookUnlistedWf {
     const NAME: &'static str = "bad_end_hook_unlisted";

@@ -96,9 +96,11 @@ core/src/broker/workflow_waits.rs	49	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration
 core/src/broker/workflow_waits.rs	52	MIN_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
 core/src/check/generated_defaults.rs	5	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/src/check/inputs.rs	28	CHECK_INPUT_LIST_MAXIMUM	usize	1_000	no
-core/src/check/inputs.rs	33	CHILD_NESTING_WALK_DEPTH_MAXIMUM	u32	32	yes
-core/src/check/inputs.rs	38	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
-core/src/check/inputs.rs	43	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
+core/src/check/inputs.rs	33	GRAPH_CHECK_INPUT_MAXIMUM	usize	100	yes
+core/src/check/inputs.rs	37	DEFINITION_LIST_MAXIMUM	usize	10_000	yes
+core/src/check/inputs.rs	42	CHILD_NESTING_WALK_DEPTH_MAXIMUM	u32	32	yes
+core/src/check/inputs.rs	47	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
+core/src/check/inputs.rs	52	BODY_SCAN_DEPTH_MAXIMUM	u32	256	yes
 core/src/check/rules/modes.rs	28	DEFINITION_NAMES_LISTED	usize	3	no
 core/src/check/rules/parse.rs	48	VERSION_BOUND	(i64, i64)	(MIN_WORKFLOW_VERSION as i64, MAX_WORKFLOW_VERSION as i64)	no
 core/src/check/rules/parse.rs	51	PRIORITY_BOUND	(i64, i64)	(MIN_PRIORITY as i64, MAX_PRIORITY as i64)	no
@@ -891,18 +893,18 @@ clients/rust/horsies/src/definitions.rs	1164	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1166	SITE_COLUMN	u32	0	no
 clients/rust/horsies/src/definitions.rs	1210	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1212	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1436	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1438	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1461	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1463	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1552	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1554	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1593	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1595	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1903	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1905	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	2379	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2382	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	1438	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1440	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1463	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1465	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1554	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1556	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1595	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1597	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1905	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1907	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	2381	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2384	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	46	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no

@@ -443,7 +443,13 @@ pub fn definitions() -> DeclaredDefinitions {
         workflow_versions: vec![
             version_declaration(ECHO_FLOW, ECHO_TASK, durable_body()),
             version_declaration(DB_SEND_FLOW, DB_SEND_STEP, durable_body()),
-            version_declaration(ECHO_GRAPH, ECHO_TASK, DeclaredVersionBody::Graph),
+            version_declaration(
+                ECHO_GRAPH,
+                ECHO_TASK,
+                DeclaredVersionBody::Graph {
+                    check_input_count: 1,
+                },
+            ),
         ],
         code_schedules: Vec::new(),
         cluster_settings: app_cluster_settings(),

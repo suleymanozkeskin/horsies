@@ -1218,7 +1218,7 @@ impl<D: Graph> GraphSpec<D> {
     pub fn retention(self, retention: Retention) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    /// One more input that `horsies::check` builds the graph from.
+    /// One more input that `horsies::check` builds the graph from: 1 to 100 in all.
     pub fn check_input(self, input: D::Input) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }

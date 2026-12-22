@@ -17,8 +17,13 @@ use super::found::{repeated, Found};
 use crate::broker::registries::{
     WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
-use crate::check::declared::{DeclaredDefinitions, DeclaredScheduleTarget, DeclaredWorkflow};
-use crate::check::{CheckProblemCode, DefinitionSite};
+use crate::check::declared::{
+    DeclaredDefinitions, DeclaredScheduleTarget, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
+};
+use crate::check::{
+    CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
+};
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
@@ -517,14 +522,62 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
     }
 }
 
-/// `DEFINITION_LIST_ABOVE_MAXIMUM` for each list of a workflow version above
-/// its maximum.
+/// `DEFINITION_LIST_ABOVE_MAXIMUM` for each list of the definitions above
+/// [`DEFINITION_LIST_MAXIMUM`].
+fn definition_list_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    let lists: [(&str, usize); 3] = [
+        ("tasks", defs.tasks.len()),
+        ("workflows", defs.workflow_versions.len()),
+        ("schedules", defs.code_schedules.len()),
+    ];
+    for (list, len) in lists {
+        if len > DEFINITION_LIST_MAXIMUM {
+            found.add(
+                CheckProblemCode::DefinitionListAboveMaximum,
+                "definitions",
+                &format!("`{list}` has {len} entries; the maximum is {DEFINITION_LIST_MAXIMUM}"),
+                defs.site.location(),
+            );
+        }
+    }
+}
+
+/// The problem of the number of check inputs of a graph version:
+/// `VALUE_OUT_OF_BOUND` for none, because `check` then never runs the builder,
+/// and `DEFINITION_LIST_ABOVE_MAXIMUM` above [`GRAPH_CHECK_INPUT_MAXIMUM`].
+fn check_input_count_problem(version: &DeclaredWorkflowVersion, owner: &str, found: &mut Found) {
+    let DeclaredVersionBody::Graph { check_input_count } = version.body else {
+        return;
+    };
+    let (code, detail) = match check_input_count {
+        1..=GRAPH_CHECK_INPUT_MAXIMUM => return,
+        0 => (
+            CheckProblemCode::ValueOutOfBound,
+            format!(
+                "`check_inputs` has no entry, so `check` never builds the graph; a graph has 1 to \
+                 {GRAPH_CHECK_INPUT_MAXIMUM}"
+            ),
+        ),
+        above => (
+            CheckProblemCode::DefinitionListAboveMaximum,
+            format!(
+                "`check_inputs` has {above} entries; the maximum is {GRAPH_CHECK_INPUT_MAXIMUM}"
+            ),
+        ),
+    };
+    found.add(code, owner, &detail, version.site.location());
+}
+
+/// The problems of the lists of the definitions: a list of `Definitions` or of
+/// a workflow version above its maximum, and the check inputs of a graph.
 pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    definition_list_problems(defs, found);
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
             version.workflow_name, version.version
         );
+        check_input_count_problem(version, &owner, found);
         let lists: [(&str, usize); 4] = [
             ("step_definitions", version.step_definitions.len()),
             ("observed_definitions", version.observed_definitions().len()),

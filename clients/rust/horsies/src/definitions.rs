@@ -1960,7 +1960,7 @@ impl<D: Graph> GraphSpec<D> {
         self.draft.shared.retention = Some(retention);
         self
     }
-    /// One more input that `horsies::check` builds the graph from.
+    /// One more input that `horsies::check` builds the graph from: 1 to 100 in all.
     pub fn check_input(mut self, input: D::Input) -> GraphSpec<D> {
         self.draft.check_inputs.push(encode_input(&input));
         self
