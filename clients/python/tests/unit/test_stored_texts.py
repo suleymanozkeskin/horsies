@@ -1,0 +1,273 @@
+"""The parse calls of a stored text: an id, a cursor, a held call or a lost call that `to_text()` gave.
+
+The core reads the text. A text that does not read back is an `InvalidCall` with a code that the parse call declares. A
+refusal of the core that no parse call declares is a defect that names it.
+"""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any, Final, get_args
+
+import pytest
+
+import horsies
+import horsies._core as _core
+from horsies._catalog import wire_ops as wo
+from horsies._codes import ParseInvalid
+from horsies._reasons import CallName, HorsiesDefect, InvalidCallCode
+from horsies.core.lost_calls import _encoded_task_decoder, _encoded_workflow_decoder
+from horsies.core.text_refusal import stored_text_refusal
+from horsies.core.wire_sends import (
+    _decode_repeat_signal,
+    _decode_repeat_sos,
+    _decode_repeat_task_batch,
+    _decode_repeat_task_rerun,
+    _decode_repeat_wf_batch,
+    _decode_repeat_wf_rerun,
+    decode_repeat_task_send,
+    decode_repeat_workflow_start,
+)
+
+type _Parse = Callable[[str], horsies.Ok[Any] | horsies.Err[horsies.InvalidCall[Any]]]
+
+_RUN: Final = uuid.UUID('01900000-0000-7000-8000-00000000000a')
+
+# Each kind of text: its parse call, its prefix, the characters of a text that is too long (after the prefix), and the
+# most bytes that a text of the kind has.
+_KINDS: Final[tuple[tuple[str, _Parse, str, int, int], ...]] = (
+    ('TaskRunId', horsies.TaskRunId.parse, 'tr_', 5_000, 128),
+    ('WorkflowRunId', horsies.WorkflowRunId.parse, 'wr_', 5_000, 128),
+    ('QuarantineId', horsies.QuarantineId.parse, 'qr_', 5_000, 128),
+    ('WorkerId', horsies.WorkerId.parse, 'wk_', 5_000, 64),
+    ('FeedPosition', horsies.FeedPosition.parse, 'fp_', 5_000, 64),
+    ('ChangeToken', horsies.ChangeToken.parse, 'ct_', 5_000, 256),
+    ('PageCursor', horsies.PageCursor.parse, 'pc_', 5_000, 1_024),
+    ('DeferredCall', horsies.DeferredCall.parse, 'dc_', 32_768, 32_768),
+)
+_each_kind = pytest.mark.parametrize(
+    ('kind', 'parse', 'prefix', 'too_many', 'size_limit'), _KINDS, ids=[row[0] for row in _KINDS]
+)
+
+
+@horsies.task('stored_text_echo', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))
+async def _echo(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskResult[str]:
+    _ = attempt
+    return horsies.Ok(text)
+
+
+@horsies.durable_function('stored_text_flow', version=2, execution=horsies.Execution.SHARED, deadline=None)
+async def _flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(x)
+
+
+@horsies.graph('stored_text_graph', version=1, execution=horsies.Execution.SHARED, deadline=None, check_inputs=('a',))
+def _graph(g: horsies.GraphBuilder, text: str) -> horsies.GraphEnd[str]:
+    node = g.task('only', _echo, text)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
+def _refused(answer: horsies.Ok[Any] | horsies.Err[horsies.InvalidCall[Any]]) -> horsies.InvalidCall[Any]:
+    assert isinstance(answer, horsies.Err), answer
+    assert (answer.error.field, answer.error.subject.call) == ('text', CallName.PARSE)
+    return answer.error
+
+
+# --- A text that does not read back
+
+
+@_each_kind
+def test_a_text_above_the_size_limit_of_its_kind_is_malformed_and_the_refusal_names_its_size_and_the_limit(
+    kind: str, parse: _Parse, prefix: str, too_many: int, size_limit: int
+) -> None:
+    refused = _refused(parse(prefix + 'A' * too_many))
+    assert refused.code is InvalidCallCode.TEXT_FORM_MALFORMED
+    assert refused.detail == f'{kind} text form of {len(prefix) + too_many} UTF-8 bytes exceeds maximum of {size_limit} bytes'
+
+
+@_each_kind
+def test_a_text_of_the_largest_size_of_its_kind_is_not_refused_for_its_size(
+    kind: str, parse: _Parse, prefix: str, too_many: int, size_limit: int
+) -> None:
+    _ = too_many
+    refused = _refused(parse(prefix + 'A' * (size_limit - len(prefix))))
+    assert refused.code is InvalidCallCode.TEXT_FORM_MALFORMED
+    assert refused.detail.startswith(f'malformed {kind} text form'), refused.detail
+
+
+@pytest.mark.parametrize('parse', [*(row[1] for row in _KINDS), horsies.parse_lost_call], ids=[*(row[0] for row in _KINDS), 'lost call'])
+def test_a_text_that_utf8_cannot_encode_is_malformed(parse: _Parse) -> None:
+    refused = _refused(parse('tr_\ud800'))
+    assert refused.code is InvalidCallCode.TEXT_FORM_MALFORMED
+    assert 'surrogates not allowed' in refused.detail
+
+
+def test_each_refusal_of_the_core_gives_a_code_that_every_parse_call_declares() -> None:
+    answers = {
+        code: stored_text_refusal(ValueError(f'{code}|why | how'))
+        for code in ('TEXT_FORM_MALFORMED', 'TEXT_SIZE_OUT_OF_RANGE', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT')
+    }
+    assert {code: refused.code for code, refused in answers.items()} == {
+        'TEXT_FORM_MALFORMED': InvalidCallCode.TEXT_FORM_MALFORMED,
+        'TEXT_SIZE_OUT_OF_RANGE': InvalidCallCode.TEXT_FORM_MALFORMED,
+        'TEXT_OF_ANOTHER_KIND': InvalidCallCode.TEXT_OF_ANOTHER_KIND,
+        'TEXT_FROM_NEWER_FORMAT': InvalidCallCode.TEXT_FROM_NEWER_FORMAT,
+    }
+    assert {refused.code for refused in answers.values()} == set(get_args(ParseInvalid.__value__))
+    assert {refused.detail for refused in answers.values()} == {'why | how'}
+
+
+@pytest.mark.parametrize('core_error', ['A_NEW_CODE|why', 'TEXT_OF_ANOTHER_DEFINITION|why', 'an error with no code'])
+@pytest.mark.parametrize(
+    ('core_function', 'parse'),
+    [
+        ('parse_task_run_id', horsies.TaskRunId.parse),
+        ('parse_deferred_call', horsies.DeferredCall.parse),
+        ('lost_call_subtag', horsies.parse_lost_call),
+    ],
+)
+def test_a_refusal_of_the_core_that_no_parse_call_declares_is_a_defect_that_names_it(
+    core_function: str, parse: _Parse, core_error: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(text: str) -> None:
+        _ = text
+        raise ValueError(core_error)
+
+    monkeypatch.setattr(f'horsies._core.{core_function}', refuse)
+    with pytest.raises(HorsiesDefect, match=core_error.partition('|')[0]):
+        parse('tr_text')
+
+
+# --- A text of a lost call that the parse call does not take
+
+
+def _core_reads(monkeypatch: pytest.MonkeyPatch, call: str, runs: dict[str, str | int]) -> None:
+    """Each text reads as the lost `call` of one run, with the facts that the core gives for that call."""
+
+    def subtag_of(text: str) -> str:
+        _ = text
+        return call
+
+    def runs_of(text: str) -> dict[str, list[uuid.UUID] | str | int]:
+        _ = text
+        return {'runs': [_RUN], **runs}
+
+    monkeypatch.setattr('horsies._core.lost_call_subtag', subtag_of)
+    monkeypatch.setattr('horsies._core.lost_call_runs', runs_of)
+
+
+_ECHO_RUN: Final[dict[str, str | int]] = {'kind': 'TASK', 'task_name': 'stored_text_echo'}
+_FLOW_RUN: Final[dict[str, str | int]] = {
+    'kind': 'WORKFLOW',
+    'workflow_name': 'stored_text_flow',
+    'version': 2,
+    'form': 'DURABLE_FUNCTION',
+}
+
+
+def test_the_text_of_a_lost_signal_or_start_is_no_text_of_a_call_that_a_repeat_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _core_reads(monkeypatch, 'SIGNAL_OR_START', _FLOW_RUN)
+    refused = _refused(horsies.parse_lost_call('ou_text'))
+    assert refused.code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
+    assert 'SIGNAL_OR_START' in refused.detail
+
+
+@pytest.mark.parametrize(
+    ('call', 'runs', 'outcome'),
+    [
+        ('TASK_SEND', _ECHO_RUN, horsies.MaybeSent),
+        ('TASK_SEND_BATCH', _ECHO_RUN, horsies.MaybeBatchSent),
+        ('TASK_RERUN', _ECHO_RUN, horsies.MaybeRerun),
+        ('WORKFLOW_START', _FLOW_RUN, horsies.MaybeStarted),
+        ('WORKFLOW_START_BATCH', _FLOW_RUN, horsies.MaybeBatchStarted),
+        ('WORKFLOW_RERUN', _FLOW_RUN, horsies.MaybeRerun),
+        ('SIGNAL', {'kind': 'SIGNAL_TARGET'}, horsies.MaybeSignaled),
+    ],
+)
+def test_the_text_of_each_lost_call_that_a_repeat_takes_reads_back_as_its_outcome(
+    call: str, runs: dict[str, str | int], outcome: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _core_reads(monkeypatch, call, runs)
+    read = horsies.parse_lost_call('ou_text')
+    assert isinstance(read, horsies.Ok), read
+    assert isinstance(read.value, outcome)
+
+
+def test_a_lost_send_of_another_task_is_a_text_of_another_definition(monkeypatch: pytest.MonkeyPatch) -> None:
+    _core_reads(monkeypatch, 'TASK_SEND', {**_ECHO_RUN, 'task_name': 'another_task'})
+    refused = _refused(_echo.parse_lost_send('ou_text'))
+    assert refused.code is InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
+    assert 'another_task' in refused.detail
+
+
+@pytest.mark.parametrize('changed', [{'workflow_name': 'another_flow'}, {'version': 1}, {'form': 'GRAPH'}])
+def test_a_lost_start_of_another_workflow_version_or_form_is_a_text_of_another_definition(
+    changed: dict[str, str | int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _core_reads(monkeypatch, 'WORKFLOW_START', {**_FLOW_RUN, **changed})
+    assert _refused(_flow.parse_lost_start('ou_text')).code is InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
+
+
+def test_a_lost_call_of_another_kind_is_refused_by_the_parse_call_of_a_definition(monkeypatch: pytest.MonkeyPatch) -> None:
+    _core_reads(monkeypatch, 'TASK_SEND_BATCH', _ECHO_RUN)
+    assert _refused(_echo.parse_lost_send('ou_text')).code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
+    _core_reads(monkeypatch, 'WORKFLOW_RERUN', _FLOW_RUN)
+    assert _refused(_flow.parse_lost_start('ou_text')).code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
+    _core_reads(monkeypatch, 'TASK_SEND', _ECHO_RUN)
+    assert _refused(_graph.parse_lost_start('ou_text')).code is InvalidCallCode.TEXT_OF_ANOTHER_KIND
+
+
+# --- The answer of a repeat
+
+_ECHO_REF: Final = _echo.ref(horsies.TaskRunId._from_uuid(_RUN))
+_FLOW_REF: Final = _flow.ref(horsies.WorkflowRunId._from_uuid(_RUN))
+_REPAIRED: Final[tuple[type, ...]] = get_args(wo.RepeatAnsRepaired.__value__)
+_LOST_FLOW: Final[_core.LostWorkflowRuns] = {
+    'kind': 'WORKFLOW',
+    'runs': [_RUN],
+    'workflow_name': 'stored_text_flow',
+    'version': 2,
+    'form': 'DURABLE_FUNCTION',
+}
+
+
+# Each reader of the answer of a repeat, and the answers that it takes.
+_DECODERS: Final[tuple[tuple[str, Callable[[object], object], set[type]], ...]] = (
+    ('send', lambda raw: decode_repeat_task_send(raw, _echo), {wo.RepeatAnsRepairedSendTask}),
+    ('send_batch', lambda raw: _decode_repeat_task_batch(raw, _echo), {wo.RepeatAnsRepairedSendTaskBatch}),
+    ('start', lambda raw: decode_repeat_workflow_start(raw, _flow), {wo.RepeatAnsRepairedStartWorkflow}),
+    ('start_batch', lambda raw: _decode_repeat_wf_batch(raw, _flow), {wo.RepeatAnsRepairedStartWorkflowBatch}),
+    ('signal', lambda raw: _decode_repeat_signal(raw, _FLOW_REF.id, str), {wo.RepeatAnsRepairedSignalWorkflow}),
+    ('signal_or_start', lambda raw: _decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
+    ('rerun of a task run', lambda raw: _decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
+    ('rerun of a workflow run', lambda raw: _decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
+    (
+        'task call',
+        _encoded_task_decoder('stored_text_echo'),
+        {wo.RepeatAnsRepairedSendTask, wo.RepeatAnsRepairedSendTaskBatch, wo.RepeatAnsRepairedRerunTaskRun},
+    ),
+    (
+        'workflow call',
+        _encoded_workflow_decoder(_LOST_FLOW),
+        {
+            wo.RepeatAnsRepairedStartWorkflow,
+            wo.RepeatAnsRepairedStartWorkflowBatch,
+            wo.RepeatAnsRepairedRerunWorkflowRun,
+        },
+    ),
+)
+
+
+@pytest.mark.parametrize(('lost', 'decode', 'own_answers'), _DECODERS, ids=[row[0] for row in _DECODERS])
+def test_a_repeat_that_is_answered_for_another_call_is_a_defect_that_names_both_calls(
+    lost: str, decode: Callable[[object], object], own_answers: set[type]
+) -> None:
+    assert own_answers < set(_REPAIRED)
+    for answer in _REPAIRED:
+        if answer not in own_answers:
+            with pytest.raises(HorsiesDefect, match=rf'a lost {lost} got the answer of a .+ \({answer.__name__}\)'):
+                decode(answer(answer=None))

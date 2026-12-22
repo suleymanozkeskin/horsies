@@ -834,7 +834,7 @@ fn apply_refused(
 }
 
 /// A reason in the exact code set of its call. A code outside the set is a defect of the core or of the model.
-fn narrowed_or_defect<A, B: Reason>(narrowed: Result<A, B>) -> A {
+pub(crate) fn narrowed_or_defect<A, B: Reason>(narrowed: Result<A, B>) -> A {
     match narrowed {
         Ok(found) => found,
         Err(outside) => crate::link::defect(

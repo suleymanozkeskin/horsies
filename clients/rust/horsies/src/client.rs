@@ -2163,6 +2163,11 @@ impl HostState {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         Client::create_in_form(
             definitions,
@@ -2597,17 +2602,20 @@ impl Client {
         panic_strategy: crate::compile::PanicStrategy,
     ) -> Result<Client, InvalidConfig> {
         let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
-        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)?;
+        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)
+            .inspect_err(crate::child_boot::note_create_refused)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));
-        Ok(Client::over(Arc::new(ClientShared {
+        let client = Client::over(Arc::new(ClientShared {
             link: Link::new(core, form),
             registry,
             specs,
             host: Arc::new(HostState::new(pending_child)),
             logs: config.telemetry.logs,
-        })))
+        }));
+        crate::child_boot::note_create_passed();
+        Ok(client)
     }
 
     /// The client over `shared`, with its sub-surfaces.

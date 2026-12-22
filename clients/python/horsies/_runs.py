@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -23,12 +23,10 @@ from horsies._catalog.catalog import (
 from horsies._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from horsies._reasons import (
     BuiltInCode as BuiltInCode,
-    CallName,
     CancelCause as CancelCause,
     DeadlineCause as DeadlineCause,
     HorsiesDefect,
     InvalidCall,
-    InvalidCallCode,
     Cancelled,
     ChildStepReleased,
     DeadlinePassed,
@@ -37,11 +35,11 @@ from horsies._reasons import (
     NodeSkipped,
     SystemFailure,
     QuarantineReason as QuarantineReason,
-    ReasonSubject,
     ReasonCode,
     DeployCode,
     WorkflowFailureCause as WorkflowFailureCause,
 )
+from horsies.core.text_refusal import stored_text_refusal
 
 if TYPE_CHECKING:
     from horsies._definitions import Retention, Task, WorkflowDefinition
@@ -55,27 +53,6 @@ if TYPE_CHECKING:
         ParseInvalid,
     )
     from horsies._reasons import ValueErased
-
-
-def _parse_refusal(err: ValueError, field: str = 'text') -> Err[InvalidCall[ParseInvalid]]:
-    msg = str(err)
-    code_text, _, detail = msg.partition('|')
-    if not detail:
-        code_text = InvalidCallCode.TEXT_FORM_MALFORMED.value
-        detail = msg
-    try:
-        code = InvalidCallCode(code_text)
-    except ValueError:
-        code = InvalidCallCode.TEXT_FORM_MALFORMED
-    return Err(
-        InvalidCall(
-            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `ParseInvalid`.
-            code=cast('ParseInvalid', code),
-            field=field,
-            subject=ReasonSubject(call=CallName.PARSE, target=None),
-            detail=detail,
-        )
-    )
 
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
@@ -132,7 +109,7 @@ class TaskRunId:
         try:
             parsed = _core.parse_task_run_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(TaskRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -168,7 +145,7 @@ class WorkflowRunId:
         try:
             parsed = _core.parse_workflow_run_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(WorkflowRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -516,7 +493,7 @@ class QuarantineId:
         try:
             event_seq, wf_id = _core.parse_quarantine_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(QuarantineId(event_seq, wf_id))
 
     def __eq__(self, other: object) -> bool:
@@ -767,7 +744,7 @@ class WorkerId:
         try:
             parsed = _core.parse_worker_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(WorkerId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -812,7 +789,7 @@ class FeedPosition:
         try:
             kind, group, index = _core.parse_feed_position(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(FeedPosition(kind, group, index))
 
     def __eq__(self, other: object) -> bool:
@@ -852,7 +829,7 @@ class ChangeToken:
         try:
             canonical = _core.parse_change_token(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(ChangeToken(canonical))
 
     def __eq__(self, other: object) -> bool:
@@ -889,7 +866,7 @@ class PageCursor:
         try:
             canonical = _core.parse_page_cursor(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(PageCursor(canonical))
 
     def __eq__(self, other: object) -> bool:

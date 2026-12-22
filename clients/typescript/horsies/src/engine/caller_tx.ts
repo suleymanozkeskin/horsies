@@ -65,11 +65,12 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { makeHeldDeferredCall } from "./ids.ts";
+import { heldRunsOfWire, makeHeldDeferredCall } from "./ids.ts";
 import type {
   HeldRunsOf,
   TaskRunRefInternal,
   WireHeldCall,
+  WireHeldDefinition,
   WorkflowRunRefInternal,
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
@@ -235,6 +236,23 @@ export function workflowRefOfSameDefinition<I, O, E>(
   }
 
   return makeWorkflowRunRef<I, O, E>(id, internal._definition ?? factsDefinitionOf(ref), internal._isUntyped, ref.form);
+}
+
+/** The ref of the run `id` that a rerun of `source` makes: typed by the definition of `source`, and of the workflow and the
+ * version that the core recorded in the call. The core reruns the version of the source run, and the ref `source` can name
+ * another one. A call that records no workflow (a source from an id, in an outbox) gives the names of `source`. */
+function workflowRefOfRerun<I, O, E>(source: WorkflowRunRef<I, O, E>, id: WorkflowRunId, recorded: WireHeldDefinition): WorkflowRunRef<I, O, E> {
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const { _definition, _isUntyped } = source as WorkflowRunRefInternal<I, O, E>;
+  const runsOf = heldRunsOfWire(recorded);
+
+  return makeWorkflowRunRef<I, O, E>(
+    id,
+    _definition ?? factsDefinitionOf(source),
+    _isUntyped,
+    source.form,
+    runsOf.kind === "WORKFLOW" ? runsOf : undefined,
+  );
 }
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention | null {
@@ -1608,21 +1626,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           throw new HorsiesDefect(subject, `expected an inline written workflow rerun, got ${ans.kind}`);
         }
 
-        const run = workflowRefOfSameDefinition(source, makeWorkflowRunIdFromUuid(ans.run));
+        const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(ans.run), ans.call.definition);
 
         this.#remember(run.id);
 
         return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
       }
 
-      const run = workflowRefOfSameDefinition(source, makeWorkflowRunIdFromUuid(onlyRun(preAssignedRuns(ans.call, subject), subject)));
+      const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(onlyRun(preAssignedRuns(ans.call, subject), subject)), ans.call.definition);
 
       this.#remember(run.id);
 
-      const expectedRunsOf =
-        wfName !== undefined && wfVersion !== undefined
-          ? runsOfWorkflow(wfName, wfVersion, source.form)
-          : undefined;
+      const expectedRunsOf = wfName !== undefined ? ({ kind: "WORKFLOW_OF_ANY_VERSION", workflowName: wfName, form: source.form } as const) : undefined;
 
       return makeOutcome(
         "RERUN_HELD",

@@ -2493,8 +2493,9 @@ function verbHasKeyConflict(verb: DeferredVerb): boolean {
 
 /**
  * The refs that the answer of a held call makes. A call that this client made has the typed refs of the definition of
- * its target (and the reply type of its signal); a parsed call has encoded refs that carry the definition that the
- * text of the call records.
+ * its target (and the reply type of its signal); a parsed call has encoded refs. A ref of a workflow run names the
+ * workflow and the version that the call records: a rerun makes a run of the version of its source run, and the
+ * definition of the target can be of another version.
  */
 function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
   // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
@@ -2505,6 +2506,8 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
   // SAFETY: a deferred call keeps the definition of its signal as an internal field.
   const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
 
+  const runsOf = call._runsOf;
+
   if (target !== undefined && typeof target.ref === "function") {
     const typedRef = target.ref.bind(target);
 
@@ -2512,13 +2515,13 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
       // SAFETY: the ref is the typed ref of the target definition when the target is a task, else the encoded ref.
       task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
       workflow: (id) =>
-        // SAFETY: the ref is the typed ref of the target definition when the target is a workflow, else the encoded ref.
-        (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
+        // SAFETY: the ref is typed by the target definition when the runs of the call are workflow runs, else it is encoded.
+        (runsOf.kind === "WORKFLOW"
+          ? makeWorkflowRunRef(workflowIdOf(id), target, undefined, runsOf.form, runsOf)
+          : ENCODED_WRITE_REFS.workflow(id)) as ReturnType<WriteRefs["workflow"]>,
       replySchema,
     };
   }
-
-  const runsOf = call._runsOf;
 
   switch (runsOf.kind) {
     case "TASK":

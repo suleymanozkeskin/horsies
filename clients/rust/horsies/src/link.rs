@@ -16,7 +16,7 @@ use horsies_core::refusal::{DefectSubject, Refusal as CoreRefusal};
 use horsies_core::text_forms::TextFormError;
 
 use crate::HorsiesDefect;
-use crate::reasons::{CallName, InvalidCall, ReasonSubject};
+use crate::reasons::{CallName, CodeSet, InvalidCall, InvalidCallCode, ReasonSubject};
 
 /// Panics with the defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
 /// returned. The panic prints its subject and cause, also in a process that has created no client yet (a defect in a
@@ -86,34 +86,49 @@ pub(crate) fn built_in_code_of_core(
     crate::mirror::built_in_code_of_core(code)
 }
 
-/// The `InvalidCall` that a text that does not parse is refused with (the call `parse`).
-pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
-    InvalidCall {
-        code: invalid_call_code_of_core(error.invalid_call_code()),
+/// `refused`, the refusal of a text that the user gave, in the code set `C` of the call that reads the text: a parse call
+/// or `SchedulePattern::fire_times`.
+///
+/// These sets list no code for the size of a text. A text outside the bound of its kind is no text that horsies wrote and
+/// no pattern, so it is malformed. The detail of `refused` gives its size and the bound. Every other code that `C` does not
+/// list is a defect.
+pub(crate) fn refused_text<C>(refused: InvalidCall) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    let code = match refused.code {
+        InvalidCallCode::TextSizeOutOfRange => InvalidCallCode::TextFormMalformed,
+        other => other,
+    };
+    crate::refusal_map::narrowed_or_defect(InvalidCall { code, ..refused }.narrow::<C>())
+}
+
+/// The `InvalidCall` of a text that a parse call does not read, in the code set `C` of that call. `code` is the code of the
+/// core for the text ([`refused_text`]).
+pub(crate) fn refused_parse<C>(
+    code: horsies_core::catalog::InvalidCallCode,
+    detail: String,
+) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    refused_text(InvalidCall {
+        code: invalid_call_code_of_core(code),
         field: "text".to_owned(),
         subject: ReasonSubject {
             call: CallName::Parse,
             target: None,
         },
-        detail: error.to_string(),
-    }
+        detail,
+    })
 }
 
-/// The `InvalidCall` of a text that does not parse, with the codes of the parse calls. A code outside `ParseInvalid` is a
-/// defect of the core.
-pub(crate) fn invalid_parse_text(
-    error: &TextFormError,
-) -> InvalidCall<crate::code_sets::ParseInvalid> {
-    match invalid_text(error).narrow::<crate::code_sets::ParseInvalid>() {
-        Ok(narrow) => narrow,
-        Err(other) => defect(
-            "parse".to_owned(),
-            format!(
-                "the core refused a text with the code {:?}, which the parse calls do not list",
-                other.code
-            ),
-        ),
-    }
+/// The `InvalidCall` of a text form that a parse call does not read, in the code set `C` of that call.
+pub(crate) fn invalid_parse_text<C>(error: &TextFormError) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    refused_parse(error.invalid_call_code(), error.to_string())
 }
 
 /// The defect of a core defect payload. A payload of another kind goes on as it is.

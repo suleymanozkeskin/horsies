@@ -18,8 +18,8 @@ use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     boot_end_of, wait_for_exit, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, ChildChannel, ChildCommand, ChildLost, ChildSource, FrameWait, LastRecord,
-    LossCause, MailboxBound, SpawnError, SpawnedChild, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
-    CHILD_READY_TIMEOUT,
+    LossCause, MailboxBound, SendFailure, SpawnError, SpawnedChild, SpawnerHandle,
+    CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
 };
 
 /// What a booting slot needs.
@@ -384,7 +384,9 @@ fn spawn_failure(error: &SpawnError) -> Option<BootFailure> {
 
 /// Start one child, send its init frame, and wait for its ready frame
 /// within `target.ready_bound`. A cancel of `target.stop` kills the child
-/// and ends the attempt.
+/// and ends the attempt. A child that ended before it took the init frame
+/// ends the attempt with the failure that it reported, else with its own
+/// exit.
 pub(crate) async fn boot_attempt(target: &BootTarget<'_>) -> BootAttempt {
     let spawned = match target.source.spawn(target.command.clone()).await {
         Ok(spawned) => spawned,
@@ -417,11 +419,19 @@ pub(crate) async fn boot_attempt(target: &BootTarget<'_>) -> BootAttempt {
             )));
         }
     };
-    if let Err(failure) = channel.send(&ParentFrame::Init(target.init.clone())).await {
+    let sent = channel.send(&ParentFrame::Init(target.init.clone())).await;
+    if let Err(failure) = &sent {
         tracing::warn!(pid = channel.pid().get(), failure = %failure, "the init frame could not be sent");
-        let lost = lost_after_kill(&mut channel).await;
-        let _ = channel.dispose().await;
-        return BootAttempt::Ended(boot_end_of(BootReply::Lost(lost)));
+    }
+    match sent {
+        // A write fails when the child closed its socket: it ended. The wait
+        // below reads what it wrote before that.
+        Ok(()) | Err(SendFailure::Write(_)) => {}
+        Err(SendFailure::Encode(_) | SendFailure::TimedOut) => {
+            let lost = lost_after_kill(&mut channel).await;
+            let _ = channel.dispose().await;
+            return BootAttempt::Ended(boot_end_of(BootReply::Lost(lost)));
+        }
     }
     let reply = tokio::select! {
         reply = channel.await_frame(Some(target.ready_bound)) => reply,

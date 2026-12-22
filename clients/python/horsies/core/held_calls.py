@@ -82,7 +82,6 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies.core.codec import extract_signal_reply_type
-from horsies.core.lost_calls import _parse_error
 from horsies.core.outcome_map import (
     FailedWriteOutcome,
     NotWrittenOutcome,
@@ -102,6 +101,7 @@ from horsies.core.refusals import (
     WireRefusal,
     decode_refusal,
 )
+from horsies.core.text_refusal import stored_text_refusal
 from horsies.core.wire_sends import (
     _build_signal_obj,
     _signal_delivery_from_wire,
@@ -580,7 +580,7 @@ def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferr
     try:
         facts = _core.parse_deferred_call(text)
     except ValueError as err:
-        return Err(_parse_error(err, CallName.PARSE))
+        return Err(stored_text_refusal(err))
     try:
         verb = HeldVerb(facts['verb'])
     except ValueError:

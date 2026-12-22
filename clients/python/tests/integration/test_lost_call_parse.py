@@ -145,7 +145,7 @@ async def test_a_lost_send_of_another_task_is_refused_by_the_typed_parse(db_url:
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
         refused = _refuses.parse_lost_send(lost.to_text())
         assert isinstance(refused, horsies.Err)
-        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
 
 @pytest.mark.integration
@@ -200,7 +200,7 @@ async def test_a_lost_start_of_another_workflow_is_refused_by_the_typed_parse(db
         lost = _lost(await rt.app.start(_flow, 1), horsies.MaybeStarted)
         refused = _graph.parse_lost_start(lost.to_text())
         assert isinstance(refused, horsies.Err)
-        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
 
 @pytest.mark.integration

@@ -3,6 +3,7 @@
 //! or down slot.
 
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::booting::{
@@ -12,18 +13,20 @@ use super::booting::{
 use super::scripted::{
     answer_of, answer_runs, boot, boot_failed, ended, fail_boot, idle_child, input,
     isolated_config, isolated_init, reported, result_frame, send, serving, shared_async_init,
-    shared_thread_init, shell, short_of_descriptors, start_isolated, submit_isolated, take_init,
-    task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shared_thread_init, shell, short_of_descriptors, start_isolated, start_isolated_from,
+    submit_isolated, take_init, task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT,
+    STATE_WAIT,
 };
 use super::*;
 const CHILD_PROCESS_NAME: &str = "horsies-child";
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
 };
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_BOOT_ATTEMPTS,
+    wait_for_exit, BootFailure, BootFailureCause, ChildCommand, ChildExit, ChildSource, LossCause,
+    ReapedExit, SpawnFuture, Spawner, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
 };
 
 /// Wait until the pools fail, and give the failure.
@@ -168,6 +171,61 @@ async fn a_boot_that_fails_three_times_fails_the_pool_with_its_cause() {
     );
     assert_eq!(tickets(&dir), 3);
     stop_pool(pool, spawner).await;
+}
+
+/// Children that ended before the worker gets them, so the worker writes
+/// each init frame to a closed socket.
+struct EndedChildren(SpawnerHandle);
+
+impl ChildSource for EndedChildren {
+    fn spawn(&self, command: ChildCommand) -> SpawnFuture<'_> {
+        Box::pin(async move {
+            let mut spawned = self.0.spawn(command).await?;
+            let _exit = wait_for_exit(&mut spawned.exit, STATE_WAIT).await;
+            Ok(spawned)
+        })
+    }
+}
+
+/// The last failed boot of a pool whose children run `script` and end before
+/// the worker gets them.
+async fn last_boot_of_ended_children(script: &str) -> BootFailure {
+    let spawner = Spawner::start().unwrap();
+    let source = Arc::new(EndedChildren(spawner.handle()));
+    let config = isolated_config(shell(script));
+    let (pool, board) =
+        start_isolated_from(&spawner, &source, 1, config, LiveDispatches::default());
+    let last = exhausted(failure_of(&board).await);
+    stop_pool(pool, spawner).await;
+    last
+}
+
+/// A child can report why it does not serve and end before it takes its init
+/// frame. The write of that frame fails, and the report names the cause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_reported_before_the_init_frame_names_the_cause_of_the_boot() {
+    let report = boot_failed(ReportedBootCause::AppLoadFailed, "ProgramEnded", "planned");
+    let script = format!("{}exit 7", send(std::slice::from_ref(&report)));
+
+    let last = last_boot_of_ended_children(&script).await;
+
+    assert_eq!(last.cause, BootFailureCause::AppLoadFailed);
+    assert_eq!(last.detail.as_str(), "ProgramEnded: planned");
+}
+
+/// With no report, the boot is lost with the exit of the child: the worker
+/// did not kill it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_ended_before_its_init_frame_with_no_report_is_lost_with_its_exit() {
+    let last = last_boot_of_ended_children("exit 7").await;
+
+    assert_eq!(
+        last.cause,
+        BootFailureCause::LostBeforeReady {
+            loss: LossCause::ChildDied,
+            exit: ChildExit::Reaped(ReapedExit::ExitedWith(7)),
+        }
+    );
 }
 
 /// Python `TestBoot::test_transient_boot_failure_is_retried`.

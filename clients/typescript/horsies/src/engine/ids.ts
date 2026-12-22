@@ -88,6 +88,13 @@ export type HeldRunsOf =
   | { readonly kind: "TASK_BY_ID" }
   | { readonly kind: "WORKFLOW_BY_ID"; readonly form: "GRAPH" | "DURABLE_FUNCTION" };
 
+/** What the client knows about the runs of a call that it made. `WORKFLOW_OF_ANY_VERSION`: the run of a rerun, which has the
+ * version of its source run. The ref of the source can name another one: a run keeps its workflow when it moves to another
+ * version, and a newer definition makes a ref of a stored id. */
+export type ExpectedRunsOf =
+  | HeldRunsOf
+  | { readonly kind: "WORKFLOW_OF_ANY_VERSION"; readonly workflowName: string; readonly form: "GRAPH" | "DURABLE_FUNCTION" };
+
 /** The definition of the runs of a held call in a wire answer of a caller transaction. */
 export type WireHeldDefinition =
   | { readonly kind: "task"; readonly taskName: string }
@@ -152,7 +159,8 @@ function deferredVerbOfCoreName(name: string, subject: string): DeferredVerb {
   return verb;
 }
 
-function heldRunsOfWire(definition: WireHeldDefinition): HeldRunsOf {
+/** What the runs of a call are runs of, as the core records it in the call. Pure. */
+export function heldRunsOfWire(definition: WireHeldDefinition): HeldRunsOf {
   switch (definition.kind) {
     case "task":
       return { kind: "TASK", taskName: definition.taskName };
@@ -175,23 +183,26 @@ function heldRunsOfWire(definition: WireHeldDefinition): HeldRunsOf {
   }
 }
 
-function sameRunsOf(a: HeldRunsOf, b: HeldRunsOf): boolean {
-  switch (a.kind) {
+/** Whether the runs that the core `held` are the runs that the client expects. Pure. */
+function areRunsOf(held: HeldRunsOf, expected: ExpectedRunsOf): boolean {
+  switch (expected.kind) {
     case "TASK":
-      return b.kind === "TASK" && a.taskName === b.taskName;
+      return held.kind === "TASK" && held.taskName === expected.taskName;
     case "WORKFLOW":
       return (
-        b.kind === "WORKFLOW" &&
-        a.workflowName === b.workflowName &&
-        a.workflowVersion === b.workflowVersion &&
-        a.form === b.form
+        held.kind === "WORKFLOW" &&
+        held.workflowName === expected.workflowName &&
+        held.workflowVersion === expected.workflowVersion &&
+        held.form === expected.form
       );
+    case "WORKFLOW_OF_ANY_VERSION":
+      return held.kind === "WORKFLOW" && held.workflowName === expected.workflowName && held.form === expected.form;
     case "SIGNAL_TARGET":
-      return b.kind === "SIGNAL_TARGET";
+      return held.kind === "SIGNAL_TARGET";
     case "TASK_BY_ID":
-      return b.kind === "TASK_BY_ID";
+      return held.kind === "TASK_BY_ID";
     case "WORKFLOW_BY_ID":
-      return b.kind === "WORKFLOW_BY_ID" && a.form === b.form;
+      return held.kind === "WORKFLOW_BY_ID" && held.form === expected.form;
   }
 }
 
@@ -201,7 +212,7 @@ function sameRunsOf(a: HeldRunsOf, b: HeldRunsOf): boolean {
  */
 export function makeHeldDeferredCall(
   call: WireHeldCall,
-  expected: { readonly verb: DeferredVerb; readonly runsOf?: HeldRunsOf | undefined },
+  expected: { readonly verb: DeferredVerb; readonly runsOf?: ExpectedRunsOf | undefined },
   subject: string,
   targetDef?: unknown,
   signalDef?: unknown,
@@ -213,7 +224,7 @@ export function makeHeldDeferredCall(
     throw new HorsiesDefect(subject, `the call is a ${expected.verb}, and the core held it as ${verb}`);
   }
 
-  if (expected.runsOf !== undefined && !sameRunsOf(runsOf, expected.runsOf)) {
+  if (expected.runsOf !== undefined && !areRunsOf(runsOf, expected.runsOf)) {
     throw new HorsiesDefect(
       subject,
       `the call is of ${JSON.stringify(expected.runsOf)}, and the core held runs of ${JSON.stringify(runsOf)}`,
@@ -710,19 +721,37 @@ function requiredParseFact(value: string | null | undefined, fact: string): stri
   return value;
 }
 
-function invalidTextCall<C extends string>(
-  code: string | null | undefined,
-  detail: string | null | undefined,
-): Err<InvalidCall<C & InvalidCallCode>> {
-  // SAFETY: the core names the code of the text form check; the call site types it as the codes of its call.
-  const invalid = makeInvalidCall(
-    requiredParseFact(code, "code") as InvalidCallCode,
-    "PARSE",
-    requiredParseFact(detail, "detail"),
-    "text",
-  ) as InvalidCall<C & InvalidCallCode>;
+/** The codes of a refused text for each kind of parse. The types make each list complete. */
+const PARSE_CODES: Readonly<Record<ParseInvalid, true>> = {
+  TEXT_FORM_MALFORMED: true,
+  TEXT_OF_ANOTHER_KIND: true,
+  TEXT_FROM_NEWER_FORMAT: true,
+};
 
-  return err(invalid);
+const PARSE_LOST_CODES: Readonly<Record<ParseLostInvalid, true>> = { ...PARSE_CODES, TEXT_OF_ANOTHER_DEFINITION: true };
+
+const PARSE_DEFERRED_CODES: Readonly<Record<ParseDeferredInvalid, true>> = {
+  ...PARSE_CODES,
+  CALL_OF_ANOTHER_DATABASE: true,
+  CALL_STORAGE_MISMATCH: true,
+};
+
+/** The refusal of a text that the core did not read, with one of the `codes` of its parse. A text above the bound of its
+ * kind is no text that horsies ever wrote, so it is malformed; the detail of the core names its size and the bound. Defect:
+ * another code, and a refusal with no code or no detail. Pure. */
+function invalidTextCall<C extends ParseLostInvalid | ParseDeferredInvalid>(
+  codes: Readonly<Record<C, true>>,
+  refused: { readonly code?: string | null; readonly detail?: string | null },
+): Err<InvalidCall<C>> {
+  const named = requiredParseFact(refused.code, "code");
+  const code = named === "TEXT_SIZE_OUT_OF_RANGE" ? "TEXT_FORM_MALFORMED" : named;
+
+  if (!Object.hasOwn(codes, code)) {
+    throw new HorsiesDefect("ids.parse", `the core refused a text with ${named}, which is no code of this parse`);
+  }
+
+  // SAFETY: `codes` holds the code, and it lists the codes of `C`.
+  return err(makeInvalidCall(code as C, "PARSE", requiredParseFact(refused.detail, "detail"), "text") as InvalidCall<C>);
 }
 
 export const TaskRunId: TaskRunIdApi = Object.freeze({
@@ -730,7 +759,7 @@ export const TaskRunId: TaskRunIdApi = Object.freeze({
     const res = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(text));
 
     if (!res.ok || typeof res.value !== "string") {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeTaskRunIdRaw(text, res.value));
@@ -742,7 +771,7 @@ export const WorkflowRunId: WorkflowRunIdApi = Object.freeze({
     const res = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(text));
 
     if (!res.ok || typeof res.value !== "string") {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeWorkflowRunIdRaw(text, res.value));
@@ -754,7 +783,7 @@ export const QuarantineId: QuarantineIdApi = Object.freeze({
     const res = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(text));
 
     if (!res.ok) {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeQuarantineId(text));
@@ -766,7 +795,7 @@ export const WorkerId: WorkerIdApi = Object.freeze({
     const res = unwrapSync("parseWorkerId", () => getAddon().parseWorkerId(text));
 
     if (!res.ok || typeof res.value !== "number") {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeWorkerIdFromText(text, res.value));
@@ -778,7 +807,7 @@ export const FeedPosition: FeedPositionApi = Object.freeze({
     const res = unwrapSync("parseFeedPosition", () => getAddon().parseFeedPosition(text));
 
     if (!res.ok) {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeFeedPosition(text));
@@ -790,7 +819,7 @@ export const ChangeToken: ChangeTokenApi = Object.freeze({
     const res = unwrapSync("parseChangeToken", () => getAddon().parseChangeToken(text));
 
     if (!res.ok || typeof res.value !== "string") {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makeChangeToken(res.value));
@@ -802,7 +831,7 @@ export const PageCursor: PageCursorApi = Object.freeze({
     const res = unwrapSync("parsePageCursor", () => getAddon().parsePageCursor(text));
 
     if (!res.ok || typeof res.value !== "string") {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_CODES, res);
     }
 
     return ok(makePageCursor(res.value));
@@ -834,7 +863,7 @@ export const DeferredCall: DeferredCallApi = Object.freeze({
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
     if (!res.ok) {
-      return invalidTextCall(res.code, res.detail);
+      return invalidTextCall(PARSE_DEFERRED_CODES, res);
     }
 
     if (typeof res.verb !== "string") {
@@ -911,7 +940,7 @@ function lostRunsOf(text: string): Ok<LostRunsFacts> | Err<InvalidCall<ParseLost
   const found = unwrapSync("lostCallRuns", () => getAddon().lostCallRuns(text));
 
   if (!found.ok) {
-    return invalidTextCall<ParseLostInvalid>(found.code, found.detail);
+    return invalidTextCall(PARSE_LOST_CODES, found);
   }
 
   const runs = found.runs ?? [];
@@ -963,7 +992,7 @@ function parseLostCallText(
   const res = unwrapSync("lostCallSubtag", () => getAddon().lostCallSubtag(text));
 
   if (!res.ok || typeof res.value !== "string") {
-    return invalidTextCall<ParseLostInvalid>(res.code, res.detail);
+    return invalidTextCall(PARSE_LOST_CODES, res);
   }
 
   if (expectedSubtag !== undefined && res.value !== expectedSubtag) {

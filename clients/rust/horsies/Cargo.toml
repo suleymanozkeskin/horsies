@@ -67,3 +67,8 @@ harness = false
 name = "isolated_step_reruns_live"
 path = "tests/isolated_step_reruns_live.rs"
 harness = false
+
+[[test]]
+name = "child_boot_failure_live"
+path = "tests/child_boot_failure_live.rs"
+harness = false

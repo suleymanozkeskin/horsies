@@ -118,16 +118,22 @@ fn definition_defaults_of(defaults: &CoreDefinitionDefaults) -> DefinitionDefaul
     }
 }
 
+/// One problem or finding as a text: its code, its subject and its detail.
+pub(crate) fn item_text(problem: &ConfigProblem) -> String {
+    format!(
+        "{} [{}]: {}",
+        problem.code.text(),
+        problem.subject,
+        problem.detail
+    )
+}
+
 /// The `InvalidConfig` of `problems`: the list, and a detail text that names every item.
 pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) -> InvalidConfig {
     let mut detail = format!("invalid horsies config ({} item(s))", problems.len());
     for problem in &problems {
-        detail.push_str(&format!(
-            "; {} [{}]: {}",
-            problem.code.text(),
-            problem.subject,
-            problem.detail
-        ));
+        detail.push_str("; ");
+        detail.push_str(&item_text(problem));
     }
     InvalidConfig {
         problems,

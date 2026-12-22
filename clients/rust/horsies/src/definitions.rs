@@ -2063,7 +2063,7 @@ impl SchedulePattern {
         let pattern = self
             .pattern
             .parse_core(CallName::Parse)
-            .map_err(narrow_fire_times)?;
+            .map_err(crate::link::refused_text::<FireTimesInvalid>)?;
         horsies_core::definitions::fire_times_between(
             &pattern,
             timezone.name(),
@@ -3662,6 +3662,32 @@ mod tests {
             .fire_times(chrono_tz::UTC, start, end, 10)
             .expect_err("no days");
         assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed);
+    }
+
+    /// `fire_times` lists no code for the size of a text.
+    #[test]
+    fn a_cron_text_outside_its_bound_is_refused_as_malformed_with_its_size() {
+        let on = |day| {
+            chrono::Utc
+                .with_ymd_and_hms(2030, 1, day, 0, 0, 0)
+                .single()
+                .expect("a time")
+        };
+        let fire_times_of =
+            |text: &str| SchedulePattern::cron(text).fire_times(chrono_tz::UTC, on(1), on(4), 10);
+        let of_the_bound = format!("{:<255}", "30 9 * * *");
+        let fires = fire_times_of(&of_the_bound).expect("a text of 255 bytes");
+        assert_eq!(fires.len(), 3);
+        for size in [0, 256, 5_000] {
+            let refused = fire_times_of(&"*".repeat(size)).expect_err("no pattern");
+            assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed, "{size}");
+            assert_eq!(refused.field, "pattern");
+            let detail = refused.detail;
+            assert!(
+                detail.contains("255") && detail.contains(&size.to_string()),
+                "{detail}"
+            );
+        }
     }
 
     #[test]
