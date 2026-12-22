@@ -493,14 +493,6 @@ deployment.
   `wk_...`, the form of `to_text()` of each id, in text lines, in JSON lines
   and in the records that reach Python `logging` or the TypeScript log sink.
   In a JSON line `worker_id` is text, not a number.
-- **Trace spans write ids in the API text form.** Every id attribute of a span
-  (`horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.task.id`,
-  `horsies.worker.id`) holds the text of `to_text()` of the id (`wr_...`,
-  `tr_...`, `wk_...`), the form of the log fields. `horsies.worker.id` is text
-  on every span, also on a wake-up span.
-- **One step number on the attempt span.** `horsies.step.seq` replaces
-  `horsies.workflow.node` of 0.8.2. It counts from 1: the step number of
-  `app.steps` and of the log field `step_seq`.
 - **JSON logs in the Python worker.** `Telemetry(logs=LogFormat.JSON)` makes
   the Python worker and its child processes write the core records as JSON
   lines on standard error, with the keys of the Rust worker. Python `logging`
@@ -720,15 +712,6 @@ deployment.
   against the wake-up deadline could move the end write into the
   database-call phase, and repeated inline overruns did not count toward
   `wake_up_crash_limit`.
-- **A wait returns at its `until` bound on a worker with a long linger.** A
-  wake-up that waits for a running step keeps its seat for `linger`. It now
-  ends its linger when the run is due: at the bound of the wait, at the run
-  deadline or at the end of the end window. Before, a linger of 20 s and a
-  bound of 3 s gave the answer after 20 s.
-- **A lost connection at the write of a step's end costs one wake-up.** A
-  database failure there now keeps its class, so the next wake-up runs the
-  step again. Before, it ended the child process with every run in it, and as
-  many failures as `wake_up_crash_limit` quarantined the run.
 
 ## [0.8.2] - 2026-11-30
 
