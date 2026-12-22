@@ -286,6 +286,7 @@ check TASK_BODY_MISSING: PASSING
 check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
 ```
 
 A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.

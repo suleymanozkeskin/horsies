@@ -1793,7 +1793,7 @@ async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<
     }
 }
 
-async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
+pub(in crate::broker::ops) async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
     send_run_of(fx, "plain_task").await
 }
 

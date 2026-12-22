@@ -25,7 +25,7 @@ use horsies_core::operations::wire::families::commands::{
 use horsies_core::operations::wire::families::feed_ops::{
     DrainWorkerRequest, ListRunsRequest, ReasonWire, RegisteredWorkflowRequest, VersionWire,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::calls::reason_of_invalid;
 use crate::client::{ClientShared, PageRequest, RunFilter};
@@ -34,7 +34,7 @@ use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{AnyRefusal, RefusalForm, any_refusal, from_any, refusal_of};
+use crate::refusal_map::{any_refusal, from_any, refusal_of, AnyRefusal, RefusalForm};
 use crate::registry::{CodeScheduleEntry, ListKind, PatternData, Registry, ScheduleTargetKind};
 use crate::runs::*;
 use crate::state_map::{
@@ -223,9 +223,9 @@ async fn named_command<O, N: crate::refusal_map::FromAnyRefusal>(
 ) -> CommandOutcome<N>
 where
     O: horsies_core::operations::wire::operation::WireOperation<
-            Request = NamedCommandArgs,
-            Answer = horsies_core::operations::commands::types::CommandApplied,
-        >,
+        Request = NamedCommandArgs,
+        Answer = horsies_core::operations::commands::types::CommandApplied,
+    >,
 {
     let name = match wire::registered_name(call, "name", name) {
         Ok(name) => name,
@@ -1229,6 +1229,7 @@ fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) ->
         Core::FeedSequencerLag => HealthCheckName::FeedSequencerLag,
         Core::PinnedRanges => HealthCheckName::PinnedRanges,
         Core::EndingRuns => HealthCheckName::EndingRuns,
+        Core::UnservedRoutes => HealthCheckName::UnservedRoutes,
     }
 }
 
@@ -1403,7 +1404,7 @@ pub(crate) async fn replay_test(
     max_runs: u32,
 ) -> Result<ReplayAnswer, ReplayTestReason> {
     use horsies_core::operations::ops::replay_test::{
-        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayReachedStep, ReplayTest,
+        ReplayReachedStep, ReplayTest, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
     };
     use horsies_core::operations::wire::families::feed_ops::ReplayTestRequest;
     let max_runs_wire =

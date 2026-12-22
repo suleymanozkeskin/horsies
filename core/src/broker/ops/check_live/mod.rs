@@ -408,4 +408,4 @@ pub async fn check_live(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::broker::ops) mod tests;

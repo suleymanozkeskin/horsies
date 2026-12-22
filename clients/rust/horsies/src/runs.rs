@@ -2277,6 +2277,8 @@ pub enum HealthCheckName {
     PinnedRanges,
     /// Ending workflow runs drain within their end windows.
     EndingRuns,
+    /// A live worker serves each queue and execution mode with due work.
+    UnservedRoutes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

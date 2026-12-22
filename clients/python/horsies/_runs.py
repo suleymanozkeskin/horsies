@@ -1557,6 +1557,7 @@ class HealthCheckName(Enum):
     PINNED_RANGES = 'PINNED_RANGES'
     TASK_BODY_MISSING = 'TASK_BODY_MISSING'
     ENDING_RUNS = 'ENDING_RUNS'
+    UNSERVED_ROUTES = 'UNSERVED_ROUTES'
 
 
 class HealthCheckStatus(Enum):

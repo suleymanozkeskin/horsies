@@ -11422,7 +11422,7 @@ export interface ReadHealthAnsChildExitsItem {
 }
 
 export interface ReadHealthAnsChecksItem {
-  readonly name: "SCHEMA" | "FUTURE_ID_RANGES" | "FEED_READER_LAG" | "TASK_BODY_MISSING" | "FEED_SEQUENCER_LAG" | "PINNED_RANGES" | "ENDING_RUNS";
+  readonly name: "SCHEMA" | "FUTURE_ID_RANGES" | "FEED_READER_LAG" | "TASK_BODY_MISSING" | "FEED_SEQUENCER_LAG" | "PINNED_RANGES" | "ENDING_RUNS" | "UNSERVED_ROUTES";
   readonly status: "PASSING" | "FAILING";
   readonly detail: string;
 }
@@ -43708,7 +43708,7 @@ function decReadHealthAnsChecksItem(raw: WireJson | undefined, dec: WireDecoder)
   }
 
   const rawName = obj["name"];
-  const fName = dec.expectChoice(rawName, ["SCHEMA", "FUTURE_ID_RANGES", "FEED_READER_LAG", "TASK_BODY_MISSING", "FEED_SEQUENCER_LAG", "PINNED_RANGES", "ENDING_RUNS"] as const, "ReadHealthAnsChecksItem.name");
+  const fName = dec.expectChoice(rawName, ["SCHEMA", "FUTURE_ID_RANGES", "FEED_READER_LAG", "TASK_BODY_MISSING", "FEED_SEQUENCER_LAG", "PINNED_RANGES", "ENDING_RUNS", "UNSERVED_ROUTES"] as const, "ReadHealthAnsChecksItem.name");
 
   if (!Object.hasOwn(obj, "status")) {
     throw new WireDecodeError("missing member ReadHealthAnsChecksItem.status");

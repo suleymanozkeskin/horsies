@@ -1682,7 +1682,9 @@ export type HealthCheckName =
   /** Reports tasks claimed and released because no worker registered their body. */
   | "TASK_BODY_MISSING"
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
-  | "ENDING_RUNS";
+  | "ENDING_RUNS"
+  /** Reports due work on a queue and execution mode that no live worker serves. */
+  | "UNSERVED_ROUTES";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {
   readonly name: HealthCheckName;

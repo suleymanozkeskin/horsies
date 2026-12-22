@@ -13890,7 +13890,7 @@ class ReadHealthAnsChildExitsItem:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReadHealthAnsChecksItem:
-    name: Literal['SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS']
+    name: Literal['SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES']
     status: Literal['PASSING', 'FAILING']
     detail: str
 
@@ -38566,7 +38566,7 @@ def _dec_ReadHealthAnsChecksItem(raw: object, dec: WireDecoder) -> ReadHealthAns
     if 'name' not in obj:
         raise WireDecodeError(f'missing member ReadHealthAnsChecksItem.name')
     raw_v = obj['name']
-    f_name = cast('Literal[\'SCHEMA\', \'FUTURE_ID_RANGES\', \'FEED_READER_LAG\', \'TASK_BODY_MISSING\', \'FEED_SEQUENCER_LAG\', \'PINNED_RANGES\', \'ENDING_RUNS\']', dec.expect_choice(raw_v, ('SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS',), 'ReadHealthAnsChecksItem.name'))
+    f_name = cast('Literal[\'SCHEMA\', \'FUTURE_ID_RANGES\', \'FEED_READER_LAG\', \'TASK_BODY_MISSING\', \'FEED_SEQUENCER_LAG\', \'PINNED_RANGES\', \'ENDING_RUNS\', \'UNSERVED_ROUTES\']', dec.expect_choice(raw_v, ('SCHEMA', 'FUTURE_ID_RANGES', 'FEED_READER_LAG', 'TASK_BODY_MISSING', 'FEED_SEQUENCER_LAG', 'PINNED_RANGES', 'ENDING_RUNS', 'UNSERVED_ROUTES',), 'ReadHealthAnsChecksItem.name'))
     if 'status' not in obj:
         raise WireDecodeError(f'missing member ReadHealthAnsChecksItem.status')
     raw_v = obj['status']

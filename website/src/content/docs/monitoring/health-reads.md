@@ -14,7 +14,7 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 |------|-------|
 | `app.state(run)` | The state of one run. |
 | `app.ops.list_runs(filter, page_size=..., after=None)` | A page of runs. |
-| `app.ops.health()` | The workers and the seven health checks of the cluster. |
+| `app.ops.health()` | The workers and the eight health checks of the cluster. |
 | `app.ops.database_time()` | The clock of the database. |
 | `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
 | `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
@@ -207,6 +207,7 @@ check TASK_BODY_MISSING: PASSING
 check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
 failing checks: 0
 feed events: TaskRunEndedEvent, TaskRunSentEvent
 ```
@@ -246,6 +247,7 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for 10 minutes, or its end window ended more than 60 seconds ago and the run has not moved to ending. |
+| `UNSERVED_ROUTES` | Due work waits on a queue and an execution mode that no live worker serves, or whose live workers have no seat in service. |
 
 `FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_NOT_OPEN`; repeat the call after the pass ends. The scheduler defers its own fire until then. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is a `WorkerFacts`, and the check passes.
 
