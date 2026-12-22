@@ -42,6 +42,12 @@ class FinanceApproval(horsies.Signal):
     approver: str
 
 
+@horsies.signal('sig03_race_signal', buffer_limit=1)
+@dataclass(frozen=True)
+class RaceSignal(horsies.Signal):
+    label: str
+
+
 @dataclass(frozen=True)
 class Expense:
     expense_id: str
@@ -70,14 +76,27 @@ class PayIn:
 
 
 @dataclass(frozen=True)
+class RaceIn:
+    label: str
+    timeout_ms: int
+
+
+@dataclass(frozen=True)
+class RaceDone:
+    label: str
+
+
+@dataclass(frozen=True)
 class Program:
     mode: Mode
     definitions: horsies.Definitions
     expense_approval: horsies.Graph[Expense, Payment]
+    signal_race: horsies.Graph[RaceIn, RaceDone]
     submit: horsies.Task[Label, Done, Any]
     pay: horsies.Task[PayIn, Payment, Any]
     book: horsies.Task[Expense, Done, Any]
     audit: horsies.Task[AuditIn, Audited, Any]
+    race_observe: horsies.Task[RaceDone, RaceDone, Any]
 
 
 @functools.cache
@@ -103,6 +122,26 @@ def program(mode: Mode) -> Program:
         await ledger.apply_effect_async('audit', value.expense_id, facts_of(attempt))
         return horsies.Ok(Audited(expense_id=value.expense_id))
 
+    @horsies.task('sig03_race_observe', execution=execution, timeout=BODY_TIMEOUT)
+    async def race_observe(attempt: horsies.AsyncAttempt, value: RaceDone) -> horsies.TaskResult[RaceDone]:
+        await ledger.record_start_async('race_observe', value.label, facts_of(attempt))
+        await ledger.apply_effect_async('race_observe', value.label, facts_of(attempt))
+        return horsies.Ok(value)
+
+    @horsies.graph(
+        'sig03_signal_race', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(RaceIn(label='check', timeout_ms=1000),), signals=(RaceSignal,),
+    )
+    def signal_race(g: horsies.GraphBuilder, value: RaceIn) -> horsies.GraphEnd[RaceDone]:
+        wait = g.signal_wait(
+            'wait', RaceSignal, until=timedelta(milliseconds=value.timeout_ms), match_key=value.label,
+        )
+        observe = g.task(
+            'observe', race_observe, RaceDone(label=value.label),
+            waits_for=horsies.AllOf(wait.ended()),
+        )
+        return g.end(output=observe, completes_when=horsies.AllOf(observe))
+
     @horsies.graph(
         'sig03_expense_approval', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Expense(expense_id='check'),), signals=(ManagerApproval, FinanceApproval),
@@ -127,10 +166,12 @@ def program(mode: Mode) -> Program:
         )
         return g.end(output=paid, completes_when=horsies.AllOf(paid, audited, booked.ended()))
 
-    definitions = horsies.Definitions(tasks=(submit, pay, book, audit), workflows=(expense_approval,))
+    definitions = horsies.Definitions(
+        tasks=(submit, pay, book, audit, race_observe), workflows=(expense_approval, signal_race),
+    )
     return Program(
-        mode=mode, definitions=definitions, expense_approval=expense_approval, submit=submit, pay=pay, book=book,
-        audit=audit,
+        mode=mode, definitions=definitions, expense_approval=expense_approval, signal_race=signal_race,
+        submit=submit, pay=pay, book=book, audit=audit, race_observe=race_observe,
     )
 
 
