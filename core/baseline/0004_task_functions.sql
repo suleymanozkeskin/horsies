@@ -564,7 +564,11 @@ BEGIN
         RETURN;
     END IF;
 
-    v_next := greatest(v_now, v_taken + coalesce(v_limit.place_reuse_after, interval '0'));
+    -- A holder that ends before it may use its place used none of the rate: the place is free from that same time.
+    v_next := CASE
+        WHEN v_taken > v_now THEN v_taken
+        ELSE greatest(v_now, v_taken + coalesce(v_limit.place_reuse_after, interval '0'))
+    END;
 
     IF v_key.places > v_limit.max_open THEN
         -- Limit was reduced: delete this excess place instead of reassigning or freeing it.

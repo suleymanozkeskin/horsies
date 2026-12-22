@@ -356,7 +356,8 @@ CREATE TABLE horsies_run_limits (
     run_limit_id integer NOT NULL,
     max_open integer NOT NULL,            -- the most limited runs of one key that hold a place at once
     place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else at the later of its
-                                          -- holder's end and its take plus this length (a rate)
+                                          -- holder's end and its take plus this length (a rate); a holder that ends
+                                          -- before it may use its place leaves the place free from that same time
     when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
     name text NOT NULL,
     key_field text NULL,                  -- the top-level input field that keys the limit (a binding of scope 2 reads its
