@@ -36,7 +36,7 @@ fn task_starter(id: Uuid) -> Value {
 async fn sent_task_run() -> TaskRunRecord {
     let fx = TaskSendFixture::new().await;
     let id = send_plain_task(&fx).await;
-    match read_task_run_detail(&fx.pool, StatementLog::Off, id, None, None, None)
+    match read_task_run_detail(&fx.core, StatementLog::Off, id, None, None, None)
         .await
         .expect("the task run read")
     {
