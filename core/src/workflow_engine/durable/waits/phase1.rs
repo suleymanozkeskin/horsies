@@ -51,6 +51,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
+use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     register_change_waiters_in_tx, ChangeWaiterRegistration,
@@ -59,7 +60,7 @@ use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::waits::answers::{
     load_answer_sizes_in_tx, load_member_answers_in_tx, AnswerInserts, AnswerSizes, AnsweredWait,
-    MemberPosition,
+    MemberPosition, RecordRoom,
 };
 use crate::workflow_engine::durable::waits::confirmed::{read_change_items_in, EarlyLook};
 use crate::workflow_engine::durable::waits::frontier_record::registration_of;
@@ -698,6 +699,7 @@ async fn store_arrived_answers(
         waiter: wait.run,
         open,
         answered,
+        room: RecordRoom::of(change_members(open).count(), STORED_WRAPPER_MAXIMUM),
         inserts: AnswerInserts::of(step),
         waiting: Vec::new(),
     };
@@ -759,6 +761,8 @@ struct ArrivedReads<'a> {
     open: &'a OpenWait,
     /// The members with a stored answer, and those with an answer in `inserts`.
     answered: &'a mut AnswerSizes,
+    /// The room of the record of the wait for answers with their values.
+    room: RecordRoom,
     inserts: AnswerInserts,
     /// The members that wait again.
     waiting: Vec<ChangeWaiterRegistration>,
@@ -779,10 +783,12 @@ impl ArrivedReads<'_> {
     ) -> Result<(), BrokerError> {
         match read {
             ChangeMemberRead::Answered(answer) => {
+                let answer = self.answered.take(index, answer, self.room)?;
                 let member = MemberPosition::of_index(index)?;
-                let inserts = &mut self.inserts;
-                let stored_bytes = inserts.add_in(tx, log, member, &answer, deadline).await?;
-                self.answered.insert(index, stored_bytes);
+                let _stored_bytes = self
+                    .inserts
+                    .add_in(tx, log, member, &answer, deadline)
+                    .await?;
             }
             ChangeMemberRead::Waiting(token) => {
                 let member = &self.open.stored.members[index];

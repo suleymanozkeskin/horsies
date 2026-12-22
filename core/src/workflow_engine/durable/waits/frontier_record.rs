@@ -19,7 +19,9 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
+};
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
@@ -37,7 +39,7 @@ use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
 use crate::workflow_engine::durable::waits::answers::{
-    AnswerInserts, AnsweredWait, MemberPosition,
+    AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
 };
 use crate::workflow_engine::durable::waits::store::{
     durable_step_kind, give_each_member_its_item_in_tx, insert_open_wait_step_in_tx,
@@ -551,11 +553,20 @@ impl DurableContext {
         unended_work: i32,
         deadline: WorkDeadline,
     ) -> Result<AnswerAtCall, DurableBodyError> {
+        let other_runs = stored.members.iter().filter_map(StoredMember::other_run_id);
+        let room = RecordRoom::of(other_runs.count(), STORED_WRAPPER_MAXIMUM);
+        let mut sizes = AnswerSizes::default();
         let mut answered: Vec<(usize, StoredChangeAnswer)> = Vec::new();
         let mut waiting: Vec<(usize, SeenToken)> = Vec::new();
         for (index, member) in stored.members.iter().enumerate() {
             match read_change_member_in_tx(tx, self.log, member, deadline).await? {
-                Some(ChangeMemberRead::Answered(answer)) => answered.push((index, answer)),
+                Some(ChangeMemberRead::Answered(answer)) => {
+                    let answer = match stored.kind {
+                        StoredWaitKind::First => answer,
+                        StoredWaitKind::All => sizes.take(index, answer, room)?,
+                    };
+                    answered.push((index, answer));
+                }
                 Some(ChangeMemberRead::Waiting(token)) => waiting.push((index, token)),
                 None => {}
             }

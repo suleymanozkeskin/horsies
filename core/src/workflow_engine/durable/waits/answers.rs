@@ -118,6 +118,32 @@ impl MemberPosition {
 /// The answered members of one open wait, by position (codec-free stored form).
 pub(in crate::workflow_engine::durable) type AnsweredMembers = BTreeMap<usize, StoredChangeAnswer>;
 
+/// The room that the record of a wait for all keeps for each other-run member:
+/// the end of its run with no value, its position, and the longer slot numbers
+/// of a large record. All three together have less than 100 bytes.
+const ROOM_OF_EACH_MEMBER: usize = 128;
+
+/// The most bytes of stored answers that the one record of a wait takes with
+/// their values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workflow_engine::durable) struct RecordRoom(usize);
+
+impl RecordRoom {
+    /// The room of a wait on `other_runs` other-run members whose record has at
+    /// most `record_maximum` bytes. Each member, and the header of the record,
+    /// keeps [`ROOM_OF_EACH_MEMBER`], so the answers of a wait on ends always
+    /// fit. Pure.
+    pub(in crate::workflow_engine::durable) const fn of(
+        other_runs: usize,
+        record_maximum: usize,
+    ) -> Self {
+        let kept = other_runs
+            .saturating_add(1)
+            .saturating_mul(ROOM_OF_EACH_MEMBER);
+        Self(record_maximum.saturating_sub(kept))
+    }
+}
+
 /// The answered members of one open wait, by position, each with the size of
 /// its stored answer.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -138,6 +164,34 @@ impl AnswerSizes {
         stored_bytes: usize,
     ) {
         let _first = self.0.insert(member, stored_bytes);
+    }
+
+    /// `answer` of the member at `member` as the record of the wait holds it
+    /// beside the answers that are here, and its size among them. The end of a
+    /// run whose value has no room gives
+    /// [`StoredChangeAnswer::EndedValueTooLarge`]. So the values are taken in
+    /// the order in which the ends are read, and the stored copies of one wait
+    /// never pass its record. Another answer has no form without its value: it
+    /// stays, and [`Self::fit_in_one_record`] finds a sum over the bound.
+    ///
+    /// Errors: an answer whose size cannot be read.
+    pub(in crate::workflow_engine::durable) fn take(
+        &mut self,
+        member: usize,
+        answer: StoredChangeAnswer,
+        room: RecordRoom,
+    ) -> Result<StoredChangeAnswer, ContractBreach> {
+        let size_of = |answer: &StoredChangeAnswer| {
+            answer.member_answer_bytes().map_err(answer_did_not_encode)
+        };
+        let bytes = size_of(&answer)?;
+        let taken = self.0.values().copied().fold(0, usize::saturating_add);
+        let answer = match answer.end_without_value() {
+            Some(end) if taken.saturating_add(bytes) > room.0 => end,
+            Some(_) | None => answer,
+        };
+        self.insert(member, size_of(&answer)?);
+        Ok(answer)
     }
 
     /// Whether the answers can fit in the one record of the wait: the record
@@ -491,8 +545,11 @@ pub(in crate::workflow_engine::durable) async fn delete_member_answers_in_tx(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::catalog::{CancelCause, WorkflowRunState};
-    use crate::workflow_engine::durable::journal_state::StoredObservedFact;
+    use crate::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
+    use crate::workflow_engine::change_waiters::TaskEndOutcome;
+    use crate::workflow_engine::durable::journal_state::{
+        StoredObservedFact, StoredRecordedWaitAnswer,
+    };
 
     #[test]
     fn a_member_position_covers_zero_to_the_member_maximum_minus_one() {
@@ -514,6 +571,98 @@ mod pure_tests {
             .expect_err("one byte above the bound");
         assert!(cause.contains("3 members"), "{cause}");
         assert!(sizes.contains(2) && !sizes.contains(3) && !sizes.is_empty());
+    }
+
+    /// The end of a member whose task run completed with `bytes` bytes.
+    fn completed_with(bytes: usize) -> StoredChangeAnswer {
+        StoredChangeAnswer::Observed(StoredObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Completed,
+            ended_at: DateTime::<Utc>::from_timestamp_micros(2_000_000).expect("ts"),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: None,
+            stored_result: Some(vec![b'1'; bytes]),
+        })
+    }
+
+    #[test]
+    fn a_value_with_no_room_beside_the_answers_before_it_is_left_out_and_the_record_is_in_its_bound(
+    ) {
+        const RECORD_MAXIMUM: usize = 8192;
+        let values = [3000, 3000, 3000, 10];
+        let room = RecordRoom::of(values.len(), RECORD_MAXIMUM);
+        let mut sizes = AnswerSizes::default();
+        let answers: Vec<(usize, StoredChangeAnswer)> = values
+            .into_iter()
+            .map(completed_with)
+            .enumerate()
+            .map(|(member, answer)| (member, sizes.take(member, answer, room).expect("a size")))
+            .collect();
+        let without_value = StoredChangeAnswer::EndedValueTooLarge {
+            end: RunEndKind::Completed,
+        };
+        let expected = [
+            completed_with(3000),
+            completed_with(3000),
+            without_value,
+            completed_with(10),
+        ];
+        assert_eq!(
+            answers,
+            expected.into_iter().enumerate().collect::<Vec<_>>()
+        );
+        let record = StoredRecordedWaitAnswer::AllEnded { changes: answers };
+        let encoded = record.encode().expect("the answer fits its record");
+        assert!(encoded.len() <= RECORD_MAXIMUM, "{} bytes", encoded.len());
+        let read = StoredRecordedWaitAnswer::decode(&encoded).expect("the record reads");
+        assert_eq!(read, record);
+    }
+
+    #[test]
+    fn the_ends_of_the_member_maximum_fit_in_a_record_with_room_for_no_value() {
+        let members = WAIT_MEMBER_MAXIMUM;
+        let record_maximum = (members + 1) * ROOM_OF_EACH_MEMBER;
+        let room = RecordRoom::of(members, record_maximum);
+        let mut sizes = AnswerSizes::default();
+        let expired = StoredChangeAnswer::Observed(StoredObservedFact::WorkflowEnded {
+            state: WorkflowRunState::Expired,
+            ended_at: DateTime::<Utc>::from_timestamp_micros(2_000_000).expect("ts"),
+            cancel_cause: None,
+            deadline_cause: Some(DeadlineCause::WorkflowRunDeadlinePassed),
+            failure: None,
+            stored_result: None,
+            codec_root: Uuid::from_u128(1),
+        });
+        let changes: Vec<(usize, StoredChangeAnswer)> = (0..members)
+            .map(|member| {
+                let answer = sizes.take(member, expired.clone(), room).expect("a size");
+                (member, answer)
+            })
+            .collect();
+        let end = RunEndKind::DeadlinePassed;
+        assert_eq!(
+            changes.last(),
+            Some(&(members - 1, StoredChangeAnswer::EndedValueTooLarge { end }))
+        );
+        let encoded = StoredRecordedWaitAnswer::AllEnded { changes }
+            .encode()
+            .expect("the answer fits its record");
+        assert!(encoded.len() <= record_maximum, "{} bytes", encoded.len());
+    }
+
+    #[test]
+    fn a_reply_with_no_room_stays_and_the_sum_names_the_bound() {
+        let reply = StoredChangeAnswer::Replied {
+            stored_value: vec![b'1'; 100],
+            codec_root: Uuid::from_u128(1),
+        };
+        let mut sizes = AnswerSizes::default();
+        let taken = sizes
+            .take(0, reply.clone(), RecordRoom::of(1, 0))
+            .expect("a size");
+        assert_eq!(taken, reply);
+        sizes.insert(1, STORED_WRAPPER_MAXIMUM);
+        assert!(sizes.fit_in_one_record().is_err());
     }
 
     #[test]

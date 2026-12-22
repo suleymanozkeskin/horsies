@@ -1448,6 +1448,11 @@ fn decode_change_end<R: RunRef>(
     answer: horsies_core::host::ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<RunEndAnswer<R>, R::ChangeOfEndReason> {
+    if let horsies_core::host::ChangeAnswer::EndedValueTooLarge { end } = answer {
+        return Ok(RunEndAnswer::RunEndedValueTooLarge(RunEndedValueTooLarge {
+            end: crate::mirror::run_end_kind_of_core(end),
+        }));
+    }
     R::change_end_decode(kind, answer, codec).map(RunEndAnswer::Ended)
 }
 

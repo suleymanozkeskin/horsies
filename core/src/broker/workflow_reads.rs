@@ -523,7 +523,7 @@ pub enum SucceededEnvelope {
     /// through the value codec under this role.
     StoredValue(CodecRole),
     /// The answer of a recorded call or a recorded wait: a form that the
-    /// journal of the run defines (a JSON record, an `HJR1` or an `HWA2`
+    /// journal of the run defines (a JSON record, an `HJR1` or an `HWA3`
     /// frame). It carries no codec header, so the step read does not decode it
     /// as a value; the step reads as ended with no value.
     RecordedAnswer,

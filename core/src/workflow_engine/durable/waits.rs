@@ -51,7 +51,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::{
@@ -313,6 +313,9 @@ pub enum ChangeAnswer {
     },
     /// The receiver holds no signal of the sent identity.
     ReplySignalNotFound,
+    /// The run ended, and the record of the wait had no room for its value
+    /// beside the answers that it held: a read outside the run gives it.
+    EndedValueTooLarge { end: RunEndKind },
 }
 
 /// The answer of a wait for first.

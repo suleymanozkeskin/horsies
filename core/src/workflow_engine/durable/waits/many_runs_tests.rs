@@ -1,6 +1,6 @@
 //! Live PostgreSQL tests of waits on more other runs than one transaction
 //! locks: the call, the groups of the wake-ups after it, what comes first, and
-//! the end of a run whose answer does not fit its record.
+//! the values that one answer records.
 
 #![deny(
     clippy::too_many_lines,
@@ -579,47 +579,26 @@ async fn a_wait_for_first_takes_the_member_maximum_of_other_runs() {
     assert_eq!(vec![runs[member].task_run_id], ended);
 }
 
-/// One more value than the stored form of a wait answer counts.
-const VALUES_ABOVE_ONE_RECORD: usize = 256;
+/// More members than one byte counts.
+const MORE_THAN_ONE_BYTE_COUNTS: usize = 256;
 
-/// Every member has its stored answer, and the answers do not fit in the one
-/// record of the wait. The run gets one closed end that names the step and the
-/// bound. No wake-up fails, because a failed wake-up ends its child process.
 #[tokio::test]
-async fn an_answer_with_more_values_than_its_record_counts_quarantines_the_run() {
+async fn a_wait_for_all_records_a_value_of_each_of_more_runs_than_one_byte_counts() {
     let h = harness().await;
-    let runs = send_tasks(&h, "t.echo", VALUES_ABOVE_ONE_RECORD).await;
+    let runs = send_tasks(&h, "t.echo", MORE_THAN_ONE_BYTE_COUNTS).await;
     let members: Vec<WaitMemberRequest> = runs.iter().copied().map(end_of).collect();
     let run = h.start_graph(WAITER, 1, b"{}").await;
     let seen = SeenAll::default();
     suspends(&h, all_of(&members, &seen)).await;
     store_an_answer_of_each(&h, run, runs.len()).await;
+    completes(&h, all_of(&members, &seen)).await;
 
-    let outcome = wake_up(&h, StatementLog::Off, all_of(&members, &seen)).await;
-    assert!(
-        matches!(
-            outcome,
-            Ok(DurableTurnOutcome::Quarantined {
-                reason: QuarantineReason::RecordUnreadable,
-                ..
-            })
-        ),
-        "got {outcome:?}"
-    );
-    let detail: Vec<u8> =
-        h.db.client()
-            .query_one(
-                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
-                &[&run],
-            )
-            .await
-            .expect("read the run")
-            .get(0);
-    let detail = String::from_utf8_lossy(&detail).into_owned();
-    assert!(
-        detail.contains("wait step 1") && detail.contains("255"),
-        "{detail}"
-    );
+    let answer = seen.lock().expect("seen").take();
+    let Some(WaitAllAnswer::AllEnded { members: answers }) = answer else {
+        panic!("expected every answer, got {answer:?}");
+    };
+    let results: Vec<Option<Vec<u8>>> = answers.into_iter().map(result_of_ended_task).collect();
+    assert_eq!(results, vec![Some(plain_stored(b"1")); runs.len()]);
 }
 
 /// Stores the end with a value of each of the `members` members of wait step 1.
