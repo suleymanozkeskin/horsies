@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { makeDeclaredError, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
+import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
@@ -98,6 +98,19 @@ describe("the answer for the end of a task body", () => {
       () => encodeTaskResultToNativeAnswer(returned, h.int(), [], new OutcomeLedger()),
       /nests deeper than 300 levels/,
     );
+  });
+
+  it("a StopRequested returned by a task body encodes as kind STOP_REQUESTED", () => {
+    const ledger = new OutcomeLedger();
+    const stop = makeOutcome(
+      "STOP_REQUESTED",
+      { cause: "WORKER_DRAINING", requestedAt: new Date("2026-12-22T00:00:00.000Z") },
+      ledger,
+      "attempt.stopRequest",
+    );
+    const answer = encodeTaskResultToNativeAnswer(stop, h.int(), [], ledger);
+
+    assert.deepEqual(answer, { kind: "STOP_REQUESTED" });
   });
 
   it("a stored input that does not decode is STORED_INPUT_UNREADABLE", () => {

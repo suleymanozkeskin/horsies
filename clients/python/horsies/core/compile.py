@@ -26,7 +26,7 @@ from horsies._outcome_support import (
     judge_body_end,
 )
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
-from horsies._outcomes import Err, Ok
+from horsies._outcomes import Err, Ok, StopRequested
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
@@ -705,6 +705,8 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
             )
         code, msg, data_bytes = payload.value
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
+    if isinstance(res, StopRequested):
+        return {'kind': 'STOP_REQUESTED'}
     return _built_in_failure_end(
         BuiltInCode.RETURN_NOT_A_TASK_RESULT, f'the body returned {type(res).__name__}, not Ok or Err'
     )
