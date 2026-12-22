@@ -100,10 +100,12 @@ test("obs_04_durable_detail_warns_near_the_segment_fill_level", async () => {
       const end = await helpers.waitForEnd(app, started.run, { bound: stepBoundPlus(0) });
 
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+
       const detail = await getJson(
         app.ops.webUi({ allowCommands: false }),
         `/api/workflows/${workflowRunIdToUuid(started.run.id)}`,
       );
+
       const run = jsonObject(detail["run"], "run");
       const warningRaw = run["segment_fill_warning"];
 
@@ -131,6 +133,7 @@ test("obs_04_workflow_detail_shows_the_run_key", async () => {
       await helpersH.liveWorkerId(app, worker.pid);
       const web = app.ops.webUi({ allowCommands: false });
       const key = H.Once("obs04-run-key", { keep: H.Duration.hours(1) });
+
       const started = await harness.whenRangeOpen(() =>
         app.startKeyed(prog.child, { label: "keyed" }, { key })
       );
@@ -154,6 +157,7 @@ test("obs_04_workflow_detail_shows_the_run_key", async () => {
       );
 
       const graphKey = H.Once("obs04-graph-key", { keep: H.Duration.hours(1) });
+
       const graphStarted = await harness.whenRangeOpen(() =>
         app.startKeyed(prog.graph, { label: "keyed-graph" }, { key: graphKey })
       );
@@ -165,6 +169,7 @@ test("obs_04_workflow_detail_shows_the_run_key", async () => {
       }
 
       const graphId = workflowRunIdToUuid(graphStarted.run.id);
+
       const graphWaiting = async (): Promise<true | undefined> => {
         const detailNow = await getJson(web, `/api/workflows/${graphId}`);
         const steps = jsonList(detailNow["steps"], "steps");
@@ -228,6 +233,7 @@ test("obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_diff
       const firstId = await workerIdOf(url, worker.pid);
 
       await worker.terminate();
+
       const second = workers.start(CLAIM_LOCATOR, {
         name: "build2",
         env: { [BUILD_VARIABLE]: String(REORDERED_BUILD) },
@@ -246,6 +252,7 @@ test("obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_diff
         app.ops.webUi({ allowCommands: false }),
         `/api/workflows/${workflowRunIdToUuid(run.id)}`,
       );
+
       const runView = jsonObject(detail["run"], "run");
       const steps = jsonList(detail["steps"], "steps").map((item) => jsonObject(item, "step"));
       const seqs = steps.map((step) => Number(step["step_seq"]));
@@ -326,6 +333,7 @@ test("obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait", async () 
       }
 
       let childId: string | undefined;
+
       const childQuarantined = async (): Promise<true | undefined> => {
         const detail = await getJson(web, `/api/workflows/${workflowRunIdToUuid(started.run.id)}`);
         const steps = detail["steps"];
@@ -392,7 +400,9 @@ test("obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait", async () 
         web,
         `/api/run-limits/${obs.LIMIT_NAME}/runs?role=HOLDS_PLACE&key=EVERY_KEY`,
       );
+
       const entries = jsonList(holders["entries"], "entries").map((item) => jsonObject(item, "entry"));
+
       const matching = entries.filter(
         (entry) => jsonObject(entry["run"], "entry run")["run_id"] === quarantinedChildId,
       );

@@ -33,7 +33,8 @@ exclude = [
 
 # The one version of the published crates (`horsies-core`, `horsies-core-derive`, `horsies-check-rules`,
 # `horsies`, `horsies-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
-# dependency between them is the same text; `tools/release_metadata.py` pins that every version agrees.
+# dependency between them is the same text; `clients/python/tests/unit/test_release_metadata.py` checks that every
+# version agrees.
 [workspace.package]
 version = "0.9.0"
 

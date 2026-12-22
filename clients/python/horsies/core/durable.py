@@ -304,15 +304,16 @@ class _UnreadableRecord(BaseException):
         super().__init__(f'{record} ({declared_type}): {cause}')
 
 
+# SAFETY: `tp` is a declared Python type in any typing form (a class, a generic alias, a union); the function reads only its name.
 def _type_text(tp: object) -> str:
     """The name of a declared Python type for the subject of an unreadable record."""
-    for attr in ('__qualname__', '__name__'):
-        value = getattr(tp, attr, None)
-        if isinstance(value, str) and value:
-            return value
+    for name in (getattr(tp, '__qualname__', None), getattr(tp, '__name__', None)):
+        if isinstance(name, str) and name:
+            return name
     return str(tp)
 
 
+# SAFETY: `declared_type` is a declared Python type in any typing form; it goes unchanged to `_type_text`, which reads only its name.
 def _decoded_or_unreadable(
     decoded: Ok[object] | Err[DecodeFailure], record: str, declared_type: object, what: str
 ) -> object:

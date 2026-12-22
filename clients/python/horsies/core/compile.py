@@ -761,6 +761,7 @@ def compile_app_code(
     durable_list: list[BridgeDict] = []
     graph_list: list[BridgeDict] = []
     value_types: list[BridgeDict] = []
+    # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
 
     for t in definitions._tasks:

@@ -727,6 +727,7 @@ function decodedOrUnreadable<T>(decoded: SchemaResult<T>, record: string, declar
 }
 
 function errorDataTypeText(code: string, declaredErrors: readonly AnyErrorDefinition[]): string {
+  // SAFETY: an error definition is built by this package, and its data schema is an optional internal field.
   const matched = declaredErrors.find((errDef) => errDef.code === code) as
     | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
     | undefined;

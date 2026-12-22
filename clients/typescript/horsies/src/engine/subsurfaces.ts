@@ -1668,6 +1668,7 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
 
   for (const workflow of internal._workflows) {
     if (workflow._kind === "DURABLE_FUNCTION") {
+      // SAFETY: a workflow of the kind DURABLE_FUNCTION holds a durable function definition of this package.
       const durable = workflow._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
 
       limits.push({ name: durable.name, version: durable.version, stepLimit: durable._maxStepsPerSegment });
