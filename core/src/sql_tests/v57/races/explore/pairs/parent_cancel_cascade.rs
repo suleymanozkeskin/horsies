@@ -362,6 +362,9 @@ async fn set_up() -> (ParentCancelCascade, GraphTestHarness) {
 /// grandchild after the cascade committed.
 #[tokio::test]
 async fn a_child_starts_no_new_work_after_the_cascade_of_its_parents_cancel_committed() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let (pair, h) = set_up().await;
     let bounds = WalkBounds {
         preemptions: 1,
