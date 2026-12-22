@@ -30,7 +30,8 @@ use crate::broker::registries::HookTargetSpec;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::task::{RawTaskResult, RegisteredTask, TaskErrorCode};
+use crate::core::task::result_blocks::result_over_bound_error;
+use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
 use crate::host::step_statements::{
@@ -214,6 +215,7 @@ pub(crate) async fn run_hosted_inline_step(
         context.value_codec(),
         0,
     ));
+    let task_name = step.task_name.clone();
     let body = move |facts: InlineAttemptFacts, input: Vec<u8>| {
         let attempt = AttemptHandle::direct(
             CallOrigin::InlineStep(InlineStepFence {
@@ -228,7 +230,7 @@ pub(crate) async fn run_hosted_inline_step(
             hosted.faults.clone(),
         )
         .serving_app(AttemptApp::OfClient(hosted.app_facts.clone()));
-        run_task_body(task.clone(), attempt, input)
+        run_task_body(task_name.clone(), task.clone(), attempt, input)
     };
     context
         .inline_step_attempt(
@@ -259,9 +261,11 @@ pub struct DatabaseStepCall {
     pub end_hooks: Vec<HookTargetSpec>,
 }
 
-/// Runs `task` with `attempt` in scope and gives the end that the inline step
-/// records. A panic of the body is an unhandled failure of the attempt.
+/// Runs `task`, the body of the task `task_name`, with `attempt` in scope and
+/// gives the end that the inline step records. A panic of the body is an
+/// unhandled failure of the attempt.
 async fn run_task_body(
+    task_name: String,
     task: RegisteredTask,
     attempt: AttemptHandle,
     input: Vec<u8>,
@@ -297,7 +301,7 @@ async fn run_task_body(
             }
         }
     };
-    inline_end_of(raw)
+    inline_end_of(&task_name, raw)
 }
 
 fn unhandled(message: String) -> InlineStepBodyError {
@@ -307,43 +311,108 @@ fn unhandled(message: String) -> InlineStepBodyError {
     }
 }
 
-/// The end of an inline step from the result of its task body. Pure.
+/// The end of an inline step on the task `task_name`, from the result of its
+/// task body. Pure.
 ///
-/// A custom code is a declared failure. A built-in code (a returned failed
-/// outcome, an output that does not encode) stays the code of the step. The
-/// retry policy of the step decides from the code.
-fn inline_end_of(raw: RawTaskResult) -> Result<Vec<u8>, InlineStepBodyError> {
+/// A result above the bound of a result value fails the step with the error
+/// that it gives a queued attempt. The body gives it in one of two forms: an
+/// output that its blocks refused, or a value whose length is above the bound.
+fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineStepBodyError> {
+    let above_the_bound =
+        || failed_end_of(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match raw {
+        RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => Err(above_the_bound()),
         RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
-        RawTaskResult::OverBound(_) => Err(InlineStepBodyError::Unhandled {
-            message: crate::core::task::result_blocks::result_over_bound_message(),
-            retryable: false,
-        }),
+        RawTaskResult::OverBound(_) => Err(above_the_bound()),
         RawTaskResult::StopRequested => Err(InlineStepBodyError::Unhandled {
             message: "an inline step body returned StopRequested: only the body of a task \
                       attempt can stop at a stop request"
                 .to_owned(),
             retryable: false,
         }),
-        RawTaskResult::Err(error) => {
-            let error_data = error
-                .data
-                .as_ref()
-                .map(|data| data.get().as_bytes().to_vec());
-            match error.error_code {
-                TaskErrorCode::Custom(code) => Err(InlineStepBodyError::Declared {
-                    error_code: code.as_str().to_owned(),
-                    error_message: error.message,
-                    error_data,
-                    retryable: true,
-                }),
-                TaskErrorCode::BuiltIn(error_code) => Err(InlineStepBodyError::BuiltIn {
-                    error_code,
-                    error_message: error.message,
-                    error_data,
-                    retryable: true,
-                }),
-            }
+        RawTaskResult::Err(error) => Err(failed_end_of(error)),
+    }
+}
+
+/// The end of an inline step whose task body failed with `error`. Pure.
+///
+/// A custom code is a declared failure. A built-in code (a returned failed
+/// outcome, an output that does not encode) stays the code of the step. The
+/// retry policy of the step decides from the code.
+fn failed_end_of(error: TaskError) -> InlineStepBodyError {
+    let error_data = error
+        .data
+        .as_ref()
+        .map(|data| data.get().as_bytes().to_vec());
+    match error.error_code {
+        TaskErrorCode::Custom(code) => InlineStepBodyError::Declared {
+            error_code: code.as_str().to_owned(),
+            error_message: error.message,
+            error_data,
+            retryable: true,
+        },
+        TaskErrorCode::BuiltIn(error_code) => InlineStepBodyError::BuiltIn {
+            error_code,
+            error_message: error.message,
+            error_data,
+            retryable: true,
+        },
+    }
+}
+
+#[cfg(test)]
+mod end_of_a_task_body_tests {
+    use super::*;
+    use crate::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
+
+    /// Both forms of a result above the bound fail the step with the code, the
+    /// message and the data of a queued attempt. The retry policy of the step
+    /// decides from the code.
+    #[test]
+    fn a_result_above_the_bound_fails_the_step_as_it_fails_a_queued_attempt() {
+        let refused = ResultBlocks::with_bound(4)
+            .append(b"12345")
+            .expect_err("the output is above the bound of its blocks");
+        let above =
+            usize::try_from(MAX_RESULT_VALUE_BYTES).expect("the bound fits the address space") + 1;
+        for raw in [
+            RawTaskResult::OverBound(refused),
+            // Zeros that no code reads: the length decides.
+            RawTaskResult::Ok(ResultBlocks::from_vec(vec![0_u8; above])),
+        ] {
+            let failed = match inline_end_of("work.inline", raw) {
+                Err(failed) => failed,
+                // The value is above 1 GiB: the message gives its length.
+                Ok(value) => panic!("a value of {} bytes ended the step", value.len()),
+            };
+            let InlineStepBodyError::BuiltIn {
+                error_code,
+                error_message,
+                error_data,
+                retryable,
+            } = failed
+            else {
+                panic!("the step ends with a built-in code: {failed:?}")
+            };
+            assert_eq!(error_code.as_str(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(
+                error_message,
+                Some(format!(
+                    "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+                ))
+            );
+            let data: serde_json::Value =
+                serde_json::from_slice(&error_data.expect("the error names the bound"))
+                    .expect("the data is JSON");
+            assert_eq!(
+                data,
+                serde_json::json!({
+                    "task_name": "work.inline",
+                    "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                    "refused_outcome": "value",
+                })
+            );
+            assert!(retryable);
         }
     }
 }

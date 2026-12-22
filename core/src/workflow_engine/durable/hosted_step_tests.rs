@@ -408,6 +408,75 @@ async fn an_inline_step_with_no_registered_body_quarantines_the_run() {
     );
 }
 
+/// An inline step body whose output passed the bound of its blocks.
+struct OutputAboveTheBound;
+
+impl AsyncTaskFn for OutputAboveTheBound {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let refused = ResultBlocks::with_bound(4)
+            .append(b"12345")
+            .expect_err("the output is above the bound of its blocks");
+        Box::pin(std::future::ready(RawTaskResult::OverBound(refused)))
+    }
+}
+
+/// A result above the bound of a result value is recorded with the code of a
+/// queued attempt, and its data names the task of the step.
+#[tokio::test]
+async fn an_inline_step_with_a_result_above_the_bound_is_recorded_with_the_serialization_code() {
+    let fx = DurableFixture::new().await;
+    let mut tasks = TaskRegistry::new();
+    tasks
+        .register(
+            INLINE_TASK,
+            RegisteredTask::Async {
+                task: Arc::new(OutputAboveTheBound),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task registers");
+    let code = app_with(tasks, BTreeMap::new());
+    let _run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let outcome = ctx
+                .run_inline_step(InlineStepCall {
+                    task_name: INLINE_TASK.to_owned(),
+                    plain_input: b"{}".to_vec(),
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            let DurableStepOutcome::Failed {
+                error_code,
+                error_data,
+                ..
+            } = outcome
+            else {
+                panic!("the step fails: {outcome:?}")
+            };
+            assert_eq!(error_code, "WORKER_SERIALIZATION_ERROR");
+            let data: serde_json::Value =
+                serde_json::from_slice(&error_data.expect("the error names the bound"))
+                    .expect("the data is JSON");
+            assert_eq!(data["task_name"], INLINE_TASK);
+            Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+        })
+    };
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+}
+
 /// What a hosted database step body does with its transaction, in a host that
 /// the test plays: it learns the handle and its statements, and it sends them
 /// through the wire like a bridge does.

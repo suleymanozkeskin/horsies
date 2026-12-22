@@ -106,7 +106,7 @@ pub fn result_over_bound_message() -> String {
 /// lower bound of the size of the result, not its size), `refused_outcome`,
 /// and `refused_error_code` for a refused error only. The one writer of its
 /// message and data. Pure.
-fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
+pub(crate) fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
         result_over_bound_message(),
