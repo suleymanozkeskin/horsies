@@ -198,12 +198,13 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
   const definitions = Definitions(input);
 
   type NamedDefinition = {
+    readonly kind: string;
     readonly name: string;
     readonly _site?: SourceSite | undefined;
   };
 
   type MutableDurable = {
-    readonly _waitsOn: unknown[];
+    readonly _waitsOn: { readonly kind: string; readonly name: string }[];
   };
 
   const internal = definitions as unknown as {
@@ -257,9 +258,11 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
         : []),
     ];
 
-    for (const target of extra) {
-      if (!waits.includes(target)) {
-        waits.push(target);
+    for (const { kind, name } of extra) {
+      if (!waits.some((target) => target.kind === kind && target.name === name)) {
+        // The two facts that a wait target has. The definition itself would hold itself in its list, and then no text of
+        // a run ref could be made.
+        waits.push({ kind, name });
       }
     }
   }
