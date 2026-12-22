@@ -456,31 +456,32 @@ class Tier2FaultEnv:
             f'within {timeout_s}s (last_rows={last_rows})',
         )
 
-    async def start_worker_ready(self) -> str:
-        """Start ``worker`` fresh (with ``reaper`` stopped), wait for readiness, and return its worker_id."""
+    async def start_worker_ready(self, *, service: str = 'worker') -> str:
+        """Start ``service`` fresh (with ``reaper`` stopped), wait for readiness, and return its worker_id."""
+        reaper_service = 'reaper' if service == 'worker' else service
         self.stop_service_recorded(
-            'reaper',
+            reaper_service,
             running_expectation=ExitExpectation.CLEAN_STOP,
             spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
         )
         self.stop_service_recorded(
-            'worker',
+            service,
             running_expectation=ExitExpectation.CLEAN_STOP,
             spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
         )
         since_epoch = time.time() - READY_CLOCK_SKEW_S
         since_utc = datetime.now(timezone.utc) - timedelta(seconds=READY_CLOCK_SKEW_S)
-        self.docker.ensure_running_fresh('worker')
-        self.started_services.add('worker')
-        worker_state = self.docker.inspect('worker')
+        self.docker.ensure_running_fresh(service)
+        self.started_services.add(service)
+        worker_state = self.docker.inspect(service)
         self.wait_service_connected(
-            'worker',
+            service,
             application_name='fault_worker',
             since_epoch=since_epoch,
             timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
         self.wait_service_connected(
-            'worker',
+            service,
             application_name='fault_worker_session',
             since_epoch=since_epoch,
             timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
@@ -499,26 +500,26 @@ class Tier2FaultEnv:
         await self.wait_worker_liveness_held(worker_id)
         return worker_id
 
-    async def start_reaper_ready(self) -> str:
-        """Start ``reaper`` fresh, wait for state publication & liveness lock, and return its worker_id."""
+    async def start_reaper_ready(self, *, service: str = 'reaper') -> str:
+        """Start ``service`` fresh, wait for state publication & liveness lock, and return its worker_id."""
         self.stop_service_recorded(
-            'reaper',
+            service,
             running_expectation=ExitExpectation.CLEAN_STOP,
             spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
         )
         since_epoch = time.time() - READY_CLOCK_SKEW_S
         since_utc = datetime.now(timezone.utc) - timedelta(seconds=READY_CLOCK_SKEW_S)
-        self.docker.ensure_running_fresh('reaper')
-        self.started_services.add('reaper')
-        reaper_state = self.docker.inspect('reaper')
+        self.docker.ensure_running_fresh(service)
+        self.started_services.add(service)
+        reaper_state = self.docker.inspect(service)
         self.wait_service_connected(
-            'reaper',
+            service,
             application_name='fault_reaper',
             since_epoch=since_epoch,
             timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
         self.wait_service_connected(
-            'reaper',
+            service,
             application_name='fault_reaper_session',
             since_epoch=since_epoch,
             timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
