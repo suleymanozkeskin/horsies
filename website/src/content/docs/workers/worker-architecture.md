@@ -45,6 +45,15 @@ worker process
 
 At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
+### The Files of a Running Worker
+
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+
+- A task whose body changed runs the new body.
+- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
+
 ## What Runs Where
 
 | Work | Runs in |
