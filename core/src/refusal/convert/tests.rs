@@ -1059,7 +1059,7 @@ fn every_process_connect_error_variant_has_its_failure() {
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 16);
+    assert_eq!(cases.len(), 17);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());
