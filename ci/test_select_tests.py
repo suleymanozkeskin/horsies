@@ -66,6 +66,25 @@ class SelectionTests(unittest.TestCase):
         command = next(group.command for group in selection.groups if group.name == "spec-rules")
         self.assertIn("spec/tools/test_check_parity_rules.py", command)
 
+    def test_a_change_of_a_generator_input_selects_the_check_of_the_generated_rust_client_files(self) -> None:
+        paths = (
+            "clients/rust/scripts/gen_mirror.py",
+            "clients/rust/horsies/src/client.rs",
+            "clients/rust/horsies/src/blocking_forms.rs",
+            "core/src/catalog/closed_codes.rs",
+            "core/src/check/problem_code.rs",
+            "core/src/operations/call_name.rs",
+            "core/src/refusal/code.rs",
+            "spec/model/catalog.toml",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                selection = self.select(path)
+                self.assertIn("rust-client-generated", self.names(selection))
+                command = next(group.command for group in selection.groups if group.name == "rust-client-generated")
+                for script in ("gen_code_sets.py", "gen_mirror.py", "gen_blocking.py"):
+                    self.assertIn(f"scripts/{script} --check", command)
+
     def test_docs_only_change_selects_docs_python_and_no_code_group(self) -> None:
         selection = self.select("website/src/content/docs/concepts/architecture.md")
         names = self.names(selection)
