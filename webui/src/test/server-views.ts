@@ -12,6 +12,7 @@ import type {
   Health,
   LimitRunsPage,
   Meta,
+  NameList,
   Page,
   PausedQueue,
   Quarantine,
@@ -31,6 +32,12 @@ export const taskPage = {
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "retention_class_id": 1,
       "task_name": "send_invoice",
+      "queue_name": "default",
+      "attempt": 1,
+      "worker_id": null,
+      "claimed_at": null,
+      "began_at": null,
+      "error_code": null,
       "origin": "SEND",
       "priority": 50,
       "max_attempts": 3,
@@ -46,6 +53,12 @@ export const taskPage = {
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "retention_class_id": 1,
       "task_name": "send_invoice",
+      "queue_name": "default",
+      "attempt": 3,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:28:00Z",
+      "began_at": "2026-12-23T04:28:01Z",
+      "error_code": "CARD_DECLINED",
       "origin": "RERUN",
       "priority": 50,
       "max_attempts": 3,
@@ -74,7 +87,11 @@ export const runningTask = {
     "origin": "WORKFLOW_STEP",
     "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
     "step_seq": 2,
-    "sent_by_workflow_run_id": null,
+    "started_by": {
+      "kind": "WORKFLOW_RUN",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "step_seq": 2
+    },
     "rerun_of_task_run_id": null,
     "rerun_root_task_run_id": null,
     "trace_id": "0190a3c0-0000-7000-8000-00000000005a",
@@ -168,7 +185,9 @@ export const failedTask = {
     "origin": "RERUN",
     "workflow_run_id": null,
     "step_seq": null,
-    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "started_by": {
+      "kind": "NONE"
+    },
     "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "trace_id": null,
@@ -246,7 +265,9 @@ export const completedTask = {
     "origin": "RERUN",
     "workflow_run_id": null,
     "step_seq": null,
-    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "started_by": {
+      "kind": "NONE"
+    },
     "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "trace_id": null,
@@ -387,7 +408,8 @@ export const limitRunsPage = {
       "key_digest": "0190a3c0-0000-7000-8000-000000000050",
       "standing": {
         "kind": "holds_place",
-        "place": 1
+        "place": 1,
+        "taken_at": "2026-12-23T04:26:45Z"
       },
       "line": "limit place held by a quarantined run"
     },
@@ -532,6 +554,9 @@ export const quarantinedDurableRun = {
     "version": 3,
     "form": "DURABLE_FUNCTION",
     "origin": "CALLER_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": "claim-R7",
     "idempotency_key_erased": false,
     "depth": 0,
@@ -653,6 +678,7 @@ export const quarantinedDurableRun = {
       "error_code": null
     }
   ],
+  "steps_truncated": false,
   "graph": null,
   "open_waits": [
     {
@@ -777,6 +803,9 @@ export const waitingGraphRun = {
     "version": 1,
     "form": "GRAPH",
     "origin": "CHILD_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": null,
     "idempotency_key_erased": false,
     "depth": 1,
@@ -900,6 +929,7 @@ export const waitingGraphRun = {
       "error_code": null
     }
   ],
+  "steps_truncated": false,
   "graph": [
     {
       "step_seq": 1,
@@ -991,6 +1021,9 @@ export const failedRun = {
     "version": 3,
     "form": "DURABLE_FUNCTION",
     "origin": "CALLER_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": null,
     "idempotency_key_erased": true,
     "depth": 0,
@@ -1000,7 +1033,7 @@ export const failedRun = {
     "end_kind": "FAILED",
     "limit_place": "PLACE_RELEASED",
     "build_stage": null,
-    "segment": 1,
+    "segment": 3,
     "open_steps": 0,
     "failed_steps": 1,
     "pause_reason": "OPERATOR",
@@ -1044,34 +1077,35 @@ export const failedRun = {
   },
   "steps": [
     {
-      "step_seq": 1,
+      "step_seq": 41,
       "node_id": null,
       "kind": "WAIT_FOR_FIRST",
       "state": "SUCCEEDED",
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": null,
-      "started_at": "2026-12-23T04:26:41Z",
-      "ended_at": "2026-12-23T04:26:42Z",
-      "recorded_at": "2026-12-23T04:26:41Z",
+      "started_at": "2026-12-23T04:27:21Z",
+      "ended_at": "2026-12-23T04:27:22Z",
+      "recorded_at": "2026-12-23T04:27:21Z",
       "remaining_dependencies": null,
       "error_code": null
     },
     {
-      "step_seq": 2,
+      "step_seq": 42,
       "node_id": null,
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "child_workflow_run_id": null,
       "due_at": null,
-      "started_at": "2026-12-23T04:26:42Z",
-      "ended_at": "2026-12-23T04:26:43Z",
-      "recorded_at": "2026-12-23T04:26:42Z",
+      "started_at": "2026-12-23T04:27:22Z",
+      "ended_at": "2026-12-23T04:27:23Z",
+      "recorded_at": "2026-12-23T04:27:22Z",
       "remaining_dependencies": null,
       "error_code": "CLAIM_REJECTED"
     }
   ],
+  "steps_truncated": true,
   "graph": null,
   "open_waits": [],
   "signals": [
@@ -1079,7 +1113,7 @@ export const failedRun = {
       "name": "receipt",
       "arrived_at": "2026-12-23T04:27:00Z",
       "delivery": "DELIVERED",
-      "consumed_by_step_seq": 1
+      "consumed_by_step_seq": 41
     },
     {
       "name": "note",
@@ -1203,6 +1237,13 @@ export const health = {
   ]
 } satisfies Health;
 
+export const names = {
+  "names": [
+    "send_invoice"
+  ],
+  "truncated": false
+} satisfies NameList;
+
 export const workerFacts = {
   "workers": [
     {
@@ -1316,7 +1357,8 @@ export const workerFacts = {
       "snapshot": null
     }
   ],
-  "database_time": "2026-12-23T04:28:40Z"
+  "database_time": "2026-12-23T04:28:40Z",
+  "database_round_trip_ms": 0.8
 } satisfies WorkerFactsRead;
 
 export const workerLoad = {

@@ -35,6 +35,12 @@ export const taskEntry: TaskEntry = {
   task_run_id: RUN_ID,
   retention_class_id: 1,
   task_name: 'send_invoice',
+  queue_name: 'default',
+  attempt: 1,
+  worker_id: 7,
+  claimed_at: EARLIER,
+  began_at: EARLIER,
+  error_code: null,
   origin: 'SEND',
   priority: 50,
   max_attempts: 3,
@@ -83,7 +89,7 @@ export const taskDetail: TaskDetail = {
     origin: 'SEND',
     workflow_run_id: null,
     step_seq: null,
-    sent_by_workflow_run_id: null,
+    started_by: { kind: 'APP' },
     rerun_of_task_run_id: null,
     rerun_root_task_run_id: null,
     trace_id: null,
@@ -138,6 +144,7 @@ export const workflowDetail: WorkflowDetail = {
     root_workflow_run_id: RUN_ID,
     parent_workflow_run_id: null,
     parent_step_seq: null,
+    started_by: { kind: 'APP' },
     retention_class_id: 2,
     workflow_name: 'onboarding',
     version: 3,
@@ -208,6 +215,7 @@ export const workflowDetail: WorkflowDetail = {
       error_code: null,
     },
   ],
+  steps_truncated: false,
   graph: null,
   open_waits: [],
   signals: [],
@@ -365,7 +373,7 @@ export const runSummary: RunSummary = {
 };
 
 export const limitedRuns: LimitedRun[] = [
-  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1 }, line: null },
+  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1, taken_at: EARLIER }, line: null },
   {
     run: { ...runSummary, run_id: '0190a3c0-0000-7000-8000-000000000002', state: 'CLAIMED' },
     key_digest: RUN_ID,

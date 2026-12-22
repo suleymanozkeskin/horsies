@@ -122,7 +122,13 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
     "SELECT \
          t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
          t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
-         t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
+         t.rerun_of_task_run_id, t.rerun_root_task_run_id, t.invocation, \
+         qu.name AS queue_name, \
+         coalesce(q.attempt, e.final_attempt) AS attempt, \
+         coalesce(q.worker_id, e.worker_id) AS worker_id, \
+         coalesce(q.claimed_at, e.claimed_at) AS claimed_at, \
+         coalesce(q.begun_at, e.began_at) AS began_at, \
+         ec.code AS error_code, \
          q.state AS live_state, \
          e.outcome AS end_outcome, \
          e.ended_at AS ended_at \
@@ -132,6 +138,9 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
      LEFT JOIN horsies.horsies_task_run_ends e \
        ON e.task_run_id = t.id \
       AND e.retention_class_id = t.retention_class_id \
+     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
+     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
+     LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
        AND ($2::smallint IS NULL OR t.retention_class_id = $2) \
        AND ($3::smallint IS NULL OR t.origin = $3) \
@@ -151,7 +160,8 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
 static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     "history_reads_list_task_runs_live_only",
     "WITH bounded_live AS ( \
-         SELECT q.task_run_id, q.retention_class_id, q.state AS live_state \
+         SELECT q.task_run_id, q.retention_class_id, q.state AS live_state, \
+                q.attempt, q.worker_id, q.claimed_at, q.begun_at \
          FROM horsies.horsies_attempt_queue q \
          WHERE ($2::smallint IS NULL OR q.retention_class_id = $2) \
            AND ($3::smallint IS NULL OR q.origin = $3) \
@@ -162,7 +172,10 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
      SELECT \
          t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, \
          t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
-         t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
+         t.rerun_of_task_run_id, t.rerun_root_task_run_id, t.invocation, \
+         qu.name AS queue_name, \
+         bl.attempt, bl.worker_id, bl.claimed_at, bl.begun_at AS began_at, \
+         NULL::text AS error_code, \
          bl.live_state, \
          NULL::smallint AS end_outcome, \
          NULL::timestamptz AS ended_at \
@@ -171,6 +184,8 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
        ON t.id = bl.task_run_id \
       AND t.retention_class_id = bl.retention_class_id \
      JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
+     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
      ORDER BY t.id DESC, t.retention_class_id DESC \
      LIMIT $6",
@@ -2279,6 +2294,23 @@ pub async fn read_task_run_published_value(
     }
 }
 
+/// Where the listed task run of `row` waits. Pure.
+///
+/// Errors: an unknown invocation, or a queue name that disagrees with it.
+fn listed_queue(row: &Row, stmt: &'static TypedStatement) -> Result<RunQueue, BrokerError> {
+    let shape = |reason| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: stmt.name(),
+            reason,
+        })
+    };
+    let raw: i16 = column(row, stmt, "invocation").map_err(BrokerError::from)?;
+    let invocation = InvocationKind::from_db_code(raw)
+        .ok_or_else(|| shape(format!("unknown task run invocation {raw}")))?;
+    let name: Option<String> = column(row, stmt, "queue_name").map_err(BrokerError::from)?;
+    RunQueue::of(invocation, name).map_err(|error| shape(error.to_string()))
+}
+
 /// Lists task runs using bounded keyset pagination (`1..=PAGE_MAXIMUM = 1,000`),
 /// ordered descending by `(task_run_id DESC, retention_class_id DESC)`.
 pub async fn list_task_runs(
@@ -2384,6 +2416,12 @@ pub async fn list_task_runs(
                 .map_err(BrokerError::from)?,
             task_name_id: column(row, stmt, "task_name_id").map_err(BrokerError::from)?,
             task_name: column(row, stmt, "task_name").map_err(BrokerError::from)?,
+            queue: listed_queue(row, stmt)?,
+            attempt: column(row, stmt, "attempt").map_err(BrokerError::from)?,
+            worker_id: column(row, stmt, "worker_id").map_err(BrokerError::from)?,
+            claimed_at: column(row, stmt, "claimed_at").map_err(BrokerError::from)?,
+            began_at: column(row, stmt, "began_at").map_err(BrokerError::from)?,
+            error_code: column(row, stmt, "error_code").map_err(BrokerError::from)?,
             origin,
             priority: column(row, stmt, "priority").map_err(BrokerError::from)?,
             max_attempts: column(row, stmt, "max_attempts").map_err(BrokerError::from)?,
@@ -3209,6 +3247,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_list_shows_the_error_code_and_the_attempt_of_a_failed_run() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_code(&fx, 9201, "CARD_DECLINED").await;
+        let config = PrepareSendConfig::default();
+        let id = send_plain(&fx, fx.period_14d_class, b"{}", &config).await;
+        let generation = mark_begun(&fx, id).await;
+        let status: String = sql::query_scalar(
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 2::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                 p_ended_how => 19::smallint, p_error_code => 'CARD_DECLINED', \
+                 p_error_message => 'declined' \
+             )",
+        )
+        .bind(id)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(generation)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "APPLIED");
+
+        let page = list_task_runs(
+            &fx.core,
+            StatementLog::Off,
+            &TaskListPageRequest::first(10).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let run = &page.entries[0];
+        assert_eq!(run.error_code.as_deref(), Some("CARD_DECLINED"));
+        assert_eq!(
+            (run.attempt, run.worker_id),
+            (Some(1), Some(fx.ids.worker_id))
+        );
+    }
+
+    #[tokio::test]
     async fn paginated_task_run_listing_walks_keyset_cursors_and_filters_cleanly() {
         let fx = TaskSendFixture::new().await;
         let cfg = PrepareSendConfig::default();
@@ -3272,6 +3351,24 @@ mod tests {
         let mut expected_desc = created.clone();
         expected_desc.reverse();
         assert_eq!(seen, expected_desc);
+
+        let whole = list_task_runs(
+            &fx.core,
+            StatementLog::Off,
+            &TaskListPageRequest::first(10).unwrap(),
+        )
+        .await
+        .unwrap();
+        let (waiting, ended) = (&whole.entries[0], &whole.entries[4]);
+        assert_eq!(waiting.queue, RunQueue::Named("default".to_owned()));
+        assert_eq!((waiting.attempt, waiting.worker_id), (Some(1), None));
+        assert_eq!((waiting.claimed_at, waiting.began_at), (None, None));
+        assert_eq!(
+            (ended.attempt, ended.worker_id),
+            (Some(1), Some(fx.ids.worker_id))
+        );
+        assert!(ended.claimed_at.is_some() && ended.began_at.is_some());
+        assert_eq!(ended.error_code, None);
 
         // Live-only filter returns only the 3 live runs.
         let live_page = list_task_runs(
