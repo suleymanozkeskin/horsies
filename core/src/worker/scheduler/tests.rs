@@ -424,7 +424,7 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
 /// Registers the task `unserved_mode_task` on the queue `secondary`, which no
 /// claim route serves for its execution mode: the fire of a schedule that
 /// targets it is refused.
-async fn register_unserved_mode_task(fx: &TaskSendFixture) {
+pub(super) async fn register_unserved_mode_task(fx: &TaskSendFixture) {
     let options_id: i32 =
         sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
             .fetch_one(&fx.pool)

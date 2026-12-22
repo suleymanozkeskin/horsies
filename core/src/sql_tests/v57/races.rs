@@ -46,6 +46,7 @@ mod registration_route;
 mod run_locked_times;
 mod schedule_pause;
 mod schedule_rows;
+mod schedule_tick;
 mod send_order;
 mod several_end_batches;
 mod signal_identity;

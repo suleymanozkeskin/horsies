@@ -89,7 +89,8 @@ pub fn scheduler() -> Scheduler {
 
 `Schedule::new(name, call, pattern, zone, catch_up)` takes the schedule name, a task, durable-function or graph call,
 a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and `catch_up` (1 to 2,147,483,647): the number of missed fires
-that run after downtime, oldest first; older ones are skipped and counted. The target call takes no option
+that run after downtime, oldest first; older ones are skipped and counted. A missed fire of a UTC day that is over
+and closed is refused: see [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The target call takes no option
 (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set
 `.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
 

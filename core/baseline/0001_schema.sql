@@ -2836,7 +2836,8 @@ CREATE TABLE horsies_schedule_state (
     firing_state smallint NOT NULL,       -- 1 firing, 2 paused
     config_hash bytea NOT NULL,
     updated_at timestamptz NOT NULL,
-    fire_deferred boolean NOT NULL,       -- the fire at next_fire_at was deferred (id range closed); it is retried until it fires or the schedule changes
+    fire_deferred boolean NOT NULL,       -- the fire at next_fire_at was deferred: its id range is not open yet. It is
+                                          -- tried again until it fires, is refused, or the schedule changes
     CONSTRAINT horsies_schedule_state_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_state_fire_count_nonnegative CHECK (fire_count >= 0),
     CONSTRAINT horsies_schedule_state_last_fire_fields CHECK (

@@ -80,8 +80,12 @@ use crate::worker::scheduler::calculator::{
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
+#[cfg(test)]
+mod fire_batch_tests;
 mod fire_list;
 mod fire_targets;
+#[cfg(test)]
+mod id_range_tests;
 #[cfg(test)]
 mod target_change_tests;
 #[cfg(test)]
@@ -262,7 +266,7 @@ impl ScheduleFiredBy {
 /// (`horsies_schedule_fire_refusals.refusal_cause` `1..=7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
-    /// `1`: The partition id range covering the fire time is closed or absent.
+    /// `1`: The period of the fire time ended, and its id range takes no new run: it is closed, or it was never made.
     IdRangeClosed,
     /// `2`: The target task's `REFUSE` run limit is full.
     RunLimitFull,
@@ -850,10 +854,24 @@ pub enum FireSlotOutcome {
         skipped_before: i32,
         refused_at: DateTime<Utc>,
     },
-    /// The fire time is not lost: the id range is not open yet, so no
+    /// The fire time is not lost: its id range is not open yet, so no
     /// refused-fire row was written and the schedule stays due at `fire_time`
-    /// for a later tick.
-    Deferred { fire_time: DateTime<Utc> },
+    /// for a later tick. The later tick fires it, or refuses it when the period
+    /// of the range ended first.
+    Deferred {
+        fire_time: DateTime<Utc>,
+        deferral: FireDeferral,
+    },
+}
+
+/// Whether a fire transaction is the first one that deferred its fire time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireDeferral {
+    /// The fire time was not deferred before.
+    Begun,
+    /// An earlier fire transaction deferred it, and its id range is still not
+    /// open.
+    Continued,
 }
 
 /// Outcome of one [`fire_schedule_slot`] transaction.
@@ -1006,13 +1024,15 @@ pub enum ScheduleError {
         existing_run: FiredRun,
     },
 
-    #[error("partition id range for fire time {fire_time} of schedule {name:?} is not open")]
+    #[error(
+        "the id range of fire time {fire_time} of schedule {name:?} takes no new run any more"
+    )]
     IdRangeClosed {
         name: String,
         fire_time: DateTime<Utc>,
     },
 
-    #[error("no partition id range covers fire time {fire_time} of schedule {name:?} yet")]
+    #[error("the id range of fire time {fire_time} of schedule {name:?} is not open yet")]
     IdRangeNotOpen {
         name: String,
         fire_time: DateTime<Utc>,
@@ -4335,8 +4355,35 @@ async fn record_refused_fire_in_tx(
 // 6. Automatic firing: fire_schedule_slot
 // ---------------------------------------------------------------------------
 
+/// Where a fire transaction leaves the planned fire times of its schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchEnd {
+    /// Each planned fire time fired or was refused.
+    AllDecided,
+    /// The fire at this time is deferred: the schedule stays due at it.
+    DeferredAt(DateTime<Utc>),
+    /// The transaction used its share of time before this planned fire time:
+    /// the next transaction goes on with it.
+    LeftFrom(DateTime<Utc>),
+}
+
+/// Whether a fire transaction that decided at least one fire time decides one
+/// more: while half of its time is left. The statements of one more fire time
+/// take no longer than the statements of all fire times before it, so it ends
+/// before the deadline. A batch that passes its deadline commits nothing, and
+/// the next one would start at the same fire time again.
+fn has_time_for_one_more(deadline: WorkDeadline) -> bool {
+    match deadline.left() {
+        Some(left) => left >= deadline.bound() / 2,
+        None => false,
+    }
+}
+
 /// Fire up to `max_batch` due slots (clamped to `1..=MAX_SCHEDULE_FIRE_BATCH`)
 /// for `schedule_name_id` in one synchronous `READ COMMITTED` transaction.
+///
+/// A transaction that used half of its time commits the slots that it decided
+/// and leaves the rest due, so each transaction moves the schedule on.
 ///
 /// Multi-scheduler safety:
 /// - Acquires `horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE`
@@ -4572,9 +4619,13 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     let mut last_created_fire_time: Option<DateTime<Utc>> = None;
     let mut last_created_run_id: Option<Uuid> = None;
     let mut should_poke_notice = false;
-    let mut deferred_fire_time: Option<DateTime<Utc>> = None;
+    let mut batch_end = BatchEnd::AllDecided;
 
     for fire_time in slots_to_fire {
+        if !slot_outcomes.is_empty() && !has_time_for_one_more(deadline) {
+            batch_end = BatchEnd::LeftFrom(fire_time);
+            break;
+        }
         let target = match &target {
             Ok(target) => target,
             Err(cause) => {
@@ -4666,22 +4717,34 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 });
             }
             fire_targets::SlotFired::Deferred => {
-                deferred_fire_time = Some(fire_time);
-                slot_outcomes.push(FireSlotOutcome::Deferred { fire_time });
+                batch_end = BatchEnd::DeferredAt(fire_time);
+                slot_outcomes.push(FireSlotOutcome::Deferred {
+                    fire_time,
+                    deferral: match deferred_fire {
+                        true => FireDeferral::Continued,
+                        false => FireDeferral::Begun,
+                    },
+                });
                 break;
             }
         }
     }
 
     // A deferred fire leaves the schedule due at that fire time: the skipped
-    // older slots are counted once, and a later tick fires the deferred time.
+    // older slots are counted once, and a later tick decides the deferred time.
     // When a deferred fire resolved and the pattern has no next fire time,
     // `next_fire_at` stays at the fired time with `fire_deferred = false` and
     // `has_more_due = false`.
-    let state_next_fire_at =
-        deferred_fire_time.unwrap_or(plan_next_fire_at.unwrap_or(current_next_fire_at));
+    let (state_next_fire_at, state_deferred, has_more_due) = match batch_end {
+        BatchEnd::AllDecided => (
+            plan_next_fire_at.unwrap_or(current_next_fire_at),
+            false,
+            plan_next_fire_at.is_some_and(|next| next <= db_now),
+        ),
+        BatchEnd::DeferredAt(fire_time) => (fire_time, true, false),
+        BatchEnd::LeftFrom(fire_time) => (fire_time, false, true),
+    };
     let state_skipped = pending_skipped;
-    let state_deferred = deferred_fire_time.is_some();
     // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
     if let (Some(fire_at), Some(subject_id)) = (last_created_fire_time, last_created_run_id) {
         let new_fire_count = old_fire_count.saturating_add(created_count);
@@ -4726,7 +4789,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             slots: slot_outcomes,
             skipped_without_fire: 0,
             next_fire_at: state_next_fire_at,
-            has_more_due: !state_deferred && plan_next_fire_at.is_some_and(|next| next <= db_now),
+            has_more_due,
         },
         true,
         should_poke_notice,
