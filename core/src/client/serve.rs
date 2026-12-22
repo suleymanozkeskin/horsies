@@ -31,6 +31,7 @@ use crate::refusal::{
 };
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
+use crate::worker_manifest::EventHandlers;
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,11 +127,11 @@ impl ClientCore {
     /// installs the schema and registers the definitions.
     ///
     /// Steps, in order: the guards; the stage (a closed client is a defect);
-    /// the worker choice; the notice handlers: the set that `on_notice`
-    /// built is taken (`Open` becomes `Taken`), and when it holds a handler
-    /// its names are written into the handlers of the worker manifest; then
-    /// the worker runs. Serving twice on one client runs the second worker with
-    /// the manifest as configured.
+    /// the worker choice; the notice handlers: the registration of `on_notice`
+    /// closes, and when it holds a handler, the names of its handlers are
+    /// written into the worker manifest; then the worker runs. A second `serve`
+    /// on one client, for example after a `TransientError`, serves the same
+    /// handlers.
     ///
     /// Answers: [`ServeStopped`] when the worker stopped gracefully. A worker
     /// whose build is older than the oldest version that the database serves
@@ -159,8 +160,9 @@ impl ClientCore {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
-        if let Some(handlers) = self.take_notice_handlers().filter(|set| !set.is_empty()) {
-            manifest.handlers = handlers.manifest();
+        match self.notice_handlers_of_serve() {
+            EventHandlers::NoHandlers => {}
+            handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
         let config = self.checked().config();
         let start = WorkerStart {

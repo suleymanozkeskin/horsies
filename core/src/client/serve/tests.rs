@@ -252,9 +252,10 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the worker started");
     assert_eq!(ended.cause, WorkerStopCause::StopSignal);
     assert!(ended.stopped_at <= chrono::Utc::now());
+    let after_serve = client.notice_handlers_of_serve();
     assert!(
-        client.take_notice_handlers().is_none(),
-        "serve took the set"
+        matches!(&after_serve, EventHandlers::Handlers { handlers } if handlers.handlers().len() == 1),
+        "a second serve gets the handler too: {after_serve:?}"
     );
     database.drop().await;
 }

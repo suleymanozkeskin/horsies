@@ -1154,6 +1154,18 @@ async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
     database.drop().await;
 }
 
+/// The names of the handlers of a worker manifest, in their order.
+fn names_of(handlers: &EventHandlers) -> Vec<String> {
+    match handlers {
+        EventHandlers::NoHandlers => Vec::new(),
+        EventHandlers::Handlers { handlers } => handlers
+            .handlers()
+            .iter()
+            .map(|handler| handler.name.as_str().to_owned())
+            .collect(),
+    }
+}
+
 #[tokio::test]
 async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_started_defect() {
     let database = TestDatabase::create().await;
@@ -1166,15 +1178,18 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
         set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
     });
     assert_eq!(registered, Ok(()));
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), 1);
+    assert_eq!(names_of(&client.notice_handlers_of_serve()), ["first"]);
 
     let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
         .await
         .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
-    assert!(client.take_notice_handlers().is_none());
+    assert_eq!(
+        names_of(&client.notice_handlers_of_serve()),
+        ["first"],
+        "a second serve gets the same handlers"
+    );
     database.drop().await;
 }
 
@@ -1200,8 +1215,8 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
         .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerLimitReached);
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), MAX_EVENT_HANDLERS);
+    let served = client.notice_handlers_of_serve();
+    assert_eq!(names_of(&served).len(), MAX_EVENT_HANDLERS);
     database.drop().await;
 }
 
@@ -1224,8 +1239,7 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
         matches!(refused, Err(EventHandlerRefused::RepeatedName { .. })),
         "{refused:?}"
     );
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), 1);
+    assert_eq!(names_of(&client.notice_handlers_of_serve()), ["same"]);
     database.drop().await;
 }
 
