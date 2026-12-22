@@ -143,6 +143,8 @@ export const workflowDetail: WorkflowDetail = {
     version: 3,
     form: 'DURABLE_FUNCTION',
     origin: 'CALLER_START',
+    idempotency_key: null,
+    idempotency_key_erased: false,
     depth: 0,
     state: 'QUARANTINED',
     state_code: 'QUARANTINED',
@@ -155,7 +157,11 @@ export const workflowDetail: WorkflowDetail = {
     failed_steps: 0,
     pause_reason: null,
     quarantine_reason: 'JOURNAL_MISMATCH',
+    quarantine_detail: 'step 2: recorded sleep, live a task',
     quarantined_at: NOW,
+    wait_summary: null,
+    limit_place_warning: null,
+    segment_fill_warning: null,
     intended_end: null,
     ending_task_policy: null,
     pending_version_id: null,
@@ -182,6 +188,7 @@ export const workflowDetail: WorkflowDetail = {
       due_at: null,
       started_at: EARLIER,
       ended_at: NOW,
+      recorded_at: EARLIER,
       remaining_dependencies: null,
     },
     {
@@ -194,10 +201,13 @@ export const workflowDetail: WorkflowDetail = {
       due_at: NOW,
       started_at: NOW,
       ended_at: null,
+      recorded_at: NOW,
       remaining_dependencies: null,
     },
   ],
   graph: null,
+  wake_ups: [],
+  wake_ups_truncated: false,
 };
 
 export const quarantines: Quarantine[] = [
@@ -300,8 +310,15 @@ export const workers: Worker[] = [
       queues: ['default', 'bulk'],
       child_process_count: 2,
       children: [
-        { pid: 9001, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0 },
-        { pid: 9002, mode: 'ISOLATED', state: 'DRAINING', occupants: 1, stuck: 1 },
+        { pid: 9001, mode: 'SHARED_ASYNC', state: 'SERVING', occupants: 3, stuck: 0, drain: { kind: 'no_drain_clock' } },
+        {
+          pid: 9002,
+          mode: 'ISOLATED',
+          state: 'DRAINING',
+          occupants: 1,
+          stuck: 1,
+          drain: { kind: 'running', started_at: EARLIER, deadline: NOW },
+        },
       ],
       tasks_without_body: [],
       tasks_without_body_count: 0,
@@ -339,10 +356,11 @@ export const runSummary: RunSummary = {
 };
 
 export const limitedRuns: LimitedRun[] = [
-  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1 } },
+  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1 }, line: null },
   {
     run: { ...runSummary, run_id: '0190a3c0-0000-7000-8000-000000000002', state: 'CLAIMED' },
     key_digest: RUN_ID,
     standing: { kind: 'waits_for_place', arrival_seq: 9 },
+    line: null,
   },
 ];

@@ -585,9 +585,9 @@ async fn list_data_schedules(
 
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct PausedQueueView {
-    queue_name: String,
+    pub(super) queue_name: String,
     #[serde(serialize_with = "super::time_text::utc")]
-    paused_at: chrono::DateTime<chrono::Utc>,
+    pub(super) paused_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl From<&PausedQueueInfo> for PausedQueueView {

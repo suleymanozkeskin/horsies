@@ -113,24 +113,24 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
 /// One event of a group, as ids and codes.
 #[derive(Debug, Serialize)]
 pub(crate) struct EventView {
-    kind: &'static str,
-    subject: Option<Uuid>,
-    other: Option<Uuid>,
-    code: i16,
-    detail: i16,
-    number: i64,
+    pub(super) kind: &'static str,
+    pub(super) subject: Option<Uuid>,
+    pub(super) other: Option<Uuid>,
+    pub(super) code: i16,
+    pub(super) detail: i16,
+    pub(super) number: i64,
     #[serde(serialize_with = "utc")]
-    at: DateTime<Utc>,
+    pub(super) at: DateTime<Utc>,
 }
 
 /// The events of one group that a window holds. `position` is the position of
 /// the last of those events.
 #[derive(Debug, Serialize)]
 pub(crate) struct GroupView {
-    position: String,
+    pub(super) position: String,
     #[serde(serialize_with = "utc")]
-    sequenced_at: DateTime<Utc>,
-    events: Vec<EventView>,
+    pub(super) sequenced_at: DateTime<Utc>,
+    pub(super) events: Vec<EventView>,
 }
 
 /// The name of a feed event kind.

@@ -55,6 +55,9 @@ mod schema_gate_tests;
 mod fleet_tests;
 
 #[cfg(test)]
+mod page_contract_tests;
+
+#[cfg(test)]
 mod read_suite_tests;
 
 #[cfg(test)]

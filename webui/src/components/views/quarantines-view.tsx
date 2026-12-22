@@ -8,9 +8,12 @@ import { commandWorkflow } from '@/services/api';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Hint } from '@/components/ui/hint';
+import { RunOpener } from '@/components/views/run-detail-view';
+import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { ListStates, ShortId, StateChip } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatRelative, formatTime } from '@/lib/format-duration';
+import { statusLabel } from '@/lib/status-utils';
 import { listQuarantines } from '@/services/api';
 import type { Quarantine } from '@/types/api';
 
@@ -25,10 +28,6 @@ export function reasonCounts(entries: Quarantine[]): { reason: string; count: nu
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }
 
-function reasonWords(reason: string): string {
-  return reason.toLowerCase().replaceAll('_', ' ');
-}
-
 function ReasonBars({ entries }: { entries: Quarantine[] }): ReactNode {
   const counts = reasonCounts(entries);
   const total = entries.length;
@@ -36,7 +35,7 @@ function ReasonBars({ entries }: { entries: Quarantine[] }): ReactNode {
     <ul className="flex flex-col gap-1" aria-label="Quarantines by reason">
       {counts.map(({ reason, count }) => (
         <li key={reason} className="flex items-center gap-2 text-xs">
-          <span className="w-72 truncate">{reasonWords(reason)}</span>
+          <span className="w-72 truncate">{statusLabel(reason)}</span>
           <Hint
             text={`${count} of ${total} loaded quarantines have this reason.`}
             className="flex-1"
@@ -56,7 +55,7 @@ function ReasonBars({ entries }: { entries: Quarantine[] }): ReactNode {
   );
 }
 
-export function QuarantinesView(): ReactNode {
+function QuarantinedRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const pages = usePages<Quarantine>('quarantines', { size: 100 }, listQuarantines);
@@ -95,13 +94,17 @@ export function QuarantinesView(): ReactNode {
                 <TableCell>
                   <ShortId id={entry.workflow_run_id} />
                 </TableCell>
-                <TableCell className="font-mono">
-                  {entry.workflow_name} v{entry.version}
+                <TableCell>
+                  <RunName
+                    run={{ kind: 'WORKFLOW_RUN', runId: entry.workflow_run_id, label: entry.workflow_name }}
+                    onOpen={onOpen}
+                  />
+                  <span className="font-mono text-muted-foreground"> v{entry.version}</span>
                 </TableCell>
                 <TableCell>
                   <StateChip state={entry.state} />
                 </TableCell>
-                <TableCell>{reasonWords(entry.reason)}</TableCell>
+                <TableCell>{statusLabel(entry.reason)}</TableCell>
                 <TableCell title={formatTime(entry.since)}>{formatRelative(entry.since)}</TableCell>
                 <TableCell className="max-w-md truncate">
                   <Hint text={entry.detail}>{entry.detail}</Hint>
@@ -124,4 +127,9 @@ export function QuarantinesView(): ReactNode {
       </ListStates>
     </div>
   );
+}
+
+/** The quarantined runs, or the run that the reader opened from them. */
+export function QuarantinesView(): ReactNode {
+  return <RunOpener list={open => <QuarantinedRuns onOpen={open} />} />;
 }

@@ -793,11 +793,11 @@ impl From<&WorkflowStepRecord> for StepView {
     }
 }
 
-fn step_kind_text(kind: WorkflowStepKind) -> String {
+pub(super) fn step_kind_text(kind: WorkflowStepKind) -> String {
     variant_text(&format!("{kind:?}"))
 }
 
-fn step_state_text(state: WorkflowStepState) -> String {
+pub(super) fn step_state_text(state: WorkflowStepState) -> String {
     variant_text(&format!("{state:?}"))
 }
 
@@ -923,8 +923,9 @@ pub(crate) struct RunLimitView {
     pub name: String,
     pub max_open: i32,
     pub when_full: &'static str,
-    /// The seconds that a place stays taken after its holder ends; `None`
-    /// when a place is free again at its holder's end.
+    /// The least seconds from one take of a place to the next: a place is free
+    /// again at the later of its holder's end and this time after the take.
+    /// `None` when it is free at its holder's end.
     pub place_reuse_after_seconds: Option<f64>,
     pub holders: i64,
     pub waiters: i64,

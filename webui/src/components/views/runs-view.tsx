@@ -5,12 +5,13 @@ import { useState, type ReactNode } from 'react';
 
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
-import { RunDetailView } from '@/components/views/run-detail-view';
+import { openable, RunOpener } from '@/components/views/run-detail-view';
+import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { ListStates, ShortId, StateChip } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatRelative } from '@/lib/format-duration';
+import { statusLabel } from '@/lib/status-utils';
 import { listRuns } from '@/services/api';
 import type { RunList, RunSummary } from '@/types/api';
 
@@ -72,14 +73,14 @@ export function runFilters(
   };
 }
 
-function RunRow({ run, onOpen }: { run: RunSummary; onOpen: (run: RunSummary) => void }): ReactNode {
+function RunRow({ run, onOpen }: { run: RunSummary; onOpen: (run: RunToOpen) => void }): ReactNode {
   return (
     <TableRow>
       <TableCell>
         <StateChip state={run.state} hint="Where the run stands." />
       </TableCell>
       <TableCell className="font-mono">
-        {run.name}
+        <RunName run={openable(run)} onOpen={onOpen} />
         {run.workflow_version !== null && (
           <Hint text="The workflow version of this run.">
             <span className="text-muted-foreground"> v{run.workflow_version}</span>
@@ -89,33 +90,20 @@ function RunRow({ run, onOpen }: { run: RunSummary; onOpen: (run: RunSummary) =>
       <TableCell>
         <ShortId id={run.run_id} />
       </TableCell>
-      <TableCell>{run.end === null ? 'open' : run.end.toLowerCase().replaceAll('_', ' ')}</TableCell>
-      <TableCell>
-        {run.quarantine === null ? '' : run.quarantine.reason.toLowerCase().replaceAll('_', ' ')}
-      </TableCell>
+      <TableCell>{run.end === null ? 'open' : statusLabel(run.end)}</TableCell>
+      <TableCell>{run.quarantine === null ? '' : statusLabel(run.quarantine.reason)}</TableCell>
       <TableCell>{formatRelative(run.sent_at)}</TableCell>
-      <TableCell>
-        <Hint text="Its steps, child runs and reruns.">
-          <Button variant="ghost" size="sm" onClick={() => onOpen(run)}>
-            Open {run.name}
-          </Button>
-        </Hint>
-      </TableCell>
     </TableRow>
   );
 }
 
-export function RunsView(): ReactNode {
-  const [opened, setOpened] = useState<RunSummary | null>(null);
+function RunLists({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [list, setList] = useState<RunList>('TASK_RUNS');
   const [name, setName] = useState('');
   const [end, setEnd] = useState('');
   const entry = RUN_LISTS.find(candidate => candidate.list === list);
   const takes = entry?.takes ?? [];
   const pages = usePages<RunSummary>('runs', runFilters(list, name, end), listRuns);
-  if (opened !== null) {
-    return <RunDetailView run={opened} onOpen={setOpened} onBack={() => setOpened(null)} />;
-  }
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Runs">{pages.entries.length} loaded</PageHeader>
@@ -157,7 +145,7 @@ export function RunsView(): ReactNode {
             >
               {END_CHOICES.map(choice => (
                 <option key={choice} value={choice}>
-                  {choice === '' ? 'any' : choice.toLowerCase().replaceAll('_', ' ')}
+                  {choice === '' ? 'any' : statusLabel(choice)}
                 </option>
               ))}
             </select>
@@ -183,16 +171,20 @@ export function RunsView(): ReactNode {
               <TableHead>end</TableHead>
               <TableHead>quarantine</TableHead>
               <TableHead>sent</TableHead>
-              <TableHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {pages.entries.map(run => (
-              <RunRow key={run.run_id} run={run} onOpen={setOpened} />
+              <RunRow key={run.run_id} run={run} onOpen={onOpen} />
             ))}
           </TableBody>
         </Table>
       </ListStates>
     </div>
   );
+}
+
+/** The run lists, or the run that the reader opened from them. */
+export function RunsView(): ReactNode {
+  return <RunOpener list={open => <RunLists onOpen={open} />} />;
 }

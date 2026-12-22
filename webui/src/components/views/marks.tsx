@@ -5,9 +5,11 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
-import { Key, type KeyItem } from '@/components/views/shared';
-import { statusColorVar } from '@/lib/status-utils';
-import type { Attempt, ChildFacts, Step } from '@/types/api';
+import type { RunToOpen } from '@/components/views/run-trail';
+import { Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { statusLabel } from '@/lib/status-utils';
+import type { Attempt, ChildFacts, Step, StepState } from '@/types/api';
+import { STEP_STATES } from '@/types/server-codes';
 
 /** One drawn segment: its share of the bar, its color, and the words for it. */
 export interface Segment {
@@ -24,7 +26,7 @@ function widthOf(share: number): string {
   return `${Math.max(share * 100, share > 0 ? MIN_VISIBLE_PERCENT : 0)}%`;
 }
 
-function SegmentBar({ segments, label }: { segments: Segment[]; label: string }): ReactNode {
+export function SegmentBar({ segments, label }: { segments: Segment[]; label: string }): ReactNode {
   return (
     <div
       role="img"
@@ -34,17 +36,14 @@ function SegmentBar({ segments, label }: { segments: Segment[]; label: string })
       {segments
         .filter(segment => segment.share > 0)
         .map(segment => (
+          // The hint is the flex item, so the width is on it: a width on a
+          // child of it would be a share of the child's own size.
           <Hint
             key={segment.label}
             text={segment.hint}
-            className="h-full"
-          >
-            <span
-              className="block h-full"
-              style={{ width: widthOf(segment.share), background: segment.color, minWidth: 4 }}
-              data-segment={segment.label}
-            />
-          </Hint>
+            className="block h-full"
+            style={{ width: widthOf(segment.share), background: segment.color, minWidth: 4 }}
+          />
         ))}
     </div>
   );
@@ -185,9 +184,9 @@ export function SeatBar({
   return <SegmentBar segments={seatSegments(seats)} label="Seats by mode" />;
 }
 
-/** The child states as one line of facts: how many serve, drain, or are killed. */
+/** The child states as one line of facts: how many serve, close, drain, or are killed. */
 export function childCounts(children: ChildFacts[]): Record<ChildFacts['state'], number> {
-  const counts = { SERVING: 0, DRAINING: 0, KILLED: 0 };
+  const counts = { SERVING: 0, CLOSING: 0, DRAINING: 0, KILLED: 0 };
   for (const child of children) {
     counts[child.state] += 1;
   }
@@ -196,67 +195,143 @@ export function childCounts(children: ChildFacts[]): Record<ChildFacts['state'],
 
 // ---- steps of a workflow run ----
 
-export function stepColor(step: Step): string {
-  switch (step.state) {
-    case 'SUCCEEDED':
-      return 'var(--success)';
-    case 'FAILED':
-      return 'var(--error)';
-    case 'STARTED':
-      return 'var(--info)';
-    case 'READY':
-      return 'var(--info-light)';
-    case 'CANCELLED':
-      return 'var(--cancelled)';
-    case 'RELEASED':
-      return 'var(--warning)';
-    case 'SKIPPED':
-    case 'PENDING':
-    default:
-      return 'var(--muted-foreground)';
-  }
+/** The mark of each step state: its cell in the strip and its entry in the key. */
+export const STEP_MARKS: Record<StepState, KeyItem> = {
+  PENDING: {
+    label: 'pending',
+    color: 'var(--muted-foreground)',
+    style: 'outline',
+    hint: 'Waits for its dependencies.',
+  },
+  READY: { label: 'ready', color: 'var(--info-light)', hint: 'Every dependency is met; not started.' },
+  STARTED: { label: 'started', color: 'var(--info)', hint: 'The step runs, or the run waits on it.' },
+  SUCCEEDED: { label: 'succeeded', color: 'var(--success)', hint: 'The step ended with a value.' },
+  FAILED: { label: 'failed', color: 'var(--error)', hint: 'The step ended with an error.' },
+  SKIPPED: {
+    label: 'skipped',
+    color: 'var(--muted-foreground)',
+    style: 'hatched',
+    hint: 'The step never runs: its join rule cannot be met any more.',
+  },
+  CANCELLED: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The step was stopped.' },
+  RELEASED: {
+    label: 'released',
+    color: 'var(--warning)',
+    hint: 'A child run that this run no longer waits for: the child goes on.',
+  },
+};
+
+/** The key of the states that `steps` have, in the order of the states. */
+export function stepKey(steps: Step[]): KeyItem[] {
+  const present = new Set(steps.map(step => step.state));
+  return STEP_STATES.filter(state => present.has(state)).map(state => STEP_MARKS[state]);
 }
 
-export const STEP_KEY: KeyItem[] = [
-  { label: 'pending', color: 'var(--muted-foreground)', hint: 'Waits for its dependencies.' },
-  { label: 'ready', color: 'var(--info-light)', hint: 'Every dependency is met; not started.' },
-  { label: 'started', color: 'var(--info)', hint: 'The step runs.' },
-  { label: 'succeeded', color: 'var(--success)', hint: 'The step ended with a value.' },
-  { label: 'failed', color: 'var(--error)', hint: 'The step ended with an error.' },
-  { label: 'released', color: 'var(--warning)', hint: 'The step was released to a child run.' },
-];
+/** The run that a step works through: its child run or its task run. */
+export function runOfStep(step: Step): RunToOpen | null {
+  const label = step.node_id ?? `step ${step.step_seq}`;
+  if (step.child_workflow_run_id !== null) {
+    return { kind: 'WORKFLOW_RUN', runId: step.child_workflow_run_id, label };
+  }
+  return step.task_run_id === null ? null : { kind: 'TASK_RUN', runId: step.task_run_id, label };
+}
 
-export function StepStrip({ steps }: { steps: Step[] }): ReactNode {
+function stepWords(step: Step): string {
+  const name = step.node_id === null ? '' : ` ${step.node_id}`;
+  return `step ${step.step_seq}${name}: ${statusLabel(step.kind)}, ${statusLabel(step.state)}`;
+}
+
+/** One cell for each step, in the order of the record. A step that works
+ * through a run of its own is a button: `onOpen` shows that run. */
+export function StepStrip({ steps, onOpen }: { steps: Step[]; onOpen: (run: RunToOpen) => void }): ReactNode {
   return (
-    <div className="flex flex-wrap gap-1" role="img" aria-label={`${steps.length} steps`}>
-      {steps.map(step => (
-        <Hint
-          key={step.step_seq}
-          text={`step ${step.step_seq}${step.node_id === null ? '' : ` ${step.node_id}`}: ${step.kind.toLowerCase().replaceAll('_', ' ')}, ${step.state.toLowerCase()}`}
-        >
-          <span
-            className="block size-4 rounded-sm"
-            style={{ background: stepColor(step) }}
-            data-step={step.step_seq}
-            data-state={step.state}
-          />
-        </Hint>
-      ))}
-    </div>
+    <ol className="flex flex-wrap gap-1" aria-label={`${steps.length} steps`}>
+      {steps.map(step => {
+        const run = runOfStep(step);
+        const look = markStyle(STEP_MARKS[step.state]);
+        return (
+          <li key={step.step_seq} className="flex" data-step={step.step_seq} data-state={step.state}>
+            {run === null ? (
+              <Hint text={stepWords(step)}>
+                <span role="img" aria-label={stepWords(step)} className="block size-4 rounded-sm" style={look} />
+              </Hint>
+            ) : (
+              <Hint text={`${stepWords(step)}. Click to open its run.`}>
+                <button
+                  type="button"
+                  aria-label={`${stepWords(step)}, open its run`}
+                  className="block size-4 cursor-pointer rounded-sm hover:outline-2 hover:outline-offset-1 hover:outline-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  style={look}
+                  onClick={() => onOpen(run)}
+                />
+              </Hint>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
 // ---- attempts of a task run ----
 
-export function attemptColor(attempt: Attempt): string {
+const ATTEMPT_MARK_NAMES = [
+  'live',
+  'released',
+  'retried',
+  'completed',
+  'failed',
+  'cancelled',
+  'deadline passed',
+] as const;
+type AttemptMarkName = (typeof ATTEMPT_MARK_NAMES)[number];
+
+/** The mark of each way that an attempt stands: its cell and its key entry. */
+export const ATTEMPT_MARKS: Record<AttemptMarkName, KeyItem> = {
+  live: { label: 'live', color: 'var(--info)', hint: 'The attempt waits, runs, or is parked.' },
+  released: {
+    label: 'released at a drain',
+    color: 'var(--info)',
+    style: 'outline',
+    hint: 'The worker drained and gave the attempt back. The same attempt goes on: its next cell.',
+  },
+  retried: { label: 'retried', color: 'var(--warning)', hint: 'The attempt failed and a retry replaced it.' },
+  completed: { label: 'completed', color: 'var(--success)', hint: 'The final attempt completed.' },
+  failed: { label: 'failed', color: 'var(--error)', hint: 'The final attempt failed.' },
+  cancelled: { label: 'cancelled', color: 'var(--cancelled)', hint: 'The run was cancelled.' },
+  'deadline passed': {
+    label: 'deadline passed',
+    color: 'var(--warning-dark)',
+    hint: 'The deadline of the run passed before an attempt began.',
+  },
+};
+
+export function attemptMarkName(attempt: Attempt): AttemptMarkName {
   switch (attempt.status.kind) {
     case 'live':
-      return statusColorVar('RUNNING');
+      return 'live';
+    case 'released_at_drain':
+      return 'released';
     case 'superseded':
-      return 'var(--warning)';
+      return 'retried';
     case 'final':
-      return statusColorVar(attempt.status.outcome);
+      switch (attempt.status.outcome) {
+        case 'COMPLETED':
+          return 'completed';
+        case 'FAILED':
+          return 'failed';
+        case 'CANCELLED':
+          return 'cancelled';
+        case 'DEADLINE_PASSED':
+          return 'deadline passed';
+      }
   }
+}
+
+/** The key of the marks that `attempts` have, in the order of the marks. */
+export function attemptKey(attempts: Attempt[]): KeyItem[] {
+  const present = new Set(attempts.map(attemptMarkName));
+  return ATTEMPT_MARK_NAMES.filter(name => present.has(name)).map(name => ATTEMPT_MARKS[name]);
 }
 
 export function attemptWords(attempt: Attempt): string {
@@ -264,30 +339,27 @@ export function attemptWords(attempt: Attempt): string {
   const error = attempt.error_code === null ? '' : `, error ${attempt.error_code}`;
   switch (attempt.status.kind) {
     case 'live':
-      return `attempt ${attempt.attempt}: ${attempt.status.state.toLowerCase()}${where}`;
+      return `attempt ${attempt.attempt}: ${statusLabel(attempt.status.state)}${where}`;
+    case 'released_at_drain':
+      return `attempt ${attempt.attempt}: released at the drain of worker ${attempt.worker_id ?? 'unknown'}`;
     case 'superseded':
       return `attempt ${attempt.attempt}: replaced by a retry${where}${error}`;
     case 'final':
-      return `attempt ${attempt.attempt}: ${attempt.status.outcome.toLowerCase()}${where}${error}`;
+      return `attempt ${attempt.attempt}: ${statusLabel(attempt.status.outcome)}${where}${error}`;
   }
 }
 
-export const ATTEMPT_KEY: KeyItem[] = [
-  { label: 'live', color: 'var(--info)', hint: 'The attempt waits, runs, or is parked.' },
-  { label: 'retried', color: 'var(--warning)', hint: 'The attempt failed and a retry replaced it.' },
-  { label: 'completed', color: 'var(--success)', hint: 'The final attempt completed.' },
-  { label: 'failed', color: 'var(--error)', hint: 'The final attempt failed.' },
-  { label: 'cancelled', color: 'var(--cancelled)', hint: 'The run was cancelled.' },
-];
-
+/** One cell for each entry, in time order. An attempt that a drain released
+ * has more than one entry, so the position is the key of a cell. */
 export function AttemptStrip({ attempts }: { attempts: Attempt[] }): ReactNode {
+  const numbers = new Set(attempts.map(attempt => attempt.attempt));
   return (
-    <div className="flex flex-wrap gap-1" role="img" aria-label={`${attempts.length} attempts`}>
-      {attempts.map(attempt => (
-        <Hint key={attempt.attempt} text={attemptWords(attempt)}>
+    <div className="flex flex-wrap gap-1" role="img" aria-label={`${numbers.size} attempts`}>
+      {attempts.map((attempt, position) => (
+        <Hint key={position} text={attemptWords(attempt)}>
           <span
             className="block h-4 w-8 rounded-sm"
-            style={{ background: attemptColor(attempt) }}
+            style={markStyle(ATTEMPT_MARKS[attemptMarkName(attempt)])}
             data-attempt={attempt.attempt}
           />
         </Hint>

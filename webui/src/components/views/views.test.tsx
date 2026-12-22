@@ -1,11 +1,12 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DurableFunctionsView, stallLine } from '@/components/views/durable-functions-view';
+import { DurableFunctionsView } from '@/components/views/durable-functions-view';
 import { QuarantinesView, reasonCounts } from '@/components/views/quarantines-view';
 import { RunLimitsView } from '@/components/views/run-limits-view';
 import { SchedulesView } from '@/components/views/schedules-view';
-import { TasksView, valueText } from '@/components/views/tasks-view';
+import { valueText } from '@/components/views/task-detail';
+import { TasksView } from '@/components/views/tasks-view';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
 import {
   quarantines,
@@ -19,6 +20,7 @@ import {
   workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { workerFacts } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({ entries, next_cursor: null, has_more: false });
 
@@ -72,31 +74,52 @@ describe('the durable functions view', () => {
     stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
     renderWithQueries(<DurableFunctionsView />);
 
-    fireEvent.click(await screen.findByText('onboarding v3'));
+    fireEvent.click(await screen.findByRole('button', { name: 'onboarding' }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
-    expect(screen.getByRole('img', { name: '2 steps' })).toBeTruthy();
+    expect(screen.getByRole('list', { name: '2 steps' })).toBeTruthy();
     expect(screen.getByLabelText('Key')).toBeTruthy();
-    expect(screen.getByText('No wake-up is queued.')).toBeTruthy();
+    expect(screen.getByText('No turn ended yet.')).toBeTruthy();
+  });
+
+  it('opens a child run and a task run of a run in its place, and the trail leads back', async () => {
+    const childId = 'wr_child-run';
+    const step = workflowDetail.steps[1]!;
+    const parent = {
+      ...workflowDetail,
+      steps: [
+        { ...step, step_seq: 1, kind: 'CHILD_WORKFLOW', child_workflow_run_id: childId },
+        { ...step, step_seq: 2, kind: 'QUEUED_TASK', task_run_id: 'tr_task-run' },
+      ],
+    };
+    const child = { ...workflowDetail, run: { ...workflowDetail.run, workflow_run_id: childId, workflow_name: 'ship_order' } };
+    stubServer({
+      '/workflows': page([workflowEntry]),
+      [`/workflows/${RUN_ID}`]: parent,
+      [`/workflows/${childId}`]: child,
+      '/tasks/tr_task-run': taskDetail,
+    });
+    renderWithQueries(<DurableFunctionsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'onboarding' }));
+
+    fireEvent.click(await screen.findByText(/Open child run/));
+    expect(await screen.findByRole('heading', { name: 'ship_order' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'onboarding' }));
+    expect(await screen.findByRole('heading', { name: 'onboarding' })).toBeTruthy();
+
+    fireEvent.click(await screen.findByText(/Open task run/));
+    expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
   });
 
   it('filters by form through the query of the route', async () => {
     const server = stubServer({ '/workflows': page([workflowEntry]) });
     renderWithQueries(<DurableFunctionsView />);
-    await screen.findByText('onboarding v3');
+    await screen.findByRole('button', { name: 'onboarding' });
 
     fireEvent.change(screen.getByLabelText('form'), { target: { value: 'GRAPH' } });
 
     await waitFor(() => expect(calledUrls(server).some(url => url.includes('form=GRAPH'))).toBe(true));
-  });
-
-  it('names the reason that a run does not move, or nothing when it moves', () => {
-    const run = workflowDetail.run;
-    expect(stallLine(run)).toContain('journal mismatch');
-    expect(stallLine({ ...run, quarantine_reason: null, pause_reason: 'OPERATOR' })).toContain('Paused by operator');
-    expect(stallLine({ ...run, quarantine_reason: null, limit_place: 'WAITS_FOR_PLACE' })).toContain('run limit');
-    expect(stallLine({ ...run, quarantine_reason: null })).toBeNull();
   });
 });
 
@@ -163,12 +186,35 @@ describe('the workers view', () => {
     expect(screen.getByText('9001')).toBeTruthy();
     expect(screen.getByText('This worker wrote no snapshot yet.')).toBeTruthy();
     expect(screen.getByText(/Paused queues: bulk/)).toBeTruthy();
-    expect(screen.getByText(/1 serving, 1 draining, 0 killed/)).toBeTruthy();
+    expect(screen.getByText(/1 serving, 0 closing, 1 draining, 0 killed/)).toBeTruthy();
   });
 
   it('gives each liveness its chip and its words', () => {
-    expect(livenessChip({ kind: 'live' }).state).toBe('ACTIVE');
     expect(livenessChip({ kind: 'draining', requested_at: '2026-12-12T10:00:00Z' }).hint).toContain('drain');
-    expect(livenessChip({ kind: 'dead', dead_at: '2026-12-12T10:00:00Z' }).state).toBe('FAILED');
+    expect(livenessChip({ kind: 'dead', dead_at: '2026-12-12T10:00:00Z' }).hint).toContain('declared the worker dead');
+    expect(livenessChip({ kind: 'stopped', stopped_at: '2026-12-12T10:00:00Z' }).hint).toContain('finished its drain');
+  });
+
+  it('asks for the stopped and dead workers only when the box is checked', async () => {
+    const server = stubServer({ '/workers': workerFacts, '/queues': [] });
+    renderWithQueries(<WorkersView />);
+    await screen.findByLabelText('Worker 7');
+    expect(calledUrls(server).some(url => url.includes('dead=false'))).toBe(true);
+
+    fireEvent.click(screen.getByLabelText('stopped and dead workers too'));
+
+    await waitFor(() => expect(calledUrls(server).some(url => url.includes('dead=true'))).toBe(true));
+  });
+
+  it('draws a worker in each liveness and a child process in each state, with its drain clock', async () => {
+    stubServer({ '/workers': workerFacts, '/queues': [] });
+    renderWithQueries(<WorkersView />);
+
+    for (const worker of workerFacts.workers) {
+      const card = await screen.findByLabelText(`Worker ${worker.worker_id}`);
+      expect(within(card).getByText(worker.liveness.kind)).toBeTruthy();
+    }
+    expect(screen.getByText(/1 serving, 1 closing, 1 draining, 1 killed/)).toBeTruthy();
+    expect(screen.getByText(/, deadline (in )?\d+/)).toBeTruthy();
   });
 });

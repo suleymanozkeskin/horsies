@@ -1,0 +1,243 @@
+//! The examples of the views that are not about one run: the page's own
+//! facts, health, workers, queues, the feed, and the answers of a command.
+
+use super::{at_second, run_id, Example};
+use crate::core::task::ExecutionMode;
+use crate::feed::packed::FeedEventKind;
+use crate::web::app::{ActionsDisabledReason, MetaResponse};
+use crate::web::commands::CommandView;
+use crate::web::common::{ApiCode, ErrorBody};
+use crate::web::feed_stream::{kind_text, EventView, GroupView};
+use crate::web::ops_routes::{CheckView, HealthView};
+use crate::web::routes::PausedQueueView;
+use crate::web::schema::{SchemaState, SchemaStatus};
+use crate::web::worker_facts::{
+    ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
+    WorkerFactsRead, WorkerLiveness,
+};
+use crate::web::Actions;
+
+/// The facts of a page that may send commands.
+fn acting_meta() -> MetaResponse {
+    MetaResponse {
+        horsies_version: "0.9.0".to_owned(),
+        base_path: "/monitoring".to_owned(),
+        actions: Actions::Enabled,
+        can_act: true,
+        schema: SchemaStatus {
+            state: SchemaState::Match,
+            version: Some(1),
+            expected_version: 1,
+        },
+        actions_disabled_reason: None,
+        trace_link_template: Some("https://traces.example/{trace_id}".to_owned()),
+        commands: &["cancel_task", "drain_worker"],
+    }
+}
+
+/// The facts of a page on a database with no horsies schema.
+fn meta_without_schema() -> MetaResponse {
+    MetaResponse {
+        horsies_version: "0.9.0".to_owned(),
+        base_path: "/".to_owned(),
+        actions: Actions::Disabled,
+        can_act: false,
+        schema: SchemaStatus {
+            state: SchemaState::Absent,
+            version: None,
+            expected_version: 1,
+        },
+        actions_disabled_reason: Some(ActionsDisabledReason::SchemaIncompatible),
+        trace_link_template: None,
+        commands: &[],
+    }
+}
+
+fn health() -> HealthView {
+    HealthView {
+        checks: vec![
+            CheckView {
+                name: "SCHEMA",
+                status: "PASSING",
+                detail: "the schema is at version 1".to_owned(),
+            },
+            CheckView {
+                name: "FEED_READER_LAG",
+                status: "FAILING",
+                detail: "reader audit is 900 positions behind".to_owned(),
+            },
+        ],
+    }
+}
+
+fn child(pid: i32, mode: ExecutionMode, state: ChildState, drain: ChildDrain) -> ChildFacts {
+    ChildFacts {
+        pid,
+        mode,
+        state,
+        occupants: 1,
+        stuck: 0,
+        drain,
+    }
+}
+
+/// The children of a worker, one in each state; the draining one has a stuck
+/// occupant, and its drain clock runs.
+fn children() -> Vec<ChildFacts> {
+    vec![
+        child(
+            9_001,
+            ExecutionMode::SharedAsync,
+            ChildState::Serving,
+            ChildDrain::NoDrainClock,
+        ),
+        child(
+            9_002,
+            ExecutionMode::SharedThread,
+            ChildState::Closing,
+            ChildDrain::NoDrainClock,
+        ),
+        ChildFacts {
+            stuck: 1,
+            ..child(
+                9_003,
+                ExecutionMode::SharedAsync,
+                ChildState::Draining,
+                ChildDrain::Running {
+                    started_at: at_second(100),
+                    deadline: at_second(130),
+                },
+            )
+        },
+        child(
+            9_004,
+            ExecutionMode::Isolated,
+            ChildState::Killed,
+            ChildDrain::NoDrainClock,
+        ),
+    ]
+}
+
+fn snapshot() -> SnapshotFacts {
+    SnapshotFacts {
+        snapshot_at: at_second(115),
+        hostname: "host-a".to_owned(),
+        pid: 4_242,
+        memory_bytes: Some(1_000_000),
+        children_memory_bytes: None,
+        cpu_millicores: Some(250),
+        attempts_running: 3,
+        attempts_claimed: 1,
+        wake_ups_running: 1,
+        seats: SeatFacts {
+            isolated: 2,
+            shared_async: 4,
+            shared_thread: 1,
+            down: 1,
+        },
+        telemetry: TelemetryState::Serving,
+        profile_name: Some("mixed".to_owned()),
+        queues: vec!["default".to_owned(), "bulk".to_owned()],
+        child_process_count: 4,
+        children: children(),
+        tasks_without_body: vec!["old_task".to_owned()],
+        tasks_without_body_count: 1,
+    }
+}
+
+/// Worker `worker_id` with `liveness`, which wrote no snapshot.
+fn worker(worker_id: i32, liveness: WorkerLiveness) -> WorkerFacts {
+    WorkerFacts {
+        worker_id,
+        started_at: at_second(0),
+        last_beat_at: at_second(118),
+        liveness,
+        snapshot: None,
+    }
+}
+
+/// One worker in each liveness.
+fn workers() -> WorkerFactsRead {
+    WorkerFactsRead {
+        workers: vec![
+            WorkerFacts {
+                snapshot: Some(snapshot()),
+                ..worker(7, WorkerLiveness::Live)
+            },
+            worker(
+                8,
+                WorkerLiveness::Draining {
+                    requested_at: at_second(110),
+                },
+            ),
+            worker(
+                9,
+                WorkerLiveness::Stopped {
+                    stopped_at: at_second(60),
+                },
+            ),
+            worker(
+                10,
+                WorkerLiveness::Dead {
+                    dead_at: at_second(50),
+                },
+            ),
+        ],
+        database_time: at_second(120),
+    }
+}
+
+/// One event of each kind.
+fn feed_group() -> GroupView {
+    GroupView {
+        position: "fp_1".to_owned(),
+        sequenced_at: at_second(120),
+        events: FeedEventKind::ALL
+            .into_iter()
+            .map(|kind| EventView {
+                kind: kind_text(kind),
+                subject: Some(run_id(10)),
+                other: None,
+                code: 1,
+                detail: 0,
+                number: 4,
+                at: at_second(119),
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn examples() -> Vec<Example> {
+    vec![
+        Example::of("actingMeta", "Meta", &acting_meta()),
+        Example::of("metaWithoutSchema", "Meta", &meta_without_schema()),
+        Example::of("health", "Health", &health()),
+        Example::of("workerFacts", "WorkerFactsRead", &workers()),
+        Example::of(
+            "pausedQueues",
+            "PausedQueue[]",
+            &[PausedQueueView {
+                queue_name: "bulk".to_owned(),
+                paused_at: at_second(30),
+            }],
+        ),
+        Example::of("feedGroup", "FeedGroup", &feed_group()),
+        Example::of(
+            "commandAnswer",
+            "CommandAnswer",
+            &CommandView {
+                command_id: run_id(70),
+                outcome: "APPLIED",
+                at: Some(at_second(120)),
+            },
+        ),
+        Example::of(
+            "refusal",
+            "ErrorBody",
+            &ErrorBody {
+                code: ApiCode::RunAlreadyEnded,
+                detail: "the run ended before the command".to_owned(),
+            },
+        ),
+    ]
+}

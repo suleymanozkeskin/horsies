@@ -15,15 +15,32 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 | Page | Shows | Commands (when on) |
 |------|-------|--------------------|
 | Tasks | Task runs, filtered and paged. The detail of a run: state, attempts, the end and its cause. | Cancel a run. |
-| Durable functions | Workflow runs of graphs and durable functions. The detail: facts, steps and, for a graph, its nodes. | Pause, resume and cancel a run. The detail names the commands that the state of the run allows. |
+| Durable functions | Workflow runs of graphs and durable functions, and the [detail of a run](#the-detail-of-a-run). | Pause, resume and cancel a run, each while the state of the run allows it. |
 | Quarantines | Workflow runs in quarantine, by reason and version. | Unblock: lift the quarantine after its cause is fixed. |
-| Run limits | Each limit, its holders, its waiters and its keys. | |
+| Run limits | Each limit, its holders, its waiters and its keys. A place that a quarantined run holds has a warning. | |
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
 | Runs | The unified run list with the filters of `ops.list_runs`. | |
-| Workers | Each worker: state, seats, child processes, memory, last beat. | Drain a worker. |
+| Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. A box adds the stopped and dead workers. | Drain a worker. |
 | Health | The health checks of the database and the cluster. | |
 
 The page and the API show what the read calls of the client show. See [Health Reads](/horsies/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Worker & Database Health](/horsies/monitoring/worker-health/).
+
+## The Detail of a Run
+
+A click on the name of a run in any list opens its detail in the place of the list. A task run and a workflow run each have one detail, whichever list opens it. The detail also lists the reruns of the run and, for a workflow run, its child runs and the runs of its steps. A run opens its parent run, its child runs and its task runs in the same place. The line above the detail shows the way: a click on a name goes back to that run, and "Back to the list" goes back to the list with its filters.
+
+The detail of a workflow run has these parts:
+
+| Part | Shows |
+|------|-------|
+| Code or engine | Where the code of an open durable function stands, or the engine of an open graph: `waiting` (for a step, a signal or a time), `queued` (for a free seat) or `running` (with its worker). A run that a quarantine or a pause holds has no such line while no turn is queued. |
+| What holds the run | The quarantine with its detail. For `JOURNAL_MISMATCH`, the detail has the recorded call and the call of the new code. Also: a quarantined child run that the run waits for, a limit place that the quarantined run holds, a pause, and the wait for a place of the run limit. |
+| Facts | The form and the version, the run key, the parent run, the start, the deadline, the end, the open and failed steps, and the crashes of its code. An erased run key shows as `erased`. |
+| Segment | The used and free steps of the segment of a durable function, from four fifths of `max_steps_per_segment` on. At the limit the run is quarantined. See [Durable Functions](/horsies/concepts/workflows/durable-functions/). |
+| Steps or nodes | One cell for each step, in the order of the record, with a color for its state. A click on a cell opens the task run or the child run of the step. The table shows when a sleep wakes and when a wait gives up. |
+| Turns | One row for each wake-up that ended: the worker, how long it ran, the steps that it recorded, and how it ended. The bars use a log scale, because a turn can take microseconds or minutes. The list holds the first 1,000 turns. |
+
+A stored value (an input, a result, a published value) shows as its size, or as erased. The page does not show the value.
 
 ## Live Updates
 

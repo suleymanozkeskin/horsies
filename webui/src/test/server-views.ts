@@ -1,0 +1,1239 @@
+// Examples of the JSON of the web routes, with each field and each variant.
+// The core test `web::page_contract_tests` writes this file from the views of
+// the server; do not edit it. Run that test with HORSIES_UPDATE_PAGE_CONTRACT=1
+// to write it again. A field or a variant that the page types do not hold is
+// an error of the type check in this file.
+
+import type {
+  CommandAnswer,
+  DataSchedule,
+  ErrorBody,
+  FeedGroup,
+  Health,
+  LimitRunsPage,
+  Meta,
+  Page,
+  PausedQueue,
+  Quarantine,
+  RunLimit,
+  RunPage,
+  TaskDetail,
+  TaskEntry,
+  WorkerFactsRead,
+  WorkflowDetail,
+  WorkflowEntry,
+} from '@/types/api';
+
+export const taskPage = {
+  "entries": [
+    {
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "retention_class_id": 1,
+      "task_name": "send_invoice",
+      "origin": "SEND",
+      "priority": 50,
+      "max_attempts": 3,
+      "sent_at": "2026-12-23T04:26:40Z",
+      "due_at": "2026-12-23T04:26:40Z",
+      "deadline": "2026-12-23T05:26:40Z",
+      "state": "WAITING",
+      "end_outcome": null,
+      "ended_at": null,
+      "rerun_of_task_run_id": null
+    },
+    {
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "retention_class_id": 1,
+      "task_name": "send_invoice",
+      "origin": "RERUN",
+      "priority": 50,
+      "max_attempts": 3,
+      "sent_at": "2026-12-23T04:26:40Z",
+      "due_at": "2026-12-23T04:26:40Z",
+      "deadline": null,
+      "state": "ENDED",
+      "end_outcome": "FAILED",
+      "ended_at": "2026-12-23T04:28:10Z",
+      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ"
+    }
+  ],
+  "next_cursor": "next",
+  "has_more": true
+} satisfies Page<TaskEntry>;
+
+export const runningTask = {
+  "run": {
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "retention_class_id": 1,
+    "task_name": "send_invoice",
+    "queue_name": "default",
+    "run_limit_id": 3,
+    "priority": 50,
+    "max_attempts": 3,
+    "origin": "WORKFLOW_STEP",
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "step_seq": 2,
+    "sent_by_workflow_run_id": null,
+    "rerun_of_task_run_id": null,
+    "rerun_root_task_run_id": null,
+    "trace_id": "0190a3c0-0000-7000-8000-00000000005a",
+    "sent_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "deadline": "2026-12-23T05:26:40Z",
+    "lifecycle": {
+      "kind": "live",
+      "state": "BEGUN",
+      "state_code": "RUNNING",
+      "limit_place": "HOLDS_PLACE",
+      "attempt": 2,
+      "claims": 2,
+      "suspect_count": 0,
+      "due_at": "2026-12-23T04:27:00Z",
+      "arrives_at": "2026-12-23T04:27:00Z",
+      "claimed_at": "2026-12-23T04:27:06Z",
+      "begun_at": "2026-12-23T04:27:07Z",
+      "lease_until": "2026-12-23T04:27:37Z",
+      "stop_requested_at": "2026-12-23T04:27:20Z",
+      "worker_id": 8,
+      "claim_generation": 4
+    }
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": {
+        "kind": "superseded"
+      },
+      "claims": 1,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:26:50Z",
+      "began_at": "2026-12-23T04:26:51Z",
+      "ended_at": "2026-12-23T04:26:55Z",
+      "retry_due_at": "2026-12-23T04:27:00Z",
+      "ended_by": "WORKER",
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": "TASK_TIMEOUT",
+      "error_message": "the attempt passed its timeout of 30 s"
+    },
+    {
+      "attempt": 2,
+      "status": {
+        "kind": "released_at_drain"
+      },
+      "claims": 1,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:27:00Z",
+      "began_at": "2026-12-23T04:27:01Z",
+      "ended_at": "2026-12-23T04:27:05Z",
+      "retry_due_at": null,
+      "ended_by": null,
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": null,
+      "error_message": null
+    },
+    {
+      "attempt": 2,
+      "status": {
+        "kind": "live",
+        "state": "BEGUN"
+      },
+      "claims": 2,
+      "worker_id": 8,
+      "claimed_at": "2026-12-23T04:27:00Z",
+      "began_at": "2026-12-23T04:27:01Z",
+      "ended_at": null,
+      "retry_due_at": null,
+      "ended_by": null,
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": null,
+      "error_message": null
+    }
+  ],
+  "published_values": []
+} satisfies TaskDetail;
+
+export const failedTask = {
+  "run": {
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "retention_class_id": 1,
+    "task_name": "send_invoice",
+    "queue_name": null,
+    "run_limit_id": null,
+    "priority": 50,
+    "max_attempts": 3,
+    "origin": "RERUN",
+    "workflow_run_id": null,
+    "step_seq": null,
+    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "trace_id": null,
+    "sent_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "deadline": null,
+    "lifecycle": {
+      "kind": "ended",
+      "outcome": "FAILED",
+      "ended_by": "RECOVERY",
+      "ended_at": "2026-12-23T04:27:15Z",
+      "final_attempt": 3,
+      "claims": 3,
+      "worker_id": 7,
+      "began_at": "2026-12-23T04:27:11Z",
+      "exit_kind": 1,
+      "exit_value": 9,
+      "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+      "error_message": "the child process ended by signal 9",
+      "result": null,
+      "error_data": {
+        "kind": "erased"
+      }
+    }
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": {
+        "kind": "superseded"
+      },
+      "claims": 1,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:26:50Z",
+      "began_at": "2026-12-23T04:26:51Z",
+      "ended_at": "2026-12-23T04:26:55Z",
+      "retry_due_at": "2026-12-23T04:27:00Z",
+      "ended_by": "WORKER",
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": "TASK_TIMEOUT",
+      "error_message": "the attempt passed its timeout of 30 s"
+    },
+    {
+      "attempt": 3,
+      "status": {
+        "kind": "final",
+        "outcome": "FAILED"
+      },
+      "claims": 1,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:27:10Z",
+      "began_at": "2026-12-23T04:27:11Z",
+      "ended_at": "2026-12-23T04:27:15Z",
+      "retry_due_at": null,
+      "ended_by": "RECOVERY",
+      "exit_kind": 1,
+      "exit_value": 9,
+      "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+      "error_message": "the child process ended by signal 9"
+    }
+  ],
+  "published_values": []
+} satisfies TaskDetail;
+
+export const completedTask = {
+  "run": {
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "retention_class_id": 1,
+    "task_name": "send_invoice",
+    "queue_name": null,
+    "run_limit_id": null,
+    "priority": 50,
+    "max_attempts": 3,
+    "origin": "RERUN",
+    "workflow_run_id": null,
+    "step_seq": null,
+    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "trace_id": null,
+    "sent_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "deadline": null,
+    "lifecycle": {
+      "kind": "ended",
+      "outcome": "COMPLETED",
+      "ended_by": "WORKER",
+      "ended_at": "2026-12-23T04:26:55Z",
+      "final_attempt": 1,
+      "claims": 1,
+      "worker_id": 7,
+      "began_at": "2026-12-23T04:26:51Z",
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": null,
+      "error_message": null,
+      "result": {
+        "kind": "stored",
+        "bytes": 42
+      },
+      "error_data": null
+    }
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": {
+        "kind": "final",
+        "outcome": "COMPLETED"
+      },
+      "claims": 1,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:26:50Z",
+      "began_at": "2026-12-23T04:26:51Z",
+      "ended_at": "2026-12-23T04:26:55Z",
+      "retry_due_at": null,
+      "ended_by": "WORKER",
+      "exit_kind": null,
+      "exit_value": null,
+      "error_code": null,
+      "error_message": null
+    }
+  ],
+  "published_values": [
+    {
+      "value_name_id": 3,
+      "publish_count": 2,
+      "attempt": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "stored",
+        "bytes": 17
+      }
+    },
+    {
+      "value_name_id": 4,
+      "publish_count": 1,
+      "attempt": 1,
+      "published_at": "2026-12-23T04:26:53Z",
+      "value": {
+        "kind": "erased"
+      }
+    }
+  ]
+} satisfies TaskDetail;
+
+export const runPage = {
+  "entries": [
+    {
+      "kind": "TASK_RUN",
+      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "retention_class_id": 1,
+      "name": "send_invoice",
+      "workflow_version": null,
+      "state": "ENDED",
+      "sent_at": "2026-12-23T04:26:40Z",
+      "end": "COMPLETED",
+      "quarantine": null
+    },
+    {
+      "kind": "WORKFLOW_RUN",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "retention_class_id": 2,
+      "name": "claim_flow",
+      "workflow_version": 3,
+      "state": "QUARANTINED",
+      "sent_at": "2026-12-23T04:26:40Z",
+      "end": null,
+      "quarantine": {
+        "quarantine_id": 11,
+        "reason": "JOURNAL_MISMATCH",
+        "since": "2026-12-23T04:28:40Z"
+      }
+    }
+  ],
+  "next_cursor": "next",
+  "has_more": true,
+  "position": "fp_1",
+  "scan_limit_reached": false
+} satisfies RunPage;
+
+export const limitRunsPage = {
+  "entries": [
+    {
+      "run": {
+        "kind": "WORKFLOW_RUN",
+        "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+        "retention_class_id": 2,
+        "name": "claim_flow",
+        "workflow_version": 3,
+        "state": "QUARANTINED",
+        "sent_at": "2026-12-23T04:26:40Z",
+        "end": null,
+        "quarantine": {
+          "quarantine_id": 11,
+          "reason": "JOURNAL_MISMATCH",
+          "since": "2026-12-23T04:28:40Z"
+        }
+      },
+      "key_digest": "0190a3c0-0000-7000-8000-000000000050",
+      "standing": {
+        "kind": "holds_place",
+        "place": 1
+      },
+      "line": "limit place held by a quarantined run"
+    },
+    {
+      "run": {
+        "kind": "TASK_RUN",
+        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+        "retention_class_id": 1,
+        "name": "send_invoice",
+        "workflow_version": null,
+        "state": "ENDED",
+        "sent_at": "2026-12-23T04:26:40Z",
+        "end": "COMPLETED",
+        "quarantine": null
+      },
+      "key_digest": "0190a3c0-0000-7000-8000-000000000050",
+      "standing": {
+        "kind": "waits_for_place",
+        "arrival_seq": 9
+      },
+      "line": null
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false,
+  "position": "fp_1"
+} satisfies LimitRunsPage;
+
+export const runLimitPage = {
+  "entries": [
+    {
+      "name": "per_customer",
+      "max_open": 4,
+      "when_full": "WAIT",
+      "place_reuse_after_seconds": null,
+      "holders": 4,
+      "waiters": 6,
+      "active_keys": 12
+    },
+    {
+      "name": "burst",
+      "max_open": 10,
+      "when_full": "REFUSE",
+      "place_reuse_after_seconds": 60.0,
+      "holders": 2,
+      "waiters": 0,
+      "active_keys": 1
+    }
+  ],
+  "next_cursor": "next",
+  "has_more": true
+} satisfies Page<RunLimit>;
+
+export const schedulePage = {
+  "entries": [
+    {
+      "name": "nightly_report",
+      "owner": "CODE",
+      "firing_state": "FIRING",
+      "pattern": "daily 03:00",
+      "timezone": "UTC",
+      "catch_up": 1,
+      "retention_class_id": 1,
+      "next_fire_at": "2026-12-23T06:26:40Z",
+      "last_fire_at": null,
+      "last_fire_subject_id": null,
+      "paused_at": null,
+      "fire_count": 0,
+      "skipped_since_fire": 0
+    },
+    {
+      "name": "customer_digest",
+      "owner": "DATA",
+      "firing_state": "PAUSED",
+      "pattern": "daily 04:00",
+      "timezone": "Europe/Berlin",
+      "catch_up": 1,
+      "retention_class_id": 1,
+      "next_fire_at": "2026-12-23T06:26:40Z",
+      "last_fire_at": "2026-12-23T04:26:40Z",
+      "last_fire_subject_id": "0190a3c0-0000-7000-8000-000000000001",
+      "paused_at": "2026-12-23T04:27:40Z",
+      "fire_count": 12,
+      "skipped_since_fire": 1
+    }
+  ],
+  "next_cursor": "next",
+  "has_more": true
+} satisfies Page<DataSchedule>;
+
+export const workflowPage = {
+  "entries": [
+    {
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "retention_class_id": 2,
+      "workflow_name": "claim_flow",
+      "version": 3,
+      "form": "DURABLE_FUNCTION",
+      "origin": "CALLER_START",
+      "depth": 0,
+      "state": "QUARANTINED",
+      "state_code": "QUARANTINED",
+      "end_kind": null,
+      "limit_place": "HOLDS_PLACE",
+      "build_stage": null,
+      "started_at": "2026-12-23T04:26:40Z",
+      "due_at": "2026-12-23T04:26:40Z",
+      "deadline": "2026-12-23T05:26:40Z",
+      "ended_at": null
+    },
+    {
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAANqh3s9Q",
+      "retention_class_id": 2,
+      "workflow_name": "order_graph",
+      "version": 3,
+      "form": "GRAPH",
+      "origin": "CALLER_START",
+      "depth": 0,
+      "state": "COMPLETED",
+      "state_code": "ENDED",
+      "end_kind": "COMPLETED",
+      "limit_place": "NO_RUN_LIMIT",
+      "build_stage": "BUILT",
+      "started_at": "2026-12-23T04:26:40Z",
+      "due_at": "2026-12-23T04:26:40Z",
+      "deadline": null,
+      "ended_at": "2026-12-23T04:27:20Z"
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+} satisfies Page<WorkflowEntry>;
+
+export const quarantinedDurableRun = {
+  "run": {
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "parent_workflow_run_id": null,
+    "parent_step_seq": null,
+    "retention_class_id": 2,
+    "workflow_name": "claim_flow",
+    "version": 3,
+    "form": "DURABLE_FUNCTION",
+    "origin": "CALLER_START",
+    "idempotency_key": "claim-R7",
+    "idempotency_key_erased": false,
+    "depth": 0,
+    "state": "QUARANTINED",
+    "state_code": "QUARANTINED",
+    "allowed_commands": [
+      "UNBLOCK",
+      "FAIL",
+      "CANCEL"
+    ],
+    "end_kind": null,
+    "limit_place": "HOLDS_PLACE",
+    "build_stage": null,
+    "segment": 1,
+    "open_steps": 1,
+    "failed_steps": 1,
+    "pause_reason": null,
+    "quarantine_reason": "JOURNAL_MISMATCH",
+    "quarantine_detail": "step 2: step 2 task target mismatch: recorded \"assess_claim\", live \"review_claim\"",
+    "quarantined_at": "2026-12-23T04:28:40Z",
+    "wait_summary": null,
+    "limit_place_warning": "limit place held by a quarantined run",
+    "segment_fill_warning": {
+      "segment": 1,
+      "steps_used": 5,
+      "step_limit": 6
+    },
+    "intended_end": null,
+    "ending_task_policy": null,
+    "pending_version_id": null,
+    "run_limit_id": 3,
+    "trace_id": "0190a3c0-0000-7000-8000-00000000005a",
+    "started_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "ended_at": null,
+    "deadline": "2026-12-23T05:26:40Z",
+    "end_window_ends_at": null,
+    "wake_up": null,
+    "wake_up_counters": {
+      "generation": 4,
+      "crash_count": 1,
+      "suspect_count": 0,
+      "worker_id": 8,
+      "began_at": "2026-12-23T04:28:39Z"
+    },
+    "result": null,
+    "failure": null
+  },
+  "steps": [
+    {
+      "step_seq": 1,
+      "node_id": null,
+      "kind": "QUEUED_TASK",
+      "state": "SUCCEEDED",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:41Z",
+      "ended_at": "2026-12-23T04:26:42Z",
+      "recorded_at": "2026-12-23T04:26:41Z",
+      "remaining_dependencies": null
+    },
+    {
+      "step_seq": 2,
+      "node_id": null,
+      "kind": "QUEUED_TASK",
+      "state": "FAILED",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:42Z",
+      "ended_at": "2026-12-23T04:26:43Z",
+      "recorded_at": "2026-12-23T04:26:42Z",
+      "remaining_dependencies": null
+    },
+    {
+      "step_seq": 3,
+      "node_id": null,
+      "kind": "SLEEP",
+      "state": "SUCCEEDED",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": "2026-12-23T04:26:44Z",
+      "started_at": "2026-12-23T04:26:43Z",
+      "ended_at": "2026-12-23T04:26:44Z",
+      "recorded_at": "2026-12-23T04:26:43Z",
+      "remaining_dependencies": null
+    },
+    {
+      "step_seq": 4,
+      "node_id": null,
+      "kind": "CHILD_WORKFLOW",
+      "state": "CANCELLED",
+      "task_run_id": null,
+      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:44Z",
+      "ended_at": "2026-12-23T04:26:45Z",
+      "recorded_at": "2026-12-23T04:26:44Z",
+      "remaining_dependencies": null
+    },
+    {
+      "step_seq": 5,
+      "node_id": null,
+      "kind": "WAIT_FOR_FIRST",
+      "state": "STARTED",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": "2026-12-23T05:16:40Z",
+      "started_at": "2026-12-23T04:26:45Z",
+      "ended_at": null,
+      "recorded_at": "2026-12-23T04:26:45Z",
+      "remaining_dependencies": null
+    }
+  ],
+  "graph": null,
+  "wake_ups": [
+    {
+      "generation": 1,
+      "began_at": "2026-12-23T04:27:10Z",
+      "ended_at": "2026-12-23T04:27:10.012400Z",
+      "worker_id": 7,
+      "steps_recorded": 4,
+      "ended_how": "SUSPENDED",
+      "exit_kind": null,
+      "exit_value": null
+    },
+    {
+      "generation": 2,
+      "began_at": "2026-12-23T04:27:40Z",
+      "ended_at": "2026-12-23T04:27:40.000812Z",
+      "worker_id": 7,
+      "steps_recorded": 1,
+      "ended_how": "SUSPENDED",
+      "exit_kind": null,
+      "exit_value": null
+    },
+    {
+      "generation": 3,
+      "began_at": "2026-12-23T04:28:10Z",
+      "ended_at": "2026-12-23T04:28:14.820000Z",
+      "worker_id": 7,
+      "steps_recorded": 0,
+      "ended_how": "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+      "exit_kind": "OS_SIGNAL",
+      "exit_value": 9
+    },
+    {
+      "generation": 4,
+      "began_at": "2026-12-23T04:28:40Z",
+      "ended_at": "2026-12-23T04:28:40.048200Z",
+      "worker_id": 8,
+      "steps_recorded": 0,
+      "ended_how": "QUARANTINED_WORKFLOW_RUN",
+      "exit_kind": null,
+      "exit_value": null
+    }
+  ],
+  "wake_ups_truncated": false
+} satisfies WorkflowDetail;
+
+export const waitingGraphRun = {
+  "run": {
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "parent_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "parent_step_seq": 4,
+    "retention_class_id": 2,
+    "workflow_name": "order_graph",
+    "version": 1,
+    "form": "GRAPH",
+    "origin": "CHILD_START",
+    "idempotency_key": null,
+    "idempotency_key_erased": false,
+    "depth": 1,
+    "state": "ACTIVE",
+    "state_code": "ACTIVE",
+    "allowed_commands": [
+      "PAUSE",
+      "CANCEL"
+    ],
+    "end_kind": null,
+    "limit_place": "NO_RUN_LIMIT",
+    "build_stage": "BUILT",
+    "segment": null,
+    "open_steps": 4,
+    "failed_steps": 0,
+    "pause_reason": null,
+    "quarantine_reason": null,
+    "quarantine_detail": null,
+    "quarantined_at": null,
+    "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+    "limit_place_warning": null,
+    "segment_fill_warning": null,
+    "intended_end": null,
+    "ending_task_policy": null,
+    "pending_version_id": null,
+    "run_limit_id": null,
+    "trace_id": null,
+    "started_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "ended_at": null,
+    "deadline": "2026-12-23T04:41:40Z",
+    "end_window_ends_at": null,
+    "wake_up": {
+      "queue_state": "CLAIMED",
+      "due_at": "2026-12-23T04:27:40Z",
+      "claimed_at": "2026-12-23T04:27:41Z",
+      "claim_generation": 5,
+      "worker_id": 7,
+      "priority": 50
+    },
+    "wake_up_counters": {
+      "generation": null,
+      "crash_count": 0,
+      "suspect_count": 0,
+      "worker_id": null,
+      "began_at": null
+    },
+    "result": null,
+    "failure": null
+  },
+  "steps": [
+    {
+      "step_seq": 1,
+      "node_id": "approval",
+      "kind": "SIGNAL_WAIT",
+      "state": "STARTED",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": "2026-12-23T04:36:40Z",
+      "started_at": "2026-12-23T04:26:41Z",
+      "ended_at": null,
+      "recorded_at": "2026-12-23T04:26:41Z",
+      "remaining_dependencies": 0
+    },
+    {
+      "step_seq": 2,
+      "node_id": "nap",
+      "kind": "SLEEP",
+      "state": "SUCCEEDED",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": "2026-12-23T04:28:10Z",
+      "started_at": "2026-12-23T04:26:42Z",
+      "ended_at": "2026-12-23T04:28:10Z",
+      "recorded_at": "2026-12-23T04:26:42Z",
+      "remaining_dependencies": 0
+    },
+    {
+      "step_seq": 3,
+      "node_id": "charge",
+      "kind": "QUEUED_TASK",
+      "state": "PENDING",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": null,
+      "ended_at": null,
+      "recorded_at": "2026-12-23T04:26:43Z",
+      "remaining_dependencies": 1
+    },
+    {
+      "step_seq": 4,
+      "node_id": "ship",
+      "kind": "CHILD_WORKFLOW",
+      "state": "STARTED",
+      "task_run_id": null,
+      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:44Z",
+      "ended_at": null,
+      "recorded_at": "2026-12-23T04:26:44Z",
+      "remaining_dependencies": 0
+    },
+    {
+      "step_seq": 5,
+      "node_id": "both",
+      "kind": "JOIN",
+      "state": "PENDING",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": null,
+      "ended_at": null,
+      "recorded_at": "2026-12-23T04:26:45Z",
+      "remaining_dependencies": 2
+    }
+  ],
+  "graph": [
+    {
+      "step_seq": 1,
+      "node_id": "approval",
+      "kind": "SIGNAL_WAIT",
+      "depends_on": []
+    },
+    {
+      "step_seq": 2,
+      "node_id": "nap",
+      "kind": "SLEEP",
+      "depends_on": []
+    },
+    {
+      "step_seq": 3,
+      "node_id": "charge",
+      "kind": "TASK",
+      "depends_on": [
+        {
+          "from_step_seq": 1,
+          "allow_failure": false
+        }
+      ]
+    },
+    {
+      "step_seq": 4,
+      "node_id": "ship",
+      "kind": "CHILD_WORKFLOW",
+      "depends_on": [
+        {
+          "from_step_seq": 2,
+          "allow_failure": false
+        }
+      ]
+    },
+    {
+      "step_seq": 5,
+      "node_id": "both",
+      "kind": "JOIN",
+      "depends_on": [
+        {
+          "from_step_seq": 3,
+          "allow_failure": true
+        },
+        {
+          "from_step_seq": 4,
+          "allow_failure": false
+        }
+      ]
+    }
+  ],
+  "wake_ups": [
+    {
+      "generation": 1,
+      "began_at": "2026-12-23T04:27:10Z",
+      "ended_at": "2026-12-23T04:27:10.003100Z",
+      "worker_id": 7,
+      "steps_recorded": 0,
+      "ended_how": "RE_ARMED",
+      "exit_kind": null,
+      "exit_value": null
+    }
+  ],
+  "wake_ups_truncated": false
+} satisfies WorkflowDetail;
+
+export const failedRun = {
+  "run": {
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "parent_workflow_run_id": null,
+    "parent_step_seq": null,
+    "retention_class_id": 2,
+    "workflow_name": "claim_flow",
+    "version": 3,
+    "form": "DURABLE_FUNCTION",
+    "origin": "CALLER_START",
+    "idempotency_key": null,
+    "idempotency_key_erased": true,
+    "depth": 0,
+    "state": "FAILED",
+    "state_code": "ENDED",
+    "allowed_commands": [],
+    "end_kind": "FAILED",
+    "limit_place": "PLACE_RELEASED",
+    "build_stage": null,
+    "segment": 1,
+    "open_steps": 0,
+    "failed_steps": 1,
+    "pause_reason": "OPERATOR",
+    "quarantine_reason": null,
+    "quarantine_detail": null,
+    "quarantined_at": null,
+    "wait_summary": null,
+    "limit_place_warning": null,
+    "segment_fill_warning": null,
+    "intended_end": "FAILED",
+    "ending_task_policy": "WAITING_OR_CLAIMED_ONLY",
+    "pending_version_id": 9,
+    "run_limit_id": null,
+    "trace_id": null,
+    "started_at": "2026-12-23T04:26:40Z",
+    "due_at": "2026-12-23T04:26:40Z",
+    "ended_at": "2026-12-23T04:31:40Z",
+    "deadline": null,
+    "end_window_ends_at": "2026-12-23T04:33:20Z",
+    "wake_up": null,
+    "wake_up_counters": {
+      "generation": null,
+      "crash_count": 0,
+      "suspect_count": 0,
+      "worker_id": null,
+      "began_at": null
+    },
+    "result": {
+      "kind": "stored",
+      "bytes": 7
+    },
+    "failure": {
+      "code": "CLAIM_REJECTED",
+      "message": "the claim has no receipt",
+      "data": {
+        "kind": "stored",
+        "bytes": 31
+      }
+    }
+  },
+  "steps": [],
+  "graph": null,
+  "wake_ups": [
+    {
+      "generation": 1,
+      "began_at": "2026-12-23T04:27:10Z",
+      "ended_at": "2026-12-23T04:27:10.009000Z",
+      "worker_id": 7,
+      "steps_recorded": 0,
+      "ended_how": "WORKFLOW_RUN_ENDED",
+      "exit_kind": null,
+      "exit_value": null
+    }
+  ],
+  "wake_ups_truncated": true
+} satisfies WorkflowDetail;
+
+export const quarantinePage = {
+  "entries": [
+    {
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "retention_class_id": 2,
+      "workflow_name": "claim_flow",
+      "version": 3,
+      "state": "QUARANTINED",
+      "reason": "JOURNAL_MISMATCH",
+      "quarantine_id": 11,
+      "since": "2026-12-23T04:28:40Z",
+      "started_at": "2026-12-23T04:26:40Z",
+      "detail": "step 2: step 2 task target mismatch: recorded \"assess_claim\", live \"review_claim\""
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+} satisfies Page<Quarantine>;
+
+export const actingMeta = {
+  "horsies_version": "0.9.0",
+  "base_path": "/monitoring",
+  "actions": "ENABLED",
+  "can_act": true,
+  "schema": {
+    "state": "MATCH",
+    "version": 1,
+    "expected_version": 1
+  },
+  "actions_disabled_reason": null,
+  "trace_link_template": "https://traces.example/{trace_id}",
+  "commands": [
+    "cancel_task",
+    "drain_worker"
+  ]
+} satisfies Meta;
+
+export const metaWithoutSchema = {
+  "horsies_version": "0.9.0",
+  "base_path": "/",
+  "actions": "DISABLED",
+  "can_act": false,
+  "schema": {
+    "state": "ABSENT",
+    "version": null,
+    "expected_version": 1
+  },
+  "actions_disabled_reason": "SCHEMA_INCOMPATIBLE",
+  "trace_link_template": null,
+  "commands": []
+} satisfies Meta;
+
+export const health = {
+  "checks": [
+    {
+      "name": "SCHEMA",
+      "status": "PASSING",
+      "detail": "the schema is at version 1"
+    },
+    {
+      "name": "FEED_READER_LAG",
+      "status": "FAILING",
+      "detail": "reader audit is 900 positions behind"
+    }
+  ]
+} satisfies Health;
+
+export const workerFacts = {
+  "workers": [
+    {
+      "worker_id": 7,
+      "started_at": "2026-12-23T04:26:40Z",
+      "last_beat_at": "2026-12-23T04:28:38Z",
+      "liveness": {
+        "kind": "live"
+      },
+      "snapshot": {
+        "snapshot_at": "2026-12-23T04:28:35Z",
+        "hostname": "host-a",
+        "pid": 4242,
+        "memory_bytes": 1000000,
+        "children_memory_bytes": null,
+        "cpu_millicores": 250,
+        "attempts_running": 3,
+        "attempts_claimed": 1,
+        "wake_ups_running": 1,
+        "seats": {
+          "isolated": 2,
+          "shared_async": 4,
+          "shared_thread": 1,
+          "down": 1
+        },
+        "telemetry": "SERVING",
+        "profile_name": "mixed",
+        "queues": [
+          "default",
+          "bulk"
+        ],
+        "child_process_count": 4,
+        "children": [
+          {
+            "pid": 9001,
+            "mode": "SHARED_ASYNC",
+            "state": "SERVING",
+            "occupants": 1,
+            "stuck": 0,
+            "drain": {
+              "kind": "no_drain_clock"
+            }
+          },
+          {
+            "pid": 9002,
+            "mode": "SHARED_THREAD",
+            "state": "CLOSING",
+            "occupants": 1,
+            "stuck": 0,
+            "drain": {
+              "kind": "no_drain_clock"
+            }
+          },
+          {
+            "pid": 9003,
+            "mode": "SHARED_ASYNC",
+            "state": "DRAINING",
+            "occupants": 1,
+            "stuck": 1,
+            "drain": {
+              "kind": "running",
+              "started_at": "2026-12-23T04:28:20Z",
+              "deadline": "2026-12-23T04:28:50Z"
+            }
+          },
+          {
+            "pid": 9004,
+            "mode": "ISOLATED",
+            "state": "KILLED",
+            "occupants": 1,
+            "stuck": 0,
+            "drain": {
+              "kind": "no_drain_clock"
+            }
+          }
+        ],
+        "tasks_without_body": [
+          "old_task"
+        ],
+        "tasks_without_body_count": 1
+      }
+    },
+    {
+      "worker_id": 8,
+      "started_at": "2026-12-23T04:26:40Z",
+      "last_beat_at": "2026-12-23T04:28:38Z",
+      "liveness": {
+        "kind": "draining",
+        "requested_at": "2026-12-23T04:28:30Z"
+      },
+      "snapshot": null
+    },
+    {
+      "worker_id": 9,
+      "started_at": "2026-12-23T04:26:40Z",
+      "last_beat_at": "2026-12-23T04:28:38Z",
+      "liveness": {
+        "kind": "stopped",
+        "stopped_at": "2026-12-23T04:27:40Z"
+      },
+      "snapshot": null
+    },
+    {
+      "worker_id": 10,
+      "started_at": "2026-12-23T04:26:40Z",
+      "last_beat_at": "2026-12-23T04:28:38Z",
+      "liveness": {
+        "kind": "dead",
+        "dead_at": "2026-12-23T04:27:30Z"
+      },
+      "snapshot": null
+    }
+  ],
+  "database_time": "2026-12-23T04:28:40Z"
+} satisfies WorkerFactsRead;
+
+export const pausedQueues = [
+  {
+    "queue_name": "bulk",
+    "paused_at": "2026-12-23T04:27:10Z"
+  }
+] satisfies PausedQueue[];
+
+export const feedGroup = {
+  "position": "fp_1",
+  "sequenced_at": "2026-12-23T04:28:40Z",
+  "events": [
+    {
+      "kind": "TASK_RUN_SENT",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "TASK_RUN_ENDED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "ATTEMPT_SUPERSEDED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "WORKFLOW_RUN_STARTED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "SIGNAL_RECEIVED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "WAKE_UP_ENDED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "WORKFLOW_RUN_EVENT",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "CHILD_PROCESS_INCIDENT",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    },
+    {
+      "kind": "SCHEDULE_FIRE_REFUSED",
+      "subject": "0190a3c0-0000-7000-8000-00000000000a",
+      "other": null,
+      "code": 1,
+      "detail": 0,
+      "number": 4,
+      "at": "2026-12-23T04:28:39Z"
+    }
+  ]
+} satisfies FeedGroup;
+
+export const commandAnswer = {
+  "command_id": "0190a3c0-0000-7000-8000-000000000046",
+  "outcome": "APPLIED",
+  "at": "2026-12-23T04:28:40Z"
+} satisfies CommandAnswer;
+
+export const refusal = {
+  "code": "RUN_ALREADY_ENDED",
+  "detail": "the run ended before the command"
+} satisfies ErrorBody;

@@ -1,7 +1,7 @@
 // Pieces that every view shares: the list states, the key of a drawing, a
 // short id, and the chip of a state.
 
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import { ErrorState } from '@/components/views/error-state';
 import { Button } from '@/components/ui/button';
@@ -17,26 +17,39 @@ export function errorText(error: unknown): string {
   return 'The request could not be sent.';
 }
 
-/** A state as a dot and a label. The dot is the mark; its hint says what it means. */
-export function StateChip({ state, hint }: { state: string; hint?: string }): ReactNode {
-  const chip = (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline-strong px-2 py-0.5 text-xs font-medium">
-      <span
-        className="size-2 rounded-full"
-        style={{ background: statusColorVar(state) }}
-        aria-hidden
-      />
-      {statusLabel(state)}
-    </span>
+/** A dot and a label. The dot is the mark; the hint says what it means. */
+export function Chip({ label, color, hint }: { label: string; color: string; hint: string }): ReactNode {
+  return (
+    <Hint
+      text={hint}
+      className="inline-flex items-center gap-1.5 rounded-full border border-hairline-strong px-2 py-0.5 text-xs font-medium"
+    >
+      <span className="size-2 rounded-full" style={{ background: color }} aria-hidden />
+      {label}
+    </Hint>
   );
-  return hint === undefined ? chip : <Hint text={hint}>{chip}</Hint>;
 }
 
-/** The first 8 characters of an id; the whole id is its hint. */
+/** The state of a run as a chip. */
+export function StateChip({ state, hint }: { state: string; hint?: string }): ReactNode {
+  return <Chip label={statusLabel(state)} color={statusColorVar(state)} hint={hint ?? 'The state of the run.'} />;
+}
+
+/** How many characters of an id tell it from the ids of other runs. */
+const ID_TAIL_CHARACTERS = 8;
+
+/** The kind prefix of a run id and its last 8 characters: `wr_…7hmq4M-A`. The
+ * characters after the prefix hold the format and the time, so runs of the
+ * same weeks share them. */
+export function shortIdText(id: string): string {
+  return `${id.slice(0, id.indexOf('_') + 1)}…${id.slice(-ID_TAIL_CHARACTERS)}`;
+}
+
+/** A run id, short; the whole id is its hint. */
 export function ShortId({ id }: { id: string }): ReactNode {
   return (
     <Hint text={id}>
-      <span className="font-mono text-xs">{id.slice(0, 8)}</span>
+      <span className="font-mono text-xs">{shortIdText(id)}</span>
     </Hint>
   );
 }
@@ -46,8 +59,24 @@ export interface KeyItem {
   label: string;
   color: string;
   hint: string;
-  /** `outline` draws the swatch as an empty box: a free place, a missing fact. */
-  style?: 'solid' | 'outline';
+  /** `outline` draws an empty box: a free place, a step that did not start.
+   * `hatched` draws stripes: a step that never runs. */
+  style?: 'solid' | 'outline' | 'hatched';
+}
+
+/** The look of a mark and of its swatch in the key: the same for both. */
+export function markStyle(item: KeyItem): CSSProperties {
+  const style = item.style ?? 'solid';
+  switch (style) {
+    case 'solid':
+      return { background: item.color };
+    case 'outline':
+      return { border: `1.5px solid ${item.color}` };
+    case 'hatched':
+      return {
+        background: `repeating-linear-gradient(135deg, ${item.color} 0 2px, transparent 2px 4px)`,
+      };
+  }
 }
 
 /** The key of a drawing. Every mark of the drawing has an entry here. */
@@ -57,15 +86,7 @@ export function Key({ items }: { items: KeyItem[] }): ReactNode {
       {items.map(item => (
         <li key={item.label}>
           <Hint text={item.hint} className="inline-flex items-center gap-1.5">
-            <span
-              className="inline-block size-2.5 rounded-sm"
-              style={
-                item.style === 'outline'
-                  ? { border: `1.5px solid ${item.color}` }
-                  : { background: item.color }
-              }
-              aria-hidden
-            />
+            <span className="inline-block size-2.5 rounded-sm" style={markStyle(item)} aria-hidden />
             {item.label}
           </Hint>
         </li>
