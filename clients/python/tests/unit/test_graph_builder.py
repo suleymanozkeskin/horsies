@@ -521,6 +521,25 @@ def test_builder_that_raises_on_a_check_input_names_the_input_position() -> None
     ]
 
 
+class _ErrorWithNoText(Exception):
+    def __str__(self) -> str:
+        raise ValueError('no text')
+
+
+def test_a_builder_that_raises_an_error_whose_text_cannot_be_read_is_a_problem_of_its_check_input() -> None:
+    # SAFETY: the builder is passed a check input; the builder body ignores its data and raises
+    def _build(g: GraphBuilder, data: object) -> GraphEnd[int]:
+        _ = (g, data)
+        raise _ErrorWithNoText
+
+    _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
+    res = _check_graph_with_inputs('g_raises_no_text', (_StepIn(label='x', value=1),), _build)
+    assert isinstance(res, Err), res
+    [problem] = res.error.problems
+    assert problem.code is CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT
+    assert problem.detail == '_ErrorWithNoText: <exception __str__ failed: ValueError>'
+
+
 @pytest.mark.parametrize(
     ('word', 'expected_kind'),
     [

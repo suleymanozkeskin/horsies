@@ -886,6 +886,40 @@ describe("check(definitions) static verification", () => {
     void taskDef;
   });
 
+  it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when the build throws a value with no readable text", () => {
+    const { impl: taskImpl } = makeBaseTask("graph_step_no_text");
+
+    const badGraph = defineGraph({
+      name: "throwing_no_text",
+      version: 1,
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const res = check(
+      Definitions({
+        tasks: [taskImpl],
+        workflows: [
+          implement(badGraph, {
+            checkInputs: [{ id: "boom" }],
+            build() {
+              // eslint-disable-next-line @typescript-eslint/only-throw-error -- the test throws a value that has no text
+              throw Object.create(null); // oxlint-disable-line no-throw-literal -- the test throws a value that has no text
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(res.kind, "ERR");
+    assert.deepEqual(
+      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.detail),
+      ["a thrown value with no readable text"],
+    );
+  });
+
   it("reports GRAPH_CHECK_INPUT_DOES_NOT_ENCODE, not a builder error, when a checkInput does not encode", () => {
     const { impl: taskImpl } = makeBaseTask("graph_step_encode");
 

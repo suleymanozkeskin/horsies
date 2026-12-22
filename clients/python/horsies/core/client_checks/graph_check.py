@@ -24,6 +24,7 @@ from horsies._outcomes import Err, Ok
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
 from horsies.core.codec_failures import EncodeFailure, MemberNotInType
+from horsies.core.exception_text import exception_end_text
 from horsies.core.graph import GraphBuildState, NodeTarget
 from horsies.core.graph_mistake import GraphBuildMistake
 
@@ -120,7 +121,7 @@ def check_graph_workflow(
                 host_problem(
                     CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT,
                     input_subject,
-                    f'{type(exc).__name__}: {exc}',
+                    exception_end_text(exc),
                     raise_site(exc) or site,
                 )
             )
