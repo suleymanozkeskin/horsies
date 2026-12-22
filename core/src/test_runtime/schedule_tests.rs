@@ -163,11 +163,9 @@ async fn command_the_schedule(runtime: &TestRuntime, op: &str) {
     let _answer = answered(app_call(runtime, op, args, &[]).await);
 }
 
-/// A schedule that fires at 20:00 is paused at noon and resumed at 08:00 of the
-/// next day. A worker closed the day at night, so the fire time of 20:00 does
-/// not fire.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fire_time_that_passed_in_a_pause_does_not_fire_after_its_day() {
+/// Pauses a schedule that fires at 20:00 at a noon, resumes it `pause` later, and
+/// gives the count of its new runs and the causes of its refused fires.
+async fn fires_of_a_pause_from_noon(pause: Duration) -> (usize, Vec<i16>) {
     let database = TestDatabase::create_empty().await;
     let at_20 = r#"{"kind":"daily","time":"20:00:00"}"#;
     let runtime = runtime_with_schedule(&database, at_20, 1).await;
@@ -178,22 +176,36 @@ async fn a_fire_time_that_passed_in_a_pause_does_not_fire_after_its_day() {
         .await
         .expect("the clock advances to a noon");
     idle(&runtime).await;
-    let fired_before = task_run_ids(&database).await.len();
+    let runs_before = task_run_ids(&database).await.len();
 
     command_the_schedule(&runtime, "pause_schedule").await;
-    let _morning = clock
-        .advance(20 * ONE_HOUR)
+    let _resumed_at = clock
+        .advance(pause)
         .await
-        .expect("the clock advances to the next morning");
+        .expect("the clock advances over the pause");
     command_the_schedule(&runtime, "resume_schedule").await;
     idle(&runtime).await;
-
-    assert_eq!(
-        refused_fires(&database).await,
-        vec![ScheduleRefusalCause::IdRangeClosed.to_db_code()]
-    );
-    assert_eq!(task_run_ids(&database).await.len(), fired_before);
+    let runs = task_run_ids(&database).await.len();
+    let refused = refused_fires(&database).await;
     runtime.close().await.expect("close");
+    (runs - runs_before, refused)
+}
+
+/// A worker closes a day at night. A fire time that passed in a pause fires on its
+/// day, and it is refused after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fire_time_that_passed_in_a_pause_fires_on_its_day_and_not_after_it() {
+    assert_eq!(
+        fires_of_a_pause_from_noon(9 * ONE_HOUR).await,
+        (1, Vec::new()),
+        "resumed at 21:00 of the same day"
+    );
+    let closed = ScheduleRefusalCause::IdRangeClosed.to_db_code();
+    assert_eq!(
+        fires_of_a_pause_from_noon(20 * ONE_HOUR).await,
+        (0, vec![closed]),
+        "resumed at 08:00 of the next day"
+    );
 }
 
 /// The refusal that `create` answers for `inputs`: the codes of its check
