@@ -32,6 +32,8 @@ pub enum Program {
     ReleaseTrain,
     /// DUR-03: bulk re-pricing under a per-creating-run limit.
     Repricing,
+    /// DUR-07: the wait_all load point of 1,000 members.
+    LoadPoint,
     /// DUR-04: recorded values, published values and change waits.
     PriceWatch,
     /// CMP-01: batch fulfilment on uniform isolated seats.
@@ -180,6 +182,7 @@ impl Program {
             Program::Campaign => "campaign",
             Program::ReleaseTrain => "release_train",
             Program::Repricing => "repricing",
+            Program::LoadPoint => "load_point",
             Program::PriceWatch => "price_watch",
             Program::FulfilmentIsolated => "fulfilment_isolated",
             Program::FulfilmentSharedAsync => "fulfilment_shared_async",
@@ -261,6 +264,7 @@ impl Program {
             "campaign" => Ok(Program::Campaign),
             "release_train" => Ok(Program::ReleaseTrain),
             "repricing" => Ok(Program::Repricing),
+            "load_point" => Ok(Program::LoadPoint),
             "price_watch" => Ok(Program::PriceWatch),
             "fulfilment_isolated" => Ok(Program::FulfilmentIsolated),
             "fulfilment_shared_async" => Ok(Program::FulfilmentSharedAsync),

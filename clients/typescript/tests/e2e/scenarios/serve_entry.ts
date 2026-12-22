@@ -64,6 +64,7 @@ import { program as queuesProgram, workerName as queuesWorkerName, workerProfile
 import { program as quotesProgram, workerName as quotesWorkerName, workerProfile as quotesWorkerProfile } from "./programs/quotes.ts";
 import { program as recordsProgram, workerName as recordsWorkerName, workerProfile as recordsWorkerProfile } from "./programs/records.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
+import { program as loadPointProgram, workerName as loadPointWorkerName, workerProfile as loadPointWorkerProfile } from "./programs/load_point.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
 import { program as oneKeyProgram, workerName as oneKeyWorkerName, workerProfile as oneKeyWorkerProfile } from "./programs/one_key.ts";
@@ -530,6 +531,15 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = repricingWorkerProfile(mode);
       workerName = repricingWorkerName(mode);
+      break;
+    }
+
+    case "load_point": {
+      const prog = loadPointProgram(mode);
+
+      definitions = prog.definitions;
+      profile = loadPointWorkerProfile(mode);
+      workerName = loadPointWorkerName(mode);
       break;
     }
 

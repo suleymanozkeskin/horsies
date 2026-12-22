@@ -129,5 +129,3 @@ export function profile(): WorkerProfileOptions {
 export function workerName(): string {
   return "e13p-worker";
 }
-
-

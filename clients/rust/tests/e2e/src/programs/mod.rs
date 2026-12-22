@@ -95,6 +95,7 @@ pub mod invoices;
 pub mod joins;
 pub mod ledger_posting;
 pub mod limits;
+pub mod load_point;
 pub mod loans;
 pub mod long_inline;
 pub mod lost_replies;
@@ -207,6 +208,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Repricing => (
             repricing::definitions(selection.mode),
             repricing::worker(selection.mode),
+        ),
+        Program::LoadPoint => (
+            load_point::definitions(selection.mode),
+            load_point::worker(selection.mode),
         ),
         Program::PriceWatch => (
             price_watch::definitions(selection.mode),
