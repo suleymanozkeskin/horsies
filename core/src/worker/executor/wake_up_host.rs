@@ -250,7 +250,9 @@ impl WakeUpBodyDecision {
 /// Control messages delivered from the worker parent to an active wake-up turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpControlSignal {
-    /// New inbox/change work arrived while the wake-up is lingering.
+    /// New inbox/change work arrived for the run. A lingering wake-up runs its
+    /// body again; the running body of an inline step reads whether its run
+    /// stops.
     LingerWake,
     /// Preempt linger immediately so another due wake-up can use this seat.
     SuspendLingerNow,
@@ -567,6 +569,8 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
 pub struct WakeUpTurnContext {
     pub phase: WakeUpPhaseTracker,
     pub cancel: CancellationToken,
+    /// Rings when work came for the run while the body runs.
+    pub work_came: WakeUpWorkBell,
     pub wake_up_deadline: Instant,
     /// Until when a suspend of the body may keep the claim.
     pub linger: LingerWindow,
@@ -622,6 +626,24 @@ pub enum WakeUpHostError {
     CommitFailed(#[from] BrokerError),
     #[error("final wake-up commit remained ambiguous after reconciliation: {detail}")]
     UnreconciledOutcomeUnknown { detail: String },
+}
+
+/// Rings when work came for the run of a wake-up while its body runs. A ring
+/// that nobody waits for is kept for the next wait; two such rings are one.
+#[derive(Debug, Clone, Default)]
+pub struct WakeUpWorkBell {
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl WakeUpWorkBell {
+    pub(crate) fn ring(&self) {
+        self.notify.notify_one();
+    }
+
+    /// Returns at the next ring, or at once for a kept one.
+    pub(crate) async fn rung(&self) {
+        self.notify.notified().await;
+    }
 }
 
 /// Internal sentinel dropped alongside the body future to prove body drop

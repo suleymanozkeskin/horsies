@@ -76,6 +76,9 @@ mod replay_words;
 mod return_settle_tests;
 #[cfg(test)]
 mod run_end_tests;
+#[cfg(test)]
+mod run_stop_tests;
+mod run_stop_watch;
 pub mod segments;
 #[cfg(test)]
 mod semantics_tests;

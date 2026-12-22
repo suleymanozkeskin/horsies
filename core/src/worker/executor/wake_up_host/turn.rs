@@ -47,7 +47,7 @@ use super::{
     resolve_wake_up_time_limit_code, stop_body_within, BodyDropSentinel, HostedWakeUp, LingerEnd,
     LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
     WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError,
-    WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome,
+    WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome, WakeUpWorkBell,
 };
 use crate::catalog::SeatEndCode;
 use crate::worker::executor::protocol::{
@@ -111,6 +111,7 @@ struct Turn<'a> {
     hosted: &'a HostedWakeUp,
     started: Instant,
     phase: WakeUpPhaseTracker,
+    work_came: WakeUpWorkBell,
     deadline: Instant,
     steps_recorded: i32,
     linger_wakes_handled: u32,
@@ -208,6 +209,7 @@ impl<'a> Turn<'a> {
             hosted,
             started,
             phase: WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode),
+            work_came: WakeUpWorkBell::default(),
             deadline: started + hosted.policy.wake_up_time_limit,
             steps_recorded: 0,
             linger_wakes_handled: 0,
@@ -237,6 +239,7 @@ impl<'a> Turn<'a> {
         let context = WakeUpTurnContext {
             phase: self.phase.clone(),
             cancel: cancel.clone(),
+            work_came: self.work_came.clone(),
             wake_up_deadline: self.deadline,
             linger: linger_window_of(&self.hosted.policy, self.started),
             steps_recorded_before: self.steps_recorded,
@@ -404,6 +407,7 @@ impl<'a> Turn<'a> {
                     return (StepExit::ExternalCancel(body), pending)
                 }
                 Waited::Signal(Some(WakeUpControlSignal::LingerWake)) => {
+                    self.work_came.ring();
                     pending = pending.with_wake();
                 }
                 Waited::Signal(Some(WakeUpControlSignal::SuspendLingerNow)) => {

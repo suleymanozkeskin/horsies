@@ -1908,7 +1908,7 @@ pub async fn read_task_run_attempts(
                             deadline,
                         )
                         .await?
-                        .attempt_of_run_with_no_end(task_run_id)?;
+                        .attempt_of_run_with_no_end();
                         attempts.extend(inline.claimed_entry());
                     }
                 }

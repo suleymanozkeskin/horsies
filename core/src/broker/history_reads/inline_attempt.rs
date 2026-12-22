@@ -5,7 +5,8 @@
 //! facts (`inline_attempt_*`); the superseded attempts hold the earlier
 //! attempts. Between an attempt that a retry superseded and the next attempt,
 //! the step holds no live facts, and the last superseded attempt holds the
-//! time of the next attempt.
+//! time of the next attempt. An attempt that a worker gave back at its stop
+//! leaves no facts at all: the next wake-up of the workflow run runs it.
 
 #![deny(
     clippy::too_many_lines,
@@ -50,6 +51,9 @@ pub(super) enum InlinePhase {
     /// A retry superseded the last attempt; the next attempt is due at
     /// `due_at`.
     WaitingForRetry { due_at: DateTime<Utc> },
+    /// A worker that stopped gave the first attempt back. The next wake-up of
+    /// the workflow run begins it again.
+    GivenBack,
 }
 
 /// The live attempt of an inline step task run.
@@ -66,8 +70,9 @@ pub(super) enum InlineLook {
     /// An attempt runs, or waits for its retry.
     Attempt(InlineAttempt),
     /// The step holds no live attempt, and no attempt waits for a retry. The
-    /// run ended after the look for its end, or its stored data is broken.
-    NoAttempt,
+    /// run ended after the look for its end, or its attempt `attempt` was given
+    /// back.
+    NoAttempt { attempt: i16 },
 }
 
 impl InlineLook {
@@ -77,26 +82,20 @@ impl InlineLook {
         match self {
             Self::Attempt(attempt) => match attempt.phase {
                 InlinePhase::Running { .. } => true,
-                InlinePhase::WaitingForRetry { .. } => false,
+                InlinePhase::WaitingForRetry { .. } | InlinePhase::GivenBack => false,
             },
-            Self::NoAttempt => false,
+            Self::NoAttempt { .. } => false,
         }
     }
 
-    /// The attempt of the run `task_run_id`, which has no end.
-    ///
-    /// Errors: a step that holds no attempt is a defect of the stored data
-    /// (`HistoryReadContract`).
-    pub(super) fn attempt_of_run_with_no_end(
-        self,
-        task_run_id: Uuid,
-    ) -> Result<InlineAttempt, TaskReadError> {
+    /// The attempt of a run that has no end. Pure.
+    pub(super) const fn attempt_of_run_with_no_end(self) -> InlineAttempt {
         match self {
-            Self::Attempt(attempt) => Ok(attempt),
-            Self::NoAttempt => Err(contract(
-                task_run_id,
-                "its step holds no live attempt and no attempt that waits for a retry",
-            )),
+            Self::Attempt(attempt) => attempt,
+            Self::NoAttempt { attempt } => InlineAttempt {
+                attempt,
+                phase: InlinePhase::GivenBack,
+            },
         }
     }
 }
@@ -126,6 +125,14 @@ impl InlineAttempt {
             InlinePhase::WaitingForRetry { due_at } => {
                 (AttemptQueueState::Waiting, due_at, None, None, None, None)
             }
+            InlinePhase::GivenBack => (
+                AttemptQueueState::Waiting,
+                run_due_at,
+                None,
+                None,
+                None,
+                None,
+            ),
         };
         LiveAttemptFacts {
             state,
@@ -134,7 +141,7 @@ impl InlineAttempt {
             attempt: self.attempt,
             claims: match self.phase {
                 InlinePhase::Running { .. } => 1,
-                InlinePhase::WaitingForRetry { .. } => 0,
+                InlinePhase::WaitingForRetry { .. } | InlinePhase::GivenBack => 0,
             },
             suspect_count: 0,
             due_at,
@@ -175,7 +182,8 @@ impl InlineAttempt {
             InlinePhase::Running {
                 worker_id: None, ..
             }
-            | InlinePhase::WaitingForRetry { .. } => None,
+            | InlinePhase::WaitingForRetry { .. }
+            | InlinePhase::GivenBack => None,
         }
     }
 }
@@ -283,7 +291,7 @@ pub(super) async fn read_inline_attempt_in(
                 attempt,
                 phase: InlinePhase::WaitingForRetry { due_at },
             }),
-            None => InlineLook::NoAttempt,
+            None => InlineLook::NoAttempt { attempt },
         }),
     }
 }
@@ -382,6 +390,25 @@ mod tests {
         let look = |phase| InlineLook::Attempt(InlineAttempt { attempt: 2, phase });
         assert!(look(running).shows_a_running_attempt());
         assert!(!look(waits).shows_a_running_attempt());
-        assert!(!InlineLook::NoAttempt.shows_a_running_attempt());
+        let no_attempt = InlineLook::NoAttempt { attempt: 1 };
+        assert!(!no_attempt.shows_a_running_attempt());
+    }
+
+    /// The step of a run with no end and no attempt gave its attempt back: the
+    /// run waits, due as it was sent.
+    #[test]
+    fn a_run_with_no_end_and_no_attempt_gave_its_attempt_back() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let given_back = InlineLook::NoAttempt { attempt: 1 }.attempt_of_run_with_no_end();
+        assert_eq!(
+            given_back,
+            InlineAttempt {
+                attempt: 1,
+                phase: InlinePhase::GivenBack,
+            }
+        );
+        let live = given_back.live_facts(at, None);
+        assert_eq!((live.state, live.claims), (AttemptQueueState::Waiting, 0));
+        assert!(given_back.claimed_entry().is_none());
     }
 }

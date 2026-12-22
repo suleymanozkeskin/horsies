@@ -441,7 +441,7 @@ pub(super) async fn look_out_of_queue_in(
             EndRowLook::NoRow => {}
         }
     }
-    let attempt = seen.attempt_of_run_with_no_end(task_run_id)?;
+    let attempt = seen.attempt_of_run_with_no_end();
     let live = attempt.live_facts(run.due_at, run.deadline);
     Ok(OutOfQueue::Live(live))
 }

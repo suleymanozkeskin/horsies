@@ -68,7 +68,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
-    SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+    SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker, WakeUpWorkBell,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::child_cascade::{
@@ -711,6 +711,8 @@ pub struct DurableRunOptions {
     pub(crate) phase: WakeUpPhaseTracker,
     /// Cancellation token fired on wake-up time limit or parent cancel.
     pub cancel: CancellationToken,
+    /// Rings when work came for the run while its body runs.
+    pub work_came: WakeUpWorkBell,
     /// The cancel grace of the wake-up policy: the time that the work which the
     /// body left has to end.
     pub cancel_grace: Duration,
@@ -743,6 +745,7 @@ impl DurableRunOptions {
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
+            work_came: WakeUpWorkBell::default(),
             cancel_grace: Duration::from_micros(
                 crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
             ),
@@ -1288,6 +1291,7 @@ pub struct DurableContext {
     pub(super) phase: WakeUpPhaseTracker,
     pub(super) wake_up_deadline: Instant,
     pub(super) cancel: CancellationToken,
+    pub(super) work_came: WakeUpWorkBell,
     /// The scope of the body: it holds the work of the body, of its calls and of
     /// its inline steps.
     pub(super) work: Arc<WakeUpBodyScope>,
@@ -4214,6 +4218,12 @@ impl DurableContext {
             phase: &self.phase,
             deadline: self.wake_up_deadline,
             cancel: &self.cancel,
+            run_stop: RunStopWatch {
+                pool: &self.pool,
+                log: self.log,
+                run: self.wake_up.location(),
+                work_came: &self.work_came,
+            },
             work: &self.work,
         };
         let out = execute_inline_step(
@@ -4383,6 +4393,20 @@ impl DurableContext {
                     next_due_at: Some(retry_due_at),
                 };
                 self.cursor.arm_suspend_before_inline_retry(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
+            InlineStepOutcome::ReleasedAtWorkerStop { step_seq } => {
+                Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
+            // The next wake-up, due at once, applies the stop of the run.
+            InlineStepOutcome::CancelledByRunStop {
+                step_seq,
+                ended_rank,
+            } => {
+                self.close_open_step(open_before_this_call);
+                self.next_ended_rank = ended_rank + 1;
+                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                self.cursor.arm_suspend(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
@@ -6089,6 +6113,7 @@ where
         phase: options.phase.clone(),
         wake_up_deadline,
         cancel: options.cancel.clone(),
+        work_came: options.work_came.clone(),
         work: Arc::clone(work),
         notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,

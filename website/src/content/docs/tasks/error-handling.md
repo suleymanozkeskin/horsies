@@ -275,10 +275,10 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 ## Stop Requests
 
-A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout of a shared task passes, or the worker drains. The attempt of an inline step gets one at its own timeout only. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
+A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout of a shared task passes, or the worker drains. An inline step gets them too, on the seat of its wake-up. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
 
 - A cancel ends the run as cancelled with the cause of the request.
-- `WORKER_DRAINING` releases the attempt. It is no failure and starts no retry. Another worker claims the run.
+- `WORKER_DRAINING` releases the attempt. It is no failure and starts no retry. Another worker claims the run. An inline step runs again in the next wake-up of its run.
 - A timeout or a lost claim keeps its own end.
 
 An isolated task is killed after `cancel_grace` when its body does not return. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed: the body must check the request. At its `timeout` an isolated task gets no stop request: the worker kills its child process at once, with both settings. A thread seat cannot stop a running body, so a `def` body on a shared seat takes no `cancel_grace`.

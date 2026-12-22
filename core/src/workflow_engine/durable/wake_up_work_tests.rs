@@ -625,6 +625,7 @@ fn options_in(context: &WakeUpTurnContext, hosted: &HostedWakeUp, url: &str) -> 
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),
         cancel: context.cancel.clone(),
+        work_came: context.work_came.clone(),
         cancel_grace: hosted.policy.cancel_grace,
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
