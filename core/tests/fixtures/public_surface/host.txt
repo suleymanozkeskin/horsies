@@ -89,7 +89,6 @@ use DurableChildRequest
 use DurableCode
 use DurableContextHandle
 use DurableHandle
-use DurablePublishOutcome
 use DurableSignalOrStartRequest
 use DurableSleepRequest
 use DurableStepKind

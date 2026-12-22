@@ -298,7 +298,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. |
-| `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. |
+| `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
 | `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |

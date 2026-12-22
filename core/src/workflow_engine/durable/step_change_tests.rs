@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use super::tests::{wake_up_waits_for_open_wait, DurableFixture};
 use super::{
-    run_durable_wake_up, DurableBodyResult, DurablePublishOutcome, DurableRunOptions,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
+    run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepKind;
@@ -61,8 +61,7 @@ async fn first_wake_up(fx: &DurableFixture) -> i64 {
         move |ctx| {
             Box::pin(async move {
                 let _seed = ctx.record(|| b"\"s\"".to_vec()).await?;
-                let published = ctx.publish("status", b"\"sleeping\"").await?;
-                assert!(matches!(published, DurablePublishOutcome::Published { .. }));
+                ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(86_400)))
                     .await?;
                 Ok(DurableBodyResult::Completed(b"null".to_vec()))

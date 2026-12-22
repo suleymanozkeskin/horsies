@@ -147,16 +147,10 @@ test("surface_codes_step_refusals_and_oversized_values", async () => {
       const held = await helpersH.waitQuarantined(app, publishRun, { what: "the oversize publish quarantined its run" });
 
       assert.equal(held.reason, "WORKFLOW_CODE_RAISED", JSON.stringify(held));
+      assert.match(held.detail, /VALUE_TOO_LARGE_TO_PUBLISH/);
       const publishedSteps = await stepsOfKind(app, publishRun, "PUBLISHED_VALUE");
 
-      assert.equal(publishedSteps.length, 1, JSON.stringify(publishedSteps));
-      const bigPublish = await stepEnd(app, publishRun, publishedSteps[0]?.number ?? 0, prog.echo);
-
-      assert.equal(
-        reasonOf(bigPublish),
-        "NOT_COMPLETED SYSTEM_FAILURE VALUE_TOO_LARGE_TO_PUBLISH",
-        JSON.stringify(bigPublish),
-      );
+      assert.deepEqual(publishedSteps, []);
       await cancelRun(app, publishRun);
       await invariants.checkNoStuckRun(app);
     });

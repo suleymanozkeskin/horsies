@@ -894,7 +894,7 @@ async fn a_step_task_run_of_a_durable_function_carries_no_caller_key() {
 }
 
 /// A published value over the stored value limit is refused with the size
-/// facts, and a result over the limit ends the run failed `RESULT_TOO_LARGE`
+/// facts and records no step, and a result over the limit ends the run failed `RESULT_TOO_LARGE`
 /// with nothing stored.
 #[tokio::test]
 async fn a_result_and_a_published_value_over_the_limit_are_refused() {
@@ -908,7 +908,7 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
         &DurableRunOptions::for_test_url(fx.db.url()),
         move |ctx| {
             Box::pin(async move {
-                let outcome = ctx.publish("status", &vec![b'x'; too_large]).await?;
+                let outcome = ctx.publish("status", &vec![b'x'; too_large]).await;
                 *seen.lock().expect("published") = Some(outcome);
                 Ok(DurableBodyResult::Completed(vec![b'y'; too_large]))
             })
@@ -916,7 +916,9 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
     );
     assert!(matches!(
         *published.lock().expect("published"),
-        Some(DurablePublishOutcome::ValueTooLarge { .. })
+        Some(Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::PublishedValueTooLarge { .. }
+        )))
     ));
     assert!(
         matches!(report.outcome, DurableTurnOutcome::Failed { .. }),

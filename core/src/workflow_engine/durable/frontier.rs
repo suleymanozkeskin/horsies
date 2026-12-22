@@ -123,11 +123,10 @@ use crate::workflow_engine::durable::waits::{
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
     persist_durable_publish_in_tx, refuse_undeclarable_end_code, stored_error_code_of,
-    DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
-    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
-    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
-    DurableWorkflowEvent, HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
-    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+    DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishWrite, DurableRecordSubtype,
+    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
+    DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome, DurableWorkflowEvent,
+    HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
@@ -3921,11 +3920,14 @@ impl DurableContext {
     /// Publishes a named value (`kind = 8`) into
     /// `horsies_workflow_run_published_values` and emits change notices,
     /// replaying cleanly on subsequent wake-ups.
+    ///
+    /// Errors: a value name that the workflow does not register; a value above
+    /// the stored value limit. No step records such a call.
     pub async fn publish(
         &mut self,
         name: &str,
         plain_value: &[u8],
-    ) -> Result<DurablePublishOutcome, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         let input_digest =
             compute_durable_input_digest(DurableStepKind::PublishedValue, name, plain_value);
         let op = DurableReplayOp::Publish {
@@ -3934,16 +3936,16 @@ impl DurableContext {
         };
         let step_seq = match self.advance_with_input(&op, plain_value).await? {
             ReplayDecision::Replayed(row) => {
-                if row.state == DurableStepState::Failed {
-                    return Ok(DurablePublishOutcome::ValueTooLarge {
-                        step_seq: row.step_seq,
-                        stored_bytes: plain_value.len(),
-                        limit_bytes: self.stored_value_limit,
-                    });
+                if row.state == DurableStepState::Succeeded {
+                    return Ok(());
                 }
-                return Ok(DurablePublishOutcome::Published {
-                    step_seq: row.step_seq,
-                });
+                let (step_seq, state) = (row.step_seq, row.state);
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!("publish step {step_seq} is recorded as {state:?}"),
+                    ),
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -3961,8 +3963,11 @@ impl DurableContext {
         );
 
         let result = async {
-            let run = self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await?;
-            let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
+            let run = self
+                .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+                .await?;
+            let (db_now, _) =
+                read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
             let write = DurablePublishWrite {
                 workflow_run_id: self.wake_up.workflow_run_id(),
@@ -3984,7 +3989,7 @@ impl DurableContext {
                 now: db_now,
                 codec: self.codec.as_ref(),
             };
-            let Some((pub_out, envelope, noticed)) =
+            let Some(envelope) =
                 persist_durable_publish_in_tx(&mut tx, self.log, &write, deadline).await?
             else {
                 return Err(DurableBodyError::InvalidCall(
@@ -3994,56 +3999,38 @@ impl DurableContext {
                     },
                 ));
             };
-            let is_failed = match pub_out {
-                DurablePublishOutcome::Published { .. } => false,
-                DurablePublishOutcome::ValueTooLarge { .. } => true,
-            };
-            let upd_sql = if is_failed {
-                format!(
-                    "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
-                     WHERE id = $1 AND retention_class_id = $2",
-                    self.leaves.run_leaf
-                )
-            } else {
-                format!(
-                    "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
-                     WHERE id = $1 AND retention_class_id = $2",
-                    self.leaves.run_leaf
-                )
-            };
+            let upd_sql = format!(
+                "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
+                 WHERE id = $1 AND retention_class_id = $2",
+                self.leaves.run_leaf
+            );
             execute_unnamed_in(
                 &mut tx,
                 self.log,
                 "durable_publish_update_run",
                 &upd_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.wake_up.workflow_run_id(), &self.wake_up.retention_class_id()],
+                &[
+                    &self.wake_up.workflow_run_id(),
+                    &self.wake_up.retention_class_id(),
+                ],
                 deadline,
             )
             .await?;
 
-            Ok((pub_out, envelope, noticed, db_now, rank, is_failed))
+            Ok((envelope, db_now, rank))
         }
         .await;
 
         match result {
-            Ok((pub_out, envelope, noticed, db_now, rank, is_failed)) => {
+            Ok((envelope, db_now, rank)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
-                if noticed {
-                    self.note_owed_notices();
-                }
+                self.note_owed_notices();
                 self.next_ended_rank += 1;
-                if is_failed {
-                    self.failed_steps += 1;
-                }
                 let step_row = RecordedStepRow {
                     step_seq,
                     kind: DurableStepKind::PublishedValue,
-                    state: if is_failed {
-                        DurableStepState::Failed
-                    } else {
-                        DurableStepState::Succeeded
-                    },
+                    state: DurableStepState::Succeeded,
                     segment: self.cursor.segment(),
                     task_run_id: None,
                     child_workflow_run_id: None,
@@ -4061,18 +4048,14 @@ impl DurableContext {
                 };
                 let out_row = RecordedStepOutcomeRow {
                     step_seq,
-                    outcome_kind: if is_failed { 2 } else { 1 },
+                    outcome_kind: 1,
                     error_code_id: None,
-                    error_code: if is_failed {
-                        Some(ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH.to_owned())
-                    } else {
-                        None
-                    },
+                    error_code: None,
                     envelope: Some(envelope),
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                Ok(pub_out)
+                Ok(())
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;

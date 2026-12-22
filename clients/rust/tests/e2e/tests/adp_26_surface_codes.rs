@@ -190,16 +190,12 @@ async fn surface_codes_step_refusals_and_oversized_values() {
         QuarantineReason::WorkflowCodeRaised,
         "{held:?}"
     );
+    assert!(
+        held.detail.contains("VALUE_TOO_LARGE_TO_PUBLISH"),
+        "{held:?}"
+    );
     let steps = steps_of_kind(&app, &run, StepKind::PublishedValue).await;
-    assert_eq!(steps.len(), 1, "{steps:?}");
-    assert_step_failed::<program::Echo>(
-        &app,
-        &run,
-        steps[0],
-        ReasonCode::ValueTooLargeToPublish,
-        "reason of the step:",
-    )
-    .await;
+    assert!(steps.is_empty(), "{steps:?}");
     cancel_run(&app, &run).await;
     invariants::check_no_stuck_run(&app).await;
 

@@ -82,7 +82,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `RUN_SUCCESS_CASE_NOT_MET` | A graph workflow: every node ended and no success case held. |
 | `RUN_OUTPUT_SKIPPED` | The workflow output was skipped. |
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
-| `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable step is over the stored size limit. |
+| `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish. |
 
 `PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/typescript/tasks/retry-policy/).
 

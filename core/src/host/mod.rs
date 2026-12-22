@@ -171,8 +171,7 @@ pub use crate::workflow_engine::change_waiters::{
     TaskEndOutcome, TaskRunFact, TaskRunLocation, TokenMismatch, WatchedFact, WorkflowRunFact,
 };
 pub use crate::workflow_engine::durable::{
-    DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
-    InlineStepConfig,
+    DatabaseStepConfig, DeferredCallCause, DurableStepKind, HookSubject, InlineStepConfig,
 };
 pub use crate::workflow_engine::graph_blueprint_data::{
     parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFailure,

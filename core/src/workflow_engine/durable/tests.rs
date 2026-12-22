@@ -833,8 +833,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 is1.lock().unwrap().push(uid);
                 let patched = ctx.patch("use_new_algo").await?;
                 ps1.lock().unwrap().push(patched);
-                let pub_out = ctx.publish("status", b"\"sleeping\"").await?;
-                assert!(matches!(pub_out, DurablePublishOutcome::Published { .. }));
+                ctx.publish("status", b"\"sleeping\"").await?;
                 // > 365 days sleep (400 days) accepted with NO 365-day cap!
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
                     400 * 86_400,

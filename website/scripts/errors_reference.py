@@ -115,7 +115,7 @@ BUILT_IN = {
     "RUN_SUCCESS_CASE_NOT_MET": "A graph workflow: every node ended and no success case held.",
     "RUN_OUTPUT_SKIPPED": "The workflow output was skipped.",
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
-    "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable step is over the stored size limit.",
+    "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish.",
 }
 WORKFLOW_FAILURE = {
     "FAILED_BY_OPERATOR": "An operator ended the run with `app.fail`.",

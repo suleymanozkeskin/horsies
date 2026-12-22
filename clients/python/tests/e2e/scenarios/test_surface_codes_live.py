@@ -80,15 +80,11 @@ async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenar
         assert isinstance(started, horsies.Started), started
         held = await wait_quarantined(app, started.run, what='the oversize publish quarantined its run')
         assert held.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, held
+        assert 'VALUE_TOO_LARGE_TO_PUBLISH' in held.detail, held
         published_steps = [
             s for s in await inv.steps(app, started.run) if s.kind is horsies.StepKind.PUBLISHED_VALUE
         ]
-        assert len(published_steps) == 1, published_steps
-        big_publish = await app.step(started.run, published_steps[0].number, prog.echo)
-        assert isinstance(big_publish, horsies.Found), big_publish
-        assert isinstance(big_publish.value.outcome, horsies.NotCompleted), big_publish.value.outcome
-        assert isinstance(big_publish.value.outcome.reason, horsies.SystemFailure), big_publish.value.outcome
-        assert big_publish.value.outcome.reason.code is horsies.BuiltInCode.VALUE_TOO_LARGE_TO_PUBLISH, big_publish
+        assert published_steps == [], published_steps
         cancelled = await app.cancel(
             started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end'
         )

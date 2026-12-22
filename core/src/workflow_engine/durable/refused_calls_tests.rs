@@ -188,6 +188,15 @@ fn calls_on_what_is_not_there() -> Vec<Refused> {
             },
         ),
         Refused::new(
+            ContextCallName::Publish,
+            InvalidCallCode::ValueTooLarge,
+            |ctx| {
+                Box::pin(
+                    async move { heard(ctx.publish("status".to_owned(), over_the_limit()).await) },
+                )
+            },
+        ),
+        Refused::new(
             ContextCallName::Reply,
             InvalidCallCode::ValueTooLarge,
             |ctx| {
