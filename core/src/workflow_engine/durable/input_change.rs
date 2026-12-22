@@ -9,6 +9,11 @@
 //! ([`NamedPlaces::TopFields`]); for an input that is plain in the database
 //! they name each place that differs ([`NamedPlaces::EveryPlace`]).
 //!
+//! The comparison walks the two JSON texts and compares a number by its exact
+//! decimal ([`ExactNumber`]). A parsed value holds a long integer or decimal
+//! as a double, and two such numbers can then look equal: the words would deny
+//! a change that took place.
+//!
 //! Pure.
 
 #![deny(
@@ -20,12 +25,15 @@
     clippy::unused_result_ok
 )]
 
-use serde_json::{Map, Number, Value};
+use std::collections::{HashMap, HashSet};
 
-use crate::core::codec::from_json_bytes;
+use crate::core::codec::{
+    array_items, check_json_text, from_json_str, object_members, ExactNumber, JsonReadError,
+};
 
 /// Engine tuning: the largest input that a comparison reads, in bytes of its
-/// JSON text. A larger one is not compared, and the words say so. A higher
+/// JSON text. A larger one is not compared, and the words say so. The
+/// comparison reads a text once for each level of its nesting, so a higher
 /// number makes the wake-up that finds the difference work longer; it changes
 /// no record.
 const COMPARED_INPUT_MAXIMUM: usize = 1024 * 1024;
@@ -72,16 +80,46 @@ pub(super) enum InputChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct DifferingPlaces {
     /// Both inputs have the place, with another value.
-    changed: Vec<String>,
+    changed: PlaceList,
     /// Only the live input has the place.
-    new: Vec<String>,
+    new: PlaceList,
     /// Only the recorded input has the place.
-    missing: Vec<String>,
+    missing: PlaceList,
 }
 
 impl DifferingPlaces {
     fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.new.is_empty() && self.missing.is_empty()
+    }
+}
+
+/// Places that differ in one way: the first [`NAMED_PLACES_MAXIMUM`] by their
+/// names, the rest as a count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PlaceList {
+    names: Vec<String>,
+    more: usize,
+}
+
+impl PlaceList {
+    fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    fn add(&mut self, place: &Place<'_>) {
+        match self.names.len() < NAMED_PLACES_MAXIMUM {
+            true => self.names.push(place.name()),
+            false => self.more += 1,
+        }
+    }
+
+    /// The names, and the count of the places without a name.
+    fn words(&self) -> String {
+        let names = self.names.join(", ");
+        match self.more {
+            0 => names,
+            more => format!("{names} and {more} more"),
+        }
     }
 }
 
@@ -92,21 +130,41 @@ impl InputChange {
         if bytes > COMPARED_INPUT_MAXIMUM {
             return Self::TooLarge { bytes };
         }
-        let (Ok(recorded), Ok(live)) = (
-            from_json_bytes::<Value>(recorded),
-            from_json_bytes::<Value>(live),
-        ) else {
+        let (Ok(recorded), Ok(live)) = (std::str::from_utf8(recorded), std::str::from_utf8(live))
+        else {
             return Self::NotJson;
         };
-        if is_same_value(&recorded, &live) {
-            return Self::SameValues;
+        match Self::between_texts(recorded, live, named) {
+            Ok(change) => change,
+            Err(_refused) => Self::NotJson,
         }
+    }
+
+    /// Errors: one of the two is no JSON text that the strict reader takes.
+    fn between_texts(
+        recorded: &str,
+        live: &str,
+        named: NamedPlaces,
+    ) -> Result<Self, JsonReadError> {
         let mut places = DifferingPlaces::default();
-        compare(&recorded, &live, &Place::Input, named, &mut places);
-        match places.is_empty() {
-            true => Self::WholeValue,
-            false => Self::At(places),
+        match (JsonLevel::of(recorded)?, JsonLevel::of(live)?, named) {
+            (JsonLevel::Object(recorded), JsonLevel::Object(live), _) => {
+                compare_fields(&recorded, &live, &Place::Input, named, &mut places)?;
+            }
+            (JsonLevel::Array(recorded), JsonLevel::Array(live), NamedPlaces::EveryPlace) => {
+                compare_items(&recorded, &live, &Place::Input, named, &mut places)?;
+            }
+            (recorded, live, NamedPlaces::EveryPlace | NamedPlaces::TopFields) => {
+                return Ok(match is_same_level(&recorded, &live)? {
+                    true => Self::SameValues,
+                    false => Self::WholeValue,
+                });
+            }
         }
+        Ok(match places.is_empty() {
+            true => Self::SameValues,
+            false => Self::At(places),
+        })
     }
 
     /// The words, one sentence for each way to differ.
@@ -118,8 +176,8 @@ impl InputChange {
                 ("Missing", &places.missing),
             ]
             .into_iter()
-            .filter(|(_, names)| !names.is_empty())
-            .map(|(way, names)| format!("{way}: {}.", listed(names)))
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(way, list)| format!("{way}: {}.", list.words()))
             .collect::<Vec<_>>()
             .join(" "),
             Self::WholeValue => "The whole value changed.".to_owned(),
@@ -142,18 +200,34 @@ impl InputChange {
     }
 }
 
-/// `names`, at most [`NAMED_PLACES_MAXIMUM`] of them, and the count of the
-/// rest.
-fn listed(names: &[String]) -> String {
-    let shown = names
-        .iter()
-        .take(NAMED_PLACES_MAXIMUM)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().saturating_sub(NAMED_PLACES_MAXIMUM) {
-        0 => shown,
-        more => format!("{shown} and {more} more"),
+/// The outermost level of a JSON text. The values inside it are texts that
+/// are not read yet.
+enum JsonLevel<'text> {
+    Object(Vec<(String, &'text str)>),
+    Array(Vec<&'text str>),
+    Text(String),
+    Number(ExactNumber<'text>),
+    /// `true`, `false` or `null`.
+    Word(&'text str),
+}
+
+impl<'text> JsonLevel<'text> {
+    /// Errors: the refusal of the strict read rule. The rule reads the whole
+    /// text, so the values inside a level that was read are strict JSON too.
+    fn of(text: &'text str) -> Result<Self, JsonReadError> {
+        let text = text.trim_matches([' ', '\t', '\n', '\r']);
+        match text.as_bytes().first() {
+            Some(b'{') => Ok(Self::Object(object_members(text)?)),
+            Some(b'[') => Ok(Self::Array(array_items(text)?)),
+            Some(b'"') => Ok(Self::Text(from_json_str(text)?)),
+            Some(_) | None => {
+                check_json_text(text)?;
+                Ok(match ExactNumber::of(text) {
+                    Some(number) => Self::Number(number),
+                    None => Self::Word(text),
+                })
+            }
+        }
     }
 }
 
@@ -194,132 +268,139 @@ impl Place<'_> {
     }
 }
 
-/// Adds each place at or below `place` where the two values differ. A value
-/// that differs as a whole at [`Place::Input`] adds none: it has no name.
+/// Adds each place at or below `place` where the two values differ. `place`
+/// is inside the input, so it has a name.
 ///
-/// The recursion is as deep as the two JSON values, which the strict reader
-/// bounds (`MAX_JSON_DEPTH`).
+/// The recursion is as deep as the two texts, which the strict reader bounds
+/// (`MAX_JSON_DEPTH`).
 fn compare(
-    recorded: &Value,
-    live: &Value,
+    recorded: &str,
+    live: &str,
     place: &Place<'_>,
     named: NamedPlaces,
     places: &mut DifferingPlaces,
-) {
-    if is_same_value(recorded, live) {
-        return;
+) -> Result<(), JsonReadError> {
+    if recorded == live {
+        return Ok(());
     }
-    let goes_deeper = match (place, named) {
-        (Place::Input, _) | (_, NamedPlaces::EveryPlace) => true,
-        (Place::Field { .. } | Place::Item { .. }, NamedPlaces::TopFields) => false,
-    };
-    match (recorded, live) {
-        (Value::Object(recorded), Value::Object(live)) if goes_deeper => {
-            compare_fields(recorded, live, place, named, places);
+    match (JsonLevel::of(recorded)?, JsonLevel::of(live)?, named) {
+        (JsonLevel::Object(recorded), JsonLevel::Object(live), NamedPlaces::EveryPlace) => {
+            compare_fields(&recorded, &live, place, named, places)
         }
-        (Value::Array(recorded), Value::Array(live))
-            if goes_deeper && named == NamedPlaces::EveryPlace =>
-        {
-            compare_items(recorded, live, place, named, places);
+        (JsonLevel::Array(recorded), JsonLevel::Array(live), NamedPlaces::EveryPlace) => {
+            compare_items(&recorded, &live, place, named, places)
         }
-        (
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_),
-            _,
-        ) => match place {
-            Place::Input => {}
-            Place::Field { .. } | Place::Item { .. } => places.changed.push(place.name()),
-        },
+        (recorded, live, NamedPlaces::EveryPlace | NamedPlaces::TopFields) => {
+            if !is_same_level(&recorded, &live)? {
+                places.changed.add(place);
+            }
+            Ok(())
+        }
     }
 }
 
 fn compare_fields(
-    recorded: &Map<String, Value>,
-    live: &Map<String, Value>,
+    recorded: &[(String, &str)],
+    live: &[(String, &str)],
     of: &Place<'_>,
     named: NamedPlaces,
     places: &mut DifferingPlaces,
-) {
+) -> Result<(), JsonReadError> {
+    let live_values = values_by_key(live);
     for (key, before) in recorded {
         let field = Place::Field { of, key };
-        match live.get(key) {
-            Some(now) => compare(before, now, &field, named, places),
-            None => places.missing.push(field.name()),
+        match live_values.get(key.as_str()) {
+            Some(now) => compare(before, now, &field, named, places)?,
+            None => places.missing.add(&field),
         }
     }
-    for key in live.keys().filter(|key| !recorded.contains_key(*key)) {
-        places.new.push(Place::Field { of, key }.name());
+    let recorded_keys: HashSet<&str> = recorded.iter().map(|(key, _)| key.as_str()).collect();
+    for (key, _) in live {
+        if !recorded_keys.contains(key.as_str()) {
+            places.new.add(&Place::Field { of, key });
+        }
     }
+    Ok(())
 }
 
 fn compare_items(
-    recorded: &[Value],
-    live: &[Value],
+    recorded: &[&str],
+    live: &[&str],
     of: &Place<'_>,
     named: NamedPlaces,
     places: &mut DifferingPlaces,
-) {
+) -> Result<(), JsonReadError> {
     for (index, (before, now)) in recorded.iter().zip(live).enumerate() {
-        compare(before, now, &Place::Item { of, index }, named, places);
+        compare(before, now, &Place::Item { of, index }, named, places)?;
     }
     let both = recorded.len().min(live.len());
     for index in both..recorded.len() {
-        places.missing.push(Place::Item { of, index }.name());
+        places.missing.add(&Place::Item { of, index });
     }
     for index in both..live.len() {
-        places.new.push(Place::Item { of, index }.name());
+        places.new.add(&Place::Item { of, index });
+    }
+    Ok(())
+}
+
+fn values_by_key<'level>(
+    members: &'level [(String, &'level str)],
+) -> HashMap<&'level str, &'level str> {
+    members
+        .iter()
+        .map(|(key, value)| (key.as_str(), *value))
+        .collect()
+}
+
+/// Whether two JSON texts write the same value, whatever the order of their
+/// fields and the form of their numbers. The recursion is bounded as that of
+/// [`compare`].
+fn is_same_value(one: &str, other: &str) -> Result<bool, JsonReadError> {
+    match one == other {
+        true => Ok(true),
+        false => is_same_level(&JsonLevel::of(one)?, &JsonLevel::of(other)?),
     }
 }
 
-/// Whether two JSON values are the same value, whatever the form of their
-/// numbers: `1` and `1.0` are.
-fn is_same_value(one: &Value, other: &Value) -> bool {
+fn is_same_level(one: &JsonLevel<'_>, other: &JsonLevel<'_>) -> Result<bool, JsonReadError> {
     match (one, other) {
-        (Value::Number(one), Value::Number(other)) => is_same_number(one, other),
-        (Value::Array(one), Value::Array(other)) => {
-            one.len() == other.len()
-                && one
-                    .iter()
-                    .zip(other)
-                    .all(|(one, other)| is_same_value(one, other))
+        (JsonLevel::Object(one), JsonLevel::Object(other)) => {
+            let there = values_by_key(other);
+            let mut is_same = one.len() == other.len();
+            for (key, value) in one {
+                is_same = is_same
+                    && match there.get(key.as_str()) {
+                        Some(there) => is_same_value(value, there)?,
+                        None => false,
+                    };
+            }
+            Ok(is_same)
         }
-        (Value::Object(one), Value::Object(other)) => {
-            one.len() == other.len()
-                && one.iter().all(|(key, value)| {
-                    other
-                        .get(key)
-                        .is_some_and(|there| is_same_value(value, there))
-                })
+        (JsonLevel::Array(one), JsonLevel::Array(other)) => {
+            let mut is_same = one.len() == other.len();
+            for (one, other) in one.iter().zip(other) {
+                is_same = is_same && is_same_value(one, other)?;
+            }
+            Ok(is_same)
         }
+        (JsonLevel::Text(one), JsonLevel::Text(other)) => Ok(one == other),
+        (JsonLevel::Number(one), JsonLevel::Number(other)) => Ok(one == other),
+        (JsonLevel::Word(one), JsonLevel::Word(other)) => Ok(one == other),
         (
-            Value::Null
-            | Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_),
+            JsonLevel::Object(_)
+            | JsonLevel::Array(_)
+            | JsonLevel::Text(_)
+            | JsonLevel::Number(_)
+            | JsonLevel::Word(_),
             _,
-        ) => one == other,
-    }
-}
-
-/// Whether two JSON numbers are equal. Two whole numbers are compared exactly:
-/// a double cannot hold every one of them.
-fn is_same_number(one: &Number, other: &Number) -> bool {
-    let is_whole = |number: &Number| number.is_i64() || number.is_u64();
-    match is_whole(one) && is_whole(other) {
-        true => one == other,
-        false => one == other || one.as_f64() == other.as_f64(),
+        ) => Ok(false),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::codec::MAX_JSON_DEPTH;
 
     fn words(recorded: &str, live: &str, named: NamedPlaces) -> String {
         InputChange::between(recorded.as_bytes(), live.as_bytes(), named).words()
@@ -366,14 +447,60 @@ mod tests {
                 "{recorded} and {live}"
             );
         }
-        // Two whole numbers that one double stands for are two values.
-        assert_eq!(
-            words(
-                r#"{"a": 9007199254740993}"#,
-                r#"{"a": 9007199254740992}"#,
-                NamedPlaces::EveryPlace
+    }
+
+    /// Each pair reads as one double, so a comparison of parsed values would
+    /// say that no value changed.
+    #[test]
+    fn two_numbers_that_one_double_stands_for_are_a_change() {
+        for (recorded, live) in [
+            ("9007199254740993", "9007199254740992"),
+            (
+                "340282366920938463463374607431768211455",
+                "340282366920938463463374607431768211454",
             ),
-            "Changed: a."
+            ("0.12345678901234567891", "0.12345678901234567892"),
+        ] {
+            for named in [NamedPlaces::EveryPlace, NamedPlaces::TopFields] {
+                assert_eq!(
+                    words(
+                        &format!(r#"{{"id": {recorded}, "day": 3}}"#),
+                        &format!(r#"{{"id": {live}, "day": 3}}"#),
+                        named
+                    ),
+                    "Changed: id.",
+                    "{recorded} and {live}"
+                );
+            }
+            assert_eq!(
+                words(recorded, live, NamedPlaces::EveryPlace),
+                "The whole value changed.",
+                "{recorded} and {live}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_at_the_deepest_level_is_found() {
+        let nested = |value: u8| {
+            format!(
+                "{}{value}{}",
+                "[".repeat(MAX_JSON_DEPTH),
+                "]".repeat(MAX_JSON_DEPTH)
+            )
+        };
+        let name: String = "[0]"
+            .repeat(MAX_JSON_DEPTH)
+            .chars()
+            .take(PLACE_NAME_MAXIMUM)
+            .collect();
+        assert_eq!(
+            words(&nested(1), &nested(2), NamedPlaces::EveryPlace),
+            format!("Changed: {name}....")
+        );
+        assert_eq!(
+            words(&nested(1), &nested(2), NamedPlaces::TopFields),
+            "The whole value changed."
         );
     }
 
@@ -400,10 +527,10 @@ mod tests {
     #[test]
     fn a_long_list_of_places_is_counted_and_a_long_name_is_cut() {
         let fields = |value: i32| {
-            let map: Map<String, Value> = (0..11)
-                .map(|number| (format!("field_{number:02}"), Value::from(value)))
+            let members: Vec<String> = (0..11)
+                .map(|number| format!(r#""field_{number:02}": {value}"#))
                 .collect();
-            Value::Object(map).to_string()
+            format!("{{{}}}", members.join(", "))
         };
         assert_eq!(
             words(&fields(1), &fields(2), NamedPlaces::EveryPlace),
