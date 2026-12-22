@@ -316,6 +316,7 @@ use enter_end_path
 use in_end_path
 use in_host_callback
 use parse_graph_blueprint_data
+use render_quarantine_detail
 use run_bounded_host_callback
 use run_cancel_signal
 use run_cancel_state
