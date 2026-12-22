@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +22,9 @@ from faults.runner.execute import (
     _split_harness_entries_by_tier,
     _ts_test_command,
     missing_requirements_for,
+    parse_failed_row_tests,
     parse_harness_report_rows,
+    rows_after_exit,
 )
 from faults.runner.manifest import (
     ManifestSchemaError,
@@ -1122,3 +1126,96 @@ def test_a_bun_pipe_line_and_a_template_title_count_as_a_passed_test() -> None:
     ):
         verdict, _ = _classify_bun_test_output(0, piped, expected_title=title, label='bun test')
         assert verdict is Verdict.GREEN, title
+
+
+PASSED = (Verdict.GREEN, 1.0, 'all checks passed', None)
+LIMITED = (Verdict.AMBER, 2.0, 'within its limit', 'website/src/content/docs/workers/heartbeats-recovery.md#the-reaper')
+NOT_SET_UP = (Verdict.SETUP_FAILED, 0.0, 'no server', None)
+
+
+def test_a_failed_row_leaves_the_passed_rows_of_its_batch_as_they_are() -> None:
+    outcomes = {'L1': PASSED, 'L2': LIMITED, 'L3': NOT_SET_UP}
+
+    settled = rows_after_exit(outcomes, {'L3': 'call: no server'}, exit_code=1, exit_note='exited 1')
+
+    assert settled == outcomes
+
+
+@pytest.mark.parametrize('passed', [PASSED, LIMITED], ids=['green', 'amber'])
+def test_a_passed_row_is_in_doubt_when_its_own_test_failed(passed: tuple[Verdict, float, str, str | None]) -> None:
+    settled = rows_after_exit({'L1': passed}, {'L1': 'teardown: worker still runs'}, exit_code=1, exit_note='exited 1')
+
+    verdict, duration_s, summary, doc_ref = settled['L1']
+    assert verdict is Verdict.INCONCLUSIVE
+    assert (duration_s, doc_ref) == (passed[1], passed[3])
+    assert summary == f'{passed[2]} | its test failed in teardown: worker still runs'
+
+
+@pytest.mark.parametrize(
+    ('exit_code', 'failed_tests'),
+    [(1, {}), (2, {'L3': 'call: no server'}), (3, {'L3': 'call: no server'})],
+    ids=['no failed test explains the exit', 'interrupted', 'internal error'],
+)
+def test_every_passed_row_is_in_doubt_when_the_exit_is_not_explained(exit_code: int, failed_tests: dict[str, str]) -> None:
+    outcomes = {'L1': PASSED, 'L2': LIMITED, 'L3': NOT_SET_UP}
+
+    settled = rows_after_exit(outcomes, failed_tests, exit_code=exit_code, exit_note='the run ended early')
+
+    assert [settled[row][0] for row in ('L1', 'L2', 'L3')] == [
+        Verdict.INCONCLUSIVE, Verdict.INCONCLUSIVE, Verdict.SETUP_FAILED,
+    ]
+    assert settled['L1'][2] == 'all checks passed | the run ended early'
+    assert settled['L3'] == NOT_SET_UP
+
+
+def test_a_run_that_exits_0_puts_no_row_in_doubt() -> None:
+    assert rows_after_exit({'L1': PASSED}, {}, exit_code=0, exit_note='') == {'L1': PASSED}
+
+
+def test_the_failed_tests_of_a_report_are_read_by_row(tmp_path: Path) -> None:
+    from faults.tier1.harness.report import BaselineReporter, FailedRowTest
+
+    reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
+    reporter.record_failed_test(FailedRowTest(row='L1', phase='call', reason='no answer'))
+    reporter.record_failed_test(FailedRowTest(row='L1', phase='teardown', reason='worker still runs'))
+    reporter.record_failed_test(FailedRowTest(row='L2', phase='setup', reason='no server'))
+
+    payload = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    assert parse_failed_row_tests(payload) == {
+        'L1': 'call: no answer; teardown: worker still runs',
+        'L2': 'setup: no server',
+    }
+    assert parse_failed_row_tests({'rows': []}) == {}
+
+
+@pytest.mark.parametrize('tier', ['tier1', 'tier2'])
+def test_the_hook_names_a_passed_row_whose_clean_up_failed(
+    tier: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.harness.report import BaselineReporter, RowRecord
+    from faults.tier1.harness.report import Verdict as HarnessVerdict
+
+    conftest = importlib.import_module(f'faults.{tier}.tests.conftest')
+    reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
+    reporter.record(
+        RowRecord(
+            row='L46', fault='failover', invariant='no loss', clients='Python', precondition='two servers',
+            verdict=HarnessVerdict.GREEN, calibrated=False, summary='all checks passed', duration_s=1.0,
+            invariants_ok=True, fault_proof='primary fenced',
+        ),
+    )
+    monkeypatch.setattr(conftest, '_SESSION_REPORTER', reporter)
+    monkeypatch.setattr(conftest, '_ACTIVE_ENV', None)
+    item = SimpleNamespace(name='test_l46', iter_markers=lambda _name: [SimpleNamespace(args=('L46',))])
+    phase = SimpleNamespace(when='teardown', failed=True, skipped=False, longrepr='E   RuntimeError: worker still runs')
+
+    hook = conftest.pytest_runtest_makereport(item, None)
+    next(hook)
+    with pytest.raises(StopIteration):
+        hook.send(SimpleNamespace(get_result=lambda: phase))
+
+    payload = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    failed_tests = parse_failed_row_tests(payload)
+    assert failed_tests == {'L46': 'teardown: E   RuntimeError: worker still runs'}
+    settled = rows_after_exit(parse_harness_report_rows(payload), failed_tests, exit_code=1, exit_note='exited 1')
+    assert settled['L46'][0] is Verdict.INCONCLUSIVE

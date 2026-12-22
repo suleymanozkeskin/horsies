@@ -1139,7 +1139,7 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
     decision = decide_partition_days_verdict(obs)
     duration_s = round(time.monotonic() - started, 2)
     precondition = (
-        'Linux Docker host (Docker socket); PostgreSQL 16 with libfaketime; '
+        'Linux Docker host (Docker socket); PostgreSQL with libfaketime; '
         'daily and two-day retention classes; interval schedules every '
         f'{FAST_SCHEDULE_INTERVAL_S}s; close skew {CLOSE_SKEW_S}s'
     )

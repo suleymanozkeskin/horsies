@@ -1205,7 +1205,7 @@ async def _run_single_kind_sync_probe(
     """Prove one commit kind waits >= D under sync replication and survives a fenced SIGKILL inside [0, D).
 
     Because every Horsies write kind invokes ``pg_notify`` inside its committing transaction,
-    PostgreSQL 16's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
+    PostgreSQL's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
     across ``SyncRepWaitForLSN`` and strictly serializes concurrent notifying commits by ``D`` each.
     Giving each kind its own latency-``D`` commit followed immediately by fenced ``SIGKILL`` proves
     ``0 <= before_kill_s < D`` independently for every claimed kind.
@@ -2272,7 +2272,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}, '
         f'track_functions=pl); profile={timing.name} '
         f'(O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s, '
@@ -3328,7 +3328,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (RB={window.regain_bound_s:g}s, '
         f'owner_gone_span={window.owner_gone_span_s:g}s, '
@@ -3872,7 +3872,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
 
     duration_s = round(time.monotonic() - started, 2)
     precondition_label = (
-        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'Linux Docker host (Docker socket); PostgreSQL sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms < '
         f'repl_D={bounds.repl_latency_ms}ms, observe={bounds.observe_after_syncrep_s:g}s)'

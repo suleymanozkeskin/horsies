@@ -62,7 +62,7 @@ L24_FAST_TOLERANCE_MARGIN_S: Final = 2.0
 L24_FAST_MIN_OUTAGE_S: Final = 4.0
 L24_OUTAGE_LOWER_SLACK_S: Final = 0.25
 L24_REAPER_PROBE_MARGIN_S: Final = 2.0
-# PG16 flushes per-backend pg_stat_user_functions counters after IDLE_STATS_UPDATE_TIMEOUT (10 s).
+# PostgreSQL flushes per-backend pg_stat_user_functions counters after IDLE_STATS_UPDATE_TIMEOUT (10 s).
 L24_STATS_FLUSH_ALLOWANCE_S: Final = 10.5
 # Allowance for standby promotion + reaper reconnect before its unheld-owner probe window begins.
 L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0

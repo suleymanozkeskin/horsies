@@ -233,7 +233,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
+note = "Linux Docker host (Docker socket); stop synchronous PostgreSQL standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
 
 [[entry]]
 cell = "task-end-survives-outage/failover-under-load"
@@ -1254,7 +1254,7 @@ id = "L24-owner-gone"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "child-containment/isolated"
@@ -3489,7 +3489,7 @@ runner = "harness-row"
 id = "L24-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
 
 [[entry]]
 cell = "sync-replication-no-loss/short-failover"
@@ -3499,7 +3499,7 @@ runner = "harness-row"
 id = "L24-deadline-below-rtt"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves horsies_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves horsies_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
@@ -3509,7 +3509,7 @@ runner = "harness-row"
 id = "L25-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover past exit_upper_bound_s with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
@@ -3520,7 +3520,7 @@ id = "L26"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
-note = "Linux Docker host (Docker socket); docker pause sync PG16 primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
+note = "Linux Docker host (Docker socket); docker pause sync PostgreSQL primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/standby-lost"
@@ -3530,7 +3530,7 @@ runner = "harness-row"
 id = "L27-standby-lost"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
+note = "Linux Docker host (Docker socket); stop synchronous PostgreSQL standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/under-load"
@@ -3561,7 +3561,7 @@ id = "L24-regain"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "liveness-after-failover/past-bound"
@@ -3571,7 +3571,7 @@ runner = "harness-row"
 id = "L25-past-bound"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s: proves worker holding only ended bodies exits 79 in derived [exit_lower, exit_upper] and repointed peer reaper recovers via OWNER_GONE strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span"
+note = "Linux Docker host (Docker socket); sync PostgreSQL failover past exit_upper_bound_s: proves worker holding only ended bodies exits 79 in derived [exit_lower, exit_upper] and repointed peer reaper recovers via OWNER_GONE strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span"
 
 [[entry]]
 cell = "liveness-after-failover/no-claim-before-regain"

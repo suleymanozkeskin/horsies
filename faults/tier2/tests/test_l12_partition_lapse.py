@@ -452,7 +452,7 @@ async def test_l12_partition_lapse(tier2_env: Tier2FaultEnv) -> None:
         fault='revoked CREATE and database clock past the leaf horizon',
         invariant='Health alarm fires before lapse; writers return TransientError(ID_RANGE_NOT_OPEN) without corrupting state',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 with libfaketime; worker connecting as role l12_app without CREATE on schema horsies',
+        precondition='Linux Docker host; PostgreSQL with libfaketime; worker connecting as role l12_app without CREATE on schema horsies',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',
