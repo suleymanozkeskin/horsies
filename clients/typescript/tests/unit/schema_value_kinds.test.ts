@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { decodeSchemaBytes as decodeResult } from "../../horsies/src/engine/schema.ts";
 import { Instant } from "../../horsies/src/engine/value_kinds.ts";
-import type { Schema } from "../../horsies/src/engine/types.ts";
+import type { JsonValue, Schema } from "../../horsies/src/engine/types.ts";
 import { decodeSchemaBytes, encodeSchemaBytes, SchemaValidationError } from "../support/schema_throwing.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -163,6 +163,19 @@ describe("h.bytes()", () => {
     }
   });
 
+  it("reads back the bytes of a text of 8 MiB, the default bound of a stored value", () => {
+    const value = new Uint8Array(6 * 1024 * 1024);
+
+    for (let at = 0; at < value.length; at += 1) {
+      value[at] = at % 251;
+    }
+
+    const json = written(h.bytes(), value);
+
+    assert.equal(json.length, 8 * 1024 * 1024 + 2);
+    assert.ok(Buffer.from(read(h.bytes(), json)).equals(value));
+  });
+
   it("refuses an array of numbers, a text and a number at write", () => {
     assert.equal(refusedWrite(h.bytes(), [1, 2, 3]), "$: expected Uint8Array");
     assert.equal(refusedWrite(h.bytes(), "AAEC"), "$: expected Uint8Array");
@@ -248,6 +261,17 @@ describe("h.json()", () => {
     const json = '{"b":1,"10":2,"2":3}';
 
     assert.equal(written(h.json(), read(h.json(), json)), json);
+  });
+
+  it("writes a read value as the caller changed it: a new member, a removed one and a changed one", () => {
+    const value = read(h.json(), '{"10":1,"2":2,"b":3}') as Record<string, JsonValue>;
+
+    value["added"] = 4;
+    value["1"] = 5;
+    value["10"] = 6;
+    delete value["2"];
+
+    assert.equal(written(h.json(), value), '{"10":6,"b":3,"1":5,"added":4}');
   });
 
   it("holds a member named __proto__ as a member and does not change a prototype", () => {

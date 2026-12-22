@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { makeInvalidCall } from "../../horsies/src/engine/results.ts";
-import { makeEncodedError, makeErrorDataErased } from "../../horsies/src/engine/ids.ts";
+import { makeEncodedError, makeEncodedValue, makeErrorDataErased } from "../../horsies/src/engine/ids.ts";
 import { endReason } from "../../horsies/src/engine/schema.ts";
 import { convertWorkflowRunNotice } from "../../horsies/src/engine/subsurfaces.ts";
 
@@ -17,7 +17,7 @@ describe("an absent fact of the core", () => {
   });
 
   it("a declared error with data has the text of that data", () => {
-    const error = makeEncodedError("CARD_DECLINED", new TextEncoder().encode('{"cents":5}'));
+    const error = makeEncodedError("CARD_DECLINED", makeEncodedValue(new TextEncoder().encode('{"cents":5}')));
 
     assert.deepEqual(error.data, { text: '{"cents":5}', sizeBytes: 11 });
   });
