@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, Client, Config, Database, Definitions, InvalidConfig, RelayWake, SharedAsyncProcesses,
-    SharedProcessSpec, Worker, WorkflowPolicy,
+    AppDatabase, Client, Config, Database, Definitions, InvalidConfig, RelayWake,
+    SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
 
 use super::orders::ORDERS_APP_DATABASE;
@@ -20,14 +20,24 @@ pub fn definitions() -> Definitions {
 
 /// Sender-only web client (no worker) for saving orders, delivering payment webhooks,
 /// and reading published checkout stages on the shop page.
-pub fn create_web_client(horsies_db_url: &str, orders_db_url: &str) -> Result<Client, InvalidConfig> {
+pub fn create_web_client(
+    horsies_db_url: &str,
+    orders_db_url: &str,
+) -> Result<Client, InvalidConfig> {
     let db = Database::new(horsies_db_url);
-    let orders_db = AppDatabase::new(ORDERS_APP_DATABASE, orders_db_url, RelayWake::ListenOnDatabaseUrl);
+    let orders_db = AppDatabase::new(
+        ORDERS_APP_DATABASE,
+        orders_db_url,
+        RelayWake::ListenOnDatabaseUrl,
+    );
     let config = Config::new(db).app_database(orders_db);
     Client::create(definitions(), config)
 }
 
-pub fn create_worker_client(horsies_db_url: &str, orders_db_url: &str) -> Result<Client, InvalidConfig> {
+pub fn create_worker_client(
+    horsies_db_url: &str,
+    orders_db_url: &str,
+) -> Result<Client, InvalidConfig> {
     let spec = SharedProcessSpec {
         count: 4,
         seats_per_process: 64,
@@ -38,7 +48,11 @@ pub fn create_worker_client(horsies_db_url: &str, orders_db_url: &str) -> Result
         .workflows(WorkflowPolicy::new(5))
         .shutdown_wait_limit(Duration::from_secs(120));
     let db = Database::new(horsies_db_url);
-    let orders_db = AppDatabase::new(ORDERS_APP_DATABASE, orders_db_url, RelayWake::ListenOnDatabaseUrl);
+    let orders_db = AppDatabase::new(
+        ORDERS_APP_DATABASE,
+        orders_db_url,
+        RelayWake::ListenOnDatabaseUrl,
+    );
     let config = Config::new(db).app_database(orders_db).worker(worker);
     Client::create(definitions(), config)
 }

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry, StopCause,
-    StopRequestAnswer, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+    StopCause, StopRequestAnswer, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,9 @@ pub enum ExportError {
 
 fn map_storage_error(error: CrmStorageError) -> ExportError {
     match error {
-        CrmStorageError::DatabaseUnavailable(message) => ExportError::StorageUnavailable { message },
+        CrmStorageError::DatabaseUnavailable(message) => {
+            ExportError::StorageUnavailable { message }
+        }
         CrmStorageError::IoFailure(message) => ExportError::IoFailure { message },
     }
 }
@@ -63,7 +65,10 @@ impl Task for ExportCrmData {
             .cancel_grace(Duration::from_secs(30))
     }
 
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>> {
+    async fn run(
+        attempt: Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>> {
         let client = CrmExportClient::connect();
         let op_key = attempt.operation_key();
         let mut handle = client
@@ -74,9 +79,15 @@ impl Task for ExportCrmData {
         for page in 0..input.max_pages {
             if let StopRequestAnswer::StopRequested(stop) = attempt.stop_request() {
                 client.remove_temp_file(&handle.temp_path).await;
-                return Err(ExportError::StoppedAfterCleanup { cause: stop_cause_label(stop.cause).to_string() }.into());
+                return Err(ExportError::StoppedAfterCleanup {
+                    cause: stop_cause_label(stop.cause).to_string(),
+                }
+                .into());
             }
-            if let Err(error) = client.export_page(&mut handle, &input.table_name, page).await {
+            if let Err(error) = client
+                .export_page(&mut handle, &input.table_name, page)
+                .await
+            {
                 client.remove_temp_file(&handle.temp_path).await;
                 return Err(map_storage_error(error).into());
             }
@@ -84,10 +95,15 @@ impl Task for ExportCrmData {
 
         if let StopRequestAnswer::StopRequested(stop) = attempt.stop_request() {
             client.remove_temp_file(&handle.temp_path).await;
-            return Err(ExportError::StoppedAfterCleanup { cause: stop_cause_label(stop.cause).to_string() }.into());
+            return Err(ExportError::StoppedAfterCleanup {
+                cause: stop_cause_label(stop.cause).to_string(),
+            }
+            .into());
         }
 
-        let published = client.publish_export(&input.account_id, &handle, op_key).await;
+        let published = client
+            .publish_export(&input.account_id, &handle, op_key)
+            .await;
         client.remove_temp_file(&handle.temp_path).await;
         published.map_err(|error| map_storage_error(error).into())
     }

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    CheckSeverity, Client, Config, ConfigProblem, Database, Definitions, IsolatedProcesses, SharedAsyncProcesses,
-    SharedProcessSpec, Worker, check,
+    CheckSeverity, Client, Config, ConfigProblem, Database, Definitions, IsolatedProcesses,
+    SharedAsyncProcesses, SharedProcessSpec, Worker, check,
 };
 
 use super::domain::{CiCheckReport, CiDiagnostic, DiagnosticSeverity};

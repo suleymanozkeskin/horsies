@@ -1,11 +1,14 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason, Schedule, ScheduleCreateOutcome,
-    ScheduleCreated, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
+    Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason, Schedule,
+    ScheduleCreateOutcome, ScheduleCreated, ScheduleOwner, SchedulePattern, ScheduleStateCode,
+    Task,
 };
 
-use super::domain::{CompanyScheduleConfig, FireOutcomeView, ReportingOpsError, SalesReportInput, ScheduleAuditView};
+use super::domain::{
+    CompanyScheduleConfig, FireOutcomeView, ReportingOpsError, SalesReportInput, ScheduleAuditView,
+};
 use super::tasks::BuildSalesReport;
 use super::zones::zone_name;
 
@@ -67,15 +70,22 @@ pub async fn create_company_schedule(
         cfg.minute,
         zone_name(cfg.timezone)
     );
-    let first = app.schedules().create(company_schedule(cfg, cfg.hour, cfg.minute), &reason).await;
+    let first = app
+        .schedules()
+        .create(company_schedule(cfg, cfg.hour, cfg.minute), &reason)
+        .await;
     let outcome = match first {
         ScheduleCreateOutcome::MaybeCreated(_) => {
-            app.schedules().create(company_schedule(cfg, cfg.hour, cfg.minute), &reason).await
+            app.schedules()
+                .create(company_schedule(cfg, cfg.hour, cfg.minute), &reason)
+                .await
         }
         other => other,
     };
     match outcome {
-        ScheduleCreateOutcome::Created { schedule } => Ok(CompanyScheduleCreation::Created(schedule)),
+        ScheduleCreateOutcome::Created { schedule } => {
+            Ok(CompanyScheduleCreation::Created(schedule))
+        }
         ScheduleCreateOutcome::ScheduleNameTaken => Ok(CompanyScheduleCreation::AlreadyExisted),
         ScheduleCreateOutcome::NotCreated(reason) => Err(to_ops_error(&reason)),
         ScheduleCreateOutcome::MaybeCreated(maybe) => Err(to_ops_error(&maybe.reason)),
@@ -91,10 +101,15 @@ pub async fn move_schedule_time(
     new_minute: u8,
     reason: &str,
 ) -> Result<CommandApplied, ReportingOpsError> {
-    let first = app.schedules().change(company_schedule(cfg, new_hour, new_minute), reason).await;
+    let first = app
+        .schedules()
+        .change(company_schedule(cfg, new_hour, new_minute), reason)
+        .await;
     let outcome = match first {
         CommandOutcome::MaybeApplied(_) => {
-            app.schedules().change(company_schedule(cfg, new_hour, new_minute), reason).await
+            app.schedules()
+                .change(company_schedule(cfg, new_hour, new_minute), reason)
+                .await
         }
         other => other,
     };
@@ -126,7 +141,11 @@ pub async fn read_schedule_audit(
     schedule_name: &str,
     page_size: u32,
 ) -> Result<ScheduleAuditView, ReportingOpsError> {
-    let state = app.schedules().state(schedule_name).await.map_err(|reason| to_ops_error(&reason))?;
+    let state = app
+        .schedules()
+        .state(schedule_name)
+        .await
+        .map_err(|reason| to_ops_error(&reason))?;
     let page = app
         .schedules()
         .fires(schedule_name, None, None, PageRequest::first(page_size))
@@ -137,7 +156,11 @@ pub async fn read_schedule_audit(
         .items
         .into_iter()
         .map(|fire| match fire {
-            Fire::Fired { fire_time, run, skipped_before } => FireOutcomeView::Started {
+            Fire::Fired {
+                fire_time,
+                run,
+                skipped_before,
+            } => FireOutcomeView::Started {
                 fire_time,
                 run_id_text: run.to_string(),
                 skipped_before,

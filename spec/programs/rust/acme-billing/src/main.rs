@@ -86,7 +86,11 @@ async fn serve(app: &Client) -> u8 {
             EXIT_TRY_AGAIN_LATER
         }
         Err(reason) => {
-            eprintln!("worker not served: {}: {}", reason.code(), reason.detail().unwrap_or(""));
+            eprintln!(
+                "worker not served: {}: {}",
+                reason.code(),
+                reason.detail().unwrap_or("")
+            );
             EXIT_FAILED
         }
     }

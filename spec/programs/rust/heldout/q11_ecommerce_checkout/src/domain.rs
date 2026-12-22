@@ -101,9 +101,13 @@ pub struct PaymentResultPayload {
 
 #[derive(Debug, Clone)]
 pub enum OrderRunStatus {
-    Exists { run_id_text: String },
+    Exists {
+        run_id_text: String,
+    },
     /// The checkout key names a run of another request (a key conflict is an answer, not a failure).
-    KeyHeldByAnotherRequest { run_id_text: String },
+    KeyHeldByAnotherRequest {
+        run_id_text: String,
+    },
     CommitPending,
     ApplyingAfterCommit,
     OrderRolledBack,

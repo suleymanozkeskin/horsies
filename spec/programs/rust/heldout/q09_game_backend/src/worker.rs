@@ -1,6 +1,6 @@
 use horsies::{
-    Client, Config, Database, LiveCheckAnswer, OpsReadReason, Reason, ServeInvalid, ServeReason, Worker,
-    WorkerExitCode, WorkerStopCause,
+    Client, Config, Database, LiveCheckAnswer, OpsReadReason, Reason, ServeInvalid, ServeReason,
+    Worker, WorkerExitCode, WorkerStopCause,
 };
 
 use super::ci_check::{definitions, problem_to_diagnostic};
@@ -48,7 +48,11 @@ fn outcome_without_problems(exit: WorkerExitCode, message: String) -> WorkerStar
 
 /// Checks the task and worker settings before the worker serves any work. A bad profile stops at once with every
 /// diagnostic listed.
-pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, worker: Worker) -> WorkerStartupOutcome {
+pub async fn validate_and_run_worker(
+    database_url: &str,
+    profile_label: &str,
+    worker: Worker,
+) -> WorkerStartupOutcome {
     let config = Config::new(Database::new(database_url)).worker(worker);
     let app = match Client::create(definitions(), config) {
         Ok(client) => client,
@@ -56,7 +60,11 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
             return WorkerStartupOutcome {
                 exit_code_number: exit_code_number(WorkerExitCode::ConfigInvalid),
                 message: format!("Worker profile '{profile_label}' failed static validation"),
-                problems: invalid.problems.iter().map(|p| problem_to_diagnostic(profile_label, p)).collect(),
+                problems: invalid
+                    .problems
+                    .iter()
+                    .map(|p| problem_to_diagnostic(profile_label, p))
+                    .collect(),
             };
         }
     };
@@ -68,12 +76,19 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
             return WorkerStartupOutcome {
                 exit_code_number: exit_code_number(WorkerExitCode::DeploymentProblem),
                 message: format!("Worker profile '{profile_label}' failed live pre-start checks"),
-                problems: problems.iter().map(|p| problem_to_diagnostic(profile_label, p)).collect(),
+                problems: problems
+                    .iter()
+                    .map(|p| problem_to_diagnostic(profile_label, p))
+                    .collect(),
             };
         }
         Err(reason) => {
             app.close().await;
-            let message = format!("Pre-start check refused ({}): {}", reason.code().text(), reason.detail().unwrap_or(""));
+            let message = format!(
+                "Pre-start check refused ({}): {}",
+                reason.code().text(),
+                reason.detail().unwrap_or("")
+            );
             return outcome_without_problems(exit_code_of_live_check(&reason), message);
         }
     }
@@ -86,12 +101,19 @@ pub async fn validate_and_run_worker(database_url: &str, profile_label: &str, wo
             };
             outcome_without_problems(
                 WorkerExitCode::Stopped,
-                format!("Worker stopped cleanly after {cause} at {}", stopped.stopped_at),
+                format!(
+                    "Worker stopped cleanly after {cause} at {}",
+                    stopped.stopped_at
+                ),
             )
         }
         Err(reason) => outcome_without_problems(
             exit_code_of_serve(&reason),
-            format!("Worker refused to run ({}): {}", reason.code().text(), reason.detail().unwrap_or("")),
+            format!(
+                "Worker refused to run ({}): {}",
+                reason.code().text(),
+                reason.detail().unwrap_or("")
+            ),
         ),
     };
     app.close().await;
