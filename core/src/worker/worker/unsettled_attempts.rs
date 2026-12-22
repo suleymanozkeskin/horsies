@@ -76,8 +76,8 @@ impl WorkerCoordinator {
                 task_run_id = %entry.task_run_id,
                 attempt = i64::from(entry.attempt),
                 claim_generation = entry.claim_generation,
-                "the worker began an attempt of task run {} and lost sight of it; the attempt is \
-                 ended as lost with its worker",
+                "the worker began an attempt of task run {} and lost sight of it; it sends the \
+                 end of the attempt as lost with its worker",
                 entry.task_run_id
             );
         }

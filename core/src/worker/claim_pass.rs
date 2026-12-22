@@ -47,10 +47,9 @@ use uuid::Uuid;
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
     read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
-    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp,
-    ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead,
-    StopRequestFacts, TaskRunInputKey, TaskRunInputReadOutcome, TaskRunInputRow,
-    UnbegunClassification, UnbegunClassificationFailure,
+    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, ReleaseDue,
+    ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
+    TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -65,6 +64,7 @@ use crate::core::value_codec::{
 use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::test_runtime::{crash_site, CrashPoint};
+use crate::worker::claim_release::{log_claim_release, ClaimRelease};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
@@ -663,8 +663,9 @@ impl ClaimPass<'_> {
     }
 
     /// Releases `claim`, which the pass does not begin, due after the release
-    /// delay. A release that failed is logged, and the claim goes to `unbegun`:
-    /// the worker sends it again.
+    /// delay, and logs what came of it ([`log_claim_release`]). A release that
+    /// failed is logged, and the claim goes to `unbegun`: the worker sends it
+    /// again.
     async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) {
         let sent = Instant::now();
         let released = release_attempt(
@@ -678,14 +679,15 @@ impl ClaimPass<'_> {
         )
         .await;
         match released {
-            Ok(
-                ReleaseAttemptOutcome::Released
-                | ReleaseAttemptOutcome::LostClaim
-                | ReleaseAttemptOutcome::TaskAbsent,
-            ) => claim.hold.settled(),
-            // Only a begin or a stop request of a begun attempt gives it, and
-            // the pass sent no begin: the claim stays unsettled.
-            Ok(ReleaseAttemptOutcome::SourceStateConflict) => {}
+            Ok(answer) => {
+                let release = ClaimRelease::of_unbegun(answer);
+                log_claim_release(
+                    claim.claimed.task_run_id,
+                    i64::from(claim.claimed.attempt),
+                    &release,
+                );
+                claim.hold.settled_as(release.settlement());
+            }
             Err(error) => {
                 tracing::warn!(
                     task_run_id = %claim.claimed.task_run_id,
@@ -755,8 +757,8 @@ impl ClaimPass<'_> {
                     task_run_id = %claim.claimed.task_run_id,
                     attempt = i64::from(claim.claimed.attempt),
                     %error,
-                    "the read of the task run of a claimed attempt failed ({error}); its claim is \
-                     released"
+                    "the read of the task run of a claimed attempt failed ({error}); the worker \
+                     releases its claim"
                 );
                 outcome.failed([claim], &error, sent.elapsed());
                 None
@@ -807,8 +809,8 @@ impl ClaimPass<'_> {
                     task_run_id = %claimed.task_run_id,
                     attempt = i64::from(claimed.attempt),
                     %error,
-                    "the read of the input of a claimed attempt failed ({error}); its claim is \
-                     released"
+                    "the read of the input of a claimed attempt failed ({error}); the worker \
+                     releases its claim"
                 );
                 outcome.failed([claim], &error, sent.elapsed());
                 return None;

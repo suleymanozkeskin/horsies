@@ -6,6 +6,7 @@ pub mod children;
 #[cfg(test)]
 mod claim_hold_tests;
 pub mod claim_pass;
+pub mod claim_release;
 pub(crate) mod claim_skips;
 // pub mod cli;
 pub mod config;

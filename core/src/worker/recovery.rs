@@ -1106,7 +1106,9 @@ async fn run_task_steps(
     }
 }
 
-/// Runs the run limit grow and idle key steps that `options` turns on.
+/// Runs the run limit grow and idle key steps that `options` turns on. The
+/// worker stop cuts the grow pass, which can hold many batches: the next pass of
+/// any worker goes on with the rest.
 async fn run_limit_steps(
     main_pool: &CorePool,
     log: StatementLog,
@@ -1116,8 +1118,13 @@ async fn run_limit_steps(
     if !options.run_grow_pass {
         run.report.grow_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result = run_grow_pass(main_pool, log, options.grow_batch).await;
-        run.report.grow_pass = run.settle(result);
+        let stop = run.stop;
+        let grow = run_grow_pass(main_pool, log, options.grow_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            grown = grow => run.report.grow_pass = run.settle(grown),
+        }
     }
     if !options.run_idle_key_sweep {
         run.report.idle_keys_swept = StepOutcome::Off;

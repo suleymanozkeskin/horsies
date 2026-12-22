@@ -5,7 +5,8 @@
 //! only once that child is ready ([`BeginOnReady`]). One that reaches no
 //! child (no isolated pool, the stop or the failure of the pools), begun or
 //! not, is released with no wake-up record, due at once on the `ISOLATED`
-//! route of its run ([`WorkerCoordinator::release_unreached_confirmation`]).
+//! route of its run ([`WorkerCoordinator::release_unreached_confirmation`]), or
+//! on the declared one when the run is about to end.
 //!
 //! The code-16 record stays the run's last record, so any worker that claims
 //! the run next starts it alone in a fresh isolated child. A setup with no
@@ -27,8 +28,8 @@ use uuid::Uuid;
 
 use super::child_exits::Dispatched;
 use super::wake_ups::{
-    after_settled, count_release, forget_settled, log_left_to_the_reaper, settle_end, AfterWakeUp,
-    WakeUpDispatch,
+    after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
+    record_of, settle_end, WakeUpDispatch,
 };
 use crate::broker::claims::ClaimedWakeUp;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
@@ -195,7 +196,8 @@ async fn settle_confirmation(
             dispatch
                 .telemetry
                 .wake_up_ended(&end, &begun, dispatched_at);
-            let after: AfterWakeUp = settle_end(&dispatch, &begun, end).await;
+            let record = record_of(&begun);
+            let settled = settle_end(&dispatch, &begun, end).await;
             #[cfg(test)]
             super::seat_notify_probe::before_forget(
                 super::seat_notify_probe::SettlePath::WakeUpConfirmation,
@@ -204,7 +206,8 @@ async fn settle_confirmation(
                 &dispatch.dispatched,
             )
             .await;
-            after_settled(&dispatch, begun, after);
+            after_settled(&dispatch, begun, settled.after);
+            count_steps_of_end(&dispatch, record, settled.steps).await;
         }
         (
             end @ (WakeUpEnd::Ended(_)
@@ -251,8 +254,8 @@ async fn release_unreached(
     tracing::info!(
         workflow_run_id = %run,
         cause = ?cause,
-        "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its claim \
-         is released with no record, and it waits on its ISOLATED route"
+        "the fresh-process confirmation reached no fresh isolated child ({cause:?}); the worker \
+         releases its claim with no record, so that it waits on its ISOLATED route"
     );
     let released = dispatch
         .coordinator

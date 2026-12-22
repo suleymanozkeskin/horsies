@@ -33,7 +33,7 @@ use crate::worker::liveness::EndPathStop;
 #[derive(Debug, Clone)]
 pub enum AttemptConfirmationBegin {
     /// The attempt began: it goes to its fresh child.
-    Begun(PreparedBegunAttempt),
+    Begun(Box<PreparedBegunAttempt>),
     /// A stop request had reached the attempt before its launch: its end
     /// was written (`write`), and no child runs it.
     StoppedBeforeLaunch { write: HeldEndWrite },
@@ -86,7 +86,9 @@ impl WorkerCoordinator {
         let begun = self.send_confirmation_begin(confirmation).await?;
         confirmation.read.hold.stop_renewing();
         Ok(match begun {
-            AttemptConfirmationBegun::Begun(attempt) => AttemptConfirmationBegin::Begun(attempt),
+            AttemptConfirmationBegun::Begun(attempt) => {
+                AttemptConfirmationBegin::Begun(Box::new(attempt))
+            }
             AttemptConfirmationBegun::StoppedBeforeLaunch(attempt) => {
                 let write =
                     self.write_stopped_before_launch(&attempt)
