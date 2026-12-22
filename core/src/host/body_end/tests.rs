@@ -316,6 +316,97 @@ fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
     );
 }
 
+/// The quarantine that the seal keeps for a call that `cause` refused, or
+/// `None` when the refusal stays with the body.
+fn kept_quarantine_of(cause: InvalidDurableCall) -> Option<QuarantineDetail> {
+    match EndingFailure::keep(DurableBodyError::InvalidCall(cause)) {
+        Keeping::Kept(EndingFailure::Quarantine(detail)) => Some(detail),
+        Keeping::NotKept(DurableBodyError::InvalidCall(_)) => None,
+        other @ (Keeping::Kept(_) | Keeping::NotKept(_)) => {
+            panic!("a refused call is kept as a quarantine or not at all: {other:?}")
+        }
+    }
+}
+
+/// A codec can encode a value later, so its refusal ends the wake-up, as the
+/// refusal of an output does.
+#[test]
+fn a_call_whose_value_the_codec_refused_quarantines_the_run_as_a_value_that_does_not_encode() {
+    let detail = "the key service is down";
+    for (cause, text) in [
+        (
+            InvalidDurableCall::StepInputRefusedByCodec {
+                detail: detail.to_owned(),
+            },
+            "the value codec refused the step input: the key service is down",
+        ),
+        (
+            InvalidDurableCall::ReplyValueRefusedByCodec {
+                detail: detail.to_owned(),
+            },
+            "the value codec refused the reply value: the key service is down",
+        ),
+    ] {
+        let expected = QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, text);
+        assert_eq!(kept_quarantine_of(cause), Some(expected));
+    }
+}
+
+/// A deploy can raise a limit or register a definition, so such a refusal ends
+/// the wake-up too. The quarantine names its code.
+#[test]
+fn a_refused_call_that_a_deploy_can_clear_quarantines_the_run_as_code_that_raised() {
+    for (cause, text) in [
+        (
+            InvalidDurableCall::StepInputTooLarge {
+                actual: 9,
+                limit: 4,
+            },
+            "the step input of 9 bytes is above the limit of 4 bytes (VALUE_TOO_LARGE)",
+        ),
+        (
+            InvalidDurableCall::ReplyValueTooLarge {
+                actual: 9,
+                limit: 4,
+            },
+            "the reply value of 9 bytes is above the limit of 4 bytes (VALUE_TOO_LARGE)",
+        ),
+        (
+            InvalidDurableCall::SignalMemberNotDeclared {
+                name: "approval".to_owned(),
+            },
+            "the workflow declares no signal named \"approval\" (SIGNAL_NOT_DECLARED)",
+        ),
+        (
+            InvalidDurableCall::EndHookTargetNotQueuedTask {
+                detail: "the target runs inside its wake-up".to_owned(),
+            },
+            "the target runs inside its wake-up (END_HOOK_TARGET_NOT_QUEUED_TASK)",
+        ),
+    ] {
+        let expected = QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, text);
+        assert_eq!(kept_quarantine_of(cause), Some(expected));
+    }
+}
+
+/// A refusal that each replay meets again stays an answer that the body sees.
+#[test]
+fn a_refused_call_that_each_replay_meets_again_does_not_end_the_wake_up() {
+    for cause in [
+        InvalidDurableCall::SleepNotAboveZero,
+        InvalidDurableCall::PublishedValueTooLarge {
+            actual: 9,
+            limit: 4,
+        },
+        InvalidDurableCall::PublishedValueNotDeclared {
+            name: "status".to_owned(),
+            workflow: "order".to_owned(),
+        },
+    ] {
+        assert_eq!(kept_quarantine_of(cause), None);
+    }
+}
+
 /// The wake-up ends with the broker error that failed the call, in its own
 /// variant and with its own text, whatever the end of the body. The engine
 /// reads its retry fact from that error.

@@ -125,7 +125,7 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 
 | Code | Meaning |
 |------|---------|
-| `WORKFLOW_CODE_RAISED` | The durable body or the graph builder raised an exception. |
+| `WORKFLOW_CODE_RAISED` | The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step input above the stored value limit). The detail names the code of the refusal. |
 | `JOURNAL_MISMATCH` | A replay met a call that differs from the record: another kind, name or order. |
 | `STEP_INPUT_CHANGED` | A replay met a step whose input differs from the recorded input. |
 | `WAKE_UP_CRASH_LIMIT_REACHED` | The wake-ups of the run crashed `wake_up_crash_limit` times. |
@@ -133,7 +133,7 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |
 | `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read of a body names a run whose definition is not in the `waits_on` of the function. |
 | `SEGMENT_FULL` | The segment reached `max_steps_per_segment`. |
-| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record. |
+| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record. The input or the output of a step, a recorded value, a published value or a reply that the value codec does not encode has this reason too: repair the codec, then unblock the run. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |

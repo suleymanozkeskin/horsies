@@ -125,7 +125,7 @@ pub use inline_step::{
     InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport,
 };
-pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
+pub use invalid_call::{CodedArgument, InvalidDurableCall, RefusalEffect, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub(crate) use origin::{OriginFacts, RunLineage};

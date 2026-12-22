@@ -18,7 +18,7 @@ use crate::broker::error::BrokerError;
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
-    MoveDifference,
+    InvalidDurableCall, MoveDifference, RefusalEffect,
 };
 use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail, UnreadableRecord};
 
@@ -104,10 +104,11 @@ pub enum Keeping {
 impl EndingFailure {
     /// Whether the seal keeps `error`. The errors that the seal keeps in
     /// other forms (`Suspend`, a swallowed suspend, the time limit) and the
-    /// errors that the body handles (`NewSegment`, `WorkflowFailed`,
-    /// `InvalidCall`) are not failures of this kind. A database failure that
-    /// the body already saw (`DatabaseFailureOfCall`) is not kept again: the
-    /// seal holds its original. Pure.
+    /// errors that the body handles (`NewSegment`, `WorkflowFailed`, an
+    /// `InvalidCall` that each replay meets again) are not failures of this
+    /// kind. A database failure that the body already saw
+    /// (`DatabaseFailureOfCall`) is not kept again: the seal holds its
+    /// original. Pure.
     pub fn keep(error: DurableBodyError) -> Keeping {
         match error {
             DurableBodyError::LostClaim => Keeping::Kept(Self::LostClaim),
@@ -127,12 +128,32 @@ impl EndingFailure {
             }
             DurableBodyError::VersionMoveSuperseded => Keeping::Kept(Self::VersionMoveSuperseded),
             DurableBodyError::Broker(error) => Keeping::Kept(Self::Broker(error)),
+            DurableBodyError::InvalidCall(cause) => Self::keep_refused_call(cause),
             not_kept @ (DurableBodyError::Suspend(_)
             | DurableBodyError::NewSegment(_)
             | DurableBodyError::WorkflowFailed { .. }
-            | DurableBodyError::InvalidCall(_)
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::DatabaseFailureOfCall { .. }) => Keeping::NotKept(not_kept),
+        }
+    }
+
+    /// Whether the seal keeps the refusal of a call. A refusal that can clear
+    /// quarantines the run: the refused call has no record, so the next replay,
+    /// after an unblock, makes it again at the same place. A refusal of the
+    /// value codec is a value that did not encode for storage; the text of any
+    /// other one ends with the code of the refusal. Pure.
+    fn keep_refused_call(cause: InvalidDurableCall) -> Keeping {
+        let kept = |detail| Keeping::Kept(Self::Quarantine(detail));
+        match cause.effect() {
+            RefusalEffect::BodyGoesOn => Keeping::NotKept(DurableBodyError::InvalidCall(cause)),
+            RefusalEffect::CodecRefusalEndsWakeUp => kept(QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &cause.to_string(),
+            )),
+            RefusalEffect::DeployCauseEndsWakeUp => kept(QuarantineDetail::code_raised(
+                CodePlace::DurableFunctionBody,
+                &format!("{cause} ({})", cause.coded_argument().code.as_str()),
+            )),
         }
     }
 

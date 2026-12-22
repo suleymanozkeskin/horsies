@@ -12,23 +12,24 @@
 )]
 
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::FutureExt;
 use uuid::Uuid;
 
+use super::semantics_tests::unblock;
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableHandle, DurableRunOptions,
-    DurableStepKind, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
-    DurableWakeUpReport, RecordBegun, RecordComputed,
+    DurableSleepRequest, DurableStepKind, DurableStepOutcome, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport, RecordBegun, RecordComputed,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
@@ -996,6 +997,96 @@ async fn a_call_after_a_failure_that_ends_the_wake_up_records_nothing_and_gives_
     assert_eq!(charge, refund, "the later call gives the failure again");
     assert_eq!(charge, rolled, "new_segment gives the failure again");
     assert_eq!(replies[1], ["answered", "answered", "answered"]);
+}
+
+/// A value codec that asks a key service. While the service is down, the codec
+/// encodes no input.
+struct KeyServiceCodec {
+    is_down: Arc<AtomicBool>,
+}
+
+impl ValueCodec for KeyServiceCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let refuses = context.role == CodecRole::Input && self.is_down.load(Ordering::SeqCst);
+        assert!(!refuses, "the key service is down");
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// Runs the next wake-up of the fixture's run with the codec `codec`.
+async fn run_with_codec(
+    fx: &DurableFixture,
+    codec: &Arc<dyn ValueCodec>,
+    body: &dyn DurableBody,
+) -> DurableWakeUpReport {
+    let mut options = DurableRunOptions::for_test_url(fx.db.url());
+    options.codec = Arc::clone(codec);
+    run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begin(fx).await,
+        &options,
+        hosted_without_steps(),
+        body,
+    )
+    .await
+    .expect("the wake-up runs")
+}
+
+/// The codec refuses the input of the first step, and the body hides the
+/// failure and goes on. The refused step has no record, and the codec can
+/// encode its input later. So the next call records nothing and the run is
+/// quarantined. After an unblock, the step starts with its own number.
+#[tokio::test]
+async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole_in_the_journal() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let is_down = Arc::new(AtomicBool::new(true));
+    let codec: Arc<dyn ValueCodec> = Arc::new(KeyServiceCodec {
+        is_down: Arc::clone(&is_down),
+    });
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _hidden = or_pend(ctx.run_step(echo_request()).await).await;
+            let later = DurableSleepRequest::after(Duration::from_secs(5));
+            or_pend(ctx.sleep(later).await).await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    };
+
+    let refused = run_with_codec(&fx, &codec, &body).await;
+    let recorded = journal(&fx, run).await;
+    assert!(recorded.is_empty(), "{recorded:?} after {refused:?}");
+    assert!(
+        matches!(
+            refused.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::RecordUnreadable,
+                ..
+            }
+        ),
+        "{:?}",
+        refused.outcome
+    );
+
+    is_down.store(false, Ordering::SeqCst);
+    unblock(&fx, run).await;
+    let started = run_with_codec(&fx, &codec, &body).await;
+    assert!(
+        matches!(started.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        started.outcome
+    );
+    let recorded = journal(&fx, run).await;
+    let queued = DurableStepKind::QueuedTask.to_db_code();
+    assert!(
+        matches!(recorded.as_slice(), [(1, kind, _)] if *kind == queued),
+        "{recorded:?}"
+    );
 }
 
 /// Makes the wake-up entry of `begun` due again, as the worker does after a
