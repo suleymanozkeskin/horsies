@@ -76,7 +76,7 @@ use crate::host::DurableBody;
 use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -87,6 +87,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
     run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
+    RunEndNote,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
@@ -500,6 +501,7 @@ pub(super) async fn run_wake_up_turn(
     match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
         Ok(WakeUpTurnOutcome::Ended { mut frame, .. }) => {
             frame.rss = read_rss();
+            last.name_the_committed_end(&mut frame);
             TurnEnd::Report(ChildFrame::WakeUpEnded(frame))
         }
         Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Report(ChildFrame::WakeUpStuck(frame)),
@@ -582,8 +584,8 @@ fn begun_of(frame: &WakeUpFrame) -> BegunWakeUp {
 enum LastTransactionState {
     /// No end was reached yet.
     NotReached,
-    /// The engine committed the end of the wake-up.
-    CommittedByEngine,
+    /// The engine committed the end `ended_how` of the wake-up.
+    CommittedByEngine { ended_how: SeatEndCode },
     /// The host owes the end `ended_how`, with `steps_recorded`.
     OwedByHost {
         ended_how: SeatEndCode,
@@ -608,8 +610,24 @@ impl LastTransaction {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn committed_by_engine(&self) {
-        *self.lock() = LastTransactionState::CommittedByEngine;
+    /// The engine committed the end that `decision` tells.
+    fn committed_by_engine(&self, decision: &WakeUpBodyDecision) {
+        *self.lock() = LastTransactionState::CommittedByEngine {
+            ended_how: decision.seat_end(),
+        };
+    }
+
+    /// Names in `frame` the end that the engine committed, if it committed one. After
+    /// that end the wake-up can still wait for work that its code left. A time limit
+    /// or a stop of the worker in that wait makes the host name an end of its own,
+    /// which nobody wrote.
+    fn name_the_committed_end(&self, frame: &mut WakeUpEndedFrame) {
+        match self.state() {
+            LastTransactionState::CommittedByEngine { ended_how } => {
+                frame.ended_how = ended_how.to_db_code();
+            }
+            LastTransactionState::NotReached | LastTransactionState::OwedByHost { .. } => {}
+        }
     }
 
     fn state(&self) -> LastTransactionState {
@@ -640,7 +658,7 @@ type ReconcileFuture<'a> =
 impl WakeUpCommitter for TurnCommitter {
     fn commit<'a>(&'a self, request: &'a WakeUpCommitRequest) -> CommitFuture<'a> {
         match self.last.state() {
-            LastTransactionState::CommittedByEngine => {
+            LastTransactionState::CommittedByEngine { .. } => {
                 Box::pin(async { Ok(WakeUpCommitOutcome::AlreadyCommittedByBody) })
             }
             LastTransactionState::NotReached | LastTransactionState::OwedByHost { .. } => {
@@ -716,6 +734,7 @@ async fn durable_turn(
         registry_cache: Arc::clone(&turn.core.registry_cache),
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
+        run_end: RunEndNote::default(),
     };
     let report = run_hosted_wake_up(
         Arc::clone(&turn.core.pool),
@@ -762,7 +781,7 @@ async fn decision_of(
     };
     match report.outcome.to_turn_end() {
         DurableTurnEnd::CommittedByEngine(decision) => {
-            turn.last.committed_by_engine();
+            turn.last.committed_by_engine(&decision);
             decision
         }
         // The engine kept the claim: the host lingers, and commits the
@@ -942,7 +961,7 @@ fn graph_decision(
         .steps_recorded_before
         .saturating_add(report.steps_recorded);
     let committed = |decision: WakeUpBodyDecision| {
-        turn.last.committed_by_engine();
+        turn.last.committed_by_engine(&decision);
         decision
     };
     match &report.outcome {
@@ -990,7 +1009,8 @@ fn not_written(
             ended_how,
             steps_recorded,
         } => (ended_how, steps_recorded),
-        state @ (LastTransactionState::NotReached | LastTransactionState::CommittedByEngine) => {
+        state @ (LastTransactionState::NotReached
+        | LastTransactionState::CommittedByEngine { .. }) => {
             panic!(
                 "the wake-up host of workflow run {} failed ({error}) with no end that it owed \
                  ({state:?})",
@@ -1024,7 +1044,7 @@ mod tests {
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::WorkflowRunState;
     use crate::worker::executor::child_host::{current_run, HostWork};
-    use crate::worker::executor::protocol::WakeUpCancelCause;
+    use crate::worker::executor::protocol::{ChildAfterFrame, RssReading, WakeUpCancelCause};
     use crate::workflow_engine::durable::WorkflowRunOrigin;
     use crate::workflow_engine::graph_runtime::GraphEndRule;
 
@@ -1263,7 +1283,37 @@ mod tests {
                 steps_recorded: 2,
             }
         );
-        last.committed_by_engine();
-        assert_eq!(last.state(), LastTransactionState::CommittedByEngine);
+        last.committed_by_engine(&WakeUpBodyDecision::Yield { steps_recorded: 2 });
+        assert_eq!(
+            last.state(),
+            LastTransactionState::CommittedByEngine {
+                ended_how: SeatEndCode::Yielded
+            }
+        );
+    }
+
+    /// A run ended, and the time limit of its wake-up passed while the wake-up waited
+    /// for work that the body left. The frame names the end that the engine committed.
+    /// With no such end it keeps the one of the host.
+    #[test]
+    fn the_frame_of_a_wake_up_names_the_end_that_its_engine_committed() {
+        let of_the_host = SeatEndCode::TimeLimitAloneInOwnCode.to_db_code();
+        let mut frame = WakeUpEndedFrame {
+            dispatch: None,
+            workflow_run_id: Uuid::from_u128(7),
+            claim_generation: 3,
+            ended_how: of_the_host,
+            steps_recorded: 2,
+            phase_at_end: WakeUpPhase::ReplayOrUserCode,
+            body_dropped_before_commit: true,
+            rss: RssReading::Unreadable,
+            child: ChildAfterFrame::ServesOn,
+        };
+        let last = LastTransaction::default();
+        last.name_the_committed_end(&mut frame);
+        assert_eq!(frame.ended_how, of_the_host);
+        last.committed_by_engine(&WakeUpBodyDecision::WorkflowRunEnded { steps_recorded: 2 });
+        last.name_the_committed_end(&mut frame);
+        assert_eq!(frame.ended_how, SeatEndCode::WorkflowRunEnded.to_db_code());
     }
 }

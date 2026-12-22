@@ -63,6 +63,7 @@ use crate::worker::worker::{
 };
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
+    RunEndNote,
 };
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
@@ -140,6 +141,17 @@ pub enum StepError {
         workflow_run_id: Uuid,
         limit: std::time::Duration,
     },
+    /// The run has its end, and code that its body started did not end. A worker
+    /// replaces the child process of such code. This runtime has none: the code
+    /// goes on in the process of the test.
+    #[error(
+        "workflow run {workflow_run_id} has its end, and code that its body started still runs \
+         {waited:?} after the start of the wake-up: wait for that code in the body, or end it"
+    )]
+    CodeOutlivesItsRun {
+        workflow_run_id: Uuid,
+        waited: std::time::Duration,
+    },
 }
 
 impl StepError {
@@ -151,7 +163,8 @@ impl StepError {
             | Self::AttemptFence { .. }
             | Self::NoWorkflowCode { .. }
             | Self::EndNotWritten { .. }
-            | Self::WakeUpOverranTimeLimit { .. } => false,
+            | Self::WakeUpOverranTimeLimit { .. }
+            | Self::CodeOutlivesItsRun { .. } => false,
         }
     }
 }
@@ -195,16 +208,24 @@ fn overran_time_limit(workflow_run_id: Uuid) -> StepError {
 /// Runs the durable wake-up `run` of `workflow_run_id`, for at most
 /// [`WAKE_UP_STUCK_AFTER`]. A body or a step whose code does not stop gives its
 /// wake-up no end, and this runtime has no child process that ends with the
-/// code.
+/// code. `run_end` is the note of the engine of `run`.
 ///
-/// Errors: [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
+/// Errors: [`StepError::CodeOutlivesItsRun`] when the run has its end, else
+/// [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
 async fn run_until_stuck<T>(
     workflow_run_id: Uuid,
+    run_end: &RunEndNote,
     run: impl std::future::Future<Output = T>,
 ) -> Result<T, StepError> {
     tokio::time::timeout(WAKE_UP_STUCK_AFTER, run)
         .await
-        .map_err(|_elapsed| overran_time_limit(workflow_run_id))
+        .map_err(|_elapsed| match run_end.run_has_its_end() {
+            true => StepError::CodeOutlivesItsRun {
+                workflow_run_id,
+                waited: WAKE_UP_STUCK_AFTER,
+            },
+            false => overran_time_limit(workflow_run_id),
+        })
 }
 
 /// What a step needs of its runtime.
@@ -419,7 +440,7 @@ impl Stepper<'_> {
             hosted,
             durable.body.as_ref(),
         ));
-        let report = run_until_stuck(wake_up.workflow_run_id, run)
+        let report = run_until_stuck(wake_up.workflow_run_id, &options.run_end, run)
             .await?
             .map_err(|error| broker_error("durable wake-up", &error))?;
         if let DurableTurnOutcome::WakeUpTimeLimit { .. } = report.outcome {
@@ -443,6 +464,7 @@ impl Stepper<'_> {
             ),
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
+            run_end: RunEndNote::default(),
         }
     }
 
@@ -851,7 +873,8 @@ mod stuck_wake_up_tests {
     async fn a_wake_up_that_gives_no_end_fails_its_step_as_an_overrun() {
         let run = Uuid::from_u128(7);
         let started = tokio::time::Instant::now();
-        let ended = run_until_stuck(run, std::future::pending::<()>()).await;
+        let no_end = RunEndNote::default();
+        let ended = run_until_stuck(run, &no_end, std::future::pending::<()>()).await;
         assert!(
             matches!(
                 ended,
@@ -861,6 +884,30 @@ mod stuck_wake_up_tests {
             "{ended:?}"
         );
         assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
+    }
+
+    /// The run has its end, and code that its body started never ends: the error
+    /// says both.
+    #[tokio::test(start_paused = true)]
+    async fn code_that_outlives_its_run_fails_the_step_with_an_error_that_names_both() {
+        let run = Uuid::from_u128(7);
+        let run_end = RunEndNote::default();
+        run_end.tell();
+        let error = run_until_stuck(run, &run_end, std::future::pending::<()>())
+            .await
+            .expect_err("the code never ends");
+        assert!(
+            matches!(
+                error,
+                StepError::CodeOutlivesItsRun { workflow_run_id, .. } if workflow_run_id == run
+            ),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("has its end") && text.contains("still runs"),
+            "{text}"
+        );
     }
 }
 

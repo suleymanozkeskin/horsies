@@ -743,6 +743,31 @@ async fn code_that_never_ends_costs_the_child_and_not_the_end_of_the_run() {
     }
 }
 
+/// The engine tells that the run has its end before it waits for the code that the
+/// body left. A wake-up that suspends has no such end to tell.
+#[tokio::test]
+async fn the_engine_tells_the_end_of_the_run_before_it_waits_for_the_left_code() {
+    for (ends, has_its_end) in [
+        (BodyEnds::Returns, true),
+        (BodyEnds::SuspendsAndStaysPending, false),
+    ] {
+        let fx = DurableFixture::new().await;
+        let _run = fx.start_parent(b"{}").await;
+        let begun = begin(&fx).await;
+        let options = DurableRunOptions {
+            cancel_grace: SHORT_GRACE,
+            ..options(&fx)
+        };
+        let note = options.run_end.clone();
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let (pool, code) = (Arc::clone(&fx.pool), Arc::clone(&kept));
+        let engine = engine_with_endless_code(pool, begun, options, code, ends);
+        let waited = tokio::time::timeout(TIME_LIMIT, engine).await;
+        assert!(waited.is_err(), "{ends:?}: the left code never ends");
+        assert_eq!(note.run_has_its_end(), has_its_end, "{ends:?}");
+    }
+}
+
 /// A body raises so late that the grace of the code that it left would end after the
 /// time limit. That grace ends before the limit, so the cancel rounds are over in time,
 /// and the cause of the quarantine is written before the host gives up.

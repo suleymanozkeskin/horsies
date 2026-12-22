@@ -224,7 +224,7 @@ A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Pol
 
 ## When a Seat Is Free Again
 
-A seat is free again when the body and the work that it started have ended, or when the child process is gone. Before that, no other run starts on the seat. No retry of the attempt and no later wake-up of the workflow run starts on any seat.
+A seat is free again when the body and the work that it started have ended, or when the child process is gone. Before that, no other run starts on the seat. No retry of the attempt starts on any seat, and no later wake-up runs the code of the workflow run.
 
 The work that a body started is:
 

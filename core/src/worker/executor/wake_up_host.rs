@@ -232,6 +232,21 @@ pub enum WakeUpBodyDecision {
     },
 }
 
+impl WakeUpBodyDecision {
+    /// The seat end of a wake-up that ends with this decision. Pure.
+    pub(crate) const fn seat_end(&self) -> SeatEndCode {
+        match self {
+            Self::Suspend { .. } => SeatEndCode::Suspended,
+            Self::ReArm { .. } => SeatEndCode::ReArmed,
+            Self::Yield { .. } => SeatEndCode::Yielded,
+            Self::WorkflowRunEnded { .. } => SeatEndCode::WorkflowRunEnded,
+            Self::QuarantinedWorkflowRun { .. } => SeatEndCode::QuarantinedWorkflowRun,
+            Self::NewSegment { .. } => SeatEndCode::NewSegment,
+            Self::TransientDbFailure { .. } => SeatEndCode::DatabaseCallFailed,
+        }
+    }
+}
+
 /// Control messages delivered from the worker parent to an active wake-up turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpControlSignal {

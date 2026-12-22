@@ -126,6 +126,7 @@ pub use database_step::{
 };
 pub(crate) use frontier::{
     run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+    RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,

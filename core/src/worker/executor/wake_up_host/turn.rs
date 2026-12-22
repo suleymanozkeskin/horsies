@@ -461,6 +461,7 @@ impl<'a> Turn<'a> {
     ) -> RunEnd {
         self.steps_recorded = self.steps_recorded.max(steps_of(&decision));
         let current = self.phase.current();
+        let ended_how = decision.seat_end();
         match decision {
             WakeUpBodyDecision::Suspend {
                 next_due_at,
@@ -470,32 +471,14 @@ impl<'a> Turn<'a> {
                 self.suspend(next_due_at, linger, pending, body_dropped, control_rx)
                     .await
             }
-            WakeUpBodyDecision::ReArm { next_due_at, .. } => ends(
-                SeatEndCode::ReArmed,
-                current,
-                Some(next_due_at),
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::Yield { .. } => {
-                ends(SeatEndCode::Yielded, current, None, false, body_dropped)
+            WakeUpBodyDecision::ReArm { next_due_at, .. } => {
+                ends(ended_how, current, Some(next_due_at), false, body_dropped)
             }
-            WakeUpBodyDecision::WorkflowRunEnded { .. } => ends(
-                SeatEndCode::WorkflowRunEnded,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::QuarantinedWorkflowRun { .. } => ends(
-                SeatEndCode::QuarantinedWorkflowRun,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::NewSegment { .. } => {
-                ends(SeatEndCode::NewSegment, current, None, false, body_dropped)
+            WakeUpBodyDecision::Yield { .. }
+            | WakeUpBodyDecision::WorkflowRunEnded { .. }
+            | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
+            | WakeUpBodyDecision::NewSegment { .. } => {
+                ends(ended_how, current, None, false, body_dropped)
             }
             WakeUpBodyDecision::TransientDbFailure { retry_due_at, .. } => {
                 ends_by_database_failure(retry_due_at, body_dropped)

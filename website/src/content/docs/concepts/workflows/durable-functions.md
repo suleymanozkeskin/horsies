@@ -278,7 +278,8 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 A wake-up holds its seat until its body has ended, and the work that the body started: its asyncio tasks, and its calls in the default executor of the loop (`asyncio.to_thread`). So the next wake-up of the run never starts beside them.
 
 - When the body suspends, its asyncio tasks are cancelled at once. When it returns or raises, they have 5 s to end, and are cancelled then.
-- When the body returns, the end of the run is recorded at once. The result does not wait for work that the body left.
+- When the body returns and no step of the run is open, the end of the run is recorded at once. The result does not wait for work that the body left.
+- When the body returns with open steps, the run stops them and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free.
 - Three things can hold the seat after that: a body that cleans up for a long time after the suspend, an asyncio task that goes on after its cancel, and a call in a thread.
 - They hold it up to the time limit of the wake-up (`WorkflowPolicy(wake_up_time_limit=)`, default 60 s). Then the worker replaces the child process, also a shared one. It kills a shared child when the other runs in it have ended, and after `max_drain_time` at the latest.
 

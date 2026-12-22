@@ -20,6 +20,7 @@ use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHand
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -673,6 +674,22 @@ static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
 // Public request & option types
 // ---------------------------------------------------------------------------
 
+/// Whether the run of a wake-up has its end, for a caller that gives up on the
+/// wake-up. The engine tells it before it waits for work that the body left: while
+/// that work goes on, the engine gives no report.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunEndNote(Arc<AtomicBool>);
+
+impl RunEndNote {
+    pub(crate) fn tell(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn run_has_its_end(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// Execution options for [`run_durable_wake_up`].
 #[derive(Clone)]
 pub struct DurableRunOptions {
@@ -703,6 +720,8 @@ pub struct DurableRunOptions {
     /// that lingered runs the engine again, and every count that this turn
     /// reports and writes is the count of the whole wake-up.
     pub steps_recorded_before: i32,
+    /// Where the engine tells that the run has its end.
+    pub(crate) run_end: RunEndNote,
 }
 
 #[cfg(test)]
@@ -724,6 +743,7 @@ impl DurableRunOptions {
             registry_cache: Arc::new(DurableRegistryCache::new()),
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
+            run_end: RunEndNote::default(),
         }
     }
 }
@@ -896,6 +916,14 @@ pub(crate) enum DurableTurnEnd {
 }
 
 impl DurableTurnOutcome {
+    /// Whether the wake-up wrote the end of its run. Pure.
+    fn is_the_end_of_the_run(&self) -> bool {
+        matches!(
+            self.to_turn_end(),
+            DurableTurnEnd::CommittedByEngine(WakeUpBodyDecision::WorkflowRunEnded { .. })
+        )
+    }
+
     /// Who owes the last transaction of this outcome, and the host's
     /// decision for [`crate::worker::executor::wake_up_host::WakeUpHost`].
     /// A committed suspend left the claim, so the host never lingers after
@@ -5291,6 +5319,12 @@ where
         pool, log, begun, options, code, drive, &work,
     ));
     let report = written.await;
+    let run_has_its_end = report
+        .as_ref()
+        .is_ok_and(|report| report.outcome.is_the_end_of_the_run());
+    if run_has_its_end {
+        options.run_end.tell();
+    }
     // A time limit that passes in this wait passed in the code of the run.
     let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
     work.all_ended().await;
@@ -5301,6 +5335,12 @@ where
 /// end after which the same work can start again waits for that work. An end that
 /// the body gives its run does not: work that does not stop never holds back a
 /// result.
+///
+/// That end is the end of the run when no step of the run is open. With an open
+/// step the return starts the ending of the run, and a later wake-up writes the
+/// end. That wake-up runs no code of the run, so it can start beside the work. But
+/// a worker claims no wake-up of a run whose seat it still holds: with one worker
+/// the end of such a run comes after the work.
 ///
 /// A command (a cancel, a fail) can move the run into its ending while the body
 /// runs. The next call of the body then stops it, and the end of such a run waits.
