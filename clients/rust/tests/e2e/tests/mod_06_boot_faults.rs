@@ -250,7 +250,7 @@ async fn scenario(mode: Mode) {
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("ChildStartHookFailed")),
+                .any(|line| line.starts_with("worker refused (CHILD_START_HOOK_FAILED): ")),
             "{tag}: {lines:?}"
         );
         assert_eq!(read_budget(&budget), "0", "{tag}: the hook did not run");
@@ -301,7 +301,7 @@ async fn scenario(mode: Mode) {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("ChildBootAttemptsExhausted")),
+            .any(|line| line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ")),
         "loopall: {lines:?}"
     );
     assert_eq!(
@@ -410,7 +410,7 @@ async fn scenario_hook_exit(mode: Mode) {
     );
     let (code, _seconds) = wait_for_exit(&mut scenario, worker).await;
     let lines = log_lines(&mut scenario, worker);
-    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `ChildStartHookFailed`.
+    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `CHILD_START_HOOK_FAILED`.
     assert_eq!(
         code, DEPLOYMENT_PROBLEM_EXIT_CODE,
         "exit code {code}: {lines:?}"
@@ -418,7 +418,7 @@ async fn scenario_hook_exit(mode: Mode) {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("ChildStartHookFailed")),
+            .any(|line| line.starts_with("worker refused (CHILD_START_HOOK_FAILED): ")),
         "exit code {code}: {lines:?}"
     );
     scenario.finish().expect("the scenario finishes clean");

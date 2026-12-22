@@ -45,7 +45,7 @@ impl ConfigRefusal {
 ///
 /// Errors: `ValueOutOfBound` for a pool size outside the core's bound (1 to 10,000 connections).
 fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefusal> {
-    let mut settings = DatabaseSettings::with_defaults(core_database_url(&database.url));
+    let mut settings = DatabaseSettings::with_defaults(core_database_url(database.url.expose()));
     if let Some(size) = database.pool_size {
         settings.pool_size = PoolSize::try_from(size)
             .map_err(|bound| {
@@ -67,7 +67,7 @@ fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefu
         settings.tcp_user_timeout = timeout;
     }
     if let Some(url) = &database.pooler_session_url {
-        settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url));
+        settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url.expose()));
     }
     settings.log_statements = database.log_statements;
     Ok(settings)
@@ -163,7 +163,7 @@ fn app_databases_manifest(
         entries.insert(
             db.name.clone(),
             AppDatabaseManifest::Separate {
-                database_url: core_database_url(&db.url),
+                database_url: core_database_url(db.url.expose()),
                 schema,
                 relay_wake,
             },

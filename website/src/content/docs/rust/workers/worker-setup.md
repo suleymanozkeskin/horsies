@@ -97,6 +97,7 @@ async fn main() -> ExitCode {
 ```
 
 - The Rust client has no installed command-line tool: the worker is your own binary and calls `app.serve().await`. A binary that wants the standard `worker` and `check` commands hands a blocking client to `horsies::cli::run(client)` in a plain `fn main`. See [CLI Reference](/horsies/rust/cli/).
+- The first `SIGINT` or `SIGTERM` starts a stop: the worker drains its running work, and `serve` returns. From the first `serve` on, the two signals no longer end the process by themselves, also after `serve` returned. End `main` after `serve`, as above, or handle the signals in your own code.
 - A task body never runs in the worker process. The worker starts the same binary again as a child process, with child arguments. `Client::create` detects child mode. Build the client first in `main`, before work with side effects, in the worker and in every child.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 - The shared [Worker Architecture](/horsies/workers/worker-architecture/), [Choosing an Execution Mode](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) pages describe how the worker claims, renews and recovers runs. The client settings are on [App Config](/horsies/rust/configuration/app-config/).

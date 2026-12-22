@@ -962,6 +962,26 @@ fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
 }
 
 #[test]
+fn the_debug_form_of_the_database_settings_does_not_show_a_password() {
+    const URL: &str = "postgresql://app:pass-in-url@127.0.0.1:55433/x?password=pass-in-query";
+    let shown = [
+        format!("{:?}", Database::new(URL)),
+        format!("{:?}", Database::new(UNUSED_DB).pooler_session_url(URL)),
+        format!(
+            "{:?}",
+            AppDatabase::new("shop", URL, RelayWake::ListenOnDatabaseUrl)
+        ),
+        format!("{:?}", RelayWake::ListenOnSessionUrl(URL.to_owned())),
+        format!("{:?}", TestSettings::new(URL)),
+    ];
+    let with_password: Vec<&String> = shown
+        .iter()
+        .filter(|text| text.contains("pass-in"))
+        .collect();
+    assert_eq!(with_password, Vec::<&String>::new());
+}
+
+#[test]
 fn config_refuses_malformed_url_and_equal_session_url() {
     let defs = Definitions::new().task::<HighQueueTask>();
     let err = Client::create(defs, Config::new(Database::new("not-a-postgres-url")))
