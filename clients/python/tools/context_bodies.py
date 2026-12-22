@@ -636,7 +636,7 @@ if isinstance(begin_ans, Err):
     return begin_ans
 if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
     # SAFETY: the recorded value decoded with the return type of `compute`.
-    return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(begin_ans.outcome, ret_tp))
+    return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
 slot = begin_ans.slot
 try:
     val = compute()
@@ -676,7 +676,7 @@ fin = cast(
 if isinstance(fin, Err):
     return fin
 # SAFETY: the recorded value decoded with the return type of `compute`.
-return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(fin, ret_tp))
+return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 '''
 BODIES[(_CTX, 'now')] = '''\
 meta, values = wc.encode_ctx_now(wc.CtxNowReq())

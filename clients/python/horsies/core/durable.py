@@ -1283,15 +1283,20 @@ def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunData
 
 
 class DurableContextEngine:
-    """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`."""
+    """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`.
 
-    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit')
+    A record of the run that does not read is the end of the wake-up. Code of the app can take its signal (a helper that
+    handles every exception, `asyncio.wait`), so the engine keeps the first one: each later call raises it again, and the
+    end of the body answers it, whatever the body returned."""
+
+    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit', '_unreadable')
     _core: _core.CoreDurableContext
     _wf_name: str
     _origin: Origin
     _root_origin: Origin
     _value_codec: ValueCodec | None
     _stored_value_limit: int
+    _unreadable: _UnreadableRecord | None
 
     def __init__(
         self,
@@ -1309,6 +1314,25 @@ class DurableContextEngine:
         self._root_origin = decode_origin_dict(core_ctx.root_origin)
         self._value_codec = value_codec
         self._stored_value_limit = stored_value_limit
+        self._unreadable = None
+
+    @property
+    def unreadable(self) -> _UnreadableRecord | None:
+        """The first record of this wake-up that did not read, or `None` while every record read."""
+        return self._unreadable
+
+    def _require_readable_records(self) -> None:
+        """The first step of each call. After a record that did not read, no call reaches the core."""
+        if self._unreadable is not None:
+            raise self._unreadable
+
+    def reading[Read](self, read: Callable[[], Read]) -> Read:
+        """What `read` gives. Keeps the first record that it cannot read, and raises its signal."""
+        try:
+            return read()
+        except _UnreadableRecord as unreadable:
+            self._unreadable = self._unreadable or unreadable
+            raise
 
     async def _call_async[Answer](
         self,
@@ -1322,6 +1346,7 @@ class DurableContextEngine:
     ) -> Answer:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
+        self._require_readable_records()
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1335,6 +1360,7 @@ class DurableContextEngine:
         invalid_as: Callable[[InvalidCall], AnyOutcome] | None = None,
         named_as: str | None = None,
     ) -> Answer:
+        self._require_readable_records()
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
         return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
@@ -1352,7 +1378,7 @@ class DurableContextEngine:
         its own; the reason of a refusal keeps `call`."""
         tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(decode_fn(ans_meta, ans_values), tracked_name)
+            return track_if_failed(self.reading(lambda: decode_fn(ans_meta, ans_values)), tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
             raise HorsiesDefect(
@@ -2257,6 +2283,7 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def segment_steps_left(self) -> int:
+        self._require_readable_records()
         answered, ans_meta, ans_values = self._core.segment_steps_left()
         if not answered:
             _handle_unanswered(ans_meta, ans_values, call=CallName.START)
@@ -2277,6 +2304,7 @@ class DurableContextEngine:
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
+        self._require_readable_records()
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
@@ -2595,6 +2623,16 @@ def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
     )
 
 
+def _unreadable_record_end(unreadable: _UnreadableRecord) -> BridgeDict:
+    """The end of a wake-up that read a record which does not decode into its declared type."""
+    return {
+        'kind': 'RECORD_UNREADABLE',
+        'record': unreadable.record,
+        'declared_type': unreadable.declared_type,
+        'cause': unreadable.cause,
+    }
+
+
 def wrap_async_durable_body(
     wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], Coroutine[None, None, BridgeDict]]:
@@ -2602,24 +2640,24 @@ def wrap_async_durable_body(
     from horsies._context import AsyncWorkflowContext
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        ctx = AsyncWorkflowContext(
-            DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
-        )
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
                 decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = await wf._body(ctx, decoded_in)
-            return encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
         except _UnreadableRecord as exc:
-            return {'kind': 'RECORD_UNREADABLE', 'record': exc.record, 'declared_type': exc.declared_type, 'cause': exc.cause}
+            end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
-            return {'kind': 'SUSPENDED'}
+            end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
+            end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
+        return end if engine.unreadable is None else _unreadable_record_end(engine.unreadable)
 
     return _runner
 
@@ -2631,23 +2669,23 @@ def wrap_blocking_durable_body(
     from horsies._blocking import WorkflowContext
 
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        ctx = WorkflowContext(
-            DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
-        )
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
                 decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = wf._body(ctx, decoded_in)
-            return encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
         except _UnreadableRecord as exc:
-            return {'kind': 'RECORD_UNREADABLE', 'record': exc.record, 'declared_type': exc.declared_type, 'cause': exc.cause}
+            end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
-            return {'kind': 'SUSPENDED'}
+            end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
+            end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
+        return end if engine.unreadable is None else _unreadable_record_end(engine.unreadable)
 
     return _runner

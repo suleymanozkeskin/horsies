@@ -53,6 +53,16 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'value through the wake-up end as RECORD_UNREADABLE. A value cannot return through the frames of user code.',
     ),
     Boundary(
+        'core/durable.py',
+        'DurableContextEngine._require_readable_records',
+        'raises the kept `_UnreadableRecord` again: a body that took the signal of the record ends at its next call.',
+    ),
+    Boundary(
+        'core/durable.py',
+        'DurableContextEngine.reading',
+        'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
+    ),
+    Boundary(
         'core/codec.py',
         'NodeBindingPlaceholder.__getattr__',
         'raises `AttributeError` for a dunder name: `hasattr`, `copy` and `pickle` probe objects and need it.',

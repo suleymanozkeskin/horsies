@@ -910,7 +910,7 @@ class AsyncWorkflowContext:
             return begin_ans
         if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
             # SAFETY: the recorded value decoded with the return type of `compute`.
-            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(begin_ans.outcome, ret_tp))
+            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
         slot = begin_ans.slot
         try:
             val = compute()
@@ -950,7 +950,7 @@ class AsyncWorkflowContext:
         if isinstance(fin, Err):
             return fin
         # SAFETY: the recorded value decoded with the return type of `compute`.
-        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(fin, ret_tp))
+        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 
     async def now(self) -> datetime:
         """The recorded UTC time of this point of the run."""
@@ -1754,7 +1754,7 @@ class WorkflowContext:
             return begin_ans
         if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
             # SAFETY: the recorded value decoded with the return type of `compute`.
-            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(begin_ans.outcome, ret_tp))
+            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
         slot = begin_ans.slot
         try:
             val = compute()
@@ -1794,7 +1794,7 @@ class WorkflowContext:
         if isinstance(fin, Err):
             return fin
         # SAFETY: the recorded value decoded with the return type of `compute`.
-        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', decode_recorded_value(fin, ret_tp))
+        return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 
     def now(self) -> datetime:
         """The recorded UTC time of this point of the run."""
