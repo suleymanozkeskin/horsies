@@ -5979,3 +5979,474 @@ def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDec
     if not failed:
         return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# B6-style partition and retention boundaries over compressed days
+# --------------------------------------------------------------------------- #
+
+
+class PartitionDaysReason(str, Enum):
+    """Closed reason explaining every partition-and-retention boundary verdict."""
+
+    SETUP_FAILED = 'setup_failed'
+    POST_FAULT_HARNESS_ERROR = 'post_fault_harness_error'
+    SCHEDULE_FIRE_NOT_ACROSS_BOUNDARY = 'schedule_fire_not_across_boundary'
+    SCHEDULE_FIRE_DUPLICATED = 'schedule_fire_duplicated'
+    SCHEDULE_FIRE_MISSED = 'schedule_fire_missed'
+    DEFERRED_FIRE_NOT_PROVEN = 'deferred_fire_not_proven'
+    DEFERRED_FIRE_LOST = 'deferred_fire_lost'
+    DEFERRED_FIRE_DUPLICATED = 'deferred_fire_duplicated'
+    DEFERRED_FIRE_REFUSED = 'deferred_fire_refused'
+    RANGE_CLOSED_UNDER_OPEN_RUN = 'range_closed_under_open_run'
+    OPEN_RUN_ROWS_DROPPED = 'open_run_rows_dropped'
+    CLOSED_RANGE_NOT_DROPPED = 'closed_range_not_dropped'
+    OPEN_RUN_DID_NOT_SURVIVE = 'open_run_did_not_survive'
+    WORKER_STALLED = 'worker_stalled'
+    ALL_CHECKS_PASSED = 'all_checks_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionDaysBounds:
+    """Derived boundary geometry and wait bounds of the partition boundary row."""
+
+    interval_s: int
+    leaf_days: int
+    close_skew_s: int
+    period_days_open_class: int
+    period_days_dropped_class: int
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionDaysObservation:
+    """Observables of schedule fires, range close/drop and open runs across compressed days."""
+
+    bounds: PartitionDaysBounds
+    boundary_epoch: float
+    clock_jumps: int
+    latest_pre_boundary_slots: int
+    latest_post_boundary_slots: int
+    catch_up_pre_boundary_slots: int
+    catch_up_post_boundary_slots: int
+    latest_duplicate_ids: int
+    latest_duplicate_slots: int
+    latest_mismatched_ids: int
+    latest_missing_boundary_slots: int
+    catch_up_duplicate_ids: int
+    catch_up_duplicate_slots: int
+    catch_up_mismatched_ids: int
+    catch_up_missing_boundary_slots: int
+    deferred_fire_observed: bool
+    deferred_range_closed: bool
+    deferred_fire_count: int
+    deferred_fire_deterministic_id: bool
+    deferred_fire_refused: int
+    deferred_cleared_after_fire: bool
+    closed_class_range_closed: bool
+    closed_class_range_dropped: bool
+    closed_class_rows_absent: bool
+    open_class_close_eligible: bool
+    open_work_ranges_open: bool
+    open_work_ranges_not_dropped: bool
+    held_run_open_at_drop: bool
+    held_run_completed_once: bool
+    workers_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_partition_days_verdict(obs: PartitionDaysObservation) -> Tier2VerdictDecision:
+    """Decide partition boundaries over days: unique boundary fires, live work keeps ranges open, closed ranges drop."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, PartitionDaysReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            PartitionDaysReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    proof = (
+        f'boundary={obs.boundary_epoch:g}, jumps={obs.clock_jumps}, '
+        f'latest_fires=pre:{obs.latest_pre_boundary_slots}/post:{obs.latest_post_boundary_slots}'
+        f'(dup_ids={obs.latest_duplicate_ids},dup_slots={obs.latest_duplicate_slots},'
+        f'mismatch={obs.latest_mismatched_ids},missing={obs.latest_missing_boundary_slots}), '
+        f'catch_up_fires=pre:{obs.catch_up_pre_boundary_slots}/post:{obs.catch_up_post_boundary_slots}'
+        f'(dup_ids={obs.catch_up_duplicate_ids},dup_slots={obs.catch_up_duplicate_slots},'
+        f'mismatch={obs.catch_up_mismatched_ids},missing={obs.catch_up_missing_boundary_slots}), '
+        f'deferred(observed={obs.deferred_fire_observed},range_closed={obs.deferred_range_closed},'
+        f'fired={obs.deferred_fire_count},deterministic={obs.deferred_fire_deterministic_id},'
+        f'refused={obs.deferred_fire_refused},cleared={obs.deferred_cleared_after_fire}), '
+        f'closed_class=closed:{obs.closed_class_range_closed},dropped:{obs.closed_class_range_dropped},'
+        f'rows_absent:{obs.closed_class_rows_absent}, '
+        f'open_class=eligible:{obs.open_class_close_eligible},ranges_open:{obs.open_work_ranges_open},'
+        f'not_dropped:{obs.open_work_ranges_not_dropped},held_open_at_drop:{obs.held_run_open_at_drop}, '
+        f'completed_once={obs.held_run_completed_once}, workers_alive={obs.workers_alive_zero_restarts}'
+    )
+    boundary_fires_ok = (
+        obs.latest_pre_boundary_slots > 0
+        and obs.latest_post_boundary_slots > 0
+        and obs.catch_up_pre_boundary_slots > 0
+        and obs.catch_up_post_boundary_slots > 0
+    )
+    if not boundary_fires_ok:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.SCHEDULE_FIRE_NOT_ACROSS_BOUNDARY.value,
+            fault_proof=proof,
+        )
+    duplicates = (
+        obs.latest_duplicate_ids
+        + obs.latest_duplicate_slots
+        + obs.catch_up_duplicate_ids
+        + obs.catch_up_duplicate_slots
+    )
+    if duplicates > 0:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.SCHEDULE_FIRE_DUPLICATED.value,
+            fault_proof=proof,
+        )
+    missing = (
+        obs.latest_missing_boundary_slots
+        + obs.catch_up_missing_boundary_slots
+        + obs.latest_mismatched_ids
+        + obs.catch_up_mismatched_ids
+    )
+    if missing > 0:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.SCHEDULE_FIRE_MISSED.value,
+            fault_proof=proof,
+        )
+    if not (obs.deferred_fire_observed and obs.deferred_range_closed):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            PartitionDaysReason.DEFERRED_FIRE_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.deferred_fire_count == 0 or not obs.deferred_fire_deterministic_id or not obs.deferred_cleared_after_fire:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.DEFERRED_FIRE_LOST.value,
+            fault_proof=proof,
+        )
+    if obs.deferred_fire_count > 1:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.DEFERRED_FIRE_DUPLICATED.value,
+            fault_proof=proof,
+        )
+    if obs.deferred_fire_refused > 0:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.DEFERRED_FIRE_REFUSED.value,
+            fault_proof=proof,
+        )
+    if not obs.closed_class_range_closed or not obs.closed_class_range_dropped:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.CLOSED_RANGE_NOT_DROPPED.value,
+            fault_proof=proof,
+        )
+    if not obs.closed_class_rows_absent:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.CLOSED_RANGE_NOT_DROPPED.value,
+            fault_proof=proof,
+        )
+    if not obs.open_class_close_eligible or not obs.open_work_ranges_open:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.RANGE_CLOSED_UNDER_OPEN_RUN.value,
+            fault_proof=proof,
+        )
+    if not obs.open_work_ranges_not_dropped or not obs.held_run_open_at_drop:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.OPEN_RUN_ROWS_DROPPED.value,
+            fault_proof=proof,
+        )
+    if not obs.held_run_completed_once:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.OPEN_RUN_DID_NOT_SURVIVE.value,
+            fault_proof=proof,
+        )
+    if not obs.workers_alive_zero_restarts:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            PartitionDaysReason.WORKER_STALLED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        PartitionDaysReason.ALL_CHECKS_PASSED.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Synchronous replication under load across standby loss and proxy cut
+# --------------------------------------------------------------------------- #
+
+
+class SyncReplicationLoadReason(str, Enum):
+    """Closed reason explaining every synchronous replication under-load verdict."""
+
+    SETUP_FAILED = 'setup_failed'
+    POST_FAULT_HARNESS_ERROR = 'post_fault_harness_error'
+    SYNC_PRECONDITION_NOT_MET = 'sync_precondition_not_met'
+    STANDBY_STOP_NOT_PROVEN = 'standby_stop_not_proven'
+    STANDBY_RETURN_NOT_PROVEN = 'standby_return_not_proven'
+    PROXY_CUT_NOT_PROVEN = 'proxy_cut_not_proven'
+    PROXY_RETURN_NOT_PROVEN = 'proxy_return_not_proven'
+    WAITER_SAMPLE_NOT_PROVEN = 'waiter_sample_not_proven'
+    WORKLOAD_NOT_LOADED = 'workload_not_loaded'
+    WAITER_EXCEEDED_STATED_DEADLINE = 'waiter_exceeded_stated_deadline'
+    WAITER_CANCELLED_TOO_EARLY = 'waiter_cancelled_too_early'
+    END_WRITE_WAITERS_NOT_PROVEN = 'end_write_waiters_not_proven'
+    PRODUCER_WAITERS_NOT_PROVEN = 'producer_waiters_not_proven'
+    LOAD_CALL_EXCEEDED_DEADLINE = 'load_call_exceeded_deadline'
+    LOAD_CALL_UNEXPECTED_EXCEPTION = 'load_call_unexpected_exception'
+    WORKER_STALLED_PAST_BOUND = 'worker_stalled_past_bound'
+    STAGED_WORK_NOT_COMPLETED = 'staged_work_not_completed'
+    PRIMARY_FENCE_BROKEN = 'primary_fence_broken'
+    STANDBY_PROMOTION_NOT_PROVEN = 'standby_promotion_not_proven'
+    ACKNOWLEDGED_WRITE_LOST = 'acknowledged_write_lost'
+    ACKNOWLEDGED_RESULT_NOT_EXACT = 'acknowledged_result_not_exact'
+    HISTORY_CHECK_FAILED = 'history_check_failed'
+    ALL_CHECKS_PASSED = 'all_checks_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReplicationLoadBounds:
+    """Profile-derived stated deadlines of the load row's writer kinds."""
+
+    end_write_deadline_ms: int
+    end_write_deadline_s: float
+    producer_deadline_s: float
+    waiter_deadline_lower_tolerance_s: float
+    worst_end_after_deadline_s: float
+    load_call_return_allowance_s: float
+    hold_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReplicationWaiterPhaseObservation:
+    """Server-clock SyncRep waiter lifecycle of one fault phase."""
+
+    worker_samples: int
+    worker_cancelled_bounded: int
+    worker_cancelled_too_early: int
+    worker_exceeded_deadline: int
+    producer_samples: int
+    producer_cancelled_bounded: int
+    producer_cancelled_too_early: int
+    producer_exceeded_deadline: int
+    max_waiter_wait_s: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReplicationLoadObservation:
+    """Observables of steady load, standby loss, proxy cut, return and failover."""
+
+    bounds: SyncReplicationLoadBounds
+    sync_ready_before_faults: bool
+    standby_stopped_proven: bool
+    standby_absent_during_stop_hold: bool
+    standby_returned_after_stop: bool
+    proxy_cut_proven: bool
+    proxy_stuck_absent_during_cut_hold: bool
+    proxy_returned_after_cut: bool
+    stopped_phase: SyncReplicationWaiterPhaseObservation
+    cut_phase: SyncReplicationWaiterPhaseObservation
+    staged_tasks_per_phase: int
+    stopped_staged_tasks_completed: int
+    stopped_staged_workflow_completed: bool
+    cut_staged_tasks_completed: int
+    cut_staged_workflow_completed: bool
+    load_send_outcomes: int
+    load_send_unexpected: int
+    load_start_outcomes: int
+    load_start_unexpected: int
+    load_max_call_s: float
+    workers_alive_zero_restarts: bool
+    acknowledged_tasks: int
+    acknowledged_workflows: int
+    primary_killed_fenced: bool
+    standby_promoted_new_timeline: bool
+    acknowledged_tasks_preserved: int
+    acknowledged_workflows_preserved: int
+    acknowledged_results_exact: bool
+    history_check_passed: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_sync_replication_load_verdict(obs: SyncReplicationLoadObservation) -> Tier2VerdictDecision:
+    """Decide synchronous replication under load: typed deadlines, no stall, no acknowledged write lost."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, SyncReplicationLoadReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.sync_ready_before_faults:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.standby_stopped_proven or not obs.standby_absent_during_stop_hold:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.STANDBY_STOP_NOT_PROVEN.value,
+        )
+    if not obs.standby_returned_after_stop:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.STANDBY_RETURN_NOT_PROVEN.value,
+        )
+    if not obs.proxy_cut_proven or not obs.proxy_stuck_absent_during_cut_hold:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.PROXY_CUT_NOT_PROVEN.value,
+        )
+    if not obs.proxy_returned_after_cut:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.PROXY_RETURN_NOT_PROVEN.value,
+        )
+    phases = (obs.stopped_phase, obs.cut_phase)
+    proof = (
+        f'deadline(end={obs.bounds.end_write_deadline_ms}ms,producer={obs.bounds.producer_deadline_s:g}s), '
+        f'phases(stop=worker[{obs.stopped_phase.worker_cancelled_bounded} bounded/'
+        f'{obs.stopped_phase.worker_exceeded_deadline} over/{obs.stopped_phase.worker_cancelled_too_early} early]'
+        f',producer[{obs.stopped_phase.producer_cancelled_bounded}/{obs.stopped_phase.producer_exceeded_deadline}/'
+        f'{obs.stopped_phase.producer_cancelled_too_early}]; '
+        f'cut=worker[{obs.cut_phase.worker_cancelled_bounded}/{obs.cut_phase.worker_exceeded_deadline}/'
+        f'{obs.cut_phase.worker_cancelled_too_early}],producer[{obs.cut_phase.producer_cancelled_bounded}/'
+        f'{obs.cut_phase.producer_exceeded_deadline}/{obs.cut_phase.producer_cancelled_too_early}]), '
+        f'max_waiter_s=({obs.stopped_phase.max_waiter_wait_s},{obs.cut_phase.max_waiter_wait_s}), '
+        f'staged(stop_tasks={obs.stopped_staged_tasks_completed}/{obs.staged_tasks_per_phase},'
+        f'stop_wf={obs.stopped_staged_workflow_completed},'
+        f'cut_tasks={obs.cut_staged_tasks_completed}/{obs.staged_tasks_per_phase},'
+        f'cut_wf={obs.cut_staged_workflow_completed}), '
+        f'load(sends={obs.load_send_outcomes},send_unexpected={obs.load_send_unexpected},'
+        f'starts={obs.load_start_outcomes},start_unexpected={obs.load_start_unexpected},'
+        f'max_call_s={obs.load_max_call_s:.3f}), workers_alive={obs.workers_alive_zero_restarts}, '
+        f'failover(fenced={obs.primary_killed_fenced},promoted={obs.standby_promoted_new_timeline},'
+        f'tasks={obs.acknowledged_tasks_preserved}/{obs.acknowledged_tasks},'
+        f'workflows={obs.acknowledged_workflows_preserved}/{obs.acknowledged_workflows},'
+        f'exact={obs.acknowledged_results_exact},history={obs.history_check_passed})'
+    )
+    if any(phase.worker_samples == 0 or phase.producer_samples == 0 for phase in phases):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.WAITER_SAMPLE_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.load_send_outcomes == 0 or obs.load_start_outcomes == 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.WORKLOAD_NOT_LOADED.value,
+            fault_proof=proof,
+        )
+    if any(
+        phase.worker_exceeded_deadline > 0 or phase.producer_exceeded_deadline > 0
+        for phase in phases
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.WAITER_EXCEEDED_STATED_DEADLINE.value,
+            fault_proof=proof,
+        )
+    if any(
+        phase.worker_cancelled_too_early > 0 or phase.producer_cancelled_too_early > 0
+        for phase in phases
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.WAITER_CANCELLED_TOO_EARLY.value,
+            fault_proof=proof,
+        )
+    if any(phase.worker_cancelled_bounded < obs.staged_tasks_per_phase for phase in phases):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.END_WRITE_WAITERS_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if any(phase.producer_cancelled_bounded < 1 for phase in phases):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.PRODUCER_WAITERS_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if obs.load_send_unexpected > 0 or obs.load_start_unexpected > 0:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.LOAD_CALL_UNEXPECTED_EXCEPTION.value,
+            fault_proof=proof,
+        )
+    if obs.load_max_call_s > (
+        obs.bounds.producer_deadline_s + obs.bounds.load_call_return_allowance_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.LOAD_CALL_EXCEEDED_DEADLINE.value,
+            fault_proof=proof,
+        )
+    if not obs.workers_alive_zero_restarts:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.WORKER_STALLED_PAST_BOUND.value,
+            fault_proof=proof,
+        )
+    if (
+        obs.stopped_staged_tasks_completed < obs.staged_tasks_per_phase
+        or obs.cut_staged_tasks_completed < obs.staged_tasks_per_phase
+        or not obs.stopped_staged_workflow_completed
+        or not obs.cut_staged_workflow_completed
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.STAGED_WORK_NOT_COMPLETED.value,
+            fault_proof=proof,
+        )
+    if not obs.primary_killed_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.PRIMARY_FENCE_BROKEN.value,
+            fault_proof=proof,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            SyncReplicationLoadReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+            fault_proof=proof,
+        )
+    if (
+        obs.acknowledged_tasks_preserved < obs.acknowledged_tasks
+        or obs.acknowledged_workflows_preserved < obs.acknowledged_workflows
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.ACKNOWLEDGED_WRITE_LOST.value,
+            fault_proof=proof,
+        )
+    if not obs.acknowledged_results_exact:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.ACKNOWLEDGED_RESULT_NOT_EXACT.value,
+            fault_proof=proof,
+        )
+    if not obs.history_check_passed:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            SyncReplicationLoadReason.HISTORY_CHECK_FAILED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        SyncReplicationLoadReason.ALL_CHECKS_PASSED.value,
+        fault_proof=proof,
+    )

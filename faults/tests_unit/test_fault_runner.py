@@ -349,7 +349,7 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
         )
         assert isinstance(load_manifest(good_row), Ok), good_id
 
-    for bad_id in ('L', 'L39b', 'L39BC', 'B5', 'L37-', 'L37--rust'):
+    for bad_id in ('L', 'L39b', 'L39BC', 'L37-', 'L37--rust', 'B', 'B6-', 'C4'):
         bad_row = tmp_path / f'bad_row_{bad_id}.toml'
         bad_row.write_text(
             'version = 1\nguarantees = ["g1"]\n\n'
