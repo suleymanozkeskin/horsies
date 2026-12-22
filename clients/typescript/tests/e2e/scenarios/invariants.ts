@@ -11,7 +11,7 @@ import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_cata
 import * as H from "../../../horsies/src/index.ts";
 
 import * as ledger from "./ledger.ts";
-import { microsOf, microsText, type Micros } from "./time.ts";
+import { microsOf, microsText } from "./time.ts";
 
 export const PAGE_SIZE = 1_000;
 /** The largest page of a read (the API bound); a scenario's runs have far fewer events or steps. */
@@ -25,6 +25,9 @@ export const FEED_END_BOUND_MS = FEED_END_BOUND.microseconds / 1000;
  * event is written in the end transaction, so only a loaded machine can delay the read. */
 
 export const FEED_READ_WAIT = H.Duration.seconds(1);
+
+/** Engine tuning: health commits on worker beats (1 s), so the poll stays below one beat. */
+const WAKE_UP_POLL_MS = 250;
 /** One read of the feed waits this long for events: the end event is already committed when this check runs. */
 
 const ZERO_WAIT = H.Duration.microseconds(0);
@@ -162,10 +165,6 @@ function timeOf(value: unknown, subject: string): Date {
   return value;
 }
 
-function millis(value: Date): number {
-  return value.getTime();
-}
-
 function microsOfValue(value: Date): number {
   return microsOf(value);
 }
@@ -285,6 +284,47 @@ export async function stepRunId(
 }
 
 // --- Invariants
+
+/** The attempts of one step carry the same operation key across retries and wake-up replays. */
+export async function checkOperationKeyStable(url: string, body: string, key: string): Promise<string> {
+  const starts = (await ledger.bodyStarts(url, body)).filter((start) => start.key === key);
+
+  assert.ok(starts.length > 0, `${body} ${key}: no body starts`);
+  const keys = new Set(starts.map((start) => start.operationKey));
+
+  assert.equal(keys.size, 1, `${body} ${key}: operation keys differ across attempts: ${JSON.stringify([...keys].sort())}`);
+
+  return [...keys][0] as string;
+}
+
+/** The ended wake-ups of one run never overlap in time and name one generation each. */
+export function checkWakeUpsSerial(
+  events: readonly HistoryEntry[],
+): Extract<H.WorkflowRunEvent, { readonly kind: "WAKE_UP_ENDED_EVENT" }>[] {
+  const wakeUps = eventsOf(events, "WAKE_UP_ENDED_EVENT").sort(
+    (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
+  );
+
+  for (let index = 1; index < wakeUps.length; index += 1) {
+    const previous = wakeUps[index - 1] as (typeof wakeUps)[number];
+    const current = wakeUps[index] as (typeof wakeUps)[number];
+
+    assert.ok(
+      current.beganAt.getTime() >= previous.endedAt.getTime(),
+      `wake-up ended at ${previous.endedAt.toISOString()}, next wake-up began at ${current.beganAt.toISOString()}`,
+    );
+  }
+
+  const generations = wakeUps.map((event) => event.generation);
+
+  assert.equal(
+    new Set(generations).size,
+    generations.length,
+    `wake-ups repeat a generation: ${JSON.stringify(generations)}`,
+  );
+
+  return wakeUps;
+}
 
 export async function checkEffectsOnce(
   url: string,
@@ -575,7 +615,15 @@ export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
     assert.equal(waiting.length, 0, `task runs still ${taskCode}: ${JSON.stringify(waiting)}`);
   }
 
-  const runningWakeUps = await openWakeUpCount(app);
+  const deadline = performance.now() + FEED_END_BOUND_MS;
+  let runningWakeUps = await openWakeUpCount(app);
+
+  while (runningWakeUps > 0 && performance.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, WAKE_UP_POLL_MS);
+    });
+    runningWakeUps = await openWakeUpCount(app);
+  }
 
   assert.equal(runningWakeUps, 0, `${String(runningWakeUps)} wake-ups still open on live workers`);
 }
@@ -789,6 +837,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
         if (found !== undefined) {
           return found;
         }
+
         assert.fail(`${idText(run.id)}: no end event in the feed within ${String(FEED_END_BOUND_MS / 1000)} s`);
       }
     }
@@ -944,8 +993,13 @@ function expectedWorkflowEndCauseCode(waited: WaitLike): string | undefined {
 
       return reason.code ?? reason.kind;
     }
+
+    case "STILL_OPEN":
+    case "NOT_READ":
+      assert.fail(`not an ended workflow outcome: ${JSON.stringify(waited)}`);
+
     default:
-      return undefined;
+      return waited.kind;
   }
 }
 
@@ -1370,6 +1424,7 @@ export function stepHasRun(facts: H.StepFacts): H.StepHasRun {
       if (facts.run.kind === "RUN") {
         return facts.run;
       }
+
       assert.fail(`step ${JSON.stringify(facts)} made no run`);
       break;
     case "SKIPPED":

@@ -12,6 +12,10 @@ import { program as workerLifecycleProgram, workerName as workerLifecycleWorkerN
 import { program as workerOptionsProbeProgram, workerName as workerOptionsProbeWorkerName, workerProfile as workerOptionsProbeWorkerProfile } from "./programs/worker_options_probe.ts";
 import { program as fleetProgram, workerName as fleetWorkerName, workerProfile as fleetWorkerProfile } from "./programs/fleet.ts";
 import { program as invoicesProgram, workerName as invoicesWorkerName, workerProfile as invoicesWorkerProfile } from "./programs/invoices.ts";
+import { program as publishNodeProgram, workerName as publishNodeWorkerName, workerProfile as publishNodeWorkerProfile } from "./programs/publish_node.ts";
+import { program as queueClaimsProgram, workerName as queueClaimsWorkerName, workerProfile as queueClaimsWorkerProfile } from "./programs/queue_claims.ts";
+import { program as fleetChurnProgram, workerName as fleetChurnWorkerName, workerProfile as fleetChurnWorkerProfile } from "./programs/fleet_churn.ts";
+import { program as parkedStepProgram, workerName as parkedStepWorkerName, workerProfile as parkedStepWorkerProfile } from "./programs/parked_step.ts";
 import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
 import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
 import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
@@ -438,6 +442,78 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = loansWorkerProfile(mode);
       workerName = loansWorkerName(mode);
+      break;
+    }
+
+    case "fleet_churn_mixed": {
+      const prog = fleetChurnProgram();
+
+      definitions = prog.definitions;
+      profile = fleetChurnWorkerProfile("mixed");
+      workerName = fleetChurnWorkerName("mixed");
+      break;
+    }
+
+    case "fleet_churn_isolated": {
+      const prog = fleetChurnProgram();
+
+      definitions = prog.definitions;
+      profile = fleetChurnWorkerProfile("isolated");
+      workerName = fleetChurnWorkerName("isolated");
+      break;
+    }
+
+    case "fleet_churn_shared": {
+      const prog = fleetChurnProgram();
+
+      definitions = prog.definitions;
+      profile = fleetChurnWorkerProfile("shared");
+      workerName = fleetChurnWorkerName("shared");
+      break;
+    }
+
+    case "queue_claim_one_seat": {
+      const prog = queueClaimsProgram();
+
+      definitions = prog.definitions;
+      profile = queueClaimsWorkerProfile(mode, false);
+      workerName = queueClaimsWorkerName(false);
+      break;
+    }
+
+    case "queue_claim_prefetch": {
+      const prog = queueClaimsProgram();
+
+      definitions = prog.definitions;
+      profile = queueClaimsWorkerProfile(mode, true);
+      workerName = queueClaimsWorkerName(true);
+      break;
+    }
+
+    case "parked_prefetch": {
+      const prog = parkedStepProgram();
+
+      definitions = prog.definitions;
+      profile = parkedStepWorkerProfile(mode, true);
+      workerName = parkedStepWorkerName(true);
+      break;
+    }
+
+    case "parked_no_prefetch": {
+      const prog = parkedStepProgram();
+
+      definitions = prog.definitions;
+      profile = parkedStepWorkerProfile(mode, false);
+      workerName = parkedStepWorkerName(false);
+      break;
+    }
+
+    case "publish_node": {
+      const prog = publishNodeProgram(mode);
+
+      definitions = prog.definitions;
+      profile = publishNodeWorkerProfile(mode);
+      workerName = publishNodeWorkerName(mode);
       break;
     }
 
