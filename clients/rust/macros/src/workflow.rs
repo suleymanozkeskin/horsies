@@ -62,21 +62,31 @@ enum FloorList {
 }
 
 impl FloorList {
-    /// The code of a match inside the body of a durable function or the compute of `record`; a graph builder is
-    /// scanned for the clock only.
-    fn code(self, kind: ImplKind, in_record_compute: bool) -> &'static str {
-        match (self, kind, in_record_compute) {
-            (FloorList::Clock, ImplKind::Graph, _) => "GRAPH_BUILDER_READS_CLOCK",
-            (FloorList::Clock, _, _) => "DURABLE_BODY_READS_CLOCK",
-            (FloorList::Randomness, _, _) => "DURABLE_BODY_READS_RANDOMNESS",
-            (FloorList::Network, _, false) => "DURABLE_BODY_CALLS_NETWORK",
-            (FloorList::Database, _, false) => "DURABLE_BODY_CALLS_DATABASE",
-            (FloorList::File, _, false) => "DURABLE_BODY_READS_FILE",
-            (FloorList::Network | FloorList::Database | FloorList::File, _, true) => {
-                "RECORD_FUNCTION_DOES_IO"
+    /// The code of a match in the body of a durable function; a graph builder is scanned for the clock only.
+    fn code(self, kind: ImplKind) -> &'static str {
+        match (self, kind) {
+            (FloorList::Clock, ImplKind::Graph) => "GRAPH_BUILDER_READS_CLOCK",
+            (FloorList::Clock, _) => "DURABLE_BODY_READS_CLOCK",
+            (FloorList::Randomness, _) => "DURABLE_BODY_READS_RANDOMNESS",
+            (FloorList::Network, _) => "DURABLE_BODY_CALLS_NETWORK",
+            (FloorList::Database, _) => "DURABLE_BODY_CALLS_DATABASE",
+            (FloorList::File, _) => "DURABLE_BODY_READS_FILE",
+            (FloorList::Environment, _) => "DURABLE_BODY_READS_ENVIRONMENT",
+            (FloorList::Concurrency, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+        }
+    }
+
+    /// The code of a match in the compute of `record`, or `None` when a compute may do it. The compute runs one time
+    /// and the run keeps its value, so it may give another value in each run; it does no I/O.
+    fn code_in_record_compute(self) -> Option<&'static str> {
+        match self {
+            FloorList::Network | FloorList::Database | FloorList::File => {
+                Some("RECORD_FUNCTION_DOES_IO")
             }
-            (FloorList::Environment, _, _) => "DURABLE_BODY_READS_ENVIRONMENT",
-            (FloorList::Concurrency, _, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+            FloorList::Clock
+            | FloorList::Randomness
+            | FloorList::Environment
+            | FloorList::Concurrency => None,
         }
     }
 
@@ -537,7 +547,10 @@ impl Scanner<'_> {
         match &tokens[at] {
             TokenTree::Group(_) => self.read_group(tokens, at, region, depth),
             TokenTree::Ident(ident) if ident == "for" => {
-                self.read_for_loop(tokens, at);
+                match region {
+                    Region::Body => self.read_for_loop(tokens, at),
+                    Region::RecordCompute => {}
+                }
                 Ok(at + 1)
             }
             TokenTree::Ident(ident) if ident == "let" => Ok(self.read_let(tokens, at)),
@@ -584,19 +597,26 @@ impl Scanner<'_> {
             };
             let listed_for_graph = self.kind != ImplKind::Graph || entry.list == FloorList::Clock;
             if written_as_wanted && listed_for_graph && entry_matches(entry, &segments) {
-                self.scan.findings.push(Finding {
-                    code: entry.list.code(self.kind, region == Region::RecordCompute),
-                    detail: format!(
-                        "the body uses `{}`; {}",
-                        path_text(&segments),
-                        entry.list.hint()
-                    ),
-                    span,
-                });
+                let code = match region {
+                    Region::Body => Some(entry.list.code(self.kind)),
+                    Region::RecordCompute => entry.list.code_in_record_compute(),
+                };
+                if let Some(code) = code {
+                    self.scan.findings.push(Finding {
+                        code,
+                        detail: format!(
+                            "the body uses `{}`; {}",
+                            path_text(&segments),
+                            entry.list.hint()
+                        ),
+                        span,
+                    });
+                }
                 break;
             }
         }
         if self.kind == ImplKind::BlockingDurableFunction
+            && region == Region::Body
             && is_call
             && segments.last().is_some_and(|last| last == "catch_unwind")
         {
@@ -654,11 +674,10 @@ impl Scanner<'_> {
         if arguments.delimiter() != Delimiter::Parenthesis {
             return Ok(at + 1);
         }
-        let self_context_call = region == Region::RecordCompute
-            && at >= 2
+        let is_context_call = at >= 2
             && ident_text(tokens.get(at - 2))
                 .is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
-        if self_context_call {
+        if is_context_call && region == Region::RecordCompute {
             self.scan.findings.push(Finding {
                 code: "RECORD_FUNCTION_CALLS_HORSIES",
                 detail: format!("the compute of `record` calls `{name}` on the context; a compute does not call the context"),
@@ -678,7 +697,7 @@ impl Scanner<'_> {
                     .is_some_and(|name| self.held_calls.contains_key(&name)),
             );
         }
-        let inner_region = if name == "record" {
+        let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
         } else {
             region
@@ -1133,6 +1152,37 @@ mod tests {
                 "RECORD_FUNCTION_CALLS_HORSIES",
                 "RECORD_FUNCTION_CALLS_HORSIES"
             ]
+        );
+    }
+
+    #[test]
+    fn the_compute_of_a_record_may_give_another_value_in_each_run() {
+        for body in [
+            "{ ctx.record(|| SystemTime::now()).await; }",
+            "{ ctx.record(|| rand::random::<u64>()).await; }",
+            "{ ctx.record(|| std::env::var(name)).await; }",
+            "{ ctx.record(|| thread::spawn(sum).join()).await; }",
+            "{ ctx.record(|| { let mut all = 0; for a in HashSet::from([1, 2]) { all += a; } all }).await; }",
+        ] {
+            let found = scan(ImplKind::DurableFunction, body);
+            assert!(codes(&found).is_empty(), "{body}: {:?}", codes(&found));
+        }
+        let blocking = scan(
+            ImplKind::BlockingDurableFunction,
+            "{ ctx.record(|| std::panic::catch_unwind(parse).is_ok()) }",
+        );
+        assert!(codes(&blocking).is_empty(), "{:?}", codes(&blocking));
+    }
+
+    #[test]
+    fn a_record_method_of_another_value_is_read_as_the_body() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ histogram.record(Instant::now()); ctx.record(|| 1).await; Instant::now(); }",
+        );
+        assert_eq!(
+            codes(&found),
+            ["DURABLE_BODY_READS_CLOCK", "DURABLE_BODY_READS_CLOCK"]
         );
     }
 

@@ -598,7 +598,7 @@ fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientChec
             "the body has unresolved {kind} targets and declares no waits_on; \
              name every target directly at its call site or declare the possible targets in waits_on"
         ),
-    ))
+    ).with_location(entry.site.location()))
 }
 
 /// `PATCH_NOT_DECLARED` for each patch that the body of a durable function reads and its spec does not list
@@ -625,7 +625,7 @@ fn patch_not_declared_problems(
                 &format!(
                     "the body reads the patch `{patch}`, and the spec does not list it with `.patch(..)`"
                 ),
-            )
+            ).with_location(entry.site.location())
         })
         .collect()
 }
@@ -855,11 +855,14 @@ fn build_check_inputs(
         let plain = match input {
             Ok(plain) => plain,
             Err(cause) => {
-                out.client_problems.push(ClientCheckProblem::new(
-                    ClientCheckCode::GraphCheckInputDoesNotEncode,
-                    check_input_subject,
-                    &format!("does not encode as JSON: {cause}"),
-                ));
+                out.client_problems.push(
+                    ClientCheckProblem::new(
+                        ClientCheckCode::GraphCheckInputDoesNotEncode,
+                        check_input_subject,
+                        &format!("does not encode as JSON: {cause}"),
+                    )
+                    .with_location(entry.site.location()),
+                );
                 continue;
             }
         };
@@ -876,11 +879,14 @@ fn build_check_inputs(
                 });
             }
             Err(failure) => {
-                out.client_problems.push(ClientCheckProblem::new(
-                    ClientCheckCode::GraphBuilderRaisedOnCheckInput,
-                    check_input_subject,
-                    &format!("failed to build: {failure}"),
-                ));
+                out.client_problems.push(
+                    ClientCheckProblem::new(
+                        ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+                        check_input_subject,
+                        &format!("failed to build: {failure}"),
+                    )
+                    .with_location(entry.site.location()),
+                );
             }
         }
     }
@@ -901,7 +907,7 @@ fn body_scan_bound_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> 
             &format!(
                 "the scan stopped at a group nested deeper than {depth_limit}; the rest of the body is not scanned"
             ),
-        )),
+        ).with_location(entry.site.location())),
     }
 }
 
@@ -1123,7 +1129,7 @@ pub(crate) fn panic_strategy_problems(
                         },
                         "the blocking body suspends by unwinding, and the build does not unwind a panic \
                          (panic = \"abort\"); each suspend would end the process",
-                    )
+                    ).with_location(entry.site.location())
                 });
             std::iter::once(program).chain(blocking_bodies).collect()
         }
@@ -1263,13 +1269,16 @@ fn schedule_option_problem(entry: &CodeScheduleEntry) -> Option<ClientCheckProbl
     .collect();
     match parts.is_empty() {
         true => None,
-        false => Some(ClientCheckProblem::new(
-            ClientCheckCode::ScheduleOptionNotForTarget,
-            CheckSubject::Schedule {
-                name: entry.name.clone(),
-            },
-            &parts.join("; "),
-        )),
+        false => Some(
+            ClientCheckProblem::new(
+                ClientCheckCode::ScheduleOptionNotForTarget,
+                CheckSubject::Schedule {
+                    name: entry.name.clone(),
+                },
+                &parts.join("; "),
+            )
+            .with_location(entry.site.location()),
+        ),
     }
 }
 
@@ -1306,13 +1315,16 @@ fn compile_code_schedule(
     let input = match &entry.target.input {
         Ok(bytes) => Some(bytes.clone()),
         Err(cause) => {
-            client_problems.push(ClientCheckProblem::new(
-                ClientCheckCode::ScheduleInputDoesNotFit,
-                CheckSubject::Schedule {
-                    name: entry.name.to_owned(),
-                },
-                &format!("schedule input does not encode as JSON: {cause}"),
-            ));
+            client_problems.push(
+                ClientCheckProblem::new(
+                    ClientCheckCode::ScheduleInputDoesNotFit,
+                    CheckSubject::Schedule {
+                        name: entry.name.to_owned(),
+                    },
+                    &format!("schedule input does not encode as JSON: {cause}"),
+                )
+                .with_location(entry.site.location()),
+            );
             None
         }
     };
