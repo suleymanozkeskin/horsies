@@ -133,6 +133,7 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),
   or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`.
+  Its `timeout` is a stop request too. A body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`), and its attempt ends `TASK_TIMEOUT`.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `isolated` group.
   With the default `Retry.none()` the run ends failed.

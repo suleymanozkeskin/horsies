@@ -106,6 +106,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`.
+  Its `timeout` is a stop request too. A body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`), and its attempt ends `TASK_TIMEOUT`.
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.

@@ -94,7 +94,7 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 
 The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
-`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. At its timeout an isolated task gets no stop request: the worker kills its child process at once, with both settings. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. The timeout is a stop request too, and it bounds an isolated task with both settings: a body that goes on is killed `cancel_grace` after its timeout, and with `OnStopRequest::LeaveToBody` 5 s after it. The attempt then ends with `TASK_TIMEOUT`. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 
 ```rust
 use std::time::Duration;
@@ -142,7 +142,7 @@ impl Task for RenderReport {
 
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`). Put blocking work in a `BlockingTask`.
 - Shared thread: a blocking body cannot be cancelled in place.
-- Isolated: the process is the boundary. An operator cancel kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
+- Isolated: the process is the boundary. An operator cancel or the timeout kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See [Worker Setup](/horsies/rust/workers/worker-setup/).
 
 ## Retry
