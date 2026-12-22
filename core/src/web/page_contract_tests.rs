@@ -15,6 +15,7 @@
 //! comparison.
 
 mod codes;
+mod events;
 mod views;
 
 use std::path::PathBuf;
@@ -48,6 +49,11 @@ fn check_page_file(relative: &str, text: &str) {
 #[test]
 fn the_page_holds_every_closed_code_list_of_the_web_views() {
     check_page_file("types/server-codes.ts", &codes::module_text());
+}
+
+#[test]
+fn the_page_holds_the_type_of_every_event_of_a_run_history() {
+    check_page_file("types/history-events.ts", &events::module_text());
 }
 
 #[test]

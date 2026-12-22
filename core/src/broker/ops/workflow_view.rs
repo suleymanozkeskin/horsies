@@ -30,6 +30,7 @@ use crate::broker::workflow_reads::{
     WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
     WorkflowStepKind, WorkflowStepState,
 };
+use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::CodecRoot;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
@@ -66,12 +67,33 @@ pub(crate) struct NewestRows<T> {
     pub older_left_out: bool,
 }
 
+/// The child workflow run of a step, from the counters of its run row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChildRunFacts {
+    pub state: WorkflowRunState,
+    pub open_steps: i32,
+    pub ended_steps: i32,
+    /// The ended steps that failed.
+    pub failed_steps: i32,
+}
+
 /// One step of a run, with no value of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StepFacts {
     pub step_seq: i32,
     pub kind: WorkflowStepKind,
     pub state: WorkflowStepState,
+    /// The task of its task run, or the workflow of the run that it started
+    /// or signalled. `None`: the step has no run of its own.
+    pub name: Option<String>,
+    /// The segment of a durable function that recorded it. `None`: a graph.
+    pub segment: Option<i32>,
+    /// The span of the wake-up that recorded it.
+    pub wake_up_span_id: i64,
+    /// The steps that a wait waits for, in the order of the code.
+    pub wait_members: Vec<i32>,
+    /// `None`: the step has no child run, or retention dropped it.
+    pub child: Option<ChildRunFacts>,
     pub task_run_id: Option<Uuid>,
     pub child_workflow_run_id: Option<Uuid>,
     pub due_at: Option<DateTime<Utc>>,
@@ -273,12 +295,33 @@ impl ViewedRun<'_> {
         let sql = format!(
             "SELECT s.step_seq, s.kind, s.state, s.task_run_id, s.child_workflow_run_id, \
                     s.due_at, s.started_at, s.ended_at, s.recorded_at, \
-                    s.remaining_dependencies, ec.code AS error_code \
+                    s.remaining_dependencies, ec.code AS error_code, \
+                    s.segment, s.wake_up_span_id, \
+                    coalesce(s.wait_member_step_seqs, '{{}}'::integer[]) AS wait_members, \
+                    coalesce(task.name, other.name) AS name, \
+                    child.state AS child_state, child.open_steps AS child_open_steps, \
+                    child.next_ended_rank - 1 AS child_ended_steps, \
+                    child.failed_steps AS child_failed_steps \
              FROM horsies.{steps} s \
              LEFT JOIN horsies.{outcomes} o \
                ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
               AND o.retention_class_id = s.retention_class_id \
              LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+             LEFT JOIN LATERAL ( \
+                 SELECT tn.name FROM horsies.horsies_task_runs t \
+                   JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+                  WHERE t.id = s.task_run_id LIMIT 1) task ON true \
+             LEFT JOIN LATERAL ( \
+                 SELECT wf.name FROM horsies.horsies_workflow_runs r \
+                   JOIN horsies.horsies_workflow_versions wv \
+                     ON wv.workflow_version_id = r.workflow_version_id \
+                   JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+                  WHERE r.id = coalesce(s.child_workflow_run_id, s.target_workflow_run_id) \
+                  LIMIT 1) other ON true \
+             LEFT JOIN LATERAL ( \
+                 SELECT r.state, r.open_steps, r.next_ended_rank, r.failed_steps \
+                   FROM horsies.horsies_workflow_runs r \
+                  WHERE r.id = s.child_workflow_run_id LIMIT 1) child ON true \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
              ORDER BY s.step_seq",
             steps = self.leaves.steps,
@@ -312,7 +355,7 @@ impl ViewedRun<'_> {
         maximum: usize,
     ) -> Result<NewestRows<WakeUpRow>, WorkflowReadError> {
         let sql = format!(
-            "SELECT w.wake_up_generation, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
+            "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                     w.ended_how, w.exit_kind, w.exit_value \
              FROM horsies.{} w \
              WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2 \
@@ -372,6 +415,11 @@ fn step_of_row(row: &Row) -> Result<StepFacts, WorkflowReadError> {
         kind: step_kind(row, VIEW_STEPS)?,
         state: WorkflowStepState::from_db_code(state)
             .ok_or_else(|| shape(VIEW_STEPS, format!("unknown step state {state}")))?,
+        name: value(row, VIEW_STEPS, "name")?,
+        segment: value(row, VIEW_STEPS, "segment")?,
+        wake_up_span_id: value(row, VIEW_STEPS, "wake_up_span_id")?,
+        wait_members: value(row, VIEW_STEPS, "wait_members")?,
+        child: child_of_row(row)?,
         task_run_id: value(row, VIEW_STEPS, "task_run_id")?,
         child_workflow_run_id: value(row, VIEW_STEPS, "child_workflow_run_id")?,
         due_at: value(row, VIEW_STEPS, "due_at")?,
@@ -381,6 +429,21 @@ fn step_of_row(row: &Row) -> Result<StepFacts, WorkflowReadError> {
         remaining_dependencies: value(row, VIEW_STEPS, "remaining_dependencies")?,
         error_code: value(row, VIEW_STEPS, "error_code")?,
     })
+}
+
+/// The child run of a step row: its columns are all null when the step has no
+/// child run in the record.
+fn child_of_row(row: &Row) -> Result<Option<ChildRunFacts>, WorkflowReadError> {
+    let Some(code) = value::<Option<i16>>(row, VIEW_STEPS, "child_state")? else {
+        return Ok(None);
+    };
+    Ok(Some(ChildRunFacts {
+        state: WorkflowRunState::from_db_code(code)
+            .ok_or_else(|| shape(VIEW_STEPS, format!("unknown child run state {code}")))?,
+        open_steps: value(row, VIEW_STEPS, "child_open_steps")?,
+        ended_steps: value(row, VIEW_STEPS, "child_ended_steps")?,
+        failed_steps: value(row, VIEW_STEPS, "child_failed_steps")?,
+    }))
 }
 
 fn signal_of_row(row: &Row) -> Result<SignalFacts, WorkflowReadError> {
