@@ -1021,6 +1021,34 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_task_run_cancelled_by_a_run_reads_its_cancel_cause() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let cancelled = ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Cancelled,
+            ended_at: instant(),
+            cancel_cause: Some(CoreCancelCause::CancelledByRun),
+            deadline_cause: None,
+            failure: None,
+            stored_result: None,
+        });
+        let outcome =
+            decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+                &kind,
+                cancelled,
+                &ErasedCodec,
+            )
+            .expect("an end");
+        match outcome {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: TaskRunEndReason::Cancelled(cancelled),
+            })) => {
+                assert_eq!(cancelled.code.text(), "CANCELLED_BY_RUN");
+            }
+            other => panic!("expected a cancelled end: {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_failed_task_end_reads_its_declared_error_data_from_the_failure_not_from_the_result() {
         let root =
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));

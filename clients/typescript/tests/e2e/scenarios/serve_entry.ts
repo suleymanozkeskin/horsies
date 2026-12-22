@@ -16,6 +16,7 @@ import { program as publishNodeProgram, workerName as publishNodeWorkerName, wor
 import { program as queueClaimsProgram, workerName as queueClaimsWorkerName, workerProfile as queueClaimsWorkerProfile } from "./programs/queue_claims.ts";
 import { program as fleetChurnProgram, workerName as fleetChurnWorkerName, workerProfile as fleetChurnWorkerProfile } from "./programs/fleet_churn.ts";
 import { program as parkedStepProgram, workerName as parkedStepWorkerName, workerProfile as parkedStepWorkerProfile } from "./programs/parked_step.ts";
+import { mixedSurfaceWorker, program as surfaceOpsProgram } from "./programs/surface_ops.ts";
 import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
 import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
 import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
@@ -626,6 +627,12 @@ function build(locator: string): Built {
       profile = parkedStepWorkerProfile(mode, false);
       workerName = parkedStepWorkerName(false);
       break;
+    }
+
+    case "surface_ops": {
+      const prog = surfaceOpsProgram();
+
+      return { definitions: prog.definitions, worker: mixedSurfaceWorker() };
     }
 
     case "publish_node": {
