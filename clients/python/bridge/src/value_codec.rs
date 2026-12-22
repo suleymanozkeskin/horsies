@@ -117,7 +117,7 @@ fn raised(error: &PyErr) -> ! {
     });
     let error_type = match error_type {
         Some(Ok(name)) => name,
-        Some(Err(_unreadable)) | None => "an exception with no readable type".to_owned(),
+        Some(Err(_)) | None => "an exception with no readable type".to_owned(),
     };
     std::panic::resume_unwind(Box::new(CodecRaised { error_type }))
 }
