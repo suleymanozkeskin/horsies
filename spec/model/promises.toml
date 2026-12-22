@@ -2320,7 +2320,7 @@ promise = "unblock moves the run back to the state it was quarantined from."
 id = "R42p"
 area = "The shared run"
 status = "planned"
-promise = "fail with a RunningSteps policy; a paused run cannot be failed."
+promise = "fail takes a RunningSteps policy; fail is allowed in every state that allows cancel, a paused run included."
 
 [[promises]]
 id = "R43p"
