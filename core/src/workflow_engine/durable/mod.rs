@@ -56,9 +56,9 @@ mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub(crate) mod registry_cache;
 pub mod replay;
-mod replay_words;
 #[cfg(test)]
 mod replay_test_op_tests;
+mod replay_words;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]

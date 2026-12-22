@@ -23,11 +23,11 @@ use uuid::Uuid;
 use super::DurableContext;
 use crate::broker::history_reads::read_task_run_input;
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
-use crate::core::history::reads::detail::TaskReadOutcome;
-use crate::core::value_codec::{CodecRole, DecodedValue};
+use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
+use crate::core::value_codec::CodecRole;
 use crate::workflow_engine::durable::input_change::{InputChange, NamedPlaces};
-use crate::workflow_engine::durable::replay::{DurableStepOutcome, ReplayMismatch};
-use crate::workflow_engine::durable::DurableStepKind;
+use crate::workflow_engine::durable::replay::ReplayMismatch;
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepOutcome};
 use crate::workflow_engine::quarantine::QuarantineDetail;
 
 /// The recorded input of a step, read when the live input differs.
