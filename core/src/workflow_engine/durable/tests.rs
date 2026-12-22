@@ -914,7 +914,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 // The marker is replayed: the patch still applies.
                 let patched = ctx.patch("use_new_algo").await?;
                 ps2.lock().unwrap().push(patched);
-                let _ = ctx.publish("status", b"\"sleeping\"").await?;
+                ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
                     400 * 86_400,
                 )))
@@ -962,7 +962,7 @@ async fn durable_multi_wake_up_replay_record_patch_sleep_over_365d_publish_and_t
                 is3.lock().unwrap().push(uid3);
                 let patched3 = ctx.patch("use_new_algo").await?;
                 ps3.lock().unwrap().push(patched3);
-                let _ = ctx.publish("status", b"\"sleeping\"").await?;
+                ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(
                     400 * 86_400,
                 )))
@@ -3084,7 +3084,7 @@ async fn a_workflow_runs_published_value_is_read_with_no_worker() {
         &DurableRunOptions::for_test_url(fx.db.url()),
         |ctx| {
             Box::pin(async move {
-                let _ = ctx.publish("status", b"\"ready\"").await?;
+                ctx.publish("status", b"\"ready\"").await?;
                 Ok(DurableBodyResult::Completed(b"1".to_vec()))
             })
         },

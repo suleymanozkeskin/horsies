@@ -86,7 +86,7 @@ async fn second_wake_up(fx: &DurableFixture) -> i64 {
         move |ctx| {
             Box::pin(async move {
                 let _seed = ctx.record(Vec::new).await?;
-                let _published = ctx.publish("status", b"\"sleeping\"").await?;
+                ctx.publish("status", b"\"sleeping\"").await?;
                 ctx.sleep(DurableSleepRequest::after(Duration::from_secs(86_400)))
                     .await?;
                 let task = ctx

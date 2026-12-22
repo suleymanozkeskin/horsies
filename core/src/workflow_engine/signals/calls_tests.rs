@@ -358,7 +358,7 @@ async fn publishes_progress(
     ctx: &mut DurableContext,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     waits_for_ask_only(ctx).await?;
-    let _published = ctx.publish("progress", b"7").await?;
+    ctx.publish("progress", b"7").await?;
     ctx.wait_first(&[second_ask()], until_hour()).await?;
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }
