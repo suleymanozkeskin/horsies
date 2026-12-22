@@ -51,8 +51,7 @@ export type TreeOperation =
   | "create the folder"
   | "remove the old copy"
   | "move the old copy aside"
-  | "move the new copy into place"
-  | "move the old copy back";
+  | "move the new copy into place";
 
 /** Why `get-docs` may not write to the output path. Nothing was changed. */
 export type OutputRefusal =
@@ -60,9 +59,10 @@ export type OutputRefusal =
   | { readonly kind: "outputHasNoList"; readonly output: string }
   | { readonly kind: "outputHoldsOtherEntry"; readonly output: string; readonly other: string };
 
-/** Why the copy wrote no output folder. The output folder is as it was, except after a failed `move the old copy back`. */
+/** Why the copy wrote no output folder. The output folder is as it was, except for `oldCopyNotBack`: the old copy is at `oldCopy`. */
 export type TreeCopyError =
   | OutputRefusal
+  | { readonly kind: "oldCopyNotBack"; readonly output: string; readonly oldCopy: string; readonly cause: IoCause }
   | { readonly kind: "sourceMissing"; readonly path: string }
   | { readonly kind: "treeBoundExceeded"; readonly path: string; readonly bound: TreeBound }
   | { readonly kind: "io"; readonly path: string; readonly operation: TreeOperation; readonly cause: IoCause }
@@ -133,6 +133,11 @@ export function treeCopyErrorText(error: TreeCopyError): string {
       return (
         `${error.output} holds ${error.other}, which get-docs did not write. Nothing was changed. ` +
         `Move it out of ${error.output}, or give another folder with --output.`
+      );
+    case "oldCopyNotBack":
+      return (
+        `the new copy was not moved to ${error.output}, and the old copy could not go back: ${error.cause.message}. ` +
+        `The old copy is at ${error.oldCopy}. Move it to ${error.output} by hand.`
       );
     case "sourceMissing":
       return `docs source directory not found: ${error.path}`;
@@ -264,15 +269,19 @@ function checkEachEntryIsListed(output: string, known: ReadonlySet<string>): Res
   return ok(undefined);
 }
 
+/** The move of one entry to a new name: `renameSync`, or a stand-in that fails. */
+type Rename = (from: string, to: string) => void;
+
 /** What one copy reads and where it goes. `docsName` is the git name of the docs, the first line of the list. */
 export type DocsCopy = { readonly docs: string; readonly llms: string; readonly output: string; readonly docsName: string };
 
 /**
  * Copy the kept pages of `docs` and the file `llms` (when it is a file) to `output`, with the list of the files. The
  * new copy is complete in a new folder beside `output` before the old copy moves, so a failure leaves `output` as it
- * was. Gives the count of the docs files. Effects: reads the docs tree; writes beside `output` and replaces it.
+ * was. The one exception is `oldCopyNotBack`: the folder with the old copy stays. Gives the count of the docs files.
+ * Effects: reads the docs tree; writes beside `output` and replaces it.
  */
-export function assembleOutput(copy: DocsCopy): Result<number, TreeCopyError> {
+export function assembleOutput(copy: DocsCopy, rename: Rename = renameSync): Result<number, TreeCopyError> {
   const isFolder = isDirectory(copy.docs);
 
   if (!isFolder.ok || !isFolder.value) {
@@ -293,14 +302,20 @@ export function assembleOutput(copy: DocsCopy): Result<number, TreeCopyError> {
     return err(ioError(dirname(output), "create the folder", beside.error));
   }
 
-  const placed = placeNewCopy({ ...copy, output }, beside.value);
+  const placed = placeNewCopy({ ...copy, output }, beside.value, rename);
+
+  // The old copy is deleted only when a copy stands at the output.
+  if (!placed.ok && placed.error.kind === "oldCopyNotBack") {
+    return placed;
+  }
+
   const removed = attempt(() => rmSync(beside.value, { recursive: true, force: true }));
 
   return placed.ok && !removed.ok ? err(ioError(beside.value, "remove the old copy", removed.error)) : placed;
 }
 
 /** Make the new copy and its list in `beside`, then put it in the place of `copy.output`. Gives the count of the docs files. */
-function placeNewCopy(copy: DocsCopy, beside: string): Result<number, TreeCopyError> {
+function placeNewCopy(copy: DocsCopy, beside: string, rename: Rename): Result<number, TreeCopyError> {
   const newCopy = join(beside, "new");
   const walk: TreeWalk = { root: copy.docs, target: newCopy, seen: 0, copied: [] };
   const walked = copyKeptPages(walk, copy.docs, 0);
@@ -330,21 +345,16 @@ function placeNewCopy(copy: DocsCopy, beside: string): Result<number, TreeCopyEr
 
   // The download took time: a file that came into the folder since the first check is not deleted.
   const allowed = checkOutputFolder(copy.output);
-  const swapped = allowed.ok ? swapIn(newCopy, copy.output, join(beside, "old")) : allowed;
+  const swapped = allowed.ok ? swapIn(newCopy, copy.output, join(beside, "old"), rename) : allowed;
 
   return swapped.ok ? ok(written.length) : swapped;
 }
 
 /**
  * Move `output` to `oldCopy` when it exists, and `newCopy` to `output`. After a failed move the old copy goes back, so
- * `output` is as it was; `move the old copy back` names the one failure after which it is not.
+ * `output` is as it was. Errors: `oldCopyNotBack` when that last move fails too.
  */
-export function swapIn(
-  newCopy: string,
-  output: string,
-  oldCopy: string,
-  rename: (from: string, to: string) => void = renameSync,
-): Result<undefined, TreeCopyError> {
+function swapIn(newCopy: string, output: string, oldCopy: string, rename: Rename): Result<undefined, TreeCopyError> {
   const hasOldCopy = existsSync(output);
   const movedAside = hasOldCopy ? attempt(() => rename(output, oldCopy)) : ok(undefined);
 
@@ -360,7 +370,7 @@ export function swapIn(
 
   const movedBack = hasOldCopy ? attempt(() => rename(oldCopy, output)) : ok(undefined);
 
-  return err(movedBack.ok ? ioError(newCopy, "move the new copy into place", moved.error) : ioError(oldCopy, "move the old copy back", movedBack.error));
+  return err(movedBack.ok ? ioError(newCopy, "move the new copy into place", moved.error) : { kind: "oldCopyNotBack", output, oldCopy, cause: movedBack.error });
 }
 
 /** Copy `llms` to `<staging>/llms.txt` when it is a file. Gives whether it was copied. */

@@ -5,11 +5,11 @@
 import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { type GetDocsDeps, runGetDocs } from "../../../horsies/src/tools/docs-command.ts";
-import { swapIn, treeCopyErrorText } from "../../../horsies/src/tools/docs-tree.ts";
+import { assembleOutput, type DocsCopy, treeCopyErrorText } from "../../../horsies/src/tools/docs-tree.ts";
 import { DOCS_REPO_PATH, type ToolCall } from "../../../horsies/src/tools/docs.ts";
 import { err, ok } from "../../../horsies/src/tools/result.ts";
 
@@ -114,6 +114,15 @@ function checkoutOnePage(call: ToolCall): void {
   }
 }
 
+/** The copy of the page that `make` wrote below `fetched`, to `docs`. */
+function fetchedCopy(root: string): DocsCopy {
+  return { docs: join(root, "fetched"), llms: join(root, "no-llms.txt"), output: join(root, "docs"), docsName: "v0.9.0" };
+}
+
+function diskRefusal(): Error {
+  return Object.assign(new Error("the disk refused the move"), { code: "EIO" });
+}
+
 describe("get-docs and what is already at the output path", () => {
   for (const { name, before: entries, answer } of cases) {
     test(name, () => {
@@ -205,20 +214,47 @@ describe("get-docs and what is already at the output path", () => {
   test("a failed move of the new copy puts the earlier copy back", () => {
     const root = newFolder();
 
-    make(root, [...EARLIER_COPY, { file: "new/tasks/errors.md", text: PAGE }]);
+    make(root, [...EARLIER_COPY, { file: "fetched/tasks/errors.md", text: PAGE }]);
 
     const before = entriesOf(root);
 
-    const swapped = swapIn(join(root, "new"), join(root, "docs"), join(root, "old"), (from, to) => {
-      if (from === join(root, "new")) {
-        throw Object.assign(new Error("the disk refused the move"), { code: "EIO" });
+    const placed = assembleOutput(fetchedCopy(root), (from, to) => {
+      if (basename(from) === "new") {
+        throw diskRefusal();
       }
 
       renameSync(from, to);
     });
 
-    assert.ok(!swapped.ok);
-    assert.match(treeCopyErrorText(swapped.error), /the disk refused the move/u);
+    assert.ok(!placed.ok);
+    assert.match(treeCopyErrorText(placed.error), /the disk refused the move/u);
     assert.deepEqual(entriesOf(root), before);
+  });
+
+  test("an earlier copy that cannot go back stays beside the output, and the message names its place", () => {
+    const root = newFolder();
+    const docs = join(root, "docs");
+
+    make(root, [...EARLIER_COPY, { file: "fetched/tasks/errors.md", text: PAGE }]);
+
+    const before = entriesOf(docs);
+
+    const placed = assembleOutput(fetchedCopy(root), (from, to) => {
+      if (to === docs) {
+        throw diskRefusal();
+      }
+
+      renameSync(from, to);
+    });
+
+    const oldCopy = join(root, readdirSync(root).find((name) => name !== "fetched") ?? "", "old");
+
+    assert.deepEqual(entriesOf(oldCopy), before);
+    assert.ok(!placed.ok);
+    assert.equal(
+      treeCopyErrorText(placed.error),
+      `the new copy was not moved to ${docs}, and the old copy could not go back: the disk refused the move. ` +
+        `The old copy is at ${oldCopy}. Move it to ${docs} by hand.`,
+    );
   });
 });

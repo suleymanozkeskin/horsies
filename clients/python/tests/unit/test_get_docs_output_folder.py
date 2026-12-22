@@ -195,3 +195,26 @@ def test_a_failed_move_of_the_new_copy_puts_the_earlier_copy_back(
     assert cli.main(['get-docs', '--output', str(output)]) == cli.EXIT_TOOL_FAILED
     assert 'the disk refused the move' in capsys.readouterr().err
     assert _entries(tmp_path) == before
+
+
+def test_an_earlier_copy_that_cannot_go_back_stays_beside_the_output_and_the_message_names_its_place(
+    git: StandInForGit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path.resolve()
+    _make(root, EARLIER_COPY)
+    before = _entries(root / 'docs')
+    rename = Path.rename
+
+    def fail_for_each_move_to_the_output(source: Path, target: Path) -> Path:
+        if target == root / 'docs':
+            raise OSError('the disk refused the move')
+        return rename(source, target)
+
+    monkeypatch.setattr(Path, 'rename', fail_for_each_move_to_the_output)
+    assert cli.main(['get-docs', '--output', str(root / 'docs')]) == cli.EXIT_TOOL_FAILED
+    [beside] = root.iterdir()
+    assert _entries(beside / 'old') == before
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f'error: the new copy was not moved to {root / "docs"}, and the old copy could not go back: '
+        f'the disk refused the move. The old copy is at {beside / "old"}. Move it to {root / "docs"} by hand.'
+    )

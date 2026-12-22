@@ -118,6 +118,11 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'OPEN: the fetcher returns no result yet.',
     ),
     Boundary(
+        'core/docs_fetcher.py',
+        '_move_back',
+        'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
+    ),
+    Boundary(
         'core/worker/preload_main.py',
         '_double_fork_child',
         'a bare `raise` forwards the `OSError` of `os.fork` after the pipe is closed.',

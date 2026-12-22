@@ -395,15 +395,19 @@ def _assemble_output(
     """Copy docs tree and llms.txt into output_dir. Returns the count of docs files.
 
     The new copy and its list are complete in a new folder beside output_dir
-    before the old copy moves, so a failure leaves output_dir as it was.
+    before the old copy moves, so a failure leaves output_dir as it was. The
+    one exception is an old copy that cannot go back: ``_move_back`` names its
+    place, and that folder stays.
     """
     if not docs_src.is_dir():
         raise DocsFetchError(
             f'docs source directory not found: {docs_src}',
         )
 
-    with tempfile.TemporaryDirectory(prefix=_NEW_COPY_PREFIX, dir=output_dir.parent) as beside:
-        new_copy = Path(beside) / 'new'
+    beside = Path(tempfile.mkdtemp(prefix=_NEW_COPY_PREFIX, dir=output_dir.parent))
+    old_copy = beside / 'old'
+    try:
+        new_copy = beside / 'new'
         shutil.copytree(docs_src, new_copy)
 
         # Copy llms.txt if it exists (not fatal if missing)
@@ -418,7 +422,11 @@ def _assemble_output(
 
         # The download took time: a file that came into the folder since the first check is not deleted.
         _refuse_entries_of_others(output_dir)
-        _swap_in(new_copy, output_dir, old_copy=Path(beside) / 'old')
+        _swap_in(new_copy, output_dir, old_copy=old_copy)
+    finally:
+        # The old copy is deleted only when a copy stands at output_dir.
+        if output_dir.exists() or not old_copy.exists():
+            shutil.rmtree(beside)
     return len(written)
 
 
@@ -426,7 +434,7 @@ def _swap_in(new_copy: Path, output_dir: Path, *, old_copy: Path) -> None:
     """Move ``output_dir`` to ``old_copy`` when it exists, and ``new_copy`` to ``output_dir``.
 
     Raises:
-        OSError: a move failed. ``output_dir`` is as it was.
+        OSError: a move failed. ``output_dir`` is as it was, or ``_move_back`` names the place of the old copy.
     """
     if not output_dir.exists():
         new_copy.rename(output_dir)
@@ -436,7 +444,22 @@ def _swap_in(new_copy: Path, output_dir: Path, *, old_copy: Path) -> None:
         new_copy.rename(output_dir)
     finally:
         if not output_dir.exists():
-            old_copy.rename(output_dir)
+            _move_back(old_copy, output_dir)
+
+
+def _move_back(old_copy: Path, output_dir: Path) -> None:
+    """Move the old copy back to ``output_dir`` after a failed swap.
+
+    Raises:
+        OSError: the move failed. The old copy is at ``old_copy``, and the message names that place.
+    """
+    try:
+        old_copy.rename(output_dir)
+    except OSError as error:
+        raise OSError(
+            f'the new copy was not moved to {output_dir}, and the old copy could not go back: {error}. '
+            f'The old copy is at {old_copy}. Move it to {output_dir} by hand.'
+        ) from error
 
 
 def _print_status(message: str) -> None:
