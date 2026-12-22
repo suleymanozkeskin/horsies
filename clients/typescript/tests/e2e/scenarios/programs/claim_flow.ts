@@ -289,19 +289,6 @@ export function program(mode: Mode, build: number): Program {
       }
     }
 
-    if (compatible && second.kind === "COMPLETED") {
-      const assessed: CompatibleDone = second.value;
-
-      const noted = await ctx.runStep(assessNote, {
-        claimId: value.claimId,
-        rules: assessed.note ?? DEFAULT_NOTE,
-      });
-
-      if (noted.kind === "NOT_COMPLETED") {
-        return noted;
-      }
-    }
-
     const decision = await ctx.waitFirst([Decision.arrival({ matchKey: value.claimId })], {
       until: DECISION_WINDOW,
     });
@@ -315,6 +302,21 @@ export function program(mode: Mode, build: number): Program {
     }
 
     const adjuster = decision.value.payload.adjuster;
+
+    // After the wait: a run that an older build recorded stands at the wait, so a step before it would not fit its record.
+    if (compatible && second.kind === "COMPLETED") {
+      const assessed: CompatibleDone = second.value;
+
+      const noted = await ctx.runStep(assessNote, {
+        claimId: value.claimId,
+        rules: assessed.note ?? DEFAULT_NOTE,
+      });
+
+      if (noted.kind === "NOT_COMPLETED") {
+        return noted;
+      }
+    }
+
     const paid = await ctx.runStep(pay, { claimId: value.claimId, adjuster });
 
     if (paid.kind === "COMPLETED") {
