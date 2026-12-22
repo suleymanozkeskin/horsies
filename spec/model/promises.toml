@@ -2106,7 +2106,7 @@ promise = "Atomic signal send: dedup before RunEnded, delivered, buffered, refus
 id = "R15"
 area = "Retry and crash"
 status = "released"
-promise = "A timeout or crash outcome is written only after the child exits."
+promise = "A timeout or crash outcome is written only after the body ended or its child process is gone."
 
 [[promises]]
 id = "R15p"
@@ -2118,7 +2118,7 @@ promise = "Signals are consumed FIFO per name and exact match key; no key matche
 id = "R16"
 area = "Retry and crash"
 status = "released"
-promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK."
+promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK on a shared seat; an isolated one ends TASK_TIMEOUT, and its child process is ended."
 
 [[promises]]
 id = "R16b"
