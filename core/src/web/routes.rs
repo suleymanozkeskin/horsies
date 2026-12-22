@@ -60,11 +60,15 @@ use super::worker_facts::list_run_limit_names;
 
 const LOG: StatementLog = StatementLog::Off;
 
-/// How much of a workflow run one detail holds.
-const DETAIL_BOUNDS: WorkflowViewBounds = WorkflowViewBounds {
-    newest_rows: NEWEST_ROWS_MAXIMUM,
-    published_value_bytes: SHOWN_VALUE_STORED_BYTES,
-};
+/// How much of a workflow run one detail holds, when the ended segments of the
+/// run have steps up to the position `ended_steps` (0: they have none).
+const fn detail_bounds(ended_steps: i32) -> WorkflowViewBounds {
+    WorkflowViewBounds {
+        steps_after: ended_steps,
+        newest_rows: NEWEST_ROWS_MAXIMUM,
+        published_value_bytes: SHOWN_VALUE_STORED_BYTES,
+    }
+}
 
 /// The query parameters of each list route, in declaration order.
 const TASK_LIST_PARAMETERS: &[&str] = &["size", "after", "task_name", "origin", "live_only"];
@@ -259,7 +263,7 @@ async fn task_detail(
         }
     };
     Ok(Json(TaskDetailView {
-        run: TaskRunView::from(&detail),
+        run: TaskRunView::of(&detail)?,
         attempts,
         published_values,
     }))
@@ -358,9 +362,12 @@ async fn workflow_detail(
         retention_class_id: detail.run.retention_class_id,
     };
     let root = CodecRoot::workflow_run(detail.run.root_workflow_run_id);
+    // A graph has no segments: the detail holds all its nodes.
+    let ended_steps = detail.run.segment_first_seq.unwrap_or(0);
+    let bounds = detail_bounds(ended_steps);
     let parts = found_run(
         run_id,
-        read_workflow_view(pool, LOG, location, root, DETAIL_BOUNDS).await,
+        read_workflow_view(pool, LOG, location, root, bounds).await,
     )?;
     let shape = match read_graph_shape(pool, LOG, run_id, Some(location.retention_class_id))
         .await
@@ -371,7 +378,7 @@ async fn workflow_detail(
         GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
     let child = quarantined_child(pool, &parts.steps).await?;
-    let mut run = WorkflowRunView::from(&detail);
+    let mut run = WorkflowRunView::of(&detail)?;
     run.wait_summary = child
         .map(quarantined_child_wait)
         .transpose()
@@ -380,6 +387,7 @@ async fn workflow_detail(
     Ok(Json(WorkflowDetailView {
         run,
         steps: step_views(&parts.steps, shape.as_ref()),
+        steps_truncated: ended_steps > 0,
         graph: shape.as_ref().map(graph_nodes),
         open_waits: parts.open_waits.iter().map(Into::into).collect(),
         signals: parts.signals.rows.iter().map(Into::into).collect(),

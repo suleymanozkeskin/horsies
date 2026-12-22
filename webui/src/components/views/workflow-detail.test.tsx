@@ -227,6 +227,28 @@ describe('where the code of a run stands', () => {
   });
 });
 
+describe('the steps of a durable function with ended segments', () => {
+  const note = (): string | undefined => screen.queryByText(/^The steps of segment/)?.textContent ?? undefined;
+
+  it('names the current segment and says that the steps of the earlier ones are not shown', () => {
+    renderDetail(failedRun);
+    expect(note()).toBe('The steps of segment 3. The steps of the 2 earlier segments are not shown.');
+    expect(screen.getByRole('table', { name: 'Open and failed steps, child runs' })).toBeTruthy();
+  });
+
+  it('says so too while the current segment has no step yet', () => {
+    renderDetail(withRun({ ...failedRun, steps: [] }, { segment: 2 }));
+    expect(note()).toBe('The steps of segment 2. The steps of the earlier segment are not shown.');
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('has no such line for a run whose steps are all there', () => {
+    renderDetail(quarantinedDurableRun);
+    renderDetail(waitingGraphRun);
+    expect(note()).toBeUndefined();
+  });
+});
+
 describe('the nodes and the steps of a run', () => {
   // guarantee: E03p
   it('shows the wake time of a sleep node and the time limit of a wait node', () => {

@@ -46,7 +46,9 @@ use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
+use super::common::ApiError;
 use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
+use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{
     optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
     workflow_run_text, RunIdView,
@@ -125,6 +127,16 @@ pub(crate) struct TaskEntryView {
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
+    /// `None`: the run of a step inside a wake-up, which has no queue.
+    pub queue_name: Option<String>,
+    /// The current attempt, or the one that ended the run.
+    pub attempt: Option<i16>,
+    pub worker_id: Option<i32>,
+    #[serde(serialize_with = "optional_utc")]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub began_at: Option<DateTime<Utc>>,
+    pub error_code: Option<String>,
     pub origin: TaskRunOrigin,
     pub priority: i16,
     pub max_attempts: i16,
@@ -148,6 +160,12 @@ impl From<&TaskListEntry> for TaskEntryView {
             task_run_id: entry.task_run_id,
             retention_class_id: entry.retention_class_id,
             task_name: entry.task_name.clone(),
+            queue_name: entry.queue.name().map(str::to_owned),
+            attempt: entry.attempt,
+            worker_id: entry.worker_id,
+            claimed_at: entry.claimed_at,
+            began_at: entry.began_at,
+            error_code: entry.error_code.clone(),
             origin: entry.origin,
             priority: entry.priority,
             max_attempts: entry.max_attempts,
@@ -285,8 +303,7 @@ pub(crate) struct TaskRunView {
     #[serde(serialize_with = "optional_workflow_run")]
     pub workflow_run_id: Option<Uuid>,
     pub step_seq: Option<i32>,
-    #[serde(serialize_with = "optional_workflow_run")]
-    pub sent_by_workflow_run_id: Option<Uuid>,
+    pub started_by: StartedByView,
     #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
     #[serde(serialize_with = "optional_task_run")]
@@ -301,14 +318,17 @@ pub(crate) struct TaskRunView {
     pub lifecycle: LifecycleView,
 }
 
-impl From<&TaskRunDetail> for TaskRunView {
-    fn from(detail: &TaskRunDetail) -> Self {
+impl TaskRunView {
+    /// The view of `detail`.
+    ///
+    /// Errors: `STORED_ROW_REFUSED` for a row that lacks a fact of its origin.
+    pub(crate) fn of(detail: &TaskRunDetail) -> Result<Self, ApiError> {
         let run = &detail.run;
         let lifecycle = match &detail.state {
             TaskRunLifecycleState::Live(live) => LifecycleView::Live(live.into()),
             TaskRunLifecycleState::Ended(end) => LifecycleView::Ended(end.as_ref().into()),
         };
-        Self {
+        Ok(Self {
             task_run_id: run.task_run_id,
             retention_class_id: run.retention_class_id,
             task_name: run.task_name.clone(),
@@ -319,7 +339,7 @@ impl From<&TaskRunDetail> for TaskRunView {
             origin: run.origin,
             workflow_run_id: run.workflow_run_id,
             step_seq: run.step_seq,
-            sent_by_workflow_run_id: run.sent_by_workflow_run_id,
+            started_by: task_run_starter(run)?,
             rerun_of_task_run_id: run.rerun_of_task_run_id,
             rerun_root_task_run_id: run.rerun_root_task_run_id,
             trace_id: run.trace_id,
@@ -327,7 +347,7 @@ impl From<&TaskRunDetail> for TaskRunView {
             due_at: run.due_at,
             deadline: run.deadline,
             lifecycle,
-        }
+        })
     }
 }
 
@@ -620,6 +640,7 @@ pub(crate) struct WorkflowRunView {
     pub version: i16,
     pub form: &'static str,
     pub origin: WorkflowOrigin,
+    pub started_by: StartedByView,
     pub idempotency_key: Option<String>,
     pub idempotency_key_erased: bool,
     pub depth: i16,
@@ -663,8 +684,11 @@ pub(crate) struct WorkflowRunView {
     pub failure: Option<FailureView>,
 }
 
-impl From<&WorkflowRunDetail> for WorkflowRunView {
-    fn from(detail: &WorkflowRunDetail) -> Self {
+impl WorkflowRunView {
+    /// The view of `detail`.
+    ///
+    /// Errors: `STORED_ROW_REFUSED` for a row that lacks a fact of its origin.
+    pub(crate) fn of(detail: &WorkflowRunDetail) -> Result<Self, ApiError> {
         let run = &detail.run;
         let (idempotency_key, idempotency_key_erased) = match &run.idempotency_key {
             None => (None, false),
@@ -676,7 +700,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
                 true => Some("limit place held by a quarantined run".to_owned()),
                 false => None,
             };
-        Self {
+        Ok(Self {
             workflow_run_id: run.workflow_run_id,
             root_workflow_run_id: run.root_workflow_run_id,
             parent_workflow_run_id: run.parent_workflow_run_id,
@@ -686,6 +710,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             version: run.version,
             form: form_text(run.form),
             origin: run.origin,
+            started_by: workflow_run_starter(run)?,
             idempotency_key,
             idempotency_key_erased,
             depth: run.depth,
@@ -732,7 +757,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             },
             result: value_of(detail.result_or_error.as_ref()),
             failure: detail.failure.as_ref().map(FailureView::from),
-        }
+        })
     }
 }
 
@@ -856,7 +881,12 @@ pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowDetailView {
     pub run: WorkflowRunView,
+    /// The nodes of a graph, or the steps of the current segment of a durable
+    /// function.
     pub steps: Vec<StepView>,
+    /// Whether ended segments of the run have older steps, which `steps` does
+    /// not hold.
+    pub steps_truncated: bool,
     pub graph: Option<Vec<GraphNodeView>>,
     pub open_waits: Vec<OpenWaitView>,
     /// The newest signals, in the order of their arrival.

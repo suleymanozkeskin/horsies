@@ -48,6 +48,10 @@ const VIEW_OPEN_WAITS: &str = "workflow_view_open_waits";
 /// How much of a run the view holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkflowViewBounds {
+    /// The view holds the steps after this position. The steps of an ended
+    /// segment stay in the record, and a durable function can have any number
+    /// of segments, so its view starts after the last step of the ended ones.
+    pub steps_after: i32,
     /// The most wake-ups, and the most signals: the newest of each.
     pub newest_rows: usize,
     /// The most stored bytes of a published value that the view loads.
@@ -107,7 +111,7 @@ pub(crate) struct OpenWaitFacts {
 /// The parts of the view that the run row does not hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkflowView {
-    /// The recorded steps, in step order.
+    /// The recorded steps after the asked position, in step order.
     pub steps: Vec<StepFacts>,
     pub wake_ups: NewestRows<WakeUpRow>,
     /// The signals in the order of their arrival.
@@ -169,7 +173,7 @@ impl ViewedRun<'_> {
         bounds: WorkflowViewBounds,
     ) -> Result<WorkflowView, WorkflowReadError> {
         Ok(WorkflowView {
-            steps: self.steps_in(tx).await?,
+            steps: self.steps_in(tx, bounds.steps_after).await?,
             wake_ups: self.newest_wake_ups_in(tx, bounds.newest_rows).await?,
             signals: self.newest_signals_in(tx, bounds.newest_rows).await?,
             open_waits: self.open_waits_in(tx).await?,
@@ -264,6 +268,7 @@ impl ViewedRun<'_> {
     async fn steps_in(
         &self,
         tx: &mut Transaction<'_>,
+        after: i32,
     ) -> Result<Vec<StepFacts>, WorkflowReadError> {
         let sql = format!(
             "SELECT s.step_seq, s.kind, s.state, s.task_run_id, s.child_workflow_run_id, \
@@ -274,12 +279,30 @@ impl ViewedRun<'_> {
                ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
               AND o.retention_class_id = s.retention_class_id \
              LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
-             WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+             WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
              ORDER BY s.step_seq",
             steps = self.leaves.steps,
             outcomes = self.leaves.outcomes,
         );
-        let rows = self.rows_in(tx, VIEW_STEPS, &sql).await?;
+        let rows = query_unnamed_in(
+            tx,
+            self.log,
+            VIEW_STEPS,
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int4,
+            ],
+            &[
+                &self.location.workflow_run_id,
+                &self.location.retention_class_id,
+                &after,
+            ],
+            self.deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
         rows.iter().map(step_of_row).collect()
     }
 

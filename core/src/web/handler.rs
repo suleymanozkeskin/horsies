@@ -387,7 +387,7 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
         (
             "GET",
             ["api", "tasks" | "workflows" | "quarantines" | "run-limits" | "schedules" | "queues"
-            | "workers" | "health" | "runs" | "events"],
+            | "workers" | "health" | "runs" | "events" | "names"],
         ) => AccessNeed::View,
         ("GET", ["api", "run-limits", name, "runs"]) if named(name) => AccessNeed::View,
         ("GET", ["api", "tasks" | "workflows", id]) if named(id) => AccessNeed::View,
