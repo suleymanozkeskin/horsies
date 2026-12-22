@@ -5,6 +5,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_on, RowDecodeError, StatementLog,
 };
@@ -182,10 +183,8 @@ pub async fn current_utc_date(
     let rows = query_on(&mut conn, log, &CURRENT_UTC_DATE.bind().finish(), deadline).await?;
     let row = one_row(rows, &CURRENT_UTC_DATE)?;
     let today: String = column(&row, &CURRENT_UTC_DATE, "today")?;
-    NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(|error| {
-        HistoryError::contract(format!(
-            "database returned unparseable UTC date {today:?}: {error}"
-        ))
+    NaiveDate::parse_from_str(&today, "%Y-%m-%d").map_err(|cause| {
+        ContractBreach::does_not_decode(format!("the date {today:?} of the database"), cause).into()
     })
 }
 
@@ -208,44 +207,36 @@ pub async fn list_retention_classes(
 
 pub(crate) fn decode_retention_class_row(row: &Row) -> Result<RetentionClassRow, HistoryError> {
     let retention_class_id: i16 = column(row, &LIST_RETENTION_CLASSES, "retention_class_id")?;
-    let family_code: i16 = column(row, &LIST_RETENTION_CLASSES, "family")?;
     let kind_code: i16 = column(row, &LIST_RETENTION_CLASSES, "kind")?;
     let period_days: Option<i16> = column(row, &LIST_RETENTION_CLASSES, "period_days")?;
     let leaf_days: Option<i16> = column(row, &LIST_RETENTION_CLASSES, "leaf_days")?;
 
-    let family = decode_family(family_code)?;
+    let family = family_of_class(row, &LIST_RETENTION_CLASSES, retention_class_id)?;
+    let class = format!("retention class {retention_class_id}");
+    let wrong_days = |kind_name: &str| {
+        ContractBreach::impossible(
+            &class,
+            format!(
+                "it is a {kind_name} class with period_days {period_days:?} and leaf_days \
+                 {leaf_days:?}"
+            ),
+        )
+    };
     let kind = match kind_code {
-        1 => match (period_days, leaf_days) {
-            (Some(period), Some(leaf)) if period >= 1 && leaf >= 1 => {
-                let leaf_u16 = u16::try_from(leaf).map_err(|_| {
-                    HistoryError::contract(format!(
-                        "retention class {retention_class_id} has invalid leaf_days {leaf}"
-                    ))
-                })?;
+        1 => match (period_days, leaf_days.map(u16::try_from)) {
+            (Some(period_days), Some(Ok(leaf_days))) if period_days >= 1 && leaf_days >= 1 => {
                 RetentionClassKind::Period {
-                    period_days: period,
-                    leaf_days: leaf_u16,
+                    period_days,
+                    leaf_days,
                 }
             }
-            _ => {
-                return Err(HistoryError::contract(format!(
-                    "period retention class {retention_class_id} has invalid period_days={period_days:?} leaf_days={leaf_days:?}"
-                )));
-            }
+            _ => return Err(wrong_days("period").into()),
         },
         2 => match (period_days, leaf_days) {
             (None, None) => RetentionClassKind::Forever,
-            _ => {
-                return Err(HistoryError::contract(format!(
-                    "forever retention class {retention_class_id} has unexpected period_days/leaf_days"
-                )));
-            }
+            _ => return Err(wrong_days("forever").into()),
         },
-        other => {
-            return Err(HistoryError::contract(format!(
-                "retention class {retention_class_id} has unknown kind code {other}"
-            )));
-        }
+        other => return Err(ContractBreach::outside_its_set(&class, "kind", other).into()),
     };
 
     Ok(RetentionClassRow {
@@ -255,13 +246,24 @@ pub(crate) fn decode_retention_class_row(row: &Row) -> Result<RetentionClassRow,
     })
 }
 
-pub(crate) fn decode_family(code: i16) -> Result<RetentionFamily, HistoryError> {
-    match code {
+/// The family of the retention class `retention_class_id`, from the column
+/// `family` of a row of `statement`. Pure.
+///
+/// Errors: the column does not decode, or its code is outside its CHECK.
+pub(crate) fn family_of_class(
+    row: &Row,
+    statement: &TypedStatement,
+    retention_class_id: i16,
+) -> Result<RetentionFamily, HistoryError> {
+    match column::<i16>(row, statement, "family")? {
         1 => Ok(RetentionFamily::Task),
         2 => Ok(RetentionFamily::Workflow),
-        other => Err(HistoryError::contract(format!(
-            "unknown horsies_retention_classes.family code {other}"
-        ))),
+        other => Err(ContractBreach::outside_its_set(
+            format!("retention class {retention_class_id}"),
+            "family",
+            other,
+        )
+        .into()),
     }
 }
 
@@ -372,7 +374,7 @@ pub(crate) fn decode_partition_range_row(
     let closed_at: Option<DateTime<Utc>> = column(row, statement, "closed_at")?;
     let purged_at: Option<DateTime<Utc>> = column(row, statement, "purged_at")?;
     let dropped_at: Option<DateTime<Utc>> = column(row, statement, "dropped_at")?;
-    let state = RangeState::from_stored(state_code, closed_at, purged_at, dropped_at)?;
+    let state = RangeState::from_stored(range_id, state_code, closed_at, purged_at, dropped_at)?;
     Ok(PartitionRangeRow {
         range_id,
         retention_class_id,
@@ -579,10 +581,14 @@ pub(crate) async fn ensure_partition_range_row(
         }
     }
 
-    Err(HistoryError::contract(format!(
-        "exhausted {RANGE_ID_ALLOC_MAX_ATTEMPTS} attempts allocating range_id for \
-         retention_class_id={retention_class_id} lower_id={lower_id}"
-    )))
+    Err(ContractBreach::impossible(
+        format!("the id range of retention class {retention_class_id} from {lower_id}"),
+        format!(
+            "its insert met a row and its read met none, {RANGE_ID_ALLOC_MAX_ATTEMPTS} times one \
+             after the other"
+        ),
+    )
+    .into())
 }
 
 /// Decodes a named column from an unnamed query result row.

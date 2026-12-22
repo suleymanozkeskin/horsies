@@ -29,10 +29,11 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, query_unnamed_on};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::history::errors::HistoryError;
@@ -90,16 +91,14 @@ enum PageEnd {
     PassEnded(PurgeEnd),
 }
 
-fn limits_of(job: RangeJob<'_>) -> Result<BatchLimits, HistoryError> {
-    let size = |count: u32| {
-        NonZeroUsize::new(usize::try_from(count).unwrap_or(usize::MAX))
-            .ok_or_else(|| HistoryError::contract("a purge batch bound is zero"))
-    };
-    Ok(BatchLimits {
-        trees: size(job.options.trees_per_batch.get())?,
-        workflow_runs: size(job.options.workflow_runs_per_batch.get())?,
-        task_runs: size(job.options.task_runs_per_batch.get())?,
-    })
+/// The bounds of a batch from the options of `job`. Pure.
+fn limits_of(job: RangeJob<'_>) -> BatchLimits {
+    let size = |count: NonZeroU32| NonZeroUsize::try_from(count).unwrap_or(NonZeroUsize::MAX);
+    BatchLimits {
+        trees: size(job.options.trees_per_batch),
+        workflow_runs: size(job.options.workflow_runs_per_batch),
+        task_runs: size(job.options.task_runs_per_batch),
+    }
 }
 
 /// The bounds of a page and its batches at `size`. Pure.
@@ -130,7 +129,7 @@ pub(super) async fn purge_workflow_family(
     places: &mut PurgePlaces,
     failures: &mut Vec<PartitionUnitFailure>,
 ) -> Result<FamilyOutcome, HistoryError> {
-    let limits = limits_of(job)?;
+    let limits = limits_of(job);
     let one_tree = BatchLimits {
         trees: NonZeroUsize::MIN,
         ..limits
@@ -185,10 +184,11 @@ async fn delete_trees(
             continue;
         }
         let Some(root) = roots.iter().copied().find(|root| root.id == unit.root_id) else {
-            return Err(HistoryError::contract(format!(
-                "the tree of root {} is not on the page that it was read for",
-                unit.root_id
-            )));
+            return Err(ContractBreach::impossible(
+                format!("the tree of workflow run {}", unit.root_id),
+                "it is not on the page that it was read for",
+            )
+            .into());
         };
         let Some(left) = deletes_left.checked_sub(1) else {
             return Ok(PageEnd::PassEnded(PurgeEnd::BoundSpent));
@@ -385,9 +385,11 @@ async fn members_in(
                 owner: unnamed_column(row, MEMBERS, "owner_id")?,
             }),
             other => {
-                return Err(HistoryError::contract(format!(
-                    "the tree member statement answered kind {other}"
-                )));
+                return Err(ContractBreach::impossible(
+                    format!("the tree of workflow run {root_id}"),
+                    format!("the read of its members answered {id} with the kind {other}"),
+                )
+                .into());
             }
         }
     }
@@ -684,8 +686,11 @@ pub(super) async fn range_is_purging_in(
         deadline,
     )
     .await?;
-    let row = rows
-        .first()
-        .ok_or_else(|| HistoryError::contract("the range check returned no row"))?;
+    let row = rows.first().ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("the purge check of id range {}", job.range.range_id),
+            "it answered no row",
+        )
+    })?;
     Ok(unnamed_column::<bool>(row, RANGE_PURGING, "purging")?)
 }

@@ -23,16 +23,17 @@
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, count_column, query_on, query_unnamed_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::WORKFLOW_RUNS_TABLE;
 use crate::core::history::partitions::catalog::{
-    checkout_maintenance, decode_family, unnamed_column,
+    checkout_maintenance, family_of_class, unnamed_column,
 };
 use crate::core::history::partitions::forever::{fact_table_names, sql_missing_class_partitions};
-use crate::core::history::periods::{sql_days, uuid_utc_date};
+use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
 static READ_PINNED_RANGES: TypedStatement = TypedStatement::new(
@@ -116,7 +117,9 @@ pub enum ReadyPartitions {
 
 /// Reads the pinned ranges, oldest first.
 ///
-/// Errors: a statement failed ([`HistoryError::Statement`]).
+/// Errors: a statement failed ([`HistoryError::Statement`]); a range row in
+/// another state, or a class of an unknown family
+/// ([`HistoryError::ReadContract`]).
 pub async fn read_pinned_ranges(
     pool: &CorePool,
     log: StatementLog,
@@ -137,14 +140,16 @@ pub async fn read_pinned_ranges(
         let lower_id: Uuid = column(row, &READ_PINNED_RANGES, "lower_id")?;
         let upper_id: Uuid = column(row, &READ_PINNED_RANGES, "upper_id")?;
         let state_code: i16 = column(row, &READ_PINNED_RANGES, "state")?;
-        let family = decode_family(column(row, &READ_PINNED_RANGES, "family")?)?;
+        let family = family_of_class(row, &READ_PINNED_RANGES, class)?;
         let admission = match state_code {
             1 => PinnedRangeAdmission::Admitting,
             5 => PinnedRangeAdmission::Sealed,
             other => {
-                return Err(HistoryError::contract(format!(
-                    "the pinned range read answered state {other}"
-                )));
+                return Err(ContractBreach::impossible(
+                    format!("id range {range_id}"),
+                    format!("the read of the pinned ranges answered it with the state {other}"),
+                )
+                .into());
             }
         };
         let oldest_open_run =
@@ -172,9 +177,10 @@ async fn oldest_open_run_of(
     let deadline = crate::db::WorkDeadline::partition_ddl(
         crate::db::PartitionDdlBound::ServerStatementTimeout(std::time::Duration::from_secs(10)),
     );
-    let lower_date = uuid_utc_date(lower_id).ok_or_else(|| {
-        HistoryError::contract(format!("range lower_id {lower_id} is not a timestamp id"))
-    })?;
+    let lower_date = first_day_of_range(
+        &format!("a pinned id range of retention class {class}"),
+        lower_id,
+    )?;
     let name = "purge_read_oldest_open_run";
     let sql = match family {
         RetentionFamily::Workflow => {
@@ -220,7 +226,7 @@ async fn oldest_open_run_of(
 /// Reads the leaf horizon of every class.
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]); a class row of an
-/// unknown kind ([`HistoryError::Contract`]).
+/// unknown kind or family ([`HistoryError::ReadContract`]).
 pub async fn read_leaf_horizon(
     pool: &CorePool,
     log: StatementLog,
@@ -238,17 +244,22 @@ pub async fn read_leaf_horizon(
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     let mut horizon = Vec::with_capacity(rows.len());
     for row in &rows {
+        let retention_class_id: i16 = column(row, statement, "retention_class_id")?;
         horizon.push(LeafHorizon {
-            retention_class_id: column(row, statement, "retention_class_id")?,
-            family: decode_family(column(row, statement, "family")?)?,
-            ready: ready_partitions_of(row)?,
+            retention_class_id,
+            family: family_of_class(row, statement, retention_class_id)?,
+            ready: ready_partitions_of(row, retention_class_id)?,
         });
     }
     Ok(horizon)
 }
 
-/// The ready partitions of the class of `row`, a row of [`READ_LEAF_HORIZON`].
-fn ready_partitions_of(row: &Row) -> Result<ReadyPartitions, HistoryError> {
+/// The ready partitions of the class `retention_class_id`, from its row of
+/// [`READ_LEAF_HORIZON`].
+fn ready_partitions_of(
+    row: &Row,
+    retention_class_id: i16,
+) -> Result<ReadyPartitions, HistoryError> {
     let statement = &READ_LEAF_HORIZON;
     match column::<i16>(row, statement, "kind")? {
         1 => {
@@ -264,8 +275,11 @@ fn ready_partitions_of(row: &Row) -> Result<ReadyPartitions, HistoryError> {
                 missing => ReadyPartitions::PermanentMissing(missing),
             })
         }
-        other => Err(HistoryError::contract(format!(
-            "the leaf horizon read answered class kind {other}"
-        ))),
+        other => Err(ContractBreach::outside_its_set(
+            format!("retention class {retention_class_id}"),
+            "kind",
+            other,
+        )
+        .into()),
     }
 }

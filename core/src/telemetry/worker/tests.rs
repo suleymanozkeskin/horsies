@@ -666,6 +666,7 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 
 #[test]
 fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_counts_once() {
+    use crate::broker::contract_breach::ContractBreach;
     use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
     use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::broker::run_limits::ArrivalPassReport;
@@ -675,6 +676,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     use crate::worker::recovery::StepOutcome;
     use crate::worker::relay::RelayError;
     let watched = WatchedTelemetry::new();
+    let breach = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
     let report = ReaperPassReport {
         lease_expired_returned: StepOutcome::Done(4),
         deadline_pass: StepOutcome::Done(DeadlinePassReport {
@@ -702,13 +704,13 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
         grow_pass: StepOutcome::Failed(BrokerError::ConnectionFailed("x".to_owned())),
         idle_keys_swept: StepOutcome::Done(6),
         partition_maintenance: StepOutcome::Done(MaintenancePassReport {
-            drop: SubStepOutcome::Failed(HistoryError::contract("x")),
+            drop: SubStepOutcome::Failed(breach()),
             ..MaintenancePassReport::default()
         }),
         relay: StepOutcome::Failed(RelayError::Broker(BrokerError::ConnectionFailed(
             "x".to_owned(),
         ))),
-        purge: StepOutcome::Failed(HistoryError::contract("x")),
+        purge: StepOutcome::Failed(breach()),
         ..ReaperPassReport::default()
     };
 
@@ -746,6 +748,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
 }
 
 fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> ReaperPassReport {
+    use crate::broker::contract_breach::ContractBreach;
     use crate::broker::BrokerError;
     use crate::core::history::errors::HistoryError;
     use crate::core::history::outcomes::{MaintenancePassReport, SubStepOutcome};
@@ -753,7 +756,7 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
     use crate::worker::relay::RelayError;
 
     let broker_err = || BrokerError::ConnectionFailed("x".to_owned());
-    let history_err = || HistoryError::contract("x");
+    let history_err = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
     let mut report = ReaperPassReport::default();
     match step {
         RecoveryStep::DeclareDead => report.declared_dead = StepOutcome::Failed(broker_err()),

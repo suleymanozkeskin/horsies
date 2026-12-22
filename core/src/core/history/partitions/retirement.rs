@@ -26,6 +26,7 @@ use std::time::Duration;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in, run_ddl_in,
     run_ddl_on, StatementLog,
@@ -33,7 +34,7 @@ use crate::broker::core_rows::{
 use crate::broker::registries::RetentionFamily;
 use crate::core::defaults::LOCK_NS_ID_RANGE;
 use crate::core::history::commands::{CloseOptions, DropOptions};
-use crate::core::history::ddl::classes::class_partition_name;
+use crate::core::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::core::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::{fact_tables_for_family, FEED_EVENTS, WORKFLOW_RUNS_TABLE};
@@ -43,7 +44,7 @@ use crate::core::history::outcomes::{
 };
 use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::catalog::{
-    checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
+    checkout_maintenance, family_of_class, feed_counter_exists, inspect_leaf_attachment_on,
     pending_detach_leaves_of_parent_on, relation_exists_in, unnamed_column, LeafAttachState,
 };
 use crate::core::history::partitions::ddl_lock::{
@@ -52,7 +53,7 @@ use crate::core::history::partitions::ddl_lock::{
 use crate::core::history::partitions::session_timeouts::{
     reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
 };
-use crate::core::history::periods::{sql_days, uuid_utc_date};
+use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, WORST_END_AFTER_DEADLINE,
@@ -321,8 +322,7 @@ pub(crate) async fn close_ranges(
         let retention_class_id: i16 = column(row, &CLOSE_CANDIDATES, "retention_class_id")?;
         let lower_id: Uuid = column(row, &CLOSE_CANDIDATES, "lower_id")?;
         let upper_id: Uuid = column(row, &CLOSE_CANDIDATES, "upper_id")?;
-        let family_code: i16 = column(row, &CLOSE_CANDIDATES, "family")?;
-        let family = decode_family(family_code)?;
+        let family = family_of_class(row, &CLOSE_CANDIDATES, retention_class_id)?;
         candidates.push(CloseCandidate {
             range_id,
             retention_class_id,
@@ -399,12 +399,8 @@ async fn close_one_range(
             (has_live, did_close)
         }
         RetentionFamily::Workflow => {
-            let lower_date = uuid_utc_date(candidate.lower_id).ok_or_else(|| {
-                HistoryError::contract(format!(
-                    "range {} has non-timestamp lower_id {}",
-                    candidate.range_id, candidate.lower_id
-                ))
-            })?;
+            let range = format!("id range {}", candidate.range_id);
+            let lower_date = first_day_of_range(&range, candidate.lower_id)?;
             let wf_leaf = period_leaf_name(
                 WORKFLOW_RUNS_TABLE,
                 candidate.retention_class_id,
@@ -463,7 +459,10 @@ async fn close_one_range(
                 )
                 .await?;
                 let row = first_row(rows).ok_or_else(|| {
-                    HistoryError::contract("workflow close statement returned no row")
+                    ContractBreach::impossible(
+                        format!("the close of {range}"),
+                        "it answered no row",
+                    )
                 })?;
                 let has_live: bool = unnamed_column(&row, stmt_name, "has_live")?;
                 let did_close: bool = unnamed_column(&row, stmt_name, "did_close")?;
@@ -505,6 +504,18 @@ async fn close_one_range(
     }
 }
 
+/// Refuses a detach that waits for its lock with no bound: PostgreSQL reads a
+/// `lock_timeout` of zero as none. Pure.
+fn refuse_an_unbounded_detach(options: &DropOptions) -> Result<(), ContractBreach> {
+    match options.detach_lock_timeout_micros {
+        0 => Err(ContractBreach::impossible(
+            "the lock wait of a partition detach",
+            "it is zero, which PostgreSQL reads as no bound",
+        )),
+        _bounded => Ok(()),
+    }
+}
+
 /// Drops expired closed fact ranges (`state 2 -> 3 -> 4`), finalizes any
 /// pending `state = 3` detaches first, and drops expired feed leaves.
 pub async fn drop_expired_ranges(
@@ -512,11 +523,7 @@ pub async fn drop_expired_ranges(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<DropPassReport, HistoryError> {
-    if options.detach_lock_timeout_micros == 0 {
-        return Err(HistoryError::contract(
-            "detach_lock_timeout_micros must be positive",
-        ));
-    }
+    refuse_an_unbounded_detach(options)?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, DROP_CANDIDATES.name(), deadline).await?;
@@ -530,8 +537,7 @@ pub async fn drop_expired_ranges(
         let lower_id: Uuid = column(row, &DROP_CANDIDATES, "lower_id")?;
         let upper_id: Uuid = column(row, &DROP_CANDIDATES, "upper_id")?;
         let state: i16 = column(row, &DROP_CANDIDATES, "state")?;
-        let family_code: i16 = column(row, &DROP_CANDIDATES, "family")?;
-        let family = decode_family(family_code)?;
+        let family = family_of_class(row, &DROP_CANDIDATES, retention_class_id)?;
         candidates.push(DropCandidate {
             range_id,
             retention_class_id,
@@ -601,12 +607,10 @@ async fn drop_one_fact_range(
     candidate: &DropCandidate,
     options: &DropOptions,
 ) -> Result<Option<RangeDropOutcome>, HistoryError> {
-    let lower_date = uuid_utc_date(candidate.lower_id).ok_or_else(|| {
-        HistoryError::contract(format!(
-            "range {} has non-timestamp lower_id {}",
-            candidate.range_id, candidate.lower_id
-        ))
-    })?;
+    let lower_date = first_day_of_range(
+        &format!("id range {}", candidate.range_id),
+        candidate.lower_id,
+    )?;
     let held_by_another_worker = Some(RangeDropOutcome::HeldByAnotherWorker {
         range_id: candidate.range_id,
         retention_class_id: candidate.retention_class_id,
@@ -839,7 +843,13 @@ async fn has_live_work_in_range(
                     let rows =
                         query_unnamed_in(&mut tx, log, stmt_name, &sql, &[], &[], deadline).await?;
                     let row = first_row(rows).ok_or_else(|| {
-                        HistoryError::contract("workflow leaf live probe returned no row")
+                        ContractBreach::impossible(
+                            format!(
+                                "the read of the open runs of id range {}",
+                                candidate.range_id
+                            ),
+                            "it answered no row",
+                        )
                     })?;
                     unnamed_column::<bool>(&row, stmt_name, "has_live")?
                 } else {
@@ -902,11 +912,7 @@ pub async fn drop_expired_feed_leaves(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<FeedLeavesDropped, HistoryError> {
-    if options.detach_lock_timeout_micros == 0 {
-        return Err(HistoryError::contract(
-            "detach_lock_timeout_micros must be positive",
-        ));
-    }
+    refuse_an_unbounded_detach(options)?;
     if !feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await? {
         return Ok(FeedLeavesDropped::default());
     }
@@ -972,9 +978,7 @@ async fn detach_and_drop_feed_leaf(
     lower_position: i64,
     upper_position: i64,
 ) -> Result<FeedLeafDropOutcome, HistoryError> {
-    let feed_parent = SqlIdentifier::parse(FEED_EVENTS).map_err(|error| {
-        HistoryError::contract(format!("invalid feed parent identifier: {error}"))
-    })?;
+    let feed_parent = built_identifier("feed table", FEED_EVENTS)?;
     let leaf = feed_leaf_name(lower_position)?;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, "partition_inspect_feed_leaf", deadline).await?;
@@ -1158,8 +1162,9 @@ async fn other_pending_leaf(
     let other = pending.into_iter().find(|name| name != leaf.as_str());
     other
         .map(|name| {
-            SqlIdentifier::parse(&name).map_err(|error| {
-                HistoryError::contract(format!("invalid pending leaf identifier {name}: {error}"))
+            SqlIdentifier::parse(&name).map_err(|cause| {
+                let leaf = format!("the name {name:?} of a leaf with a pending detach");
+                ContractBreach::does_not_decode(leaf, cause).into()
             })
         })
         .transpose()

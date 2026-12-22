@@ -95,7 +95,7 @@ fn refusal_of(error: &HistoryError) -> Option<Refusal> {
             StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
         )
         | HistoryError::RowDecode(_)
-        | HistoryError::Contract(_)
+        | HistoryError::ReadContract(_)
         | HistoryError::LeafLockNotHeld => None,
     }
 }
@@ -286,6 +286,7 @@ impl<'a, Runs: Copy> RangeWalk<'a, Runs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::contract_breach::ContractBreach;
 
     const ROWS: NonZeroU32 = match NonZeroU32::new(100) {
         Some(rows) => rows,
@@ -383,6 +384,7 @@ mod tests {
                 "{code}"
             );
         }
-        assert_eq!(refusal_of(&HistoryError::contract("a wrong shape")), None);
+        let breach = ContractBreach::fact_missing("an id range in a purge", "leaf");
+        assert_eq!(refusal_of(&HistoryError::from(breach)), None);
     }
 }

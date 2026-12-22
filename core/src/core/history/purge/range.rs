@@ -12,14 +12,15 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::fact_tables_for_family;
 use crate::core::history::outcomes::RangeState;
-use crate::core::history::partitions::catalog::{checkout_maintenance, decode_family};
-use crate::core::history::periods::{sql_days, uuid_utc_date};
+use crate::core::history::partitions::catalog::{checkout_maintenance, family_of_class};
+use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::core::history::purge::options::PurgeOptions;
 use crate::db::{CorePool, PartitionDdlBound, SqlIdentifier, TypedStatement, WorkDeadline};
 
@@ -77,22 +78,21 @@ pub(super) async fn list_purge_ranges(
     let statement = &PURGE_CANDIDATE_RANGES;
     let mut ranges = Vec::with_capacity(rows.len());
     for row in &rows {
+        let range_id: i32 = column(row, statement, "range_id")?;
+        let retention_class_id: i16 = column(row, statement, "retention_class_id")?;
         let state_code: i16 = column(row, statement, "state")?;
         let closed_at: Option<DateTime<Utc>> = column(row, statement, "closed_at")?;
         let purged_at: Option<DateTime<Utc>> = column(row, statement, "purged_at")?;
         let dropped_at: Option<DateTime<Utc>> = column(row, statement, "dropped_at")?;
         let lower_id: Uuid = column(row, statement, "lower_id")?;
-        let lower_date = uuid_utc_date(lower_id).ok_or_else(|| {
-            HistoryError::contract(format!("range lower_id {lower_id} is not a timestamp id"))
-        })?;
         ranges.push(PurgeRange {
-            range_id: column(row, statement, "range_id")?,
-            retention_class_id: column(row, statement, "retention_class_id")?,
+            range_id,
+            retention_class_id,
             lower_id,
             upper_id: column(row, statement, "upper_id")?,
-            lower_date,
-            state: RangeState::from_stored(state_code, closed_at, purged_at, dropped_at)?,
-            family: decode_family(column(row, statement, "family")?)?,
+            lower_date: first_day_of_range(&format!("id range {range_id}"), lower_id)?,
+            state: RangeState::from_stored(range_id, state_code, closed_at, purged_at, dropped_at)?,
+            family: family_of_class(row, statement, retention_class_id)?,
             period_days: column(row, statement, "period_days")?,
         });
     }
@@ -122,15 +122,15 @@ impl RangeLeaves {
 
     /// The leaf of `table`.
     ///
-    /// Errors: [`HistoryError::Contract`] when the family of the range has
-    /// no such table (a defect of the caller).
-    pub(super) fn leaf(&self, table: &'static str) -> Result<&str, HistoryError> {
+    /// Errors: the family of the range has no such table (a defect of the
+    /// caller).
+    pub(super) fn leaf(&self, table: &'static str) -> Result<&str, ContractBreach> {
         self.leaves
             .iter()
             .find(|(name, _leaf)| *name == table)
             .map(|(_name, leaf)| leaf.as_str())
             .ok_or_else(|| {
-                HistoryError::contract(format!("the range has no leaf of table {table}"))
+                ContractBreach::fact_missing("an id range in a purge", format!("leaf of {table}"))
             })
     }
 

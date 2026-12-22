@@ -10,6 +10,7 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::defaults::{LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM_DAYS};
 use crate::core::history::identity::uuid7::MAX_UNIX_MILLISECONDS;
 
@@ -251,6 +252,15 @@ pub fn uuid_utc_datetime(id: Uuid) -> Option<DateTime<Utc>> {
 /// Extracts the UTC calendar date carried in the leading 6 bytes of `id`.
 pub fn uuid_utc_date(id: Uuid) -> Option<NaiveDate> {
     uuid_utc_datetime(id).map(|instant| instant.date_naive())
+}
+
+/// The first day of the id range `range`, from its lower bound `lower_id`. Pure.
+///
+/// Errors: the bound carries no time of the calendar.
+pub fn first_day_of_range(range: &str, lower_id: Uuid) -> Result<NaiveDate, ContractBreach> {
+    uuid_utc_date(lower_id).ok_or_else(|| {
+        ContractBreach::does_not_decode(range, format!("its lower bound {lower_id} has no date"))
+    })
 }
 
 /// Formats `date` as the leaf name suffix `YYYYMMDD`, as `to_char(date,

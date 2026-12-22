@@ -28,6 +28,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, NaiveDate, Utc};
 use tokio_postgres::Row;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::schedules::ScheduleFiringState;
@@ -177,8 +178,8 @@ impl PassedSchedule {
     /// ([`compute_due_slots`]): the newest `catch_up` of those that passed, and
     /// a deferred one. Pure.
     ///
-    /// Errors: [`HistoryError::Contract`] for a time zone that is none.
-    fn planned_days(&self) -> Result<BTreeSet<ClassDay>, HistoryError> {
+    /// Errors: the time zone is none.
+    fn planned_days(&self) -> Result<BTreeSet<ClassDay>, ContractBreach> {
         let day_of = |fire_time: &DateTime<Utc>| ClassDay {
             retention_class_id: self.retention_class_id,
             day: fire_time.date_naive(),
@@ -196,8 +197,10 @@ impl PassedSchedule {
             self.db_now,
             PLANNED_AT_ONCE,
         )
-        .map_err(|refused| HistoryError::contract(refused.to_string()))?
-        {
+        .map_err(|refused| {
+            let zone = format!("the time zone {:?} of a schedule", self.time_zone);
+            ContractBreach::does_not_decode(zone, refused)
+        })? {
             days.extend(plan.slots_to_fire.iter().map(day_of));
             if plan.next_fire_at <= from {
                 break;

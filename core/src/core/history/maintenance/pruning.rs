@@ -36,16 +36,16 @@ pub async fn drop_expired_ranges(
 
 #[cfg(test)]
 /// Drops expired feed leaves alone.
+///
+/// Errors: the failure of the first leaf that did not drop.
 pub async fn drop_expired_feed_leaves(
     pool: &CorePool,
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<Vec<FeedLeafDropOutcome>, HistoryError> {
     let dropped = retirement::drop_expired_feed_leaves(pool, log, options).await?;
-    match dropped.failures.first() {
-        Some(failure) => Err(HistoryError::contract(format!(
-            "a feed leaf failed to drop: {failure:?}"
-        ))),
+    match dropped.failures.into_iter().next() {
+        Some(failure) => Err(failure.error),
         None => Ok(dropped.outcomes),
     }
 }

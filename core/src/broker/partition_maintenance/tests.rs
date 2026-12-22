@@ -1800,7 +1800,8 @@ async fn a_drop_pass_with_a_zero_detach_lock_timeout_is_refused_before_it_writes
 
     for refused in [ranges, feed] {
         assert!(
-            matches!(&refused, HistoryError::Contract(text) if text.contains("detach_lock_timeout_micros")),
+            matches!(&refused, HistoryError::ReadContract(breach)
+                if breach.subject() == "the lock wait of a partition detach"),
             "{refused:?}"
         );
         assert!(!refused.is_retryable(), "{refused}");
@@ -2128,16 +2129,8 @@ async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
         panic!("expected drop sub-step to fail: {:?}", report.drop);
     };
     assert!(
-        matches!(
-            drop_error,
-            crate::core::history::errors::HistoryError::Contract(_)
-        ),
-        "expected typed HistoryError::Contract, got {drop_error:?}"
-    );
-    assert!(
-        drop_error
-            .to_string()
-            .contains("detach_lock_timeout_micros"),
+        matches!(drop_error, HistoryError::ReadContract(breach)
+            if breach.subject() == "the lock wait of a partition detach"),
         "{drop_error:?}"
     );
     let coverage = report.coverage.expect_done();

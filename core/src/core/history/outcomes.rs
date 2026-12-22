@@ -4,6 +4,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::history::errors::HistoryError;
 
 /// Lifecycle state of one row in `horsies_partition_ranges`.
@@ -43,38 +44,46 @@ impl RangeState {
         }
     }
 
-    /// Decodes a `horsies_partition_ranges` row's state and timestamps,
-    /// enforcing the schema state invariants.
+    /// The state of the id range `range_id`, from the `state` code and the times
+    /// of its row. Pure.
+    ///
+    /// Errors: a code outside the CHECK of the column, or times that a range in
+    /// this state does not have.
     pub fn from_stored(
+        range_id: i32,
         state: i16,
         closed_at: Option<DateTime<Utc>>,
         purged_at: Option<DateTime<Utc>>,
         dropped_at: Option<DateTime<Utc>>,
-    ) -> Result<Self, HistoryError> {
+    ) -> Result<Self, ContractBreach> {
+        let range = format!("id range {range_id}");
+        let wrong_times = |state_name: &str| {
+            ContractBreach::impossible(
+                &range,
+                format!(
+                    "it is {state_name} with closed_at {closed_at:?}, purged_at {purged_at:?} \
+                     and dropped_at {dropped_at:?}"
+                ),
+            )
+        };
         match state {
             1 => match (closed_at, purged_at, dropped_at) {
                 (None, None, None) => Ok(Self::Open),
-                _ => Err(HistoryError::contract(
-                    "open partition range row has unexpected close/purge/drop timestamp",
-                )),
+                _ => Err(wrong_times("open")),
             },
             2 => match (closed_at, dropped_at) {
                 (Some(closed_at), None) => Ok(Self::Closed {
                     closed_at,
                     purged_at,
                 }),
-                _ => Err(HistoryError::contract(
-                    "closed partition range row must have closed_at and no dropped_at",
-                )),
+                _ => Err(wrong_times("closed")),
             },
             3 => match (closed_at, dropped_at) {
                 (Some(closed_at), None) => Ok(Self::Detaching {
                     closed_at,
                     purged_at,
                 }),
-                _ => Err(HistoryError::contract(
-                    "detaching partition range row must have closed_at and no dropped_at",
-                )),
+                _ => Err(wrong_times("detaching")),
             },
             4 => match (closed_at, dropped_at) {
                 (Some(closed_at), Some(dropped_at)) => Ok(Self::Dropped {
@@ -82,19 +91,13 @@ impl RangeState {
                     purged_at,
                     dropped_at,
                 }),
-                _ => Err(HistoryError::contract(
-                    "dropped partition range row must have closed_at and dropped_at",
-                )),
+                _ => Err(wrong_times("dropped")),
             },
             5 => match (closed_at, purged_at, dropped_at) {
                 (None, Some(purged_at), None) => Ok(Self::Pinned { purged_at }),
-                _ => Err(HistoryError::contract(
-                    "pinned partition range row must have purged_at and neither closed_at nor dropped_at",
-                )),
+                _ => Err(wrong_times("pinned")),
             },
-            other => Err(HistoryError::contract(format!(
-                "unknown horsies_partition_ranges.state code {other}"
-            ))),
+            other => Err(ContractBreach::outside_its_set(&range, "state", other)),
         }
     }
 }
@@ -494,55 +497,64 @@ mod tests {
     #[test]
     fn range_state_decoding_enforces_schema_invariants() {
         let now = sample_time();
-        assert_eq!(
-            RangeState::from_stored(1, None, None, None).unwrap(),
-            RangeState::Open
-        );
-        assert!(RangeState::from_stored(1, Some(now), None, None).is_err());
-        assert!(RangeState::from_stored(1, None, Some(now), None).is_err());
+        let state_of = |state, closed_at, purged_at, dropped_at| {
+            RangeState::from_stored(4, state, closed_at, purged_at, dropped_at)
+        };
+        assert_eq!(state_of(1, None, None, None).unwrap(), RangeState::Open);
+        assert!(state_of(1, Some(now), None, None).is_err());
+        assert!(state_of(1, None, Some(now), None).is_err());
 
         assert_eq!(
-            RangeState::from_stored(2, Some(now), None, None).unwrap(),
+            state_of(2, Some(now), None, None).unwrap(),
             RangeState::Closed {
                 closed_at: now,
                 purged_at: None,
             }
         );
         assert_eq!(
-            RangeState::from_stored(2, Some(now), Some(now), None).unwrap(),
+            state_of(2, Some(now), Some(now), None).unwrap(),
             RangeState::Closed {
                 closed_at: now,
                 purged_at: Some(now),
             }
         );
-        assert!(RangeState::from_stored(2, None, None, None).is_err());
+        assert!(state_of(2, None, None, None).is_err());
 
         assert_eq!(
-            RangeState::from_stored(3, Some(now), None, None).unwrap(),
+            state_of(3, Some(now), None, None).unwrap(),
             RangeState::Detaching {
                 closed_at: now,
                 purged_at: None,
             }
         );
-        assert!(RangeState::from_stored(3, Some(now), None, Some(now)).is_err());
+        assert!(state_of(3, Some(now), None, Some(now)).is_err());
 
         assert_eq!(
-            RangeState::from_stored(4, Some(now), None, Some(now)).unwrap(),
+            state_of(4, Some(now), None, Some(now)).unwrap(),
             RangeState::Dropped {
                 closed_at: now,
                 purged_at: None,
                 dropped_at: now,
             }
         );
-        assert!(RangeState::from_stored(4, Some(now), None, None).is_err());
+        assert!(state_of(4, Some(now), None, None).is_err());
 
         assert_eq!(
-            RangeState::from_stored(5, None, Some(now), None).unwrap(),
+            state_of(5, None, Some(now), None).unwrap(),
             RangeState::Pinned { purged_at: now }
         );
-        assert!(RangeState::from_stored(5, None, None, None).is_err());
-        assert!(RangeState::from_stored(5, Some(now), Some(now), None).is_err());
-        assert!(RangeState::from_stored(9, None, None, None).is_err());
+        assert!(state_of(5, None, None, None).is_err());
+        assert!(state_of(5, Some(now), Some(now), None).is_err());
+        assert_eq!(
+            state_of(9, None, None, None),
+            Err(ContractBreach::outside_its_set("id range 4", "state", 9))
+        );
+        let no_close_time = state_of(2, None, None, None).expect_err("a closed range");
+        assert_eq!(
+            no_close_time.to_string(),
+            "id range 4 breaks its contract: it is closed with closed_at None, purged_at None \
+             and dropped_at None"
+        );
     }
 
     #[test]

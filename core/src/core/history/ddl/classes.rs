@@ -1,6 +1,6 @@
 //! Retention-class partition naming and class-level DDL builders.
 
-use crate::core::history::errors::HistoryError;
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::history::names::FactTableSpec;
 use crate::db::{PartitionDdl, SqlIdentifier};
 
@@ -11,23 +11,34 @@ pub fn resolve_retention_class_key(requested: Option<&str>) -> &str {
     requested.unwrap_or(FOREVER_CLASS_KEY)
 }
 
-/// Derives the class partition relation name `<table_name>_c<class_id>` and
-/// validates that it is a safe PostgreSQL identifier (`<= 63` bytes).
+/// The text `name`, which horsies built or defines for `what`, as an SQL
+/// identifier. Pure.
+///
+/// Errors: `name` is no identifier that PostgreSQL holds whole.
+pub(crate) fn built_identifier(what: &str, name: &str) -> Result<SqlIdentifier, ContractBreach> {
+    SqlIdentifier::parse(name)
+        .map_err(|cause| ContractBreach::does_not_encode(format!("the {what} {name:?}"), cause))
+}
+
+/// The name `<table_name>_c<class_id>` of a class partition. Pure.
+///
+/// Errors: the class id is not positive, or the name is longer than an
+/// identifier of PostgreSQL.
 pub fn class_partition_name(
     table_name: &str,
     class_id: i16,
-) -> Result<SqlIdentifier, HistoryError> {
+) -> Result<SqlIdentifier, ContractBreach> {
     if class_id <= 0 {
-        return Err(HistoryError::contract(format!(
-            "retention_class_id must be positive, got {class_id}"
-        )));
+        return Err(ContractBreach::outside_its_set(
+            format!("a partition of {table_name}"),
+            "retention class",
+            class_id,
+        ));
     }
-    let name = format!("{table_name}_c{class_id}");
-    SqlIdentifier::parse(&name).map_err(|error| {
-        HistoryError::contract(format!(
-            "class partition name {name:?} for table {table_name:?} is invalid: {error}"
-        ))
-    })
+    built_identifier(
+        "name of the class partition",
+        &format!("{table_name}_c{class_id}"),
+    )
 }
 
 /// The two DDL statements that create one class partition as a plain table and
@@ -47,20 +58,14 @@ pub struct ClassPartitionPlan {
 /// The plan of the class partition of a period retention class (`kind = 1`):
 /// a table that is partitioned by range, with no leaf. Pure.
 ///
-/// Errors: a name of `spec` or the class id gives no valid identifier
-/// ([`HistoryError::Contract`]).
+/// Errors: a name of `spec` or the class id gives no valid identifier.
 pub fn period_class_partition_plan(
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<ClassPartitionPlan, HistoryError> {
-    let parent = fact_table_name(spec)?;
+) -> Result<ClassPartitionPlan, ContractBreach> {
+    let parent = built_identifier("fact table", spec.table_name)?;
     let class_partition = class_partition_name(spec.table_name, class_id)?;
-    let range_column = SqlIdentifier::parse(spec.id_column).map_err(|error| {
-        HistoryError::contract(format!(
-            "invalid range column {:?}: {error}",
-            spec.id_column
-        ))
-    })?;
+    let range_column = built_identifier("range column", spec.id_column)?;
     let create_plain = PartitionDdl::CreatePlainClassRange {
         class_partition: class_partition.clone(),
         parent: parent.clone(),
@@ -81,8 +86,8 @@ pub fn period_class_partition_plan(
 pub fn forever_class_partition_plan(
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<ClassPartitionPlan, HistoryError> {
-    let parent = fact_table_name(spec)?;
+) -> Result<ClassPartitionPlan, ContractBreach> {
+    let parent = built_identifier("fact table", spec.table_name)?;
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let create_plain = PartitionDdl::CreatePlainLeafLike {
         leaf: class_partition.clone(),
@@ -116,16 +121,6 @@ fn attached_as_class(
         create_plain,
         attach,
     }
-}
-
-/// The name of the fact table of `spec`. Pure.
-fn fact_table_name(spec: FactTableSpec) -> Result<SqlIdentifier, HistoryError> {
-    SqlIdentifier::parse(spec.table_name).map_err(|error| {
-        HistoryError::contract(format!(
-            "invalid parent table {:?}: {error}",
-            spec.table_name
-        ))
-    })
 }
 
 #[cfg(test)]

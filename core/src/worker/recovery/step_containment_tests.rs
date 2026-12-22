@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions};
@@ -289,7 +290,7 @@ fn unit_failure(retention_class_id: i16) -> PartitionUnitFailure {
             range_id: 1,
             retention_class_id,
         },
-        error: HistoryError::contract("boom"),
+        error: ContractBreach::fact_missing("id range 1", "leaf").into(),
     }
 }
 
@@ -301,7 +302,11 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
     let report = ReaperPassReport {
         partition_maintenance: StepOutcome::Done(MaintenancePassReport {
             coverage: SubStepOutcome::Done(CoveragePassReport::default()),
-            close: SubStepOutcome::Failed(HistoryError::contract("candidates unreadable")),
+            close: SubStepOutcome::Failed(HistoryError::from(ContractBreach::outside_its_set(
+                "id range 2",
+                "state",
+                9,
+            ))),
             drop: SubStepOutcome::Done(DropPassReport {
                 failures: vec![unit_failure(3)],
                 ..DropPassReport::default()
@@ -324,7 +329,7 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
         ]
     );
     assert!(
-        failures[0].cause.contains("candidates unreadable"),
+        failures[0].cause.contains("id range 2 has the state 9"),
         "{:?}",
         failures[0]
     );
@@ -417,7 +422,7 @@ fn a_purge_pass_with_a_failed_range_is_a_failed_step() {
             range_id: 4,
             retention_class_id: 2,
         },
-        error: HistoryError::contract("a leaf is missing"),
+        error: ContractBreach::fact_missing("id range 4", "leaf").into(),
     }]);
     assert_eq!(failed_steps(&failed), [RecoveryStep::Purge]);
     assert!(failed.succeeded_steps().is_empty());

@@ -22,6 +22,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_in, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
@@ -114,7 +115,7 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]); the transaction
 /// rolled back, so the range is unchanged. A range row outside the states of
-/// the candidate read ([`HistoryError::Contract`]).
+/// the candidate read ([`HistoryError::ReadContract`]).
 pub(super) async fn seal_range(
     pool: &CorePool,
     log: StatementLog,
@@ -133,10 +134,11 @@ pub(super) async fn seal_range(
             purged_at: None, ..
         } => {}
         RangeState::Detaching { .. } | RangeState::Dropped { .. } => {
-            return Err(HistoryError::contract(format!(
-                "range {} is detaching or dropped: a purge does not handle it",
-                range.range_id
-            )));
+            return Err(ContractBreach::impossible(
+                format!("id range {}", range.range_id),
+                "a purge got it, and it is detaching or dropped",
+            )
+            .into());
         }
     }
 
@@ -176,9 +178,10 @@ pub(super) async fn seal_range(
         (5, true) => Ok(SealStep::Ready(SealOutcome::SealedPinned)),
         (2, true) => Ok(SealStep::Ready(SealOutcome::MarkedClosedRange)),
         (2, false) => Ok(SealStep::Closed),
-        (state, has_purged_at) => Err(HistoryError::contract(format!(
-            "the seal of range {} left state {state} with purged_at set = {has_purged_at}",
-            range.range_id
-        ))),
+        (state, _) => Err(ContractBreach::impossible(
+            format!("the seal of id range {}", range.range_id),
+            format!("it left the state {state} with purged_at {purged_at:?}"),
+        )
+        .into()),
     }
 }

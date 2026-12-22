@@ -23,6 +23,7 @@ use chrono::NaiveDate;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, one_row, query_in, query_on, run_ddl_in, run_ddl_on, StatementLog,
 };
@@ -31,8 +32,8 @@ use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::commands::{AnalyzeOptions, CoverageOptions};
 use crate::core::history::ddl::classes::{
-    class_partition_name, forever_class_partition_plan, period_class_partition_plan,
-    ClassPartitionPlan,
+    built_identifier, class_partition_name, forever_class_partition_plan,
+    period_class_partition_plan, ClassPartitionPlan,
 };
 use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
 use crate::core::history::errors::HistoryError;
@@ -43,7 +44,7 @@ use crate::core::history::outcomes::{
     PartitionRangeRow, PartitionUnit, RangeState,
 };
 use crate::core::history::partitions::catalog::{
-    checkout_maintenance, current_utc_date, decode_family, ensure_partition_range_row,
+    checkout_maintenance, current_utc_date, ensure_partition_range_row, family_of_class,
     feed_counter_exists, has_constraint_in, inspect_leaf_attachment_in, inspect_leaf_attachment_on,
     list_retention_classes, lookup_range_by_lower, LeafAttachState, RetentionClassKind,
     RetentionClassRow,
@@ -55,12 +56,12 @@ use crate::core::history::partitions::reopen::{reopen_range_before_its_end, Rang
 #[cfg(test)]
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::history::periods::{
-    aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, uuid_utc_date,
+    aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, first_day_of_range,
 };
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
-    Transaction, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline, HORSIES_SCHEMA,
 };
 
 /// How a coverage pass handles a partition DDL lock held by another worker.
@@ -519,8 +520,8 @@ const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::f
 /// [`EXPLICIT_COVERAGE_ATTEMPTS`] times, [`EXPLICIT_COVERAGE_RETRY_WAIT`]
 /// apart.
 ///
-/// Errors: [`HistoryError::Contract`] when another worker still holds a
-/// needed DDL lock after the last try; the leaves made so far stay.
+/// Panics when another worker still holds a needed DDL lock after the last try;
+/// the leaves made so far stay.
 pub async fn ensure_range_covered(
     pool: &CorePool,
     log: StatementLog,
@@ -560,12 +561,11 @@ pub async fn ensure_range_covered(
         if !held_by_another_worker {
             break;
         }
-        if attempt == EXPLICIT_COVERAGE_ATTEMPTS {
-            return Err(HistoryError::contract(format!(
-                "range of class {retention_class_id} at {lower_date}: another worker held the \
-                 DDL lock of a leaf through {EXPLICIT_COVERAGE_ATTEMPTS} tries"
-            )));
-        }
+        assert!(
+            attempt < EXPLICIT_COVERAGE_ATTEMPTS,
+            "range of class {retention_class_id} at {lower_date}: another worker held the DDL lock \
+             of a leaf through {EXPLICIT_COVERAGE_ATTEMPTS} tries"
+        );
         tokio::time::sleep(EXPLICIT_COVERAGE_RETRY_WAIT).await;
     }
     let lower_id = boundary_uuid(lower_date);
@@ -607,24 +607,24 @@ async fn ensure_period_class_parent(
 /// Whether `state` is the state of an attached class partition of `plan`;
 /// `false`: the relation does not exist.
 ///
-/// Errors: the relation exists, and is attached to another table or to none
-/// ([`HistoryError::Contract`]).
+/// Errors: the relation exists, and is attached to another table or to none.
 fn is_attached_as_planned(
     state: LeafAttachState,
     plan: &ClassPartitionPlan,
-) -> Result<bool, HistoryError> {
+) -> Result<bool, ContractBreach> {
+    let partition = format!("the class partition {}", plan.class_partition);
     match state {
         LeafAttachState::Attached { parent_name, .. } if parent_name == plan.parent.as_str() => {
             Ok(true)
         }
-        LeafAttachState::Attached { parent_name, .. } => Err(HistoryError::contract(format!(
-            "class partition {} is attached to unexpected parent {} (expected {})",
-            plan.class_partition, parent_name, plan.parent
-        ))),
-        LeafAttachState::Detached => Err(HistoryError::contract(format!(
-            "relation {} already exists as an unattached table",
-            plan.class_partition
-        ))),
+        LeafAttachState::Attached { parent_name, .. } => Err(ContractBreach::impossible(
+            partition,
+            format!("it is attached to {parent_name}, not to {}", plan.parent),
+        )),
+        LeafAttachState::Detached => Err(ContractBreach::impossible(
+            partition,
+            "it is a table that is attached to no other",
+        )),
         LeafAttachState::Absent => Ok(false),
     }
 }
@@ -686,8 +686,8 @@ async fn ensure_class_partition(
 /// [`CLASS_PARTITION_LOCK_WAIT`].
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]), or the relation
-/// exists in another shape ([`HistoryError::Contract`]); the caller rolls the
-/// transaction back.
+/// exists in another shape ([`HistoryError::ReadContract`]); the caller rolls
+/// the transaction back.
 async fn create_class_partition_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -737,10 +737,14 @@ async fn ensure_period_leaf(
             return Ok(LeafCreation::AlreadyAttached);
         }
         LeafAttachState::Attached { parent_name, .. } => {
-            return Err(HistoryError::contract(format!(
-                "leaf {} is attached to unexpected parent {} (expected {})",
-                plan.leaf, parent_name, plan.class_partition
-            )));
+            return Err(ContractBreach::impossible(
+                format!("the leaf {}", plan.leaf),
+                format!(
+                    "it is attached to {parent_name}, not to {}",
+                    plan.class_partition
+                ),
+            )
+            .into());
         }
         LeafAttachState::Absent | LeafAttachState::Detached => {}
     }
@@ -872,14 +876,18 @@ async fn ensure_feed_leaves_with_mode(
     lock_mode: CoverageLockMode,
 ) -> Result<FeedLeavesEnsured, HistoryError> {
     if leaf_positions < 1 {
-        return Err(HistoryError::contract(format!(
-            "feed_leaf_positions must be >= 1, got {leaf_positions}"
-        )));
+        return Err(ContractBreach::impossible(
+            "the width of the feed leaves",
+            format!("it is {leaf_positions} positions"),
+        )
+        .into());
     }
     if leaves_ahead < 0 {
-        return Err(HistoryError::contract(format!(
-            "feed_leaves_ahead must be >= 0, got {leaves_ahead}"
-        )));
+        return Err(ContractBreach::impossible(
+            "the count of the feed leaves ahead",
+            format!("it is {leaves_ahead}"),
+        )
+        .into());
     }
     let max_iterations = usize::try_from(leaves_ahead)
         .unwrap_or(0)
@@ -1035,11 +1043,7 @@ async fn analyze_one_leaf(
     log: StatementLog,
     leaf_name: &str,
 ) -> Result<(), HistoryError> {
-    let table = SqlIdentifier::parse(leaf_name).map_err(|error| {
-        HistoryError::contract(format!(
-            "open leaf name {leaf_name:?} is not a safe SQL identifier: {error}"
-        ))
-    })?;
+    let table = built_identifier("name of the open leaf", leaf_name)?;
     let ddl = PartitionDdl::AnalyzeTable { table };
     let step_deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, ddl.name(), step_deadline).await?;
@@ -1068,13 +1072,11 @@ async fn collect_open_leaf_names(
     for row in &rows {
         let class_id: i16 = column(row, &LIST_OPEN_RANGES, "retention_class_id")?;
         let lower_id: Uuid = column(row, &LIST_OPEN_RANGES, "lower_id")?;
-        let family_code: i16 = column(row, &LIST_OPEN_RANGES, "family")?;
-        let family = decode_family(family_code)?;
-        let Some(lower_date) = uuid_utc_date(lower_id) else {
-            return Err(HistoryError::contract(format!(
-                "open range for class {class_id} has non-timestamp lower_id {lower_id}"
-            )));
-        };
+        let family = family_of_class(row, &LIST_OPEN_RANGES, class_id)?;
+        let lower_date = first_day_of_range(
+            &format!("an open id range of retention class {class_id}"),
+            lower_id,
+        )?;
         for &spec in fact_tables_for_family(family) {
             let ident = period_leaf_name(spec.table_name, class_id, lower_date)?;
             names.insert(ident.as_str().to_owned());

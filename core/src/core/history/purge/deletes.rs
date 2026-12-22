@@ -19,6 +19,7 @@ use std::num::NonZeroU32;
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{count_column, query_unnamed_in};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::catalog::unnamed_column;
@@ -173,9 +174,12 @@ async fn delete_some_rows_in(
 
 /// The count of the one row that a delete statement answers.
 fn removed_of(rows: &[crate::db::Row], statement: &'static str) -> Result<u64, HistoryError> {
-    let row = rows
-        .first()
-        .ok_or_else(|| HistoryError::contract("a delete statement returned no count"))?;
+    let row = rows.first().ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("the statement {statement}"),
+            "it answered no count of the rows that it deleted",
+        )
+    })?;
     let removed: i64 = unnamed_column(row, statement, "removed")?;
     Ok(count_column(statement, "removed", removed)?)
 }

@@ -301,7 +301,7 @@ impl HistoryError {
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             Self::Statement(failure) => failure.failure_cause(),
-            Self::RowDecode(_) | Self::Contract(_) => FailureCause::ContractViolation,
+            Self::RowDecode(_) | Self::ReadContract(_) => FailureCause::ContractViolation,
             Self::LeafLockNotHeld => FailureCause::PreconditionFailed,
         }
     }

@@ -1,5 +1,6 @@
 //! History/database contract errors.
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::is_retryable_statement_failure;
 use crate::db::StatementFailure;
@@ -89,18 +90,18 @@ pub enum HistoryError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    #[error("history contract violation: {0}")]
-    Contract(String),
+    /// A stored row, or an answer of the database, breaks the contract of its
+    /// reader, or a call asks for a partition that cannot be: the breach names
+    /// the subject and what is wrong with it. Not retryable: the same call
+    /// meets it again.
+    #[error("{0}")]
+    ReadContract(#[from] ContractBreach),
 
     #[error("history leaf advisory lock is not held")]
     LeafLockNotHeld,
 }
 
 impl HistoryError {
-    pub fn contract(detail: impl Into<String>) -> Self {
-        Self::Contract(detail.into())
-    }
-
     /// Whether the call failed because its pool is closed. Pure.
     pub fn pool_is_closed(&self) -> bool {
         matches!(self, Self::Statement(failure) if failure.pool_is_closed())
@@ -112,7 +113,7 @@ impl HistoryError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::RowDecode(_) | Self::Contract(_) | Self::LeafLockNotHeld => false,
+            Self::RowDecode(_) | Self::ReadContract(_) | Self::LeafLockNotHeld => false,
         }
     }
 }
@@ -222,7 +223,8 @@ mod leaf_refusal_tests {
         assert!(
             !HistoryError::RowDecode(RowDecodeError::NoRow { statement: "read" }).is_retryable()
         );
-        assert!(!HistoryError::contract("a leaf is missing").is_retryable());
+        let breach = ContractBreach::partition_missing("task run 7", "horsies_task_runs_c1");
+        assert!(!HistoryError::from(breach).is_retryable());
         assert!(!HistoryError::LeafLockNotHeld.is_retryable());
     }
 }
