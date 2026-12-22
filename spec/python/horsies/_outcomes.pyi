@@ -29,10 +29,10 @@ from ._codes import (
     ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient, ReadValueDeploy, ReadValueInvalid,
     ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid, RecordedPublishedInvalid,
     RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedSendKeyedInvalid,
-    RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy, RepeatRerunTaskTransient,
-    RepeatRerunWorkflowDeploy, RepeatRerunWorkflowTransient, RepeatSendBatchDeploy, RepeatSendBatchTransient,
-    RepeatSendDeploy, RepeatSendTransient, RepeatSignalDeploy, RepeatSignalTransient, RepeatStartBatchDeploy,
-    RepeatStartBatchTransient, RepeatStartDeploy, RepeatStartTransient, ReplayTestDeploy, ReplayTestInvalid,
+    RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy,
+    RepeatRerunWorkflowDeploy, RepeatSendBatchDeploy,
+    RepeatSendDeploy, RepeatSignalDeploy, RepeatStartBatchDeploy,
+    RepeatStartDeploy, ReplayTestDeploy, ReplayTestInvalid,
     ReplayTestTransient, RerunTaskDeploy, RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid,
     RerunTaskKeyedTransient, RerunTaskTransient, RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy,
     RerunWorkflowKeyedInvalid, RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy,
@@ -1091,39 +1091,38 @@ type KeyedWorkflowRerunOutcome[R] = (
 # app.repeat: the answer of the first call if it committed, else the same request applied now
 type RepeatSendOutcome[R] = (
     Sent[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[RunLimitFull]
-    | NotSent[DeployError[RepeatSendDeploy]] | NotSent[TransientError[RepeatSendTransient]]
+    | NotSent[DeployError[RepeatSendDeploy]]
     | MaybeSent[R, LostReplyOnlyAsRepeat] | MaybeSent[R, OutcomeUnknowable]
 )
 type RepeatBatchSendOutcome[R] = (
     BatchSent[R] | NotSent[RepeatRefusedFirstCallNotCommitted] | NotSent[BatchItemRunLimitFull]
-    | NotSent[DeployError[RepeatSendBatchDeploy]] | NotSent[TransientError[RepeatSendBatchTransient]]
+    | NotSent[DeployError[RepeatSendBatchDeploy]]
     | MaybeBatchSent[R, LostReplyOnlyAsRepeat] | MaybeBatchSent[R, OutcomeUnknowable]
 )
 type RepeatStartOutcome[R] = (
     Started[R] | NotStarted[RepeatRefusedFirstCallNotCommitted] | NotStarted[RunLimitFull]
-    | NotStarted[DeployError[RepeatStartDeploy]] | NotStarted[TransientError[RepeatStartTransient]]
+    | NotStarted[DeployError[RepeatStartDeploy]]
     | MaybeStarted[R, LostReplyOnlyAsRepeat] | MaybeStarted[R, OutcomeUnknowable]
 )
 type RepeatBatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[RepeatRefusedFirstCallNotCommitted] | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[DeployError[RepeatStartBatchDeploy]] | NotStarted[TransientError[RepeatStartBatchTransient]]
+    | NotStarted[DeployError[RepeatStartBatchDeploy]]
     | MaybeBatchStarted[R, LostReplyOnlyAsRepeat] | MaybeBatchStarted[R, OutcomeUnknowable]
 )
 type RepeatSignalOutcome[S] = (
     Signaled[S] | NotSignaled[RepeatRefusedFirstCallNotCommitted] | _SignalTarget
-    | NotSignaled[DeployError[RepeatSignalDeploy]] | NotSignaled[TransientError[RepeatSignalTransient]]
+    | NotSignaled[DeployError[RepeatSignalDeploy]]
     | MaybeSignaled[S, LostReplyOnlyAsRepeat] | MaybeSignaled[S, OutcomeUnknowable]
 )
 type RepeatTaskRerunOutcome[R] = (
     Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RunLimitFull]
-    | NotRerun[DeployError[RepeatRerunTaskDeploy]] | NotRerun[TransientError[RepeatRerunTaskTransient]]
+    | NotRerun[DeployError[RepeatRerunTaskDeploy]]
     | MaybeRerun[R, LostReplyOnlyAsRepeat] | MaybeRerun[R, OutcomeUnknowable]
 )
 type RepeatWorkflowRerunOutcome[R] = (
     Rerun[R] | NotRerun[RepeatRefusedFirstCallNotCommitted] | _RerunSource | NotRerun[RerunSourceIsChild]
     | NotRerun[RunLimitFull] | NotRerun[DeployError[RepeatRerunWorkflowDeploy]]
-    | NotRerun[TransientError[RepeatRerunWorkflowTransient]] | MaybeRerun[R, LostReplyOnlyAsRepeat]
-    | MaybeRerun[R, OutcomeUnknowable]
+    | MaybeRerun[R, LostReplyOnlyAsRepeat] | MaybeRerun[R, OutcomeUnknowable]
 )
 type LostCall = (
     MaybeSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat] | MaybeBatchSent[EncodedTaskRunRef, LostReplyOnlyAsRepeat]
