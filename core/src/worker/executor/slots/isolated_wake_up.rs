@@ -540,6 +540,7 @@ async fn end_of_frame(
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::FeedWritten
         | ChildFrame::AttemptCall(_)
         | ChildFrame::HandlerStats(_)) => other,
     };

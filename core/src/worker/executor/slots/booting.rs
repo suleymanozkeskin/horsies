@@ -540,6 +540,7 @@ async fn boot_reply(
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_)
             | ChildFrame::NoticeEvents(_)
+            | ChildFrame::FeedWritten
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)

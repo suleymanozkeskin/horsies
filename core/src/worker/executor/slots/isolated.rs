@@ -1910,6 +1910,7 @@ async fn end_after_stop(
                     | ChildFrame::LoopBlocked(_)
                     | ChildFrame::HandlerStats(_)
                     | ChildFrame::NoticeEvents(_)
+                    | ChildFrame::FeedWritten
                     | ChildFrame::WakeUpEnded(_)
                     | ChildFrame::WakeUpEndNotWritten(_)
                     | ChildFrame::WakeUpCodeMissing(_)
