@@ -3769,7 +3769,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             // A started step has a retry due (or a lost attempt that a
             // later wake-up recovered): its next attempt runs now, and its
@@ -3896,7 +3896,7 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                self.recorded_outcome(step_seq)
+                self.recorded_step_outcome(step_seq)
             }
             InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
@@ -3996,7 +3996,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
@@ -4125,7 +4125,7 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                self.recorded_outcome(step_seq)
+                self.recorded_step_outcome(step_seq)
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
@@ -4400,7 +4400,7 @@ impl DurableContext {
     /// the record too: it gets the outcome that each replay gets.
     ///
     /// Errors: a record that cannot be read quarantines the run.
-    pub(super) fn recorded_outcome(
+    pub(super) fn recorded_step_outcome(
         &self,
         step_seq: i32,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
