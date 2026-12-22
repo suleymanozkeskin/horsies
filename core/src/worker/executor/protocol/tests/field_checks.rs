@@ -520,6 +520,7 @@ fn a_result_body_that_is_not_utf8_is_refused() {
 fn every_boot_cause_round_trips_with_any_detail() {
     let mut causes = vec![
         ReportedBootCause::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed,
         ReportedBootCause::ChildPoolSetupFailed,
         ReportedBootCause::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused,

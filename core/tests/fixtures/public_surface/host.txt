@@ -231,6 +231,8 @@ use RunWorkflow
 use STEP_STATEMENT_ROWS_MAXIMUM
 use SeenToken
 use SentCall
+use ServedApp
+use ServedDefinitions
 use SignalArrival
 use SignalDedup
 use SignalDelivery

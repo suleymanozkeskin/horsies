@@ -149,7 +149,7 @@ pub enum RefusalCode {
     ValueCodecRefused,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     EndHookTargetMaximumReached,
-    /// `PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads no file; the files are read at the first connect, so this shows at the first call that needs the database. `detail` names the source.
+    /// `PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads none of these files; they are read at the first connect, so this shows at the first call that needs the database. `detail` names the source.
     DatabaseConnectionSettingsUnreadable,
     /// A run limit of the definitions differs from the run limit that the database stores under its name (reuse time, behavior when full, key field or scope). `detail` names the field.
     RunLimitDefinitionConflict,

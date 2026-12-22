@@ -42,7 +42,7 @@ The coroutines of one child share one process, one event loop and one memory. On
 
 - A body must not block the event loop. Use `await` for I/O, or make the task a `def` task.
 - A `def` body in an `async` function (`time.sleep`, a blocking client) blocks the loop.
-- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`.
+- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`. The encode of the returned value runs on the loop and counts too: return a very large value from a `def` task or an isolated task.
 - `sys.exit()` in a body is an exception of that body: only its attempt ends, with `UNHANDLED_EXCEPTION`. `os._exit()` ends the child and every run in it.
 - The codes that the runs of a killed child get are in [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
 

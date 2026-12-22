@@ -117,6 +117,7 @@ impl CheckProblemCode {
             | C::ErrorCodeTextInvalid
             | C::ErrorCodeRepeated
             | C::ErrorCodeReserved
+            | C::ErrorDataMemberReserved
             | C::TypeCannotCrossWire
             | C::RetryCodeNotDeclaredByTask
             | C::RetryCodeNamedTwice
@@ -382,6 +383,7 @@ impl CheckProblemCode {
             CheckProblemCode::WaitTargetsNotDeclared => CheckOrigin::Client,
             CheckProblemCode::OnStopRequestOnSharedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::NameTextInvalid => CheckOrigin::CoreStatic,
+            CheckProblemCode::ErrorDataMemberReserved => CheckOrigin::Client,
         }
     }
 }

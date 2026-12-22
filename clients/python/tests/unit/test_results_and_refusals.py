@@ -441,6 +441,11 @@ def _filter_workflow_runs(now: datetime) -> RunFilter:
     return RunFilter.workflow_runs(workflow='order', state=WorkflowRunStateCode.ACTIVE, before=now)
 
 
+def test_a_run_list_by_state_and_by_end_at_once_is_a_defect() -> None:
+    with pytest.raises(horsies.HorsiesDefect, match='state and end exclude each other'):
+        RunFilter.workflow_runs(state=WorkflowRunStateCode.ACTIVE, end=horsies.RunEndKind.FAILED)  # pyright: ignore[reportCallIssue]  # SAFETY: no overload takes both; the test gives both on purpose
+
+
 def _filter_quarantined(now: datetime) -> RunFilter:
     return RunFilter.quarantined(workflow='order', reasons=frozenset({QuarantineReason.WORKFLOW_CODE_RAISED}), before=now)
 

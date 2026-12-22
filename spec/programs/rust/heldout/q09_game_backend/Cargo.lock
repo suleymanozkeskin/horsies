@@ -21,6 +21,7 @@ dependencies = [
  "chrono-tz",
  "horsies-derive",
  "serde",
+ "tokio",
  "tokio-postgres",
  "uuid",
 ]
@@ -46,6 +47,10 @@ dependencies = [
 
 [[package]]
 name = "serde_derive"
+version = "1.0.0"
+
+[[package]]
+name = "tokio"
 version = "1.0.0"
 
 [[package]]

@@ -57,6 +57,7 @@ A worker gives a run more isolation than it asked for, never less.
 - A worker with no shared group, but with an isolated group, claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
 - A run of an isolated task is never claimed into a shared seat.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+- The retry of an attempt that ended with `TASK_STUCK`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. It waits until a worker with an isolated group serves its queue. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
 

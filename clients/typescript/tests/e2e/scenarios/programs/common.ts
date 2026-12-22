@@ -16,12 +16,13 @@ import {
 } from "../../../../horsies/src/index.ts";
 import { parseWithAcorn } from "../../../../horsies/src/check/acorn_parser.ts";
 import { scanBody } from "../../../../horsies/src/check/body_scan.ts";
+import type { SourceSite } from "../../../../horsies/src/engine/caller_site.ts";
+import { readSourceFile } from "../../../../horsies/src/engine/source_text.ts";
 import {
-  identifierForm,
   matchCall,
+  targetCandidates,
   unresolvedTargetReason,
   type SeenCallSites,
-  type TargetCandidates,
 } from "../../../../horsies/src/engine/wait_targets.ts";
 
 import type { AttemptFacts } from "../ledger.ts";
@@ -198,6 +199,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
 
   type NamedDefinition = {
     readonly name: string;
+    readonly _site?: SourceSite | undefined;
   };
 
   type MutableDurable = {
@@ -216,13 +218,7 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
   const taskTargets = internal._tasks.map((task) => task._definition);
   const workflowTargets = internal._workflows.map((workflow) => workflow._definition);
 
-  const candidates: TargetCandidates = {
-    tasks: taskTargets.map((definition) => ({ name: definition.name, identifierForm: identifierForm(definition.name) })),
-    workflows: workflowTargets.map((definition) => ({
-      name: definition.name,
-      identifierForm: identifierForm(definition.name),
-    })),
-  };
+  const candidates = targetCandidates({ tasks: taskTargets, workflows: workflowTargets }, readSourceFile);
 
   for (const workflow of internal._workflows) {
     if (workflow._kind !== "DURABLE_FUNCTION") {

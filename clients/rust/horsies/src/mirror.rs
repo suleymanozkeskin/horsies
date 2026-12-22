@@ -2470,6 +2470,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask => {
             Some(CheckProblemCode::OnStopRequestOnSharedTask)
         }
+        horsies_core::check::CheckProblemCode::ErrorDataMemberReserved => None,
     }
 }
 

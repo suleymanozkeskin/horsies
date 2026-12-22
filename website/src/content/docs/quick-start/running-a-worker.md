@@ -178,7 +178,7 @@ See [CLI Reference](/horsies/cli/) for the output of each exit code.
 
 ## Run It from Your Own Program
 
-`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path.
+`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path. Serve one app in one program: a child takes no run when it reaches the `serve` of another app. See [The Files of a Running Worker](/horsies/workers/worker-architecture/#the-files-of-a-running-worker).
 
 The worker child processes import the same locator. Keep the import of `app.py` free of work that must not run in each child.
 

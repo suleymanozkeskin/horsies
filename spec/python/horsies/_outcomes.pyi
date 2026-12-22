@@ -819,13 +819,6 @@ class NoOutputYet:
     @property
     def state(self) -> TaskRunStateCode: ...
 
-@final
-class RunEndedValueTooLarge:
-    """`ChangeOf.end`: the run ended with a value over the recorded-value limit; read it outside with `app.wait`."""
-    __match_args__ = ("end",)
-    @property
-    def end(self) -> RunEndKind: ...
-
 # --- ops.replay_test and ops.check_live
 
 @final
@@ -1625,17 +1618,17 @@ type RecordedPublishedOutcome[V] = (
 # The answers of ChangeOf members inside ctx.wait_first and ctx.wait_all
 type TaskEndChange[T, E] = (
     Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]]
-    | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp]
+    | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | NotRead[WaitTargetRunsInsideWakeUp]
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type DurableEndChange[T, E] = (
     Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
-    | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased]
+    | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotRead[ValueErased]
     | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type GraphEndChange[T] = (
     Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]]
-    | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge
+    | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet]
     | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 )
 type StateChange = Seen[WorkflowRunState] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
@@ -1684,7 +1677,7 @@ type AnyOutcome = (
     | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
     | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
-    | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
+    | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
     | First[object] | Second[object] | Third[object] | Fourth[object]
     | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]

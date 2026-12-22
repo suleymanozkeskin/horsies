@@ -46,6 +46,7 @@ use crate::host::call_name::ContextCallName;
 use crate::operations::sends::signals::SignalWorkflowError;
 use crate::operations::CallName;
 use crate::refusal::RefusalCode;
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
@@ -628,6 +629,7 @@ impl DurableContext {
         .await
         .map_err(BrokerError::from)?;
         tx.commit(deadline).await.map_err(BrokerError::from)?;
+        crash_site(CrashPoint::AfterRecordedCallCommit);
         self.next_ended_rank = rank + 1;
         self.failed_steps = failed_steps;
         self.note_owed_notices();

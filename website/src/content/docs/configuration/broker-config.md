@@ -16,7 +16,7 @@ from horsies import Database
 
 database = Database(
     url="postgresql://horsies:secret@db.example.com:5432/horsies",
-    pool_size=5,
+    pool_size=15,
     acquire_timeout=timedelta(seconds=30),
     recycle_after=timedelta(minutes=30),
     tcp_user_timeout=timedelta(seconds=30),
@@ -27,7 +27,7 @@ database = Database(
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `url` | required | The PostgreSQL URL of the horsies database. It starts with `postgresql://` or `postgres://`. horsies never logs it. |
-| `pool_size` | 5 | The size of the connection pool of the process. |
+| `pool_size` | 15 | The most connections that the pool of the process opens: 1 or more. |
 | `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |

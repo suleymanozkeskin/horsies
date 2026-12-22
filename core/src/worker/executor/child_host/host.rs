@@ -52,6 +52,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
 use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
+use crate::worker::served_app::{served_app_refusal, ServedApp};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
@@ -124,6 +125,10 @@ pub struct ChildHostFacts {
     /// of its core ([`HostCoreWatch`]). A Rust binary gives
     /// [`HostCoreWatch::NoHostCore`]. A handler child does not read it.
     pub host_core: HostCoreWatch,
+    /// The app that the program of this child serves
+    /// ([`crate::client::ClientCore::served_app`]). A child that serves
+    /// another app than its worker reports a failed boot and takes no work.
+    pub served_app: ServedApp,
 }
 
 /// What a child does with the log level of its init frame (the worker's
@@ -973,6 +978,15 @@ fn boot_and_serve(
     match std::mem::replace(&mut app.host.log_setup, ChildLogSetup::NoSetup) {
         ChildLogSetup::NoSetup => {}
         ChildLogSetup::Install(install) => install(init.log_level),
+    }
+    if let Err(another) = served_app_refusal(&init.served_app, &app.host.served_app) {
+        tracing::error!(error = %another, "{another}");
+        return boot_failed(
+            socket,
+            ReportedBootCause::AnotherAppServed,
+            "AnotherAppServed",
+            &another.to_string(),
+        );
     }
     match hosted_child(init.child_kind) {
         HostedChild::Task(kind) => boot_and_serve_tasks(app, socket, reader, init, kind),
@@ -1950,6 +1964,70 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("the first parent frame was not an init frame")),
             "{lines:?}"
+        );
+    }
+
+    /// An init frame of an isolated child for a worker that serves the task
+    /// `task_name`.
+    fn init_of_worker(task_name: &str) -> InitFrame {
+        let meta = serde_json::json!({
+            "kind": "init",
+            "protocol": PROTOCOL_VERSION,
+            "program": {"kind": "host"},
+            "log_level": "info",
+            "database": null,
+            "process_name": "horsies-child",
+            "child_kind": {"kind": "isolated", "pool": {"min_size": 0, "max_size": 1, "check": false}},
+            "start_hook": {"kind": "no_start_hook"},
+            "stored_value_limit_bytes": 1_048_576,
+            "sends_and_starts": "allowed",
+            "notice_forwarding": "not_forwarded",
+            "ended_spans": {"kind": "no_spans"},
+            "served_app": {"kind": "of_client", "definitions": [
+                {"kind": "task", "name": task_name, "fields": {"timeout": "0123456789abcdef"}},
+            ]},
+        })
+        .to_string();
+        let raw = frame_bytes(&meta, b"");
+        let (ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+        theirs.write_all(&raw).expect("the parent side writes");
+        read_init(&ours, &mut FrameReader::new()).expect("the init frame is read")
+    }
+
+    /// The program of a child reached the `serve` of another app: the child
+    /// reports the tasks that differ, takes no run and never reports ready.
+    #[test]
+    fn a_child_that_serves_another_app_than_its_worker_reports_it_and_serves_nothing() {
+        let init = init_of_worker("orders");
+        let app = ChildApp {
+            code: AppCode::of_tasks(crate::core::TaskRegistry::new()),
+            host: ChildHostFacts {
+                hostname: "another-app".to_owned(),
+                log_setup: ChildLogSetup::NoSetup,
+                body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
+                handler_child: HandlerChildApp::without_handlers(),
+                event_loop: EventLoopWatch::RuntimeOnly,
+                exit: ProcessExit::Standard,
+                host_core: HostCoreWatch::NoHostCore,
+                served_app: init_of_worker("invoices").served_app,
+            },
+        };
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        let exit = boot_and_serve(app, &ours, FrameReader::new(), &init);
+        assert_eq!(exit, ChildHostExit::BootFailed);
+        let mut reader = FrameReader::new();
+        let mut parent = &theirs;
+        let Ok(raw) = read_frame(&mut parent, &mut reader) else {
+            panic!("the child wrote no frame");
+        };
+        let Ok(ChildFrame::BootFailed(report)) = decode_child_frame(&raw.meta, raw.body) else {
+            panic!("the first frame of the child is no boot failure");
+        };
+        assert_eq!(report.cause, ReportedBootCause::AnotherAppServed);
+        let detail = report.detail.as_str();
+        assert!(
+            detail.contains("\"orders\"") && detail.contains("\"invoices\""),
+            "{detail}"
         );
     }
 

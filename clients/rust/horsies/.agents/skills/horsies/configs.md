@@ -66,10 +66,10 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once (`invalid.problems`).
 - A client with no `worker` only sends, reads and commands. A client with a `worker` can also `serve()`.
-- `Database::new(url)` has builder calls: `.pool_size(5)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
+- `Database::new(url)` has builder calls: `.pool_size(15)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
-- `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
+- `app.close().await` closes the connections. There is no close on drop. A call after it, or in flight, is a defect, also on a client made from this one.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
 - `horsies::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
 
@@ -121,8 +121,9 @@ How a worker starts in Rust:
   `Client::create` only records that the process is a child. `serve()` runs the child. Every path of `main` that child arguments take must reach `serve()`, or `horsies::cli::run`.
   Build the client first in `main`, before work that has side effects, in the worker and in every child.
 - Register `app.ops().on_notice(handler)` before `serve`. A call with no worker, after `serve` started, or as the 33rd handler is a defect.
-- Form 1: `horsies::cli::run(client)` is the command line of the binary (`worker`, `check`, `check --live`). It serves worker children too: it hands a child process to the child host before it reads the command line.
-  Call it from a plain `fn main` with the blocking client. It closes the client before it returns.
+- Form 1: `horsies::cli::create_and_run(definitions, config)` is the command line of the binary (`worker`, `check`, `check --live`). It creates the blocking client and serves worker children too: it hands a child process to the child host before it reads the command line.
+  Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` prints its problems: `check` exits 2, `worker` exits 1.
+  `horsies::cli::run(client)` is the same for a client that you created yourself, for example to register a notice handler.
 - Form 2: your own `main` calls `serve` and maps its refusal to an exit code with `WorkerExitCode::of_serve_reason`.
 
 ```rust
@@ -136,13 +137,7 @@ fn main() -> ExitCode {
         return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
     let config = Config::new(Database::new(&database_url)).worker(full_worker());
-    match horsies::blocking::Client::create(definitions(), config) {
-        Ok(client) => horsies::cli::run(client),
-        Err(invalid) => {
-            eprintln!("invalid config: {:?}", invalid.problems);
-            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
-        }
-    }
+    horsies::cli::create_and_run(definitions(), config)
 }
 ```
 
@@ -279,7 +274,7 @@ A real codec encrypts with a key that it derives from `context.root` (the root o
 
 ## Commands and checks in CI
 
-The Rust client has no installed `horsies` command. The commands come from `horsies::cli::run` in your binary (see above). A test or a program can call the library:
+The Rust client has no installed `horsies` command. The commands come from `horsies::cli::create_and_run` in your binary (see above). A test or a program can call the library:
 
 | Need | Call |
 |---|---|
@@ -344,7 +339,7 @@ Registered task bodies run in the test process, with no child process.
 | `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. |
-| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. |
+| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body` and `with_database_step_body` are the other forms. |
 
 A crash point is a place where the engine can die: `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `ChildProcessDiesInBody`, `BeforeEndCommit`, `AfterEndCommit`,

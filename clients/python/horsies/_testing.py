@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
@@ -20,6 +21,7 @@ from horsies._outcomes import Err, Ok, TaskResult
 from horsies._reasons import (
     CallName,
     DeployError,
+    HorsiesDefect,
     InvalidCall,
     InvalidCallCode,
     ReasonSubject,
@@ -185,13 +187,28 @@ class TestRuntime:
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
-        _ = (kind, error, trace)
-        await self.close()
+        _ = (kind, trace)
+        await self._end(failure=error)
 
     async def close(self) -> None:
         """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
-        at the end of the block."""
+        at the end of the block.
+
+        Raises:
+            HorsiesDefect: a fault that the test armed never happened, or another armed fault replaced it before it
+                happened. A test that already failed keeps its own exception: the faults are one line on stderr then.
+        """
+        await self._end(failure=sys.exception())
+
+    async def _end(self, *, failure: BaseException | None) -> None:
+        """Closes the runtime, then reports the armed faults that never happened. `failure`: what ended the test."""
+        faults = self._core.faults_not_met()
         await self._core.close_async()
+        if faults is None:
+            return
+        if failure is None:
+            raise HorsiesDefect('TestRuntime', faults)
+        sys.stderr.write(f'horsies test runtime: {faults}\n')
 
     @property
     def app(self) -> AsyncHorsies:

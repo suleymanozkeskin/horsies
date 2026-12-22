@@ -504,6 +504,38 @@ async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_a_fault_that_never_happened_is_a_defect_at_the_end_of_the_runtime(db_url: str) -> None:
+    with pytest.raises(horsies.HorsiesDefect, match='crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply'):
+        async with await _open_rt(db_url) as rt:
+            rt.crash_at(horsies.CrashPoint.AFTER_QUARANTINE_COMMIT)
+            rt.lose_next_reply(horsies.CallName.SIGNAL)
+            assert isinstance(await rt.app.send(_double_task, 5), horsies.Sent)
+            await _idle(rt)
+    replaced = await _open_rt(db_url)
+    replaced.crash_at(horsies.CrashPoint.AFTER_QUARANTINE_COMMIT)
+    replaced.crash_at(horsies.CrashPoint.AFTER_CLAIM_COMMIT)
+    assert isinstance(await replaced.app.send(_double_task, 5), horsies.Sent)
+    await _idle(replaced)
+    with pytest.raises(horsies.HorsiesDefect, match='the crash point AFTER_QUARANTINE_COMMIT') as raised:
+        await replaced.close()
+    assert 'AFTER_CLAIM_COMMIT' not in raised.value.cause
+    await replaced.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_test_that_failed_keeps_its_own_exception_when_a_fault_never_happened(
+    db_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(AssertionError, match='planned'):
+        async with await _open_rt(db_url) as rt:
+            rt.crash_at(horsies.CrashPoint.AFTER_QUARANTINE_COMMIT)
+            raise AssertionError('planned')
+    assert 'the crash point AFTER_QUARANTINE_COMMIT' in capsys.readouterr().err
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_crash_and_lost_reply_repeat(db_url: str) -> None:
     """`crash_at`, `lose_next_reply` (repaired in the call), `lose_worker`, and `with_body` stand-ins work end-to-end."""
     async with await _open_rt(db_url) as rt:

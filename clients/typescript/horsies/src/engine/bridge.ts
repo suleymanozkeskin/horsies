@@ -499,6 +499,7 @@ export interface NativeCoreTestRuntime {
   crashAt(point: string): NativeEnvelope<undefined>;
   loseNextReply(call: string): NativeEnvelope<undefined>;
   loseReplyUntilGiveUp(call: string): NativeEnvelope<undefined>;
+  faultsNotMet(): NativeEnvelope<string | null | undefined>;
   withBody(
     taskName: string,
     body: (callId: bigint, arg: NativeTaskInvocation) => void,
@@ -703,6 +704,7 @@ export interface BridgeAddon {
   serveChild(
     socketFd: number,
     workerPid: number,
+    client: NativeCoreClient,
     codeManifestJson: string,
     callbacks: NativeHostCallbacks | null,
     noticeHandlerNames: ReadonlyArray<string>,

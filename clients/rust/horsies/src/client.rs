@@ -67,7 +67,7 @@ impl std::fmt::Debug for SecretUrl {
     }
 }
 
-/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -2149,8 +2149,8 @@ impl Client {
             crate::compile::PanicStrategy::of_this_build(),
         )
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }

@@ -50,6 +50,10 @@ pub enum MismatchSeen {
 pub enum BootFailureCause {
     /// Repeats: the app or a task module could not be imported.
     AppLoadFailed,
+    /// Repeats: the program of the child serves another app than the worker.
+    /// A program that serves two apps, and files that changed under a running
+    /// worker, give this; the detail names the definitions that differ.
+    AnotherAppServed,
     /// Repeats: the child could not set up its connection pool. Can clear
     /// after the first start while another child of its execution class
     /// serves (`kind_at_failure`).
@@ -88,6 +92,7 @@ impl BootFailureCause {
     pub fn kind(self) -> CauseKind {
         match self {
             Self::AppLoadFailed
+            | Self::AnotherAppServed
             | Self::ChildPoolSetupFailed
             | Self::TaskLoopCreateFailed
             | Self::SpawnFailed
@@ -103,6 +108,7 @@ impl From<ReportedBootCause> for BootFailureCause {
     fn from(cause: ReportedBootCause) -> Self {
         match cause {
             ReportedBootCause::AppLoadFailed => Self::AppLoadFailed,
+            ReportedBootCause::AnotherAppServed => Self::AnotherAppServed,
             ReportedBootCause::ChildPoolSetupFailed => Self::ChildPoolSetupFailed,
             ReportedBootCause::ResourceShortage(errno) => Self::ResourceShortage(errno),
             ReportedBootCause::TaskLoopCreateFailed => Self::TaskLoopCreateFailed,
@@ -115,6 +121,9 @@ impl fmt::Display for BootFailureCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AppLoadFailed => f.write_str("the app or a task module could not be imported"),
+            Self::AnotherAppServed => {
+                f.write_str("the program of the child serves another app than the worker")
+            }
             Self::ChildPoolSetupFailed => {
                 f.write_str("the child could not set up its database connection pool")
             }
@@ -417,6 +426,7 @@ fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
             }
         }
         BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed
         | BootFailureCause::LostBeforeReady { .. }
@@ -441,6 +451,7 @@ fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
             ..
         }
         | BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
         | BootFailureCause::ChildPoolSetupFailed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed

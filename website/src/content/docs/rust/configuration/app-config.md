@@ -41,7 +41,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 - `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
 - horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
-- `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
+- `app.close().await` closes the connections. There is no close on drop. A call after it, or in flight, is a defect, also on a client made from this one.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
 - `horsies::blocking::Client::create(definitions, config)` is the blocking twin with the same arguments; it has `client.close()` and `client.serve()`.
 
@@ -147,7 +147,7 @@ is `app.feed()`. See [Event Handlers](/horsies/rust/monitoring/event-handlers/) 
 
 - Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 - The impl of every task, durable function and graph carries `#[horsies::task]` or `#[horsies::workflow]`. `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
-- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::run(client)` for its commands. See [CLI Reference](/horsies/rust/cli/).
+- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::create_and_run(definitions, config)` for its commands. See [CLI Reference](/horsies/rust/cli/).
 
 ## Queues
 

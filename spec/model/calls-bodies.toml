@@ -77,6 +77,17 @@ blocking = true
 outcomes = ["StopRequested", "NoStopRequest"]
 
 [[call]]
+id = "attempt.spawn"
+capability = ["ATT-6"]
+surfaces = ["attempt"]
+name = "spawn"
+family = "value"
+languages = ["rust"]
+inputs = [{ name = "name", type = "text" }, { name = "future", type = "a future" }]
+returns = "the handle of the started work, or SpawnRefused (AttemptEnded, TooMuchWork, NoRun)"
+note = "The work belongs to the attempt: the attempt ends only after it ended, it has the cancel grace after the return of the body, and a cancel and a timeout stop it. Python tracks the asyncio tasks of a body and TypeScript its timers, so they need no call."
+
+[[call]]
 id = "attempt.run"
 capability = ["ATT-7"]
 surfaces = ["attempt"]
@@ -481,7 +492,7 @@ name = "end"
 family = "member"
 targets = ["task"]
 inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "task_run_end"]
 
 [[call]]
@@ -492,7 +503,7 @@ name = "end"
 family = "member"
 targets = ["durable"]
 inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]
@@ -503,7 +514,7 @@ name = "end"
 family = "member"
 targets = ["graph"]
 inputs = [{ name = "run", type = "GraphRunRef[In, T]" }]
-outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]

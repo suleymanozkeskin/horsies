@@ -361,6 +361,72 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fault_that_never_happened_is_a_defect_after_a_body_that_worked() {
+    let database = TestDatabase::create().await;
+    let url = database.url().to_owned();
+    // The defect is a panic of the thread that runs the test runtime.
+    let ended = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        std::thread::spawn(move || {
+            let _scope: Result<(), TestRuntimeReason> = runtime.block_on(TestRuntime::run(
+                defs(),
+                TestSettings::new(url),
+                async |rt| {
+                    rt.crash_at(CrashPoint::AfterQuarantineCommit);
+                    rt.lose_next_reply(CallName::Signal);
+                    rt.run_until_idle(100).await.expect("run_until_idle");
+                    Ok(())
+                },
+            ));
+        })
+        .join()
+    })
+    .await
+    .expect("the waiting task ends");
+    let payload = ended.expect_err("an armed fault that never happened is a defect");
+    let defect = payload
+        .downcast::<HorsiesDefect>()
+        .expect("the panic is a defect of horsies");
+    assert_eq!(defect.subject, "TestRuntime::run");
+    assert!(
+        defect
+            .cause
+            .contains("the crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply"),
+        "{}",
+        defect.cause
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_failed_keeps_its_failure_when_a_fault_never_happened() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), String> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()),
+        async |rt| {
+            rt.crash_at(CrashPoint::AfterQuarantineCommit);
+            Err(BodyFailure("planned".to_owned()))
+        },
+    )
+    .await
+    .map_err(|BodyFailure(text)| text);
+    assert_eq!(scope, Err("planned".to_owned()));
+}
+
+/// The failure of a test body, in words.
+struct BodyFailure(String);
+
+impl From<TestRuntimeReason> for BodyFailure {
+    fn from(reason: TestRuntimeReason) -> BodyFailure {
+        BodyFailure(format!("{reason:?}"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reply_lost_until_give_up_answers_maybe_sent_and_its_text_repairs_the_send() {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(

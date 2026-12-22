@@ -48,6 +48,7 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker::served_app::{ServedApp, ServedDefinitions};
 use crate::worker_manifest::EventHandlers;
 
 /// The subject of the call, after the guards, the check that the client of
@@ -522,6 +523,15 @@ impl ClientCore {
     /// The `attempt.app` of the attempts of the worker of this client.
     pub(crate) fn attempt_app(&self) -> AttemptApp {
         AttemptApp::OfClient(self.attempt_app_facts())
+    }
+
+    /// The app that this client serves: its definitions. The worker process
+    /// and each of its children read it here, so the two compare the same
+    /// facts.
+    pub fn served_app(&self) -> ServedApp {
+        ServedApp::OfClient(Arc::new(ServedDefinitions::of(
+            self.checked().definitions(),
+        )))
     }
 
     /// The connected client for the call `call`.

@@ -291,6 +291,7 @@ fn a_ready_frame_of_another_version_is_a_protocol_mismatch() {
 fn a_cause_that_repeats_counts_up_to_the_bound() {
     let mut counts = BootCounts::default();
     let cause = BootFailureCause::AppLoadFailed;
+    assert_eq!(BootFailureCause::AnotherAppServed.kind(), cause.kind());
     assert_eq!(
         counts.after_failure(cause, POOL_ALONE_AT_START, 0),
         BootDecision::Retry {

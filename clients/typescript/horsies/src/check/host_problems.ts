@@ -44,7 +44,8 @@ export type ClientCheckCode =
   | "NEW_SEGMENT_OF_ANOTHER_WORKFLOW"
   | "APP_IMPORT_RAISED"
   | "TEXT_NOT_UTF8"
-  | "WAIT_TARGETS_NOT_DECLARED";
+  | "WAIT_TARGETS_NOT_DECLARED"
+  | "ERROR_DATA_MEMBER_RESERVED";
 
 /** The wire object of a host problem. `site`: `null` when the client has no place for it. */
 export interface HostProblemDto {

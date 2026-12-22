@@ -156,7 +156,7 @@ export type DeployCode =
   | "VALUE_CODEC_REFUSED"
   /** The cluster has the most distinct end hook targets it takes. */
   | "END_HOOK_TARGET_MAXIMUM_REACHED"
-  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads no file, so this shows at
+  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads none of them, so this shows at
    * the first call that needs the database. `detail` names the source. */
   | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
   | "RUN_LIMIT_DEFINITION_CONFLICT"
@@ -1675,7 +1675,8 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
+ * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`.
+ * - `70` `WORKER_DEFECT`: a defect ended the worker, for example a service loop of it that died. The settings were accepted, and a start of the worker again can repair it; 70 is `EX_SOFTWARE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
   | "CONFIG_INVALID"
@@ -1684,7 +1685,8 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "USAGE_INVALID";
+  | "USAGE_INVALID"
+  | "WORKER_DEFECT";
 
 // =====================================================================================================================
 // Events: one family for `app.history` and `app.feed` (each event is written once and never changes)
@@ -1991,13 +1993,17 @@ export interface Sent<R = AnyTaskRunRef> extends Outcome<"SENT"> {
 export interface NotSent<Why extends Reason = NotSentReason> extends Outcome<"NOT_SENT"> {
   readonly reason: Why;
 }
+/** The `toText` of a `MAYBE_…`: the text of the lost call, to store for a later repair. A `MAYBE_…` whose reason is
+ * `OutcomeUnknowable` has none, because no call takes such a text. */
+type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => string : undefined;
+
 /** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
  * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
 export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** (keyed calls only) The key names a run made from another request. `run` is that run. */
@@ -2025,7 +2031,7 @@ export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = M
   extends Outcome<"MAYBE_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** Every item of the batch committed in one transaction: one `Started` per item, in input order. */
@@ -2064,7 +2070,7 @@ export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Out
 export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatedSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [phantom]?: (sent: S) => S;
   readonly [repeatOutcome]: Rep;
 }
@@ -2094,7 +2100,6 @@ export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, W
   extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
   readonly [phantom]?: (sent: S) => S;
 }
 
@@ -2114,7 +2119,7 @@ export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason
   extends Outcome<"MAYBE_RERUN"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2500,10 +2505,6 @@ export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
 export interface NoOutputYet extends Outcome<"NO_OUTPUT_YET"> {
   readonly state: TaskRunStateCode;
 }
-/** (`ChangeOf.end`) The run ended with a value over the recorded-value limit; read it outside with `app.wait`. */
-export interface RunEndedValueTooLarge extends Outcome<"RUN_ENDED_VALUE_TOO_LARGE"> {
-  readonly end: RunEndKind;
-}
 
 // ── ops.replayTest, ops.checkLive ────────────────────────────────────────────────────────────────────────────────────
 
@@ -2666,7 +2667,7 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
   extends Outcome<"MAYBE_BATCH_SENT"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2788,7 +2789,7 @@ export interface MaybeBatchStarted<
 > extends Outcome<"MAYBE_BATCH_STARTED"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -3896,7 +3897,6 @@ export type ChangeOfApi = {
     | Completed<O>
     | E
     | NotCompleted<TaskRunEndReason>
-    | RunEndedValueTooLarge
     | NotRead<WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -3907,7 +3907,6 @@ export type ChangeOfApi = {
     | Completed<O>
     | E
     | NotCompleted<WorkflowRunEndReason>
-    | RunEndedValueTooLarge
     | NotRead<ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -3917,7 +3916,6 @@ export type ChangeOfApi = {
   ): WaitMember<
     | Completed<O>
     | NotCompleted<WorkflowRunEndReason | EndJoinNotMet>
-    | RunEndedValueTooLarge
     | NotRead<ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -4642,7 +4640,7 @@ export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReaso
 
 /** The horsies database. horsies never writes `url` to a log.
  * - `url`: required PostgreSQL connection URL.
- * - `poolSize`: max pooled connections (default 5).
+ * - `poolSize`: the most connections of the pool of the process (default 15).
  * - `acquireTimeout`: max wait to acquire a connection from the pool (default 30 s).
  * - `recycleAfter`: max age before a pooled connection is recycled (default 30 minutes).
  * - `tcpUserTimeout`: TCP retransmit timeout on database sockets (default 30 s).
@@ -4969,7 +4967,8 @@ export type CheckProblemCode =
   | "APP_DATABASE_NAME_REPEATED"
   | "RECORD_UNION_MEMBERS_OVERLAP"
   | "WAIT_TARGETS_NOT_DECLARED"
-  | "NAME_TEXT_INVALID";
+  | "NAME_TEXT_INVALID"
+  | "ERROR_DATA_MEMBER_RESERVED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -5247,17 +5246,19 @@ export type RunFilterApi = {
   /** Open or not-completed task runs (completed task runs are read from the feed). `task`: a definition or a name. */
   taskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilter;
   /** Workflow runs. `workflow`: a definition (one version) or a name (every version). */
   workflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilter;
   /** Quarantined workflow runs. `reasons` absent: every reason. */
   quarantined(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
@@ -5613,11 +5614,12 @@ export type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
     : TaskRunStateCode | WorkflowRunStateCode;
 
 export type HorsiesApi = {
-  /** Checks the configuration and the definitions, with no I/O. `worker` absent: a process that only sends.
+  /** Checks the configuration and the definitions. It reads the source files that declare the definitions, and no
+   * database. `worker` absent: a process that only sends.
    * `scheduler` absent: no scheduler. `giveUpAfter` (0 or more, default 5 s; zero is one try): how long a call
    * repeats a lost write and retries a passing fault, always with the same run id. `valueCodec` absent: values are stored as they are.
    * `refuseSendsAndStarts`: this process refuses sends, starts, signal-or-starts and reruns
-   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). It reads no file. */
+   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). */
   create(
     definitions: Definitions,
     options: {
@@ -5653,7 +5655,12 @@ export type CrashPoint =
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
   | "AFTER_FRONTIER_COMMIT"
+  /** Right after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its
+   * record. */
+  | "AFTER_RECORDED_CALL_COMMIT"
   | "BEFORE_DATABASE_STEP_COMMIT"
+  /** Right after a durable run moved to its next segment. */
+  | "AFTER_SEGMENT_COMMIT"
   | "AFTER_QUARANTINE_COMMIT"
   /** Right after a run commits its end, before the local notices. */
   | "AFTER_RUN_END_BEFORE_NOTICE";
@@ -5690,7 +5697,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the step count. `maxSteps`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxSteps: number }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. */
+   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
+   * before it happened, is a `HorsiesDefect` after the close. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5726,7 +5734,7 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
   | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
   | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
   | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
@@ -8450,7 +8458,8 @@ export type valuesOfApi = {
 };
 export type checkApi = {
   /** The checks of `horsies check`, from code, with no worker and no database: every definition, every graph builder on
- * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. Pure. */
+ * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. It
+ * reads the source files that declare the definitions. */
   (definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig>;
 };
 

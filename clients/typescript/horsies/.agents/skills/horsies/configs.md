@@ -63,10 +63,10 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 }
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
+- `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
   `logStatements: true` logs each SQL statement of the client as one INFO record on the `horsies.sql` logger.
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
@@ -204,6 +204,7 @@ The CLI has no installation reset.
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that died. Start it again. |
 
 `horsies worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.
 `serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
@@ -267,7 +268,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.loseNextReply(callName)` | Commit the next call of that name and lose one reply. The library repairs it inside the call. |
-| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. |
+| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.withBody(task, standIn)` | Replace a task body in this runtime with a stand-in function. |
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),

@@ -40,7 +40,7 @@ use horsies_core::host::{
     DurableStepOutcome, DurableTaskRequest, EventHandlerSet, EventLoopWatch, GraphBlueprint,
     GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, HandlerChildApp, HandlerSpanSource, HostCoreWatch, RawTaskResult,
-    RegisteredTask, ResultBlocks, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    RegisteredTask, ResultBlocks, ServedApp, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     WorkflowCode, WorkflowCodeKey, WorkflowDefinitionError, WorkflowVersionNumber,
 };
 use horsies_core::manifest::core_database_url;
@@ -506,10 +506,11 @@ pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
 
 /// The app of the child program: the code of the app, and the facts of a
 /// Rust binary (no log setup, the body spans of the worker's setting, no handler, the Rust runtime's
-/// loop only, the standard exit, no host core).
+/// loop only, the standard exit, no host core). `served_app` is the app that the client of this program
+/// serves: the child compares it with the app of its worker.
 ///
 /// Errors: the refusal of a registration.
-pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
+pub fn child_app(served_app: ServedApp) -> Result<ChildApp, OutsideAppRefused> {
     Ok(ChildApp {
         code: AppCode::new(app_code_parts()?),
         host: ChildHostFacts {
@@ -524,6 +525,7 @@ pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            served_app,
         },
     })
 }
