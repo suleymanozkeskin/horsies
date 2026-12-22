@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useFeedStream } from '@/hooks/use-feed-stream';
+import type { TopicKey } from '@/lib/feed-concerns';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -46,6 +47,7 @@ describe('the feed stream', () => {
     );
     const client = new QueryClient();
     client.setQueryData(['tasks'], 'old');
+    client.setQueryData(['workflows'], 'kept');
     client.setQueryData(['meta'], 'kept');
     const refreshed = vi.spyOn(client, 'invalidateQueries');
 
@@ -55,10 +57,10 @@ describe('the feed stream', () => {
     expect(result.current).toBe('following');
     expect(urls[0]).not.toContain('after');
     expect(urls[1]).toContain('after=fp_1');
-    const predicate = refreshed.mock.calls[0]?.[0]?.predicate;
-    expect(predicate?.({ queryKey: ['tasks'] } as never)).toBe(true);
-    expect(predicate?.({ queryKey: ['workflows'] } as never)).toBe(false);
-    expect(predicate?.({ queryKey: ['meta'] } as never)).toBe(false);
+    const readAgain = (key: TopicKey) => client.getQueryState(key)?.isInvalidated;
+    expect(readAgain(['tasks'])).toBe(true);
+    expect(readAgain(['workflows'])).toBe(false);
+    expect(readAgain(['meta'])).toBe(false);
   });
 
   it('starts again from the current position after a 409 and reports retrying', async () => {
