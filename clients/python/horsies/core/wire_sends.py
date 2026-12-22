@@ -612,7 +612,7 @@ def decode_send_batch_reply(
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('BatchSent | NotSent | MaybeBatchSent', failed_write(
-            decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_task_batch(raw, task)),
+            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_task_batch(raw, task)),
             WriteVerb.SEND_BATCH,
             refs_of=_task_refs(task),
             decoder=lambda r: r,
@@ -737,7 +737,7 @@ def decode_start_batch_reply(
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('BatchStarted | NotStarted | MaybeBatchStarted', failed_write(
-            decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_wf_batch(raw, workflow)),
+            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_wf_batch(raw, workflow)),
             WriteVerb.START_BATCH,
             refs_of=_workflow_refs(workflow),
             decoder=lambda r: r,
@@ -790,7 +790,7 @@ def decode_signal_reply(
 ) -> Signaled | NotSignaled | MaybeSignaled:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
-        refusal = decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_signal(raw, run.id, reply_tp))
+        refusal = decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_signal(raw, run.id, reply_tp))
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('Signaled | NotSignaled | MaybeSignaled', failed_write(refusal, WriteVerb.SIGNAL, decoder=lambda r: r))
     ans = wo.decode_signal_workflow_answer(meta, values)
@@ -919,7 +919,7 @@ def decode_signal_or_start_reply(
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
-            decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_sos(raw, workflow, reply_tp)),
+            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_sos(raw, workflow, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
@@ -1067,7 +1067,7 @@ def decode_rerun_reply(
         if not answered:
             # SAFETY: the call's own decoder gives the narrow reason union of this call.
             return cast('Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]', failed_write(
-                decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_task_rerun(raw, source)),
+                decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_task_rerun(raw, source)),
                 WriteVerb.RERUN,
                 refs_of=refs_of,
                 conflict_ref_of=conflict_ref_of,
@@ -1079,7 +1079,7 @@ def decode_rerun_reply(
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('Rerun | NotRerun | MaybeRerun | KeyConflict[AnyRunRef]', failed_write(
-            decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_wf_rerun(raw, source)),
+            decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_wf_rerun(raw, source)),
             WriteVerb.RERUN,
             refs_of=refs_of,
             conflict_ref_of=conflict_ref_of,
@@ -1577,7 +1577,7 @@ def decode_repeat_workflow_start(raw: object, workflow: WorkflowDefinition) -> S
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost send_batch.
-def _decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any]) -> BatchSent[Any]:
+def decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any]) -> BatchSent[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
         raise repaired_of_other_call('send_batch', raw)
     return BatchSent(
@@ -1586,7 +1586,7 @@ def _decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any]) -> BatchSe
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost start_batch.
-def _decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition) -> BatchStarted[Any]:
+def decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition) -> BatchStarted[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
         raise repaired_of_other_call('start_batch', raw)
     return BatchStarted(
@@ -1595,14 +1595,14 @@ def _decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition) -> BatchStarted
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost signal. `reply_tp` is the typing form of the reply type of the signal (any form).
-def _decode_repeat_signal(raw: object, run_id: WorkflowRunId, reply_tp: object) -> Signaled[Any]:
+def decode_repeat_signal(raw: object, run_id: WorkflowRunId, reply_tp: object) -> Signaled[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSignalWorkflow):
         raise repaired_of_other_call('signal', raw)
     return Signaled(_signal_from_wire_ans(raw.answer, run_id, reply_tp))
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost signal_or_start. `reply_tp` is the typing form of the reply type of the signal (any form).
-def _decode_repeat_sos(
+def decode_repeat_sos(
     raw: object, wf: WorkflowDefinition, reply_tp: object
 ) -> SignaledOpenRun[Any, Any] | StartedWithSignal[Any, Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedSignalOrStartWorkflow):
@@ -1611,14 +1611,14 @@ def _decode_repeat_sos(
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a task run.
-def _decode_repeat_task_rerun(raw: object, src: TaskRunRef[Any, Any, Any]) -> Rerun[Any]:
+def decode_repeat_task_rerun(raw: object, src: TaskRunRef[Any, Any, Any]) -> Rerun[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedRerunTaskRun):
         raise repaired_of_other_call('rerun of a task run', raw)
     return Rerun(_ref_for_rerun_task(src, raw.answer.run), rerun_replayed(raw.answer))
 
 
 # SAFETY: `raw` is the `repaired` answer of the core for a repeat; the `isinstance` check below refuses every class but the repaired answer of a lost rerun of a workflow run.
-def _decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef) -> Rerun[Any]:
+def decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef) -> Rerun[Any]:
     if not isinstance(raw, wo.RepeatAnsRepairedRerunWorkflowRun):
         raise repaired_of_other_call('rerun of a workflow run', raw)
     return Rerun(_ref_for_rerun_wf(src, raw.answer.answer.run), rerun_replayed(raw.answer.answer))

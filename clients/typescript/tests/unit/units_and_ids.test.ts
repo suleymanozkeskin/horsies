@@ -386,7 +386,11 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   const BODY = "A".repeat(5_000);
   const CALL_BODY = "A".repeat(32_768);
 
-  const TOO_LONG: readonly (readonly [name: string, parsed: { readonly kind: string }, size: number, bound: number])[] = [
+  type Parsed =
+    | { readonly kind: "OK" }
+    | { readonly kind: "ERR"; readonly error: { readonly code: string; readonly field?: string | undefined; readonly detail: string } };
+
+  const TOO_LONG: readonly (readonly [name: string, parsed: Parsed, size: number, bound: number])[] = [
     ["TaskRunId", TaskRunId.parse(`tr_${BODY}`), 5_003, 128],
     ["WorkflowRunId", WorkflowRunId.parse(`wr_${BODY}`), 5_003, 128],
     ["QuarantineId", QuarantineId.parse(`qr_${BODY}`), 5_003, 128],
@@ -399,16 +403,18 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
   for (const [name, parsed, size, bound] of TOO_LONG) {
     it(`refuses a ${name} text of ${String(size)} bytes as malformed, with its size and its bound`, () => {
-      const { error } = parsed as unknown as { readonly error: { readonly code: string; readonly field: string; readonly detail: string } };
+      assert.ok(parsed.kind === "ERR", "the text was accepted");
 
-      assert.deepEqual([parsed.kind, error.code, error.field], ["ERR", "TEXT_FORM_MALFORMED", "text"]);
+      const { error } = parsed;
+
+      assert.deepEqual([error.code, error.field], ["TEXT_FORM_MALFORMED", "text"]);
       assert.match(error.detail, new RegExp(`${String(size)} UTF-8 bytes exceeds maximum of ${String(bound)} bytes`, "u"));
     });
   }
 
   it("a refusal of a text with a code that its parse does not declare is a defect that names the code", () => {
-    // SAFETY: the test gives one function of the addon an answer that no text form has, and puts the function back.
-    const addon = getAddon() as unknown as { parseTaskRunId: (text: string) => unknown };
+    // The test gives one function of the addon an answer that no text form has, and puts the function back.
+    const addon = getAddon();
     const { parseTaskRunId } = addon;
 
     addon.parseTaskRunId = () => ({ kind: "value", value: { ok: false, code: "NAME_INVALID", detail: "d" } });

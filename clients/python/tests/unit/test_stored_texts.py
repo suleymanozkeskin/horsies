@@ -3,7 +3,6 @@
 The core reads the text. A text that does not read back is an `InvalidCall` with a code that the parse call declares. A
 refusal of the core that no parse call declares is a defect that names it.
 """
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -19,15 +18,15 @@ import horsies._core as _core
 from horsies._catalog import wire_ops as wo
 from horsies._codes import ParseInvalid
 from horsies._reasons import CallName, HorsiesDefect, InvalidCallCode
-from horsies.core.lost_calls import _encoded_task_decoder, _encoded_workflow_decoder
+from horsies.core.lost_calls import encoded_task_decoder, encoded_workflow_decoder
 from horsies.core.text_refusal import stored_text_refusal
 from horsies.core.wire_sends import (
-    _decode_repeat_signal,
-    _decode_repeat_sos,
-    _decode_repeat_task_batch,
-    _decode_repeat_task_rerun,
-    _decode_repeat_wf_batch,
-    _decode_repeat_wf_rerun,
+    decode_repeat_signal,
+    decode_repeat_sos,
+    decode_repeat_task_batch,
+    decode_repeat_task_rerun,
+    decode_repeat_wf_batch,
+    decode_repeat_wf_rerun,
     decode_repeat_task_send,
     decode_repeat_workflow_start,
 )
@@ -223,8 +222,22 @@ def test_a_lost_call_of_another_kind_is_refused_by_the_parse_call_of_a_definitio
 
 # --- The answer of a repeat
 
-_ECHO_REF: Final = _echo.ref(horsies.TaskRunId._from_uuid(_RUN))
-_FLOW_REF: Final = _flow.ref(horsies.WorkflowRunId._from_uuid(_RUN))
+
+
+def _task_run_id() -> horsies.TaskRunId:
+    parsed = horsies.TaskRunId.parse(_core.format_task_run_id(_RUN))
+    assert isinstance(parsed, horsies.Ok), parsed
+    return parsed.value
+
+
+def _workflow_run_id() -> horsies.WorkflowRunId:
+    parsed = horsies.WorkflowRunId.parse(_core.format_workflow_run_id(_RUN))
+    assert isinstance(parsed, horsies.Ok), parsed
+    return parsed.value
+
+
+_ECHO_REF: Final = _echo.ref(_task_run_id())
+_FLOW_REF: Final = _flow.ref(_workflow_run_id())
 _REPAIRED: Final[tuple[type, ...]] = get_args(wo.RepeatAnsRepaired.__value__)
 _LOST_FLOW: Final[_core.LostWorkflowRuns] = {
     'kind': 'WORKFLOW',
@@ -238,21 +251,21 @@ _LOST_FLOW: Final[_core.LostWorkflowRuns] = {
 # Each reader of the answer of a repeat, and the answers that it takes.
 _DECODERS: Final[tuple[tuple[str, Callable[[object], object], set[type]], ...]] = (
     ('send', lambda raw: decode_repeat_task_send(raw, _echo), {wo.RepeatAnsRepairedSendTask}),
-    ('send_batch', lambda raw: _decode_repeat_task_batch(raw, _echo), {wo.RepeatAnsRepairedSendTaskBatch}),
+    ('send_batch', lambda raw: decode_repeat_task_batch(raw, _echo), {wo.RepeatAnsRepairedSendTaskBatch}),
     ('start', lambda raw: decode_repeat_workflow_start(raw, _flow), {wo.RepeatAnsRepairedStartWorkflow}),
-    ('start_batch', lambda raw: _decode_repeat_wf_batch(raw, _flow), {wo.RepeatAnsRepairedStartWorkflowBatch}),
-    ('signal', lambda raw: _decode_repeat_signal(raw, _FLOW_REF.id, str), {wo.RepeatAnsRepairedSignalWorkflow}),
-    ('signal_or_start', lambda raw: _decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
-    ('rerun of a task run', lambda raw: _decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
-    ('rerun of a workflow run', lambda raw: _decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
+    ('start_batch', lambda raw: decode_repeat_wf_batch(raw, _flow), {wo.RepeatAnsRepairedStartWorkflowBatch}),
+    ('signal', lambda raw: decode_repeat_signal(raw, _FLOW_REF.id, str), {wo.RepeatAnsRepairedSignalWorkflow}),
+    ('signal_or_start', lambda raw: decode_repeat_sos(raw, _flow, str), {wo.RepeatAnsRepairedSignalOrStartWorkflow}),
+    ('rerun of a task run', lambda raw: decode_repeat_task_rerun(raw, _ECHO_REF), {wo.RepeatAnsRepairedRerunTaskRun}),
+    ('rerun of a workflow run', lambda raw: decode_repeat_wf_rerun(raw, _FLOW_REF), {wo.RepeatAnsRepairedRerunWorkflowRun}),
     (
         'task call',
-        _encoded_task_decoder('stored_text_echo'),
+        encoded_task_decoder('stored_text_echo'),
         {wo.RepeatAnsRepairedSendTask, wo.RepeatAnsRepairedSendTaskBatch, wo.RepeatAnsRepairedRerunTaskRun},
     ),
     (
         'workflow call',
-        _encoded_workflow_decoder(_LOST_FLOW),
+        encoded_workflow_decoder(_LOST_FLOW),
         {
             wo.RepeatAnsRepairedStartWorkflow,
             wo.RepeatAnsRepairedStartWorkflowBatch,

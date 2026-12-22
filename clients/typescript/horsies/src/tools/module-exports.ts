@@ -21,14 +21,24 @@ export interface DefinitionsExport {
   readonly definitions: Definitions;
 }
 
+/** Whether `value` is a value of `Definitions`: only that value has the list `_tasks`. Pure. */
+function isDefinitions(value: unknown): value is Definitions {
+  return value instanceof Object && "_tasks" in value && Array.isArray(value._tasks);
+}
+
+/** Whether `value` is an app: `Horsies.create` defines `_definitions`, not enumerable, on every app that it returns, and
+ * nothing else does. Pure. */
+function isApp(value: unknown): value is Horsies & { readonly _definitions: Definitions } {
+  return value instanceof Object && "_definitions" in value && isDefinitions(value._definitions);
+}
+
 /** The app of the export `app`, else of `default`; `undefined` when neither is an app of `Horsies.create`. Pure. */
 export function appExportOf(exports: ModuleExports): AppExport | undefined {
   for (const name of ["app", "default"] as const) {
     const value = exports[name];
 
-    if (value instanceof Object && "_definitions" in value) {
-      // SAFETY: `Horsies.create` defines `_definitions`, not enumerable, on every app it returns, and nothing else does.
-      return { name, app: value as unknown as Horsies, definitions: value._definitions as Definitions };
+    if (isApp(value)) {
+      return { name, app: value, definitions: value._definitions };
     }
   }
 
@@ -41,9 +51,8 @@ export function definitionsExportOf(exports: ModuleExports): DefinitionsExport |
   for (const name of ["definitions", "default"] as const) {
     const value = exports[name];
 
-    if (value instanceof Object && "_tasks" in value) {
-      // SAFETY: only the value that `Definitions` returns has `_tasks`.
-      return { name, definitions: value as unknown as Definitions };
+    if (isDefinitions(value)) {
+      return { name, definitions: value };
     }
   }
 

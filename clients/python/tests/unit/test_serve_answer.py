@@ -56,8 +56,7 @@ def test_horsies_worker_prints_the_cause_and_the_time_of_the_stop(
     monkeypatch.setattr(horsies.Horsies, '__exit__', close)
     module = types.ModuleType('module_of_a_stopped_app')
     # The app has no core: the command only serves it and closes it, and both methods are replaced above.
-    # SAFETY: `module` is a `types.ModuleType` stand-in for the module of the user, which has an `app`
-    module.app = object.__new__(horsies.Horsies)  # type: ignore[attr-defined]
+    monkeypatch.setattr(module, 'app', object.__new__(horsies.Horsies), raising=False)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     assert cli.main(['worker', f'{module.__name__}:app']) == cli.EXIT_OK
     assert capsys.readouterr().out == f'worker stopped ({cause.value}) at 2026-06-01T12:30:15.123456+00:00\n'

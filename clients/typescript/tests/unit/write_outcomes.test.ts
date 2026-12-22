@@ -108,9 +108,9 @@ describe("the kinds of a write that may have happened", () => {
 
   it("app.repeat refuses an outcome that is no lost write", async () => {
     const app = appOver({ answered: false, meta: new Uint8Array(), values: new Uint8Array() });
-    // The outcome of a program with no type check: the type of `app.repeat` does not take a `MAYBE_APPLIED`.
+    // The call of a program with no type check: the type of `app.repeat` does not take a `MAYBE_APPLIED`.
     const applied = failedCommand(makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [] }), "app.pause", undefined);
 
-    await assert.rejects(async () => app.repeat(applied as never), { name: "HorsiesDefect", message: /MAYBE_APPLIED is not a lost write/ });
+    await assert.rejects(async () => Reflect.apply(app.repeat, app, [applied]), { name: "HorsiesDefect", message: /MAYBE_APPLIED is not a lost write/ });
   });
 });

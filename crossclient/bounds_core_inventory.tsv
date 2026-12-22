@@ -1,43 +1,39 @@
 file	line	name	type	initializer	registered
 core/src/broker/claims/fresh_rule_walk.rs	33	FRESH_RULE_PROBE_DEPTH	i16	8	no
-core/src/broker/class_coverage_reads.rs	25	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
-core/src/broker/class_coverage_reads.rs	28	PENDING_STREAM_LIMIT	usize	3_000	no
-core/src/broker/class_coverage_reads.rs	30	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
-core/src/broker/class_coverage_reads.rs	31	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
-core/src/broker/class_coverage_reads.rs	32	PENDING_STREAM_READ_LIMIT	i64	PENDING_STREAM_LIMIT as i64 + 1	no
-core/src/broker/enqueue_task/caller_tx.rs	53	ORIGIN_RERUN	i16	3	no
-core/src/broker/enqueue_task/caller_tx.rs	55	ORIGIN_SEND	i16	1	no
-core/src/broker/enqueue_task/caller_tx.rs	57	ORIGIN_SENT_BY_RUN	i16	7	no
-core/src/broker/history_reads/step_values.rs	42	OUTCOME_KIND_SUCCEEDED	i16	1	no
-core/src/broker/history_reads/step_values.rs	45	OUTCOME_KIND_FAILED	i16	2	no
-core/src/broker/history_reads.rs	346	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
+core/src/broker/claims/take.rs	53	MORE_STRIPES_PER_STATEMENT	usize	64	no
+core/src/broker/class_coverage_reads.rs	24	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
+core/src/broker/class_coverage_reads.rs	27	PENDING_STREAM_LIMIT	usize	3_000	no
+core/src/broker/class_coverage_reads.rs	29	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
+core/src/broker/class_coverage_reads.rs	30	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
+core/src/broker/class_coverage_reads.rs	31	PENDING_STREAM_READ_LIMIT	i64	PENDING_STREAM_LIMIT as i64 + 1	no
+core/src/broker/enqueue_task/caller_tx.rs	55	ORIGIN_RERUN	i16	3	no
+core/src/broker/enqueue_task/caller_tx.rs	57	ORIGIN_SEND	i16	1	no
+core/src/broker/enqueue_task/caller_tx.rs	59	ORIGIN_SENT_BY_RUN	i16	7	no
+core/src/broker/history_reads/step_values.rs	41	OUTCOME_KIND_SUCCEEDED	i16	1	no
+core/src/broker/history_reads/step_values.rs	44	OUTCOME_KIND_FAILED	i16	2	no
+core/src/broker/history_reads.rs	339	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/src/broker/migrations.rs	92	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	96	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
 core/src/broker/migrations.rs	100	MINIMUM_SERVER_VERSION_NUM	i32	160_000	no
 core/src/broker/migrations.rs	104	LIVE_WORKERS_NAMED_MAXIMUM	i64	32	no
-core/src/broker/ops/check_live/samples.rs	42	SCAN_PAGE_ROWS	NonZeroU32	match NonZeroU32::new(50_000) {	no
-core/src/broker/ops/check_live/samples.rs	52	VALUE_BATCH_BYTES	i64	16 * 1024 * 1024	no
-core/src/broker/ops/check_live/samples.rs	56	OWNERS_PER_LINE	usize	20	no
 core/src/broker/ops/check_live/servers.rs	34	LOCK_ENTRIES_PER_WORKER_BASE	u64	130	no
 core/src/broker/ops/check_live/servers.rs	38	LOCK_ENTRIES_PER_WAKE_UP_SEAT	u64	(FRONTIER_TARGETS_MAXIMUM + 8) as u64	no
 core/src/broker/ops/check_live/servers.rs	41	LOCK_ENTRIES_PER_BATCH	u64	(2 * BATCH_ITEM_MAXIMUM + 16) as u64	no
-core/src/broker/ops/check_live/settings.rs	23	AUTOVACUUM_NAPTIME_LIMIT	Duration	Duration::from_secs(1)	no
+core/src/broker/ops/check_live/settings.rs	22	AUTOVACUUM_NAPTIME_LIMIT	Duration	Duration::from_secs(1)	no
 core/src/broker/ops/child_exits.rs	34	INCIDENT_EXIT_KINDS_MAXIMUM	usize	4	no
 core/src/broker/ops/drain.rs	44	OPERATOR_COMMAND_WORKER_DRAIN	i16	13	no
 core/src/broker/ops/drain.rs	47	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/ops/drain.rs	50	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/ops/health.rs	47	FEED_SEQUENCER_STALL_INTERVALS	u32	100	no
-core/src/broker/ops/health.rs	53	FEED_READER_LAG_FAILING_PERCENT	u32	80	no
-core/src/broker/ops/health.rs	60	PINNED_RANGES_FAILING_COUNT	u32	64	no
-core/src/broker/ops/health.rs	66	ENDING_RUN_DRAIN_LIMIT	Duration	Duration::from_secs(600)	no
-core/src/broker/ops/health.rs	71	END_WINDOW_OVERDUE_GRACE	Duration	Duration::from_secs(60)	no
-core/src/broker/ops/health.rs	78	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
-core/src/broker/ops/health.rs	81	DETAIL_NAMES_MAXIMUM	usize	5	no
+core/src/broker/ops/health.rs	44	FEED_SEQUENCER_STALL_INTERVALS	u32	100	no
+core/src/broker/ops/health.rs	50	FEED_READER_LAG_FAILING_PERCENT	u32	80	no
+core/src/broker/ops/health.rs	57	PINNED_RANGES_FAILING_COUNT	u32	64	no
+core/src/broker/ops/health.rs	63	ENDING_RUN_DRAIN_LIMIT	Duration	Duration::from_secs(600)	no
+core/src/broker/ops/health.rs	68	END_WINDOW_OVERDUE_GRACE	Duration	Duration::from_secs(60)	no
+core/src/broker/ops/health.rs	75	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
+core/src/broker/ops/health.rs	78	DETAIL_NAMES_MAXIMUM	usize	5	no
 core/src/broker/ops/limits.rs	34	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/limits.rs	35	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/list_runs/filter.rs	25	RUN_LIST_CURSOR_VERSION	u8	1	no
-core/src/broker/ops/list_runs/read.rs	164	ABOVE_EVERY_RUN	RunPlace	(Uuid::max(), i16::MAX)	no
-core/src/broker/ops/list_runs/read.rs	165	BELOW_EVERY_RUN	RunPlace	(Uuid::nil(), i16::MIN)	no
 core/src/broker/ops/worker_facts.rs	37	WORKER_FACTS_MAXIMUM	usize	10_000	no
 core/src/broker/outbox/call_names.rs	51	OUTBOX_PAYLOAD_VERSION	u8	4	no
 core/src/broker/outbox/held_signal_answers.rs	28	ANSWER_TAG_SIGNAL_SENT	u8	9	no
@@ -52,11 +48,11 @@ core/src/broker/outbox/held_signal_answers.rs	38	SIGNAL_REFUSAL_BUFFER_FULL	u8	3
 core/src/broker/outbox/held_signal_answers.rs	39	SIGNAL_REFUSAL_DEDUP_KEY_CONFLICT	u8	4	no
 core/src/broker/outbox/held_signal_answers.rs	40	SIGNAL_REFUSAL_KEY_RUN_ENDING	u8	5	no
 core/src/broker/outbox/held_signal_answers.rs	41	SIGNAL_REFUSAL_KEY_RUN_ENDED_INSIDE_WINDOW	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	74	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
-core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
-core/src/broker/outbox/held_workflow_calls.rs	76	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
-core/src/broker/outbox/held_workflow_reruns.rs	49	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
-core/src/broker/outbox/held_workflow_reruns.rs	51	ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED	u8	13	no
+core/src/broker/outbox/held_workflow_calls.rs	75	ANSWER_TAG_WORKFLOW_STARTED	u8	6	no
+core/src/broker/outbox/held_workflow_calls.rs	76	ANSWER_TAG_WORKFLOW_KEY_REPLAYED	u8	7	no
+core/src/broker/outbox/held_workflow_calls.rs	77	ANSWER_TAG_WORKFLOW_BATCH_APPLIED	u8	8	no
+core/src/broker/outbox/held_workflow_reruns.rs	48	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
+core/src/broker/outbox/held_workflow_reruns.rs	50	ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED	u8	13	no
 core/src/broker/outbox/names_test_rows.rs	44	FIXTURE_RETENTION	OutboxRetention	OutboxRetention::Days(14)	no
 core/src/broker/owed_notices.rs	51	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
 core/src/broker/owed_notices.rs	54	NOTICE_PAYLOAD_LIMIT_BYTES	usize	8_000	no
@@ -64,35 +60,35 @@ core/src/broker/owed_notices.rs	62	OUTBOX_ROW_BOUND	u32	65_536	no
 core/src/broker/owed_notices.rs	67	DRAINS_PER_RUN	u32	OUTBOX_ROW_BOUND.div_ceil(DRAIN_ROW_LIMIT as u32) + 1	no
 core/src/broker/owed_notices.rs	74	COMMIT_WATCH_SHORTEST_DELAY	Duration	Duration::from_millis(1)	no
 core/src/broker/owed_notices.rs	78	MAX_WATCHED_COMMITS	usize	1_024	no
-core/src/broker/pools.rs	63	CLOSE_WRITE_BOUND	Duration	Duration::from_secs(5)	no
-core/src/broker/pools.rs	68	CLOSE_NOTICE_DRAIN_BOUND	Duration	Duration::from_secs(5)	no
+core/src/broker/pools.rs	58	CLOSE_WRITE_BOUND	Duration	Duration::from_secs(5)	no
+core/src/broker/pools.rs	63	CLOSE_NOTICE_DRAIN_BOUND	Duration	Duration::from_secs(5)	no
 core/src/broker/process_listener.rs	60	SESSION_CAPABILITY_TIMEOUT	Duration	Duration::from_secs(2)	no
 core/src/broker/queue_pauses.rs	45	OPERATOR_COMMAND_QUEUE_PAUSE	i16	17	no
 core/src/broker/queue_pauses.rs	48	OPERATOR_COMMAND_QUEUE_RESUME	i16	18	no
 core/src/broker/queue_pauses.rs	51	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/queue_pauses.rs	54	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/repeat.rs	66	TEXT_FORM_FORMAT_VERSION	u8	1	no
-core/src/broker/repeat.rs	72	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
-core/src/broker/repeat.rs	74	CHECKSUM_DOMAIN	&[u8]	b"horsies.text_form.v1\0"	no
-core/src/broker/repeat.rs	75	CHECKSUM_LEN	usize	4	no
-core/src/broker/repeat.rs	76	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
-core/src/broker/repeat.rs	77	PREFIX_LEN	usize	3	no
-core/src/broker/repeat.rs	607	FEED_POSITION_TAG_EVENT	u8	1	no
-core/src/broker/repeat.rs	609	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
-core/src/broker/repeat.rs	611	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
-core/src/broker/run_limits.rs	56	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
-core/src/broker/run_limits.rs	59	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
-core/src/broker/run_limits.rs	62	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/run_limits.rs	1153	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
-core/src/broker/schedules/fire_list.rs	56	SCHEDULE_FIRES_CURSOR_LIST_TAG	u8	3	no
-core/src/broker/schedules/fire_list.rs	60	CURSOR_ENTRY_TASK_RUN	u8	0	no
-core/src/broker/schedules/fire_list.rs	61	CURSOR_ENTRY_REFUSED	u8	1	no
-core/src/broker/schedules/fire_list.rs	62	CURSOR_ENTRY_WORKFLOW_RUN	u8	2	no
+core/src/broker/repeat.rs	65	TEXT_FORM_FORMAT_VERSION	u8	1	no
+core/src/broker/repeat.rs	71	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
+core/src/broker/repeat.rs	73	CHECKSUM_DOMAIN	&[u8]	b"horsies.text_form.v1\0"	no
+core/src/broker/repeat.rs	74	CHECKSUM_LEN	usize	4	no
+core/src/broker/repeat.rs	75	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	no
+core/src/broker/repeat.rs	76	PREFIX_LEN	usize	3	no
+core/src/broker/repeat.rs	606	FEED_POSITION_TAG_EVENT	u8	1	no
+core/src/broker/repeat.rs	608	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
+core/src/broker/repeat.rs	610	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
+core/src/broker/run_limits.rs	48	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
+core/src/broker/run_limits.rs	51	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
+core/src/broker/run_limits.rs	54	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
+core/src/broker/run_limits.rs	1182	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
+core/src/broker/schedules/fire_list.rs	55	SCHEDULE_FIRES_CURSOR_LIST_TAG	u8	3	no
+core/src/broker/schedules/fire_list.rs	59	CURSOR_ENTRY_TASK_RUN	u8	0	no
+core/src/broker/schedules/fire_list.rs	60	CURSOR_ENTRY_REFUSED	u8	1	no
+core/src/broker/schedules/fire_list.rs	61	CURSOR_ENTRY_WORKFLOW_RUN	u8	2	no
 core/src/broker/task_waits.rs	43	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	46	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
-core/src/broker/terminalization.rs	236	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
-core/src/broker/workflow_reads.rs	82	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
-core/src/broker/workflow_reads.rs	83	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
+core/src/broker/terminalization.rs	235	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
+core/src/broker/workflow_reads.rs	81	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
+core/src/broker/workflow_reads.rs	82	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_waits/change.rs	59	CHANGE_TOKEN_BYTES	usize	25	no
 core/src/broker/workflow_waits/change.rs	61	KIND_STATE	u8	1	no
 core/src/broker/workflow_waits/change.rs	62	KIND_PUBLISHED	u8	2	no
@@ -225,109 +221,106 @@ core/src/core/defaults.rs	67	QUEUE_NAME_MAX_BYTES	usize	255	no
 core/src/core/defaults.rs	70	DEFINITION_NAME_MAX_BYTES	usize	255	yes
 core/src/core/defaults.rs	73	DECLARED_ERROR_CODE_MAX_BYTES	usize	64	yes
 core/src/core/defaults.rs	85	LEAVES_PER_PERIOD	u16	16	no
-core/src/core/defaults.rs	89	LEAF_LEAD_TIME_REQUIRED_LEAVES	u16	2	no
-core/src/core/defaults.rs	95	LEAF_LEAD_TIME_LEAVES	u16	LEAF_LEAD_TIME_REQUIRED_LEAVES + 1	no
-core/src/core/defaults.rs	98	MAX_CLIENT_CLOCK_SKEW_SECS	i64	300	no
-core/src/core/defaults.rs	101	DEFAULT_WORKER_SNAPSHOT_DAYS	u16	7	no
-core/src/core/defaults.rs	104	DEFAULT_INCIDENT_RECORD_DAYS	u16	30	no
-core/src/core/defaults.rs	107	DEFAULT_REQUEST_RECORD_DAYS	u16	1	no
-core/src/core/defaults.rs	114	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
-core/src/core/defaults.rs	117	LEAF_ANALYZE_PAGES_TRIGGER	u32	32	no
-core/src/core/defaults.rs	120	PURGE_PASS_INTERVAL_SECS	u64	60	no
-core/src/core/defaults.rs	123	PURGE_TREES_PER_BATCH	u32	64	no
-core/src/core/defaults.rs	126	PURGE_WORKFLOW_RUNS_PER_BATCH	u32	256	no
-core/src/core/defaults.rs	129	PURGE_TASK_RUNS_PER_BATCH	u32	2_048	no
-core/src/core/defaults.rs	132	PURGE_FAMILY1_RUNS_PER_BATCH	u32	512	no
-core/src/core/defaults.rs	135	PURGE_MAX_BATCHES_PER_PASS	u32	32	no
-core/src/core/defaults.rs	138	PURGE_TX_STATEMENT_TIMEOUT_SECS	u64	10	no
-core/src/core/defaults.rs	145	PURGE_ROWS_PER_DELETE	u32	100_000	no
-core/src/core/defaults.rs	148	PURGE_VACUUM_ROW_THRESHOLD	u64	10_000	no
-core/src/core/defaults.rs	155	BATCH_ITEM_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	158	PAGE_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	161	DEFAULT_BATCHES_AT_ONCE	u32	4	no
-core/src/core/defaults.rs	169	DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS	u32	1_000	no
-core/src/core/defaults.rs	172	END_BATCH_MAXIMUM	usize	64	no
-core/src/core/defaults.rs	175	LIVE_SCAN_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	178	ATTEMPT_CLAIMS_CAP	i16	32_767	no
-core/src/core/defaults.rs	181	NO_BODY_RELEASE_DELAY_SECS	u64	5	no
-core/src/core/defaults.rs	184	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
-core/src/core/defaults.rs	187	MAX_ATTEMPTS_MIN	u16	1	no
-core/src/core/defaults.rs	190	MAX_ATTEMPTS_MAX	u16	32_767	yes
-core/src/core/defaults.rs	197	GROW_BATCH	usize	64	no
-core/src/core/defaults.rs	202	RELAY_BATCH	usize	64	no
-core/src/core/defaults.rs	208	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
-core/src/core/defaults.rs	235	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
-core/src/core/defaults.rs	238	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	241	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
-core/src/core/defaults.rs	244	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
-core/src/core/defaults.rs	247	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
-core/src/core/defaults.rs	250	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	yes
-core/src/core/defaults.rs	253	WAIT_MEMBER_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	256	STOP_STEPS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	263	HOOKS_PER_SUBJECT_MAXIMUM	usize	8	no
-core/src/core/defaults.rs	268	FRONTIER_TARGETS_MAXIMUM	usize	64	no
-core/src/core/defaults.rs	275	TARGETS_CONFIRMED_AT_ONCE	usize	1_000	no
-core/src/core/defaults.rs	278	SIGNAL_OR_START_TRIES	u32	8	no
-core/src/core/defaults.rs	281	CHANGE_NOTICE_BATCH	usize	16	no
-core/src/core/defaults.rs	285	CHANGE_WAITER_BATCH	usize	64	no
-core/src/core/defaults.rs	288	WORKFLOW_DEFINITION_LIST_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	291	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	294	END_JOIN_NOT_MET_CAP	usize	100	no
-core/src/core/defaults.rs	297	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
-core/src/core/defaults.rs	300	OUTPUT_FLUSH_INTERVAL_MS	u64	250	no
-core/src/core/defaults.rs	303	OUTPUT_READ_CHUNKS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	306	OUTPUT_READ_BYTES_MAXIMUM	usize	4_194_304	no
-core/src/core/defaults.rs	309	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
-core/src/core/defaults.rs	312	FEED_KEEP_DAYS	u16	7	no
-core/src/core/defaults.rs	315	FEED_GROUP_EVENTS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	318	FEED_EVENT_DATA_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	321	FEED_REASON_MAXIMUM	usize	1_024	no
-core/src/core/defaults.rs	324	FEED_SEQUENCE_BATCH	usize	1_000	no
-core/src/core/defaults.rs	327	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
-core/src/core/defaults.rs	330	FEED_LEAF_POSITIONS	u64	67_108_864	no
-core/src/core/defaults.rs	333	FEED_LEAVES_AHEAD	u32	2	no
-core/src/core/defaults.rs	336	FEED_PAGE_ROWS	usize	1_000	no
-core/src/core/defaults.rs	339	FEED_POSITION_SAVE_INTERVAL_SECS	u64	10	no
-core/src/core/defaults.rs	342	FEED_READER_MIN_LAG_SECS	u64	60	no
-core/src/core/defaults.rs	352	FEED_PAGE_EVENTS_MAXIMUM	usize	1_000	no
-core/src/core/defaults.rs	359	DEFAULT_BEAT_INTERVAL_MICROS	u64	30_000_000	no
-core/src/core/defaults.rs	362	DEFAULT_CLAIM_LEASE_MICROS	u64	60_000_000	no
-core/src/core/defaults.rs	365	DEFAULT_SELF_STOP_AFTER_MICROS	u64	120_000_000	no
-core/src/core/defaults.rs	368	DEFAULT_LIVENESS_MARGIN_MICROS	u64	30_000_000	no
-core/src/core/defaults.rs	371	DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS	u64	300_000_000	no
-core/src/core/defaults.rs	374	DEFAULT_WAKE_UP_TIME_LIMIT_MICROS	u64	60_000_000	no
-core/src/core/defaults.rs	377	DEFAULT_WAKE_UP_TIME_SLICE_MICROS	u64	10_000_000	no
-core/src/core/defaults.rs	380	DEFAULT_WAKE_UP_LINGER_MICROS	u64	2_000_000	no
-core/src/core/defaults.rs	383	MONITORING_LIST_CAP	usize	64	no
-core/src/core/defaults.rs	386	WORKER_SNAPSHOT_QUEUES_MAXIMUM	usize	100	no
-core/src/core/defaults.rs	389	CHILD_KILL_WAIT_MICROS	u64	5_000_000	yes
-core/src/core/defaults.rs	393	WORKER_STATE_LIVE_WINDOW_SECONDS	u64	120	no
-core/src/core/defaults.rs	396	MAX_CLAIM_RENEW_AGE_MICROS	u64	180_000_000	no
-core/src/core/defaults.rs	403	TEXT_FORM_MAX_TASK_RUN_ID	usize	128	no
-core/src/core/defaults.rs	406	TEXT_FORM_MAX_WORKFLOW_RUN_ID	usize	128	no
-core/src/core/defaults.rs	409	TEXT_FORM_MAX_QUARANTINE_ID	usize	128	no
-core/src/core/defaults.rs	412	TEXT_FORM_MAX_WORKER_ID	usize	64	no
-core/src/core/defaults.rs	415	TEXT_FORM_MAX_FEED_POSITION	usize	64	no
-core/src/core/defaults.rs	418	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
-core/src/core/defaults.rs	421	TEXT_FORM_MAX_PAGE_CURSOR	usize	1_024	no
-core/src/core/defaults.rs	424	TEXT_FORM_MAX_DEFERRED_CALL	usize	32_768	no
-core/src/core/defaults.rs	427	TEXT_FORM_MAX_OUTCOME_UNKNOWN	usize	360_710_144	no
-core/src/core/defaults.rs	434	LOCK_NS_WORKFLOW_RUN	i32	1_213_354_823	no
-core/src/core/defaults.rs	437	LOCK_NS_SHAPE	i32	1_213_354_824	no
-core/src/core/defaults.rs	440	LOCK_NS_ID_RANGE	i32	1_213_354_825	no
-core/src/core/defaults.rs	443	LOCK_NS_ROOT_START_ID	i32	1_213_354_826	no
-core/src/core/defaults.rs	446	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
-core/src/core/defaults.rs	449	LOCK_NS_LIMIT_KEY	i32	1_213_354_828	no
-core/src/core/defaults.rs	452	LOCK_NS_REGISTRY_ORDER	i32	1_213_354_829	no
-core/src/core/defaults.rs	455	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
-core/src/core/defaults.rs	458	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no
-core/src/core/defaults.rs	464	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
-core/src/core/defaults.rs	472	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
-core/src/core/defaults.rs	477	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
+core/src/core/defaults.rs	88	LEAF_LEAD_TIME_LEAVES	u16	2	no
+core/src/core/defaults.rs	91	MAX_CLIENT_CLOCK_SKEW_SECS	i64	300	no
+core/src/core/defaults.rs	94	DEFAULT_WORKER_SNAPSHOT_DAYS	u16	7	no
+core/src/core/defaults.rs	97	DEFAULT_INCIDENT_RECORD_DAYS	u16	30	no
+core/src/core/defaults.rs	100	DEFAULT_REQUEST_RECORD_DAYS	u16	1	no
+core/src/core/defaults.rs	107	SCHEDULE_REFUSAL_KEEP_DAYS	u16	30	no
+core/src/core/defaults.rs	110	LEAF_ANALYZE_PAGES_TRIGGER	u32	32	no
+core/src/core/defaults.rs	113	PURGE_PASS_INTERVAL_SECS	u64	60	no
+core/src/core/defaults.rs	116	PURGE_TREES_PER_BATCH	u32	64	no
+core/src/core/defaults.rs	119	PURGE_WORKFLOW_RUNS_PER_BATCH	u32	256	no
+core/src/core/defaults.rs	122	PURGE_TASK_RUNS_PER_BATCH	u32	2_048	no
+core/src/core/defaults.rs	125	PURGE_FAMILY1_RUNS_PER_BATCH	u32	512	no
+core/src/core/defaults.rs	128	PURGE_MAX_BATCHES_PER_PASS	u32	32	no
+core/src/core/defaults.rs	131	PURGE_TX_STATEMENT_TIMEOUT_SECS	u64	10	no
+core/src/core/defaults.rs	134	PURGE_VACUUM_ROW_THRESHOLD	u64	10_000	no
+core/src/core/defaults.rs	141	BATCH_ITEM_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	144	PAGE_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	147	DEFAULT_BATCHES_AT_ONCE	u32	4	no
+core/src/core/defaults.rs	155	DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS	u32	1_000	no
+core/src/core/defaults.rs	158	END_BATCH_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	161	LIVE_SCAN_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	164	ATTEMPT_CLAIMS_CAP	i16	32_767	no
+core/src/core/defaults.rs	167	NO_BODY_RELEASE_DELAY_SECS	u64	5	no
+core/src/core/defaults.rs	170	REGISTRY_REFRESH_INTERVAL_SECS	u64	10	no
+core/src/core/defaults.rs	173	MAX_ATTEMPTS_MIN	u16	1	no
+core/src/core/defaults.rs	176	MAX_ATTEMPTS_MAX	u16	32_767	yes
+core/src/core/defaults.rs	183	GROW_BATCH	usize	64	no
+core/src/core/defaults.rs	188	RELAY_BATCH	usize	64	no
+core/src/core/defaults.rs	194	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
+core/src/core/defaults.rs	219	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
+core/src/core/defaults.rs	222	GRAPH_NODE_COUNT_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	225	GRAPH_JOIN_TREE_MAX_DEPTH	usize	16	no
+core/src/core/defaults.rs	228	GRAPH_JOIN_TREE_MAX_NODES	usize	16_384	no
+core/src/core/defaults.rs	231	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+core/src/core/defaults.rs	234	MAX_STEPS_PER_SEGMENT_MAXIMUM	u32	10_000	yes
+core/src/core/defaults.rs	237	WAIT_MEMBER_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	240	STOP_STEPS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	247	HOOKS_PER_SUBJECT_MAXIMUM	usize	8	no
+core/src/core/defaults.rs	250	FRONTIER_TARGETS_MAXIMUM	usize	64	no
+core/src/core/defaults.rs	253	SIGNAL_OR_START_TRIES	u32	8	no
+core/src/core/defaults.rs	256	CHANGE_NOTICE_BATCH	usize	16	no
+core/src/core/defaults.rs	260	CHANGE_WAITER_BATCH	usize	64	no
+core/src/core/defaults.rs	263	WORKFLOW_DEFINITION_LIST_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	266	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	269	END_JOIN_NOT_MET_CAP	usize	100	no
+core/src/core/defaults.rs	272	OUTPUT_CHUNK_BYTES_MAXIMUM	usize	65_536	no
+core/src/core/defaults.rs	275	OUTPUT_FLUSH_INTERVAL_MS	u64	250	no
+core/src/core/defaults.rs	278	OUTPUT_READ_CHUNKS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	281	OUTPUT_READ_BYTES_MAXIMUM	usize	4_194_304	no
+core/src/core/defaults.rs	284	FIRE_TIMES_READ_MAXIMUM	usize	10_000	no
+core/src/core/defaults.rs	287	FEED_KEEP_DAYS	u16	7	no
+core/src/core/defaults.rs	290	FEED_GROUP_EVENTS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	293	FEED_EVENT_DATA_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	296	FEED_REASON_MAXIMUM	usize	1_024	no
+core/src/core/defaults.rs	299	FEED_SEQUENCE_BATCH	usize	1_000	no
+core/src/core/defaults.rs	302	FEED_SEQUENCE_INTERVAL_MS	u64	100	no
+core/src/core/defaults.rs	305	FEED_LEAF_POSITIONS	u64	67_108_864	no
+core/src/core/defaults.rs	308	FEED_LEAVES_AHEAD	u32	2	no
+core/src/core/defaults.rs	311	FEED_PAGE_ROWS	usize	1_000	no
+core/src/core/defaults.rs	314	FEED_POSITION_SAVE_INTERVAL_SECS	u64	10	no
+core/src/core/defaults.rs	317	FEED_READER_MIN_LAG_SECS	u64	60	no
+core/src/core/defaults.rs	327	FEED_PAGE_EVENTS_MAXIMUM	usize	1_000	no
+core/src/core/defaults.rs	334	DEFAULT_BEAT_INTERVAL_MICROS	u64	30_000_000	no
+core/src/core/defaults.rs	337	DEFAULT_CLAIM_LEASE_MICROS	u64	60_000_000	no
+core/src/core/defaults.rs	340	DEFAULT_SELF_STOP_AFTER_MICROS	u64	120_000_000	no
+core/src/core/defaults.rs	343	DEFAULT_LIVENESS_MARGIN_MICROS	u64	30_000_000	no
+core/src/core/defaults.rs	346	DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS	u64	300_000_000	no
+core/src/core/defaults.rs	349	DEFAULT_WAKE_UP_TIME_LIMIT_MICROS	u64	60_000_000	no
+core/src/core/defaults.rs	352	DEFAULT_WAKE_UP_TIME_SLICE_MICROS	u64	10_000_000	no
+core/src/core/defaults.rs	355	DEFAULT_WAKE_UP_LINGER_MICROS	u64	2_000_000	no
+core/src/core/defaults.rs	358	MONITORING_LIST_CAP	usize	64	no
+core/src/core/defaults.rs	361	WORKER_SNAPSHOT_QUEUES_MAXIMUM	usize	100	no
+core/src/core/defaults.rs	364	CHILD_KILL_WAIT_MICROS	u64	5_000_000	yes
+core/src/core/defaults.rs	368	WORKER_STATE_LIVE_WINDOW_SECONDS	u64	120	no
+core/src/core/defaults.rs	371	MAX_CLAIM_RENEW_AGE_MICROS	u64	180_000_000	no
+core/src/core/defaults.rs	378	TEXT_FORM_MAX_TASK_RUN_ID	usize	128	no
+core/src/core/defaults.rs	381	TEXT_FORM_MAX_WORKFLOW_RUN_ID	usize	128	no
+core/src/core/defaults.rs	384	TEXT_FORM_MAX_QUARANTINE_ID	usize	128	no
+core/src/core/defaults.rs	387	TEXT_FORM_MAX_WORKER_ID	usize	64	no
+core/src/core/defaults.rs	390	TEXT_FORM_MAX_FEED_POSITION	usize	64	no
+core/src/core/defaults.rs	393	TEXT_FORM_MAX_CHANGE_TOKEN	usize	256	no
+core/src/core/defaults.rs	396	TEXT_FORM_MAX_PAGE_CURSOR	usize	1_024	no
+core/src/core/defaults.rs	399	TEXT_FORM_MAX_DEFERRED_CALL	usize	32_768	no
+core/src/core/defaults.rs	402	TEXT_FORM_MAX_OUTCOME_UNKNOWN	usize	360_710_144	no
+core/src/core/defaults.rs	409	LOCK_NS_WORKFLOW_RUN	i32	1_213_354_823	no
+core/src/core/defaults.rs	412	LOCK_NS_SHAPE	i32	1_213_354_824	no
+core/src/core/defaults.rs	415	LOCK_NS_ID_RANGE	i32	1_213_354_825	no
+core/src/core/defaults.rs	418	LOCK_NS_ROOT_START_ID	i32	1_213_354_826	no
+core/src/core/defaults.rs	421	LOCK_NS_FEED_REGISTRY	i32	1_213_354_827	no
+core/src/core/defaults.rs	424	LOCK_NS_LIMIT_KEY	i32	1_213_354_828	no
+core/src/core/defaults.rs	427	LOCK_NS_REGISTRY_ORDER	i32	1_213_354_829	no
+core/src/core/defaults.rs	430	LOCK_NS_APP_OUTBOX_CALL	i32	1_213_354_830	no
+core/src/core/defaults.rs	433	LOCK_NS_FEED_SEQUENCER	i32	1_213_354_831	no
+core/src/core/defaults.rs	439	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
+core/src/core/defaults.rs	447	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
+core/src/core/defaults.rs	452	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
 core/src/core/history/commands.rs	15	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
-core/src/core/history/enqueue.rs	704	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
-core/src/core/history/enqueue.rs	706	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
-core/src/core/history/errors.rs	16	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
+core/src/core/history/enqueue.rs	703	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
+core/src/core/history/enqueue.rs	705	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
+core/src/core/history/errors.rs	13	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
 core/src/core/history/identity/fingerprint.rs	11	DOMAIN_TASK_REQUEST_DIGEST	&[u8]	b"horsies:0.9:task_request"	no
 core/src/core/history/identity/fingerprint.rs	14	DOMAIN_TASK_RERUN_REQUEST_DIGEST	&[u8]	b"horsies:0.9:task_rerun_request"	no
 core/src/core/history/identity/fingerprint.rs	17	DOMAIN_WORKFLOW_REQUEST_DIGEST	&[u8]	b"horsies:0.9:workflow_request"	no
@@ -353,26 +346,27 @@ core/src/core/history/identity/keys.rs	25	DOMAIN_NO_CREATING_RUN_LIMIT_KEY	&[u8]
 core/src/core/history/identity/keys.rs	87	IDEMPOTENCY_KEY_MAX_BYTES	usize	255	no
 core/src/core/history/identity/keys.rs	88	IDEMPOTENCY_SCOPE_VERSION	i16	1	no
 core/src/core/history/identity/keys.rs	91	IDEMPOTENCY_WINDOW_MAX_DAYS	i64	30	no
-core/src/core/history/identity/uuid7.rs	15	MAX_UNIX_MILLISECONDS	i64	(1_i64 << 48) - 1	no
-core/src/core/history/identity/uuid7.rs	16	MAX_COUNTER	u16	(1_u16 << 12) - 1	no
-core/src/core/history/identity/uuid7.rs	17	RAND_B_MASK	u64	(1_u64 << 62) - 1	no
-core/src/core/history/identity/uuid7.rs	21	MAX_AHEAD_MS	i64	MAX_CLIENT_CLOCK_SKEW_SECS * 1_000	no
-core/src/core/history/identity/uuid7.rs	148	DOMAIN_SCHEDULE_FIRE_ID	&[u8]	b"horsies:0.9:schedule_fire_id"	no
-core/src/core/history/partitions/retirement.rs	64	DEFAULT_MAX_FEED_LEAVES_PER_PASS	usize	64	no
-core/src/core/history/periods.rs	17	MIN_RETENTION_DAYS	u16	1	no
-core/src/core/history/periods.rs	25	MILLIS_PER_DAY	u64	86_400_000	no
-core/src/core/history/periods.rs	28	EPOCH_DATE	NaiveDate	match NaiveDate::from_ymd_opt(1970, 1, 1) {	no
-core/src/core/history/purge/leaf_upkeep.rs	55	LEAF_AUTOVACUUM_SCALE_FACTOR	&str	"0.02"	no
-core/src/core/history/purge/leaf_upkeep.rs	58	LEAF_AUTOVACUUM_THRESHOLD	u32	1_000	no
-core/src/core/history/purge/options.rs	25	PURGE_LEAF_UPKEEP_BOUND	Duration	Duration::from_secs(3_600)	no
-core/src/core/history/purge/options.rs	33	PURGE_INDEX_WAIT_LIMIT	Duration	Duration::from_secs(30)	no
-core/src/core/history/purge/options.rs	38	PURGE_BATCH_STATEMENT_COUNT	u32	24	no
+core/src/core/history/identity/uuid7.rs	14	MAX_UNIX_MILLISECONDS	i64	(1_i64 << 48) - 1	no
+core/src/core/history/identity/uuid7.rs	15	MAX_COUNTER	u16	(1_u16 << 12) - 1	no
+core/src/core/history/identity/uuid7.rs	16	RAND_B_MASK	u64	(1_u64 << 62) - 1	no
+core/src/core/history/identity/uuid7.rs	20	MAX_AHEAD_MS	i64	MAX_CLIENT_CLOCK_SKEW_SECS * 1_000	no
+core/src/core/history/identity/uuid7.rs	147	DOMAIN_SCHEDULE_FIRE_ID	&[u8]	b"horsies:0.9:schedule_fire_id"	no
+core/src/core/history/partitions/retirement.rs	59	DEFAULT_MAX_FEED_LEAVES_PER_PASS	usize	64	no
+core/src/core/history/periods.rs	15	MIN_RETENTION_DAYS	u16	1	no
+core/src/core/history/periods.rs	23	MILLIS_PER_DAY	u64	86_400_000	no
+core/src/core/history/periods.rs	26	EPOCH_DATE	NaiveDate	match NaiveDate::from_ymd_opt(1970, 1, 1) {	no
+core/src/core/history/purge/leaf_upkeep.rs	44	LEAF_AUTOVACUUM_SCALE_FACTOR	&str	"0.02"	no
+core/src/core/history/purge/leaf_upkeep.rs	47	LEAF_AUTOVACUUM_THRESHOLD	u32	1_000	no
+core/src/core/history/purge/options.rs	24	PURGE_MAX_RANGES_EXAMINED_PER_PASS	u32	16	no
+core/src/core/history/purge/options.rs	29	PURGE_LEAF_UPKEEP_BOUND	Duration	Duration::from_secs(3_600)	no
+core/src/core/history/purge/options.rs	37	PURGE_INDEX_WAIT_LIMIT	Duration	Duration::from_secs(30)	no
+core/src/core/history/purge/options.rs	42	PURGE_BATCH_STATEMENT_COUNT	u32	24	no
 core/src/core/history/purge/test_fixture.rs	62	PASS_LIMIT	usize	20	no
 core/src/core/history/purge/test_fixture.rs	64	DAY_SECONDS	i64	86_400	no
 core/src/core/history/purge/test_fixture.rs	66	PAST_PERIOD_DAYS	i64	15	no
-core/src/core/history/purge/test_fixture.rs	460	NO_WAIT_LIMIT	Duration	Duration::from_secs(10)	no
-core/src/core/history/purge/test_fixture.rs	462	BLOCKED_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
-core/src/core/history/purge/test_fixture.rs	464	POLL	Duration	Duration::from_millis(10)	no
+core/src/core/history/purge/test_fixture.rs	443	NO_WAIT_LIMIT	Duration	Duration::from_secs(10)	no
+core/src/core/history/purge/test_fixture.rs	445	BLOCKED_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
+core/src/core/history/purge/test_fixture.rs	447	POLL	Duration	Duration::from_millis(10)	no
 core/src/core/history/reads/pages.rs	12	TASK_LIST_CURSOR_VERSION	u8	1	no
 core/src/core/history/reads/pages.rs	13	TASK_LIST_CURSOR_LIST_TAG	u8	1	no
 core/src/core/history/rerun/caller.rs	732	SQL_STATE_LENGTH	usize	5	no
@@ -383,8 +377,8 @@ core/src/core/history/rerun/input_envelope.rs	446	MAX_SHOWN	usize	32	no
 core/src/core/history/rerun/operations.rs	41	OPERATOR_COMMAND_TASK_RERUN	i16	10	no
 core/src/core/history/rerun/operations.rs	44	OPERATOR_ANSWER_RUN_CREATED	i16	3	no
 core/src/core/history/rerun/operations.rs	46	RERUN_OPERATOR_DETAIL_VERSION	u8	1	no
-core/src/core/history/rerun/workflow.rs	88	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
-core/src/core/history/rerun/workflow.rs	1033	RERUN_DETAIL_BYTES	usize	34	no
+core/src/core/history/rerun/workflow.rs	86	OPERATOR_COMMAND_WORKFLOW_RERUN	i16	12	no
+core/src/core/history/rerun/workflow.rs	1011	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	9	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	12	MAX_TASK_ATTEMPTS	i16	32_767	no
 core/src/core/lifecycle/attempt.rs	15	MAX_SUSPECT_COUNT	u8	2	no
@@ -438,7 +432,7 @@ core/src/db/failure.rs	30	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53"
 core/src/db/failure.rs	36	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
 core/src/db/failure.rs	43	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
 core/src/db/failure.rs	101	MAX_ERROR_CHAIN_DEPTH	usize	8	no
-core/src/db/failure.rs	630	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
+core/src/db/failure.rs	602	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
 core/src/db/feed_tap.rs	37	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/feed_tap.rs	42	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/listener.rs	51	MAX_CHANNEL_NAME_BYTES	usize	63	no
@@ -452,13 +446,19 @@ core/src/db/listener.rs	79	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	
 core/src/db/listener.rs	82	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/listener.rs	85	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/payload.rs	43	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
+core/src/db/pool.rs	86	POSTGRES_MAX_BACKENDS	u32	262_143	yes
+core/src/db/pool.rs	90	WORKER_RESERVED_CONNECTIONS	NonZeroU32	match NonZeroU32::new(2) {	no
+core/src/db/pool.rs	97	DEFAULT_IDLE_PING_AFTER	Duration	Duration::from_secs(1)	no
+core/src/db/pool.rs	101	IDLE_PING_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/pool.rs	105	KEPT_OPEN_CHECK_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/db/pool.rs	120	PING_SQL	&str	"SELECT 1"	no
+core/src/db/pool.rs	125	SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL	&str	"SET LOCAL statement_timeout = 0;"	no
 core/src/db/pooling_check.rs	32	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/pooling_check.rs	34	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	38	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no
 core/src/db/session_lock.rs	46	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/statement.rs	38	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	43	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
-core/src/db/statement_sites.rs	284	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	52	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
 core/src/db/tls.rs	55	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/url.rs	41	DEFAULT_PORT	u16	5432	no
@@ -487,12 +487,12 @@ core/src/feed/reader.rs	53	READER_NAME_MAX_BYTES	usize	255	no
 core/src/feed/reader.rs	60	MAX_LAG_STORAGE_LIMIT_SECS	u64	2_147_483_647 * 3_600	no
 core/src/feed/reader.rs	610	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)	no
 core/src/host/callback_bound.rs	28	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
-core/src/host/step_statements.rs	34	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
+core/src/host/step_statements.rs	29	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
 core/src/manifest.rs	32	PRODUCER_MANIFEST_VERSION	u32	1	no
 core/src/manifest.rs	35	MAX_POOL_CONNECTIONS	u32	10_000	yes
 core/src/operations/caller/rollback_only.rs	48	DIVISION_BY_ZERO	&str	"22012"	no
-core/src/operations/caller/signals/held.rs	113	KIND_PERIOD	i16	1	no
-core/src/operations/caller/signals/held.rs	114	KIND_FOREVER	i16	2	no
+core/src/operations/caller/signals/held.rs	131	KIND_PERIOD	i16	1	no
+core/src/operations/caller/signals/held.rs	132	KIND_FOREVER	i16	2	no
 core/src/operations/commands/lost/read.rs	29	MICROSECONDS_PER_SECOND	u128	1_000_000	no
 core/src/operations/commands/lost/read.rs	32	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/commands/lost/read.rs	35	HEX_LETTER_BASE	u8	10	no
@@ -510,7 +510,7 @@ core/src/operations/reads/task_wait.rs	407	OUTPUT_RETRY_PAUSE	Duration	Duration:
 core/src/operations/wire/context/scalars.rs	33	FLOAT_TEXT_MAXIMUM	usize	32	no
 core/src/operations/wire/families/attempts/values.rs	39	RETENTION_CLASS_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/attempts/values.rs	43	OUTPUT_SEQ_MAXIMUM	i64	i32::MAX as i64	no
-core/src/operations/wire/families/commands/schedules.rs	71	SKIPPED_MAXIMUM	i64	u32::MAX as i64	no
+core/src/operations/wire/families/commands/schedules.rs	67	SKIPPED_MAXIMUM	i64	u32::MAX as i64	no
 core/src/operations/wire/families/commands/values.rs	43	PAGE_SIZE_MAXIMUM	i64	PAGE_MAXIMUM as i64	no
 core/src/operations/wire/families/commands/values.rs	46	MAX_OPEN_MAXIMUM	i64	RUN_LIMIT_MAXIMUM as i64	no
 core/src/operations/wire/families/commands/values.rs	49	VERSION_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
@@ -564,38 +564,37 @@ core/src/telemetry/endpoint.rs	61	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match 
 core/src/telemetry/endpoint.rs	68	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/telemetry/endpoint.rs	71	LEAST_REQUEST_BYTES	usize	8 * 1024	no
 core/src/telemetry/exposition.rs	20	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
-core/src/telemetry/fleet.rs	71	FLEET_COUNT_LIMIT	i64	100_000	no
-core/src/telemetry/fleet.rs	75	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
+core/src/telemetry/fleet.rs	68	FLEET_COUNT_LIMIT	i64	100_000	no
+core/src/telemetry/fleet.rs	72	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
-core/src/telemetry/otlp.rs	63	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
-core/src/telemetry/otlp.rs	67	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	62	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	66	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	109	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/telemetry/registry.rs	112	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
 core/src/telemetry/trace_carrier.rs	24	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
 core/src/telemetry/trace_carrier.rs	27	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
 core/src/telemetry/trace_carrier.rs	35	TRACE_ID_BYTES	usize	16	no
-core/src/test_runtime/attempts.rs	59	ENDING_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/test_runtime/clock.rs	58	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
-core/src/test_runtime/day_ranges.rs	47	PLANNED_AT_ONCE	usize	10_000	no
-core/src/test_runtime/engine.rs	60	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
-core/src/test_runtime/engine.rs	66	CLAIM_LIMIT	usize	16	no
-core/src/test_runtime/engine.rs	69	CLAIM_LEASE	Duration	Duration::from_secs(60)	no
-core/src/test_runtime/engine.rs	72	MAX_CLAIM_RENEW_AGE	Duration	Duration::from_secs(180)	no
-core/src/test_runtime/engine.rs	77	OWNER_DEATH_SPAN	Duration	Duration::from_secs(30)	no
-core/src/test_runtime/engine.rs	81	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
-core/src/test_runtime/engine.rs	87	END_BATCH_QUEUE	usize	256	no
-core/src/test_runtime/stepping.rs	64	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_runtime/clock.rs	59	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
+core/src/test_runtime/engine.rs	57	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
+core/src/test_runtime/engine.rs	63	CLAIM_LIMIT	usize	16	no
+core/src/test_runtime/engine.rs	66	CLAIM_LEASE	Duration	Duration::from_secs(60)	no
+core/src/test_runtime/engine.rs	69	MAX_CLAIM_RENEW_AGE	Duration	Duration::from_secs(180)	no
+core/src/test_runtime/engine.rs	74	OWNER_DEATH_SPAN	Duration	Duration::from_secs(30)	no
+core/src/test_runtime/engine.rs	78	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
+core/src/test_runtime/engine.rs	84	END_BATCH_QUEUE	usize	256	no
+core/src/test_runtime/stepping.rs	76	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_runtime/stepping.rs	93	CHILD_EXIT_SIGNAL	i32	9	no
 core/src/test_support/allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	24	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	54	MAX_PREFIX_BYTES	usize	24	no
-core/src/test_support/database.rs	334	TERMINATE_WAIT_MS	i64	10_000	no
+core/src/test_support/database.rs	318	TERMINATE_WAIT_MS	i64	10_000	no
 core/src/test_support/log_capture.rs	33	MAX_CAPTURED_EVENTS	usize	10_000	no
-core/src/test_support/mod.rs	41	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
-core/src/test_support/mod.rs	62	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
-core/src/test_support/mod.rs	70	MIGRATED_POOL_CONNECTIONS	u32	5	no
+core/src/test_support/mod.rs	39	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
+core/src/test_support/mod.rs	60	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/src/test_support/mod.rs	68	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/owed_notices.rs	20	OUTBOX_EMPTY_DRAINS	u32	500	no
 core/src/test_support/owed_notices.rs	21	OUTBOX_EMPTY_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	24	PUMP_IDLE_POLLS	u32	1_000	no
@@ -633,42 +632,41 @@ core/src/worker/executor/child_host/host.rs	73	CHILD_MAX_BLOCKING_THREADS	NonZer
 core/src/worker/executor/child_host/host.rs	79	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
 core/src/worker/executor/child_host/host.rs	82	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
 core/src/worker/executor/child_host/host.rs	86	CHILD_START_HOOK_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/child_host/host_core.rs	44	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
+core/src/worker/executor/child_host/host_core.rs	39	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/child_host/host_link.rs	57	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
 core/src/worker/executor/child_host/host_link.rs	69	HANDLER_LINK_FRAME_BOUND	usize	1	no
 core/src/worker/executor/child_host/in_process.rs	23	IN_PROCESS_PID	i32	4242	no
-core/src/worker/executor/child_host/in_process_child.rs	68	PARENT_FRAMES	usize	4	no
 core/src/worker/executor/child_host/rss.rs	9	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
-core/src/worker/executor/child_host/run_lease.rs	47	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_lease.rs	50	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_work.rs	93	MAX_RUN_WORK	usize	10_000	no
-core/src/worker/executor/child_host/run_work.rs	97	EXTRA_CANCEL_ROUNDS	u32	2	no
-core/src/worker/executor/child_host/run_work.rs	101	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_work.rs	524	SIGNAL_NOT_FIRED	u64	0	no
-core/src/worker/executor/child_host/run_work.rs	526	STATE_BITS	u32	8	no
-core/src/worker/executor/child_host/run_work.rs	528	STATE_MASK	u64	0xFF	no
-core/src/worker/executor/child_host/run_work.rs	530	SIGNAL_DEADLINE	u64	1	no
-core/src/worker/executor/child_host/run_work.rs	532	SIGNAL_OPERATOR	u64	2	no
-core/src/worker/executor/child_host/run_work.rs	534	SIGNAL_CLAIM_LOST	u64	3	no
-core/src/worker/executor/child_host/run_work.rs	537	SIGNAL_END_PATH	u64	4	no
-core/src/worker/executor/child_host/run_work.rs	539	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
-core/src/worker/executor/child_host/run_work.rs	541	SIGNAL_WORKER_DRAINING	u64	6	no
-core/src/worker/executor/child_host/run_work.rs	543	SIGNAL_WORKFLOW_ENDING	u64	7	no
-core/src/worker/executor/child_host/run_work.rs	545	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
-core/src/worker/executor/child_host/run_work.rs	547	SIGNAL_RUN_CANCEL	u64	9	no
-core/src/worker/executor/child_host/run_work.rs	1075	NO_POLL_IN_PROGRESS	u64	0	no
-core/src/worker/executor/child_host/seats.rs	145	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
-core/src/worker/executor/child_host/seats.rs	160	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/child_host/run_lease.rs	45	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
+core/src/worker/executor/child_host/run_lease.rs	48	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
+core/src/worker/executor/child_host/run_work.rs	95	MAX_RUN_WORK	usize	10_000	no
+core/src/worker/executor/child_host/run_work.rs	99	EXTRA_CANCEL_ROUNDS	u32	2	no
+core/src/worker/executor/child_host/run_work.rs	103	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
+core/src/worker/executor/child_host/run_work.rs	649	SIGNAL_NOT_FIRED	u64	0	no
+core/src/worker/executor/child_host/run_work.rs	651	STATE_BITS	u32	8	no
+core/src/worker/executor/child_host/run_work.rs	653	STATE_MASK	u64	0xFF	no
+core/src/worker/executor/child_host/run_work.rs	655	SIGNAL_DEADLINE	u64	1	no
+core/src/worker/executor/child_host/run_work.rs	657	SIGNAL_OPERATOR	u64	2	no
+core/src/worker/executor/child_host/run_work.rs	659	SIGNAL_CLAIM_LOST	u64	3	no
+core/src/worker/executor/child_host/run_work.rs	662	SIGNAL_END_PATH	u64	4	no
+core/src/worker/executor/child_host/run_work.rs	664	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
+core/src/worker/executor/child_host/run_work.rs	666	SIGNAL_WORKER_DRAINING	u64	6	no
+core/src/worker/executor/child_host/run_work.rs	668	SIGNAL_WORKFLOW_ENDING	u64	7	no
+core/src/worker/executor/child_host/run_work.rs	670	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
+core/src/worker/executor/child_host/run_work.rs	672	SIGNAL_RUN_CANCEL	u64	9	no
+core/src/worker/executor/child_host/run_work.rs	1194	NO_POLL_IN_PROGRESS	u64	0	no
+core/src/worker/executor/child_host/seats.rs	140	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
+core/src/worker/executor/child_host/seats.rs	155	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/child_host/wake_up_body_scope.rs	57	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/child_host/wake_up_seat.rs	112	WAKE_UP_CONTROL_SIGNALS	usize	8	no
+core/src/worker/executor/child_host/wake_up_seat.rs	108	WAKE_UP_CONTROL_SIGNALS	usize	8	no
 core/src/worker/executor/handler_child/forward.rs	56	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/handler_child/spans.rs	33	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/placement.rs	35	MAX_CPU_ID	u32	65_535	no
 core/src/worker/executor/placement.rs	38	MAX_WORKER_THREADS	usize	4_096	no
 core/src/worker/executor/placement.rs	40	MAX_SIBLING_LIST_BYTES	u64	4_096	no
-core/src/worker/executor/protocol/attempt_frames.rs	54	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
-core/src/worker/executor/protocol/attempt_frames.rs	68	ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER	usize	8	no
-core/src/worker/executor/protocol/attempt_frames.rs	93	FIRST	Self	Self(1)	no
+core/src/worker/executor/protocol/attempt_frames.rs	51	ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT	usize	4	no
+core/src/worker/executor/protocol/attempt_frames.rs	65	ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER	usize	8	no
+core/src/worker/executor/protocol/attempt_frames.rs	90	FIRST	Self	Self(1)	no
 core/src/worker/executor/protocol/bounds.rs	12	MAX_LEFTOVER_TASK_NAMES	usize	10	no
 core/src/worker/executor/protocol/bounds.rs	14	MAX_LEFTOVER_NAME_CHARS	usize	200	no
 core/src/worker/executor/protocol/bounds.rs	16	MAX_BOOT_ERROR_NAME_CHARS	usize	200	no
@@ -685,7 +683,7 @@ core/src/worker/executor/protocol/bounds.rs	63	MAX_SEATS_PER_SHARED_ASYNC_CHILD	
 core/src/worker/executor/protocol/bounds.rs	65	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
 core/src/worker/executor/protocol/bounds.rs	67	MAX_CHILD_POOL_CONNECTIONS	u64	1000	no
 core/src/worker/executor/protocol/bounds.rs	69	MAX_EXECUTOR_THREADS	u64	256	no
-core/src/worker/executor/protocol/child_frames.rs	323	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
+core/src/worker/executor/protocol/child_frames.rs	317	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
 core/src/worker/executor/protocol/exit_codes.rs	11	PARENT_GONE_EXIT_CODE	i32	71	no
 core/src/worker/executor/protocol/exit_codes.rs	13	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
 core/src/worker/executor/protocol/exit_codes.rs	15	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
@@ -706,29 +704,28 @@ core/src/worker/executor/protocol/lineage_frame.rs	35	SCHEDULE_NAME_CHARS	usize	
 core/src/worker/executor/protocol/metadata.rs	16	MAX_KIND_ECHO_CHARS	usize	64	no
 core/src/worker/executor/protocol/reader.rs	13	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
 core/src/worker/executor/protocol/reader.rs	17	DIRECT_BODY_BYTES	usize	1 << 16	no
+core/src/worker/executor/protocol/run_workflow.rs	11	SMALLEST	Self	Self(0)	no
 core/src/worker/executor/protocol/timing.rs	12	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
-core/src/worker/executor/protocol/timing.rs	24	STOOD_STILL_AFTER	Duration	Duration::from_millis(2_500)	no
-core/src/worker/executor/protocol/timing.rs	34	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
-core/src/worker/executor/protocol/timing.rs	41	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/protocol/timing.rs	47	END_WORK_PER_BYTE	u64	16	no
+core/src/worker/executor/protocol/timing.rs	17	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
+core/src/worker/executor/protocol/timing.rs	24	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/executor/protocol/timing.rs	30	END_WORK_PER_BYTE	u64	16	no
 core/src/worker/executor/protocol/values.rs	119	MAX_PROCESS_ID	u32	i32::MAX as u32	no
-core/src/worker/executor/slots/defects.rs	33	SLOT_DEFECT_LIMIT	u32	3	no
-core/src/worker/executor/slots/in_process.rs	64	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
+core/src/worker/executor/slots/defects.rs	30	SLOT_DEFECT_LIMIT	u32	3	no
 core/src/worker/executor/slots/outcome.rs	76	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
 core/src/worker/executor/slots/outcome.rs	79	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
-core/src/worker/executor/slots/scripted.rs	50	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
-core/src/worker/executor/slots/scripted.rs	53	WORKER_ID	i32	1	no
-core/src/worker/executor/slots/scripted.rs	55	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
-core/src/worker/executor/slots/scripted.rs	57	STATE_WAIT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/slots/scripted.rs	59	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/slots/scripted.rs	64	TICKET_ATTEMPTS	u32	64	no
-core/src/worker/executor/slots/scripted.rs	68	NO_TICKET_EXIT_CODE	i32	97	no
-core/src/worker/executor/slots/scripted.rs	718	HELD_RUN_LEASE_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	758	ANSWERING_CHILD_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	761	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	1549	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	1555	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/slots/seat_runs.rs	79	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/slots/scripted.rs	48	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
+core/src/worker/executor/slots/scripted.rs	51	WORKER_ID	i32	1	no
+core/src/worker/executor/slots/scripted.rs	53	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
+core/src/worker/executor/slots/scripted.rs	55	STATE_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/scripted.rs	57	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
+core/src/worker/executor/slots/scripted.rs	62	TICKET_ATTEMPTS	u32	64	no
+core/src/worker/executor/slots/scripted.rs	66	NO_TICKET_EXIT_CODE	i32	97	no
+core/src/worker/executor/slots/scripted.rs	696	HELD_RUN_LEASE_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	736	ANSWERING_CHILD_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	739	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
+core/src/worker/executor/slots/scripted.rs	1518	CONCURRENT_TAKERS	usize	32	no
+core/src/worker/executor/slots/scripted.rs	1524	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/seat_runs.rs	77	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/slots/start.rs	25	BASELINE_WARN_SHARE	f64	0.8	no
 core/src/worker/executor/supervisor/boot.rs	19	CHILD_BOOT_ATTEMPTS	u32	3	no
 core/src/worker/executor/supervisor/boot.rs	21	CHILD_BOOT_RETRY_DELAY	Duration	Duration::from_millis(500)	no
@@ -738,13 +735,13 @@ core/src/worker/executor/supervisor/boot.rs	27	CHILD_READY_TIMEOUT	Duration	Dura
 core/src/worker/executor/supervisor/boot.rs	30	SLOT_DOWN_FIRST_DELAY	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/supervisor/boot.rs	31	SLOT_DOWN_MAX_DELAY	Duration	Duration::from_secs(60)	no
 core/src/worker/executor/supervisor/boot.rs	33	SLOT_DOWN_DELAY_DOUBLINGS	u32	6	no
-core/src/worker/executor/supervisor/channel.rs	43	CHANNEL_LOST_GRACE	Duration	Duration::from_millis(200)	no
-core/src/worker/executor/supervisor/channel.rs	52	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/channel.rs	78	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
-core/src/worker/executor/supervisor/channel.rs	80	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
-core/src/worker/executor/supervisor/channel.rs	88	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/supervisor/channel.rs	182	MAILBOX_FRAMES_PER_SEAT	usize	5	no
-core/src/worker/executor/supervisor/channel.rs	185	MAILBOX_FRAMES_PER_CHILD	usize	2	no
+core/src/worker/executor/supervisor/channel.rs	42	CHANNEL_LOST_GRACE	Duration	Duration::from_millis(200)	no
+core/src/worker/executor/supervisor/channel.rs	51	DRAIN_DEADLINE	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/supervisor/channel.rs	77	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
+core/src/worker/executor/supervisor/channel.rs	79	JOINED_WRITE_BODY_BYTES	usize	1 << 16	no
+core/src/worker/executor/supervisor/channel.rs	82	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/supervisor/channel.rs	176	MAILBOX_FRAMES_PER_SEAT	usize	5	no
+core/src/worker/executor/supervisor/channel.rs	179	MAILBOX_FRAMES_PER_CHILD	usize	2	no
 core/src/worker/executor/supervisor/exit_watch.rs	27	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/worker/executor/supervisor/exit_watch.rs	164	KQUEUE_EVENTS	usize	64	no
 core/src/worker/executor/supervisor/socket.rs	12	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no
@@ -775,47 +772,26 @@ core/src/worker/executor/wake_up_host.rs	87	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/src/worker/executor/wake_up_host.rs	88	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	89	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	28	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
-core/src/worker/from_manifest/boot.rs	115	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/boot.rs	118	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
+core/src/worker/from_manifest/boot.rs	114	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/src/worker/from_manifest/boot.rs	117	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no
-core/src/worker/from_manifest/site_walk/refusals.rs	40	PAUSE_BESIDE_THE_RUN	&[u8]	br#"{"micros":5000000}"#	no
-core/src/worker/from_manifest/site_walk/run.rs	32	IDLE_WINDOW	Duration	Duration::from_millis(1_500)	no
-core/src/worker/from_manifest/site_walk/run.rs	34	SETTLE_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/site_walk/run.rs	37	BEGUN	i16	3	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	50	CHILD_PROCESSES	usize	2	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	52	COMPLETED	i16	1	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	53	CANCELLED	i16	3	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	55	RUN_COMPLETED	i16	7	no
-core/src/worker/from_manifest/site_walk/scenarios.rs	217	PAUSE_PAST_THE_CANCEL	&[u8]	br#"{"micros":20000000}"#	no
-core/src/worker/from_manifest/site_walk/sites.rs	12	SITES_PER_PAIR	u32	3	no
-core/src/worker/from_manifest/site_walk.rs	55	END_BOUND	Duration	Duration::from_secs(40)	no
-core/src/worker/from_manifest/site_walk.rs	58	SLOW_BY	Duration	Duration::from_secs(3)	no
-core/src/worker/from_manifest/site_walk.rs	61	HOLD	Duration	Duration::from_millis(700)	no
-core/src/worker/from_manifest/site_walk.rs	64	RUNS_AT_ONCE	usize	6	no
+core/src/worker/from_manifest/serve.rs	124	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	76	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	52	DELAY_MICROS	i64	3_600_000_000	no
-core/src/worker/from_manifest/test_child/loss_bodies.rs	105	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
-core/src/worker/from_manifest/test_child/parity_app.rs	87	ONE_SECOND	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	89	HOLD	Duration	Duration::from_secs(30)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	92	LEFT_WORK	Duration	Duration::from_millis(300)	no
-core/src/worker/from_manifest/test_child/parity_app.rs	94	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	44	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	46	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	48	PAUSE_PAST_THE_STOP	&[u8]	br#"{"micros":60000000}"#	no
-core/src/worker/from_manifest/test_child.rs	83	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
-core/src/worker/from_manifest/test_child.rs	85	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/test_child.rs	153	BOOT_FAILURE_EXIT_CODE	i32	3	no
+core/src/worker/from_manifest/test_child/loss_bodies.rs	96	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
+core/src/worker/from_manifest/test_child.rs	79	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
+core/src/worker/from_manifest/test_child.rs	81	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/test_child.rs	149	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/metrics_endpoint/serve.rs	34	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
 core/src/worker/probation.rs	47	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probation.rs	50	MAX_INCIDENT_SUSPECTS	usize	1_000	no
 core/src/worker/probation.rs	54	MAX_IDS_PER_INCIDENT_GROUP	usize	64	no
 core/src/worker/probes.rs	45	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	no
 core/src/worker/recovery/failure_log.rs	22	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
-core/src/worker/recovery/retention_ports.rs	45	DAY	Duration	Duration::from_secs(86_400)	no
+core/src/worker/recovery/retention_ports.rs	44	DAY	Duration	Duration::from_secs(86_400)	no
 core/src/worker/recovery/step.rs	21	RECOVERY_STEP_COUNT	usize	17	no
-core/src/worker/relay/pass.rs	104	RELAY_LOCK_WAIT	Duration	Duration::from_secs(2)	no
 core/src/worker/relay/start_of_run.rs	33	START_BATCHES_SEARCHED	i64	64	no
 core/src/worker/retry/stored_policy.rs	30	DEFAULT_POLICY_MAX_RETRIES	u32	3	no
 core/src/worker/retry/stored_policy.rs	32	DEFAULT_POLICY_INTERVALS_MICROS	[u64; 3]	[60_000_000, 300_000_000, 900_000_000]	no
@@ -835,8 +811,8 @@ core/src/worker/scheduler/calculator.rs	485	MONTHLY_SCAN_MONTHS	u32	24	no
 core/src/worker/scheduler/service.rs	40	MIN_CHECK_INTERVAL_SECONDS	u32	1	no
 core/src/worker/scheduler/service.rs	43	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
 core/src/worker/scheduler/service.rs	46	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
-core/src/worker/scheduler/state.rs	20	DEFAULT_DUE_SCAN_BATCH	usize	100	no
-core/src/worker/scheduler/state.rs	23	MAX_DUE_SCAN_BATCH	usize	1_000	no
+core/src/worker/scheduler/state.rs	19	DEFAULT_DUE_SCAN_BATCH	usize	100	no
+core/src/worker/scheduler/state.rs	22	MAX_DUE_SCAN_BATCH	usize	1_000	no
 core/src/worker_manifest/config_sections.rs	31	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/config_sections.rs	34	MIN_PAYLOAD_BYTES	u64	1	no
 core/src/worker_manifest/sections.rs	34	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
@@ -847,97 +823,83 @@ core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
 core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
-core/src/workflow_engine/child_cascade.rs	70	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1246	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/workflow_engine/durable/database_step.rs	1541	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
-core/src/workflow_engine/durable/frontier/dry_replay.rs	58	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
-core/src/workflow_engine/durable/journal_state.rs	69	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
-core/src/workflow_engine/durable/observed_definitions.rs	43	EDGE_KIND_OBSERVED	i16	2	no
-core/src/workflow_engine/durable/recorded_calls.rs	95	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/child_cascade.rs	69	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
+core/src/workflow_engine/durable/database_step.rs	1196	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/frontier/dry_replay.rs	61	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
+core/src/workflow_engine/durable/recorded_calls.rs	94	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
-core/src/workflow_engine/durable/waits/answers.rs	124	ROOM_OF_EACH_MEMBER	usize	128	no
 core/src/workflow_engine/graph_blueprint_data.rs	69	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	75	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
-core/src/workflow_engine/graph_runtime.rs	59	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
-core/src/workflow_engine/graph_runtime.rs	62	DEFAULT_SHAPE_TRIES	usize	8	no
-core/src/workflow_engine/graph_runtime.rs	65	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
-core/src/workflow_engine/graph_runtime.rs	68	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
-core/src/workflow_engine/graph_runtime.rs	71	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
-core/src/workflow_engine/graph_step_definitions.rs	35	EDGE_KIND_STEP	i16	1	no
+core/src/workflow_engine/graph_runtime.rs	58	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
+core/src/workflow_engine/graph_runtime.rs	61	DEFAULT_SHAPE_TRIES	usize	8	no
+core/src/workflow_engine/graph_runtime.rs	64	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
+core/src/workflow_engine/graph_runtime.rs	67	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
+core/src/workflow_engine/graph_runtime.rs	70	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
+core/src/workflow_engine/graph_step_definitions.rs	34	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/hooks/ids.rs	13	STEP_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:step_end_hook_task_run"	no
 core/src/workflow_engine/hooks/ids.rs	14	RUN_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:run_end_hook_task_run"	no
 core/src/workflow_engine/hooks/ids.rs	15	HOOK_WORKFLOW_RUN_DOMAIN	&[u8]	b"horsies:0.9:end_hook_workflow_run"	no
 core/src/workflow_engine/hooks/ids.rs	18	NO_STEP_PART	[u8; 1]	[0]	no
-core/src/workflow_engine/hooks/input_text.rs	69	END_HOOK_INPUT_TEXT_VERSION	u8	2	yes
+core/src/workflow_engine/hooks/input_text.rs	68	END_HOOK_INPUT_TEXT_VERSION	u8	2	yes
 core/src/workflow_engine/hooks/reference.rs	21	END_HOOK_REFERENCE_FORMAT	u8	0xE1	no
 core/src/workflow_engine/hooks/reference.rs	23	SUBJECT_RUN_END	u8	1	no
 core/src/workflow_engine/hooks/reference.rs	24	SUBJECT_STEP_END	u8	2	no
 core/src/workflow_engine/hooks/reference.rs	25	RUN_END_LENGTH	usize	20	no
 core/src/workflow_engine/hooks/reference.rs	26	STEP_END_LENGTH	usize	24	no
-core/src/workflow_engine/hooks/run_end.rs	342	ENDING_CAUSE_MISSING_SQLSTATE	&str	"22H01"	no
-core/src/workflow_engine/hooks/start.rs	63	DEADLINE_BEFORE_EVERY_ATTEMPT	i16	2	no
-core/src/workflow_engine/hooks/start.rs	65	LIMIT_SUBJECT_TASK_RUN	i16	1	no
-core/src/workflow_engine/hooks/start.rs	66	LIMIT_SUBJECT_WORKFLOW_RUN	i16	2	no
-core/src/workflow_engine/hooks/start.rs	861	ORIGIN_STEP_END_HOOK	i16	5	no
-core/src/workflow_engine/hooks/start.rs	865	ORIGIN_RUN_END_HOOK	i16	6	no
-core/src/workflow_engine/hooks/start.rs	868	ORIGIN_HOOK_WORKFLOW_RUN	i16	6	no
-core/src/workflow_engine/hooks/target_ids.rs	52	HOOK_TARGET_CACHE_ENTRIES	usize	4_096	no
-core/src/workflow_engine/hooks/target_ids.rs	58	HOOK_TARGET_ROWS_MAXIMUM	i64	100_000	no
-core/src/workflow_engine/join_tree.rs	386	NODE_SET_WORD_BITS	usize	64	no
-core/src/workflow_engine/lifecycle/record.rs	27	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
-core/src/workflow_engine/lifecycle/record.rs	346	ID_BYTES	usize	16	no
-core/src/workflow_engine/lifecycle/record.rs	348	STEP_BYTES	usize	4	no
-core/src/workflow_engine/quarantine/detail.rs	38	QUARANTINE_DETAIL_TEXT_MAXIMUM	usize	8 * 1024	no
-core/src/workflow_engine/quarantine/detail.rs	41	QUARANTINE_DETAIL_PROBLEMS_KEPT	usize	100	no
-core/src/workflow_engine/quarantine/detail.rs	46	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
-core/src/workflow_engine/quarantine/detail.rs	48	QUARANTINE_PROBLEM_CODE_MAXIMUM	usize	64	no
-core/src/workflow_engine/quarantine/detail.rs	53	PROBLEM_JSON_OVERHEAD	usize	24	no
-core/src/workflow_engine/quarantine/detail.rs	55	BUILD_REFUSED_JSON_OVERHEAD	usize	96	no
-core/src/workflow_engine/quarantine/list.rs	40	QUARANTINED_LIST_CURSOR_VERSION	u8	1	no
-core/src/workflow_engine/quarantine/list.rs	42	QUARANTINED_LIST_CURSOR_LIST_TAG	u8	5	no
-core/src/workflow_engine/signals/apply.rs	48	NEW_SIGNAL_SEQ	i64	i64::MAX	no
-core/src/workflow_engine/signals/end_request.rs	59	END_REQUEST_COMMAND_KIND	i16	11	no
-core/src/workflow_engine/signals/end_request.rs	61	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
+core/src/workflow_engine/hooks/run_end.rs	338	ENDING_CAUSE_MISSING_SQLSTATE	&str	"22H01"	no
+core/src/workflow_engine/hooks/start.rs	41	DEADLINE_BEFORE_EVERY_ATTEMPT	i16	2	no
+core/src/workflow_engine/hooks/start.rs	43	LIMIT_SUBJECT_TASK_RUN	i16	1	no
+core/src/workflow_engine/hooks/start.rs	44	LIMIT_SUBJECT_WORKFLOW_RUN	i16	2	no
+core/src/workflow_engine/hooks/start.rs	488	ORIGIN_STEP_END_HOOK	i16	5	no
+core/src/workflow_engine/hooks/start.rs	492	ORIGIN_RUN_END_HOOK	i16	6	no
+core/src/workflow_engine/hooks/target_ids.rs	51	HOOK_TARGET_CACHE_ENTRIES	usize	4_096	no
+core/src/workflow_engine/hooks/target_ids.rs	57	HOOK_TARGET_ROWS_MAXIMUM	i64	100_000	no
+core/src/workflow_engine/lifecycle/record.rs	26	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
+core/src/workflow_engine/lifecycle/record.rs	350	ID_BYTES	usize	16	no
+core/src/workflow_engine/lifecycle/record.rs	352	STEP_BYTES	usize	4	no
+core/src/workflow_engine/quarantine/detail.rs	37	QUARANTINE_DETAIL_TEXT_MAXIMUM	usize	8 * 1024	no
+core/src/workflow_engine/quarantine/detail.rs	40	QUARANTINE_DETAIL_PROBLEMS_KEPT	usize	100	no
+core/src/workflow_engine/quarantine/detail.rs	45	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
+core/src/workflow_engine/quarantine/detail.rs	47	QUARANTINE_PROBLEM_CODE_MAXIMUM	usize	64	no
+core/src/workflow_engine/quarantine/detail.rs	52	PROBLEM_JSON_OVERHEAD	usize	24	no
+core/src/workflow_engine/quarantine/detail.rs	54	BUILD_REFUSED_JSON_OVERHEAD	usize	96	no
+core/src/workflow_engine/quarantine/list.rs	39	QUARANTINED_LIST_CURSOR_VERSION	u8	1	no
+core/src/workflow_engine/quarantine/list.rs	41	QUARANTINED_LIST_CURSOR_LIST_TAG	u8	5	no
+core/src/workflow_engine/signals/apply.rs	47	NEW_SIGNAL_SEQ	i64	i64::MAX	no
+core/src/workflow_engine/signals/end_request.rs	58	END_REQUEST_COMMAND_KIND	i16	11	no
+core/src/workflow_engine/signals/end_request.rs	60	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
 core/src/workflow_engine/signals/replies.rs	40	REPLY_POLL_FIRST_PAUSE	Duration	Duration::from_millis(10)	no
 core/src/workflow_engine/signals/replies.rs	42	REPLY_POLL_LONGEST_PAUSE	Duration	Duration::from_secs(1)	no
-core/src/workflow_engine/signals/replies.rs	47	CHECKOUT_TAG	TypedStatement	TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[])	no
-core/src/workflow_engine/slice_work.rs	30	PIECES_WITH_STATEMENTS_MAXIMUM	usize	64	no
-core/src/workflow_engine/start_statement/resolve.rs	353	WORKFLOW_FAMILY	i16	2	no
-core/src/workflow_engine/start_statement/resolve.rs	355	PERIOD_KIND	i16	1	no
-core/src/workflow_engine/start_statement/resolve.rs	357	FOREVER_KIND	i16	2	no
-core/src/workflow_engine/steps/run_steps.rs	31	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
-core/src/workflow_engine/steps/run_steps.rs	32	STEP_READY	i16	WorkflowStepState::Ready as i16	no
-core/src/workflow_engine/steps/run_steps.rs	33	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
-core/src/workflow_engine/steps/run_steps.rs	34	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
-core/src/workflow_engine/steps/run_steps.rs	35	STEP_RELEASED	i16	WorkflowStepState::Released as i16	no
-core/src/workflow_engine/steps/run_steps.rs	39	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no
-core/src/workflow_engine/steps/run_steps.rs	40	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
-core/src/workflow_engine/steps/run_steps.rs	41	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
-core/src/workflow_engine/steps/run_steps.rs	42	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
-core/src/workflow_engine/stored_input.rs	38	FIRST_SEGMENT	i32	1	no
+core/src/workflow_engine/signals/replies.rs	46	CHECKOUT_TAG	TypedStatement	TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[])	no
+core/src/workflow_engine/start_statement/resolve.rs	349	WORKFLOW_FAMILY	i16	2	no
+core/src/workflow_engine/start_statement/resolve.rs	351	PERIOD_KIND	i16	1	no
+core/src/workflow_engine/start_statement/resolve.rs	353	FOREVER_KIND	i16	2	no
+core/src/workflow_engine/steps/step_flush.rs	555	TASK_STEP_KIND	i16	1	no
+core/src/workflow_engine/stored_input.rs	37	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	23	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	48	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
 clients/rust/horsies/src/compile.rs	53	DAY_FRACTION_DIGITS	u32	14	no
-clients/rust/horsies/src/definitions.rs	1165	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1167	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1211	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1213	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1437	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1439	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1462	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1464	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1553	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1555	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1594	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1596	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1904	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1906	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	2380	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2383	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	1164	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1166	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1210	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1212	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1436	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1438	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1461	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1463	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1552	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1554	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1593	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1595	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1903	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1905	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	2379	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2382	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	46	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no

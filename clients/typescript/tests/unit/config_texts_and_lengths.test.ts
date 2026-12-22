@@ -54,15 +54,32 @@ describe("a text of the configuration that UTF-8 cannot encode", () => {
   }
 });
 
-/** A configuration that the types refuse, as a JavaScript program can write it. */
-function untyped(config: Readonly<Record<string, unknown>>): Config {
-  return config as unknown as Config;
+/** `config` with `value` at `place` (members and indexes), set at run time as a JavaScript program can set it: the types
+ * refuse the value. */
+function withWrongChoice(config: Config, place: readonly string[], value: unknown): Config {
+  const member = place.at(-1);
+  let holder: unknown = config;
+
+  for (const step of place.slice(0, -1)) {
+    assert.ok(holder instanceof Object, `no object before ${step}`);
+    holder = Reflect.get(holder, step);
+  }
+
+  assert.ok(holder instanceof Object && member !== undefined && Reflect.set(holder, member, value));
+
+  return config;
 }
 
+const wrongLogs = (): Config => withWrongChoice({ database: DATABASE, telemetry: { logs: "TEXT" } }, ["telemetry", "logs"], "YAML");
+
 const CHOICES: Readonly<Record<string, Config>> = {
-  "telemetry.logs": untyped({ database: DATABASE, telemetry: { logs: "YAML" } }),
-  "worker.parentCpu": untyped({ database: DATABASE, worker: { name: "w", sharedAsync: POOL, parentCpu: 2 } }),
-  "appDatabases[0].relayWake.kind": untyped({ database: DATABASE, appDatabases: [{ ...LEDGER, relayWake: { kind: "LISTEN" } }] }),
+  "telemetry.logs": wrongLogs(),
+  "worker.parentCpu": withWrongChoice({ database: DATABASE, worker: { name: "w", sharedAsync: POOL } }, ["worker", "parentCpu"], 2),
+  "appDatabases[0].relayWake.kind": withWrongChoice(
+    { database: DATABASE, appDatabases: [{ ...LEDGER, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }] },
+    ["appDatabases", "0", "relayWake", "kind"],
+    "LISTEN",
+  ),
 };
 
 describe("a choice of the configuration outside its closed set", () => {
@@ -73,7 +90,7 @@ describe("a choice of the configuration outside its closed set", () => {
   }
 
   test("names the value and the set", () => {
-    const created = Horsies.create(Definitions({}), untyped({ database: DATABASE, telemetry: { logs: "YAML" } }));
+    const created = Horsies.create(Definitions({}), wrongLogs());
 
     assert.ok(created.kind === "ERR");
     assert.equal(created.error.problems[0].detail, 'config telemetry.logs is "YAML"; it is one of TEXT, JSON');
