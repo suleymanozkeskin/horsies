@@ -11,7 +11,7 @@ core/src/broker/enqueue_task/caller_tx.rs	54	ORIGIN_SEND	i16	1	no
 core/src/broker/enqueue_task/caller_tx.rs	56	ORIGIN_SENT_BY_RUN	i16	7	no
 core/src/broker/history_reads/step_values.rs	41	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/history_reads/step_values.rs	44	OUTCOME_KIND_FAILED	i16	2	no
-core/src/broker/history_reads.rs	340	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
+core/src/broker/history_reads.rs	338	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/src/broker/migrations.rs	92	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	96	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
 core/src/broker/migrations.rs	100	MINIMUM_SERVER_VERSION_NUM	i32	160_000	no
@@ -35,6 +35,7 @@ core/src/broker/ops/limits.rs	34	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/limits.rs	35	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/list_runs/filter.rs	25	RUN_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/worker_facts.rs	37	WORKER_FACTS_MAXIMUM	usize	10_000	no
+core/src/broker/ops/worker_load.rs	30	LOAD_BUCKETS	i32	240	no
 core/src/broker/outbox/call_names.rs	51	OUTBOX_PAYLOAD_VERSION	u8	4	no
 core/src/broker/outbox/held_signal_answers.rs	28	ANSWER_TAG_SIGNAL_SENT	u8	9	no
 core/src/broker/outbox/held_signal_answers.rs	29	ANSWER_TAG_RUN_STARTED_WITH_SIGNAL	u8	10	no
@@ -117,7 +118,7 @@ core/src/core/boot_failure.rs	8	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
 core/src/core/codec/strict.rs	131	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 core/src/core/codec/strict_read.rs	42	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	46	MAX_INT_DIGITS	usize	4300	no
-core/src/core/codec/strict_read.rs	865	STREAM_READ_BYTES	usize	64 * 1024	no
+core/src/core/codec/strict_read.rs	878	STREAM_READ_BYTES	usize	64 * 1024	no
 core/src/core/codec/user_value.rs	21	MAX_VALUE_JSON_DEPTH	usize	200	yes
 core/src/core/codec/user_value.rs	26	MAX_ENGINE_LEVELS	usize	16	no
 core/src/core/config/app_databases/separate.rs	35	OUTBOX_SCHEMA_MAX_BYTES	usize	63	yes
@@ -560,13 +561,13 @@ core/src/telemetry/endpoint.rs	61	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match 
 core/src/telemetry/endpoint.rs	68	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/telemetry/endpoint.rs	71	LEAST_REQUEST_BYTES	usize	8 * 1024	no
 core/src/telemetry/exposition.rs	20	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
-core/src/telemetry/fleet.rs	68	FLEET_COUNT_LIMIT	i64	100_000	no
-core/src/telemetry/fleet.rs	72	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
+core/src/telemetry/fleet.rs	70	FLEET_COUNT_LIMIT	i64	100_000	no
+core/src/telemetry/fleet.rs	74	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
-core/src/telemetry/otlp.rs	62	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
-core/src/telemetry/otlp.rs	66	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	63	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	67	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	109	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/telemetry/registry.rs	112	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
@@ -605,14 +606,15 @@ core/src/testing/wire.rs	54	TEST_WIRE_META_MAXIMUM	usize	256	no
 core/src/text_forms/signal.rs	35	NO_MATCH_KEY	u8	0	no
 core/src/text_forms/signal.rs	36	MATCH_KEY	u8	1	no
 core/src/web/common.rs	24	DEFAULT_PAGE_SIZE	usize	50	no
-core/src/web/feed_stream.rs	55	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
-core/src/web/feed_stream.rs	58	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
+core/src/web/feed_stream.rs	56	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
+core/src/web/feed_stream.rs	59	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
 core/src/web/handler.rs	36	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
 core/src/web/handler.rs	43	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
-core/src/web/time_text.rs	64	MICROSECONDS_PER_SECOND	i32	1_000_000	no
+core/src/web/run_parts.rs	38	SHOWN_VALUE_MAXIMUM	usize	64 * 1024	no
+core/src/web/time_text.rs	81	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	14	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
-core/src/web/view.rs	554	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
-core/src/web/view.rs	555	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
+core/src/web/view.rs	530	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
+core/src/web/view.rs	531	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/worker/connection_fit/app_database_relays.rs	30	RELAY_LISTEN_CONNECTIONS	u32	1	no
 core/src/worker/executor/child_host/deadline_hold.rs	15	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/handler_host.rs	59	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
@@ -819,13 +821,16 @@ core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
 core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	36	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
-core/src/workflow_engine/durable/database_step.rs	1098	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/database_step.rs	1132	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/workflow_engine/durable/input_change.rs	39	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
+core/src/workflow_engine/durable/input_change.rs	44	NAMED_PLACES_MAXIMUM	usize	8	no
+core/src/workflow_engine/durable/input_change.rs	48	PLACE_NAME_MAXIMUM	usize	120	no
 core/src/workflow_engine/durable/linger.rs	87	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	83	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
-core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
-core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
+core/src/workflow_engine/durable/replay.rs	47	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
+core/src/workflow_engine/durable/replay.rs	48	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/graph_blueprint_data.rs	68	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	74	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
