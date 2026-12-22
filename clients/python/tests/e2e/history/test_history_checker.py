@@ -1,0 +1,288 @@
+"""The history form, the adapter and the checker, with one planted violation for every predicate."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.e2e.history import check
+from tests.e2e.history.adapter import adapt_scenario
+from tests.e2e.history.form import (
+    Answer,
+    Attempt,
+    AttemptFact,
+    BodyStart,
+    Call,
+    ClientAnswer,
+    ClientCall,
+    Effect,
+    EffectApplied,
+    EffectFence,
+    EffectRepeat,
+    End,
+    HistoryRunEnd,
+    Record,
+    RunForm,
+    RunStarted,
+    SignalAccepted,
+    SignalConsumed,
+    Source,
+    StateChanged,
+    StateOutcome,
+    StepRead,
+    StepRecorded,
+    WaitOutcome,
+    WakeUpEnd,
+    record_from_json,
+    record_json,
+    write_history_file,
+)
+from tests.e2e.history.predicates import PREDICATE_NAMES, check_history
+
+SCENARIO = 'tests/e2e/scenarios/test_example.py::test_the_clean_history'
+RUN = 'w-run-1'
+TASK = 't-run-1'
+
+
+def _clean_records() -> list[Record]:
+    scenario = SCENARIO
+    return [
+        Call(scenario, Source.CLIENT_CALL, 1, ClientCall(1, 'start', 'flow', RUN, 'start(arg0=1)')),
+        Answer(scenario, Source.CLIENT_ANSWER, 2, ClientAnswer(1, 'Started', None, RUN, 'Started')),
+        Attempt(
+            scenario, Source.LEDGER_BODY_STARTS, 1,
+            BodyStart(1, 'step_a', 'k1', 'op-1', 1, 1, 100, TASK),
+        ),
+        Attempt(
+            scenario, Source.LEDGER_BODY_STARTS, 2,
+            BodyStart(2, 'step_a', 'k1', 'op-1', 2, 2, 200, TASK),
+        ),
+        Effect(scenario, Source.LEDGER_EFFECTS, 0, EffectApplied('import', 'k1', 'op-1', 1, 1)),
+        Effect(scenario, Source.LEDGER_REPEATS, 1, EffectRepeat(1, 'import', 'k1', 'op-1', 2, 2)),
+        Effect(scenario, Source.LEDGER_FENCES, 0, EffectFence('op-1', 2)),
+        Attempt(
+            scenario, Source.ENGINE_ATTEMPTS, 1,
+            AttemptFact(TASK, 1, 'w1', 'ended', 'ended_by_horsies', 'ATTEMPT_LOST_WITH_WORKER', 'RECOVERY'),
+        ),
+        Attempt(scenario, Source.ENGINE_ATTEMPTS, 2, AttemptFact(TASK, 2, 'w2', 'ended', 'completed', None, None)),
+        Call(scenario, Source.ENGINE_WORKFLOW_RUN, 0, RunForm(RUN, 'graph')),
+        Call(scenario, Source.ENGINE_HISTORY, 0, RunStarted(RUN, 'flow', 1)),
+        Call(scenario, Source.ENGINE_HISTORY, 1, SignalAccepted(RUN, 'go', 'ACCEPTED')),
+        Call(scenario, Source.ENGINE_HISTORY, 2, SignalConsumed(RUN, 'go', 1)),
+        Call(scenario, Source.ENGINE_HISTORY, 3, StepRecorded(RUN, 1, 'TASK', 'STARTED')),
+        Call(scenario, Source.ENGINE_HISTORY, 4, StepRecorded(RUN, 1, 'TASK', 'SUCCEEDED')),
+        End(scenario, Source.ENGINE_HISTORY, 5, StateChanged(RUN, 'ENDING', 'ENDING_BY_OPERATOR_CANCEL')),
+        End(scenario, Source.ENGINE_HISTORY, 6, HistoryRunEnd(RUN, 'COMPLETED', None)),
+        End(scenario, Source.ENGINE_HISTORY, 7, WakeUpEnd(RUN, 1, 'w1', 1, 'WORKFLOW_RUN_ENDED')),
+        Call(scenario, Source.ENGINE_STEPS, 0, StepRead(RUN, 1, 'node_a', 'TASK', 'SUCCEEDED', TASK)),
+        Answer(scenario, Source.ENGINE_WAIT, 0, WaitOutcome('workflow', RUN, True, 'COMPLETED', 'Completed', None)),
+        Answer(scenario, Source.ENGINE_STATE, 0, StateOutcome('workflow', RUN, True, 'COMPLETED', 'ENDED')),
+        Answer(scenario, Source.ENGINE_WAIT, 0, WaitOutcome('task', TASK, True, 'COMPLETED', 'Completed', None)),
+        Answer(scenario, Source.ENGINE_STATE, 0, StateOutcome('task', TASK, True, 'COMPLETED', 'ENDED')),
+    ]
+
+
+def _write_json_lines(path: Path, records: list[Record]) -> None:
+    write_history_file(path, records)
+
+
+def _planted(
+    tmp_path: Path,
+    mutate: Callable[[list[dict[str, Any]]], None],
+) -> tuple[Path, Path]:
+    clean = tmp_path / 'clean-history.jsonl'
+    copied = tmp_path / 'copied-history.jsonl'
+    records = _clean_records()
+    _write_json_lines(clean, records)
+    rows = [json.loads(line) for line in clean.read_text(encoding='utf-8').splitlines() if line.strip()]
+    mutate(rows)
+    copied.write_text(
+        ''.join(json.dumps(row, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n' for row in rows),
+        encoding='utf-8',
+    )
+    return clean, copied
+
+
+def _only_detail(rows: list[dict[str, Any]], type_name: str, scenario_order: int) -> dict[str, Any]:
+    for row in rows:
+        if row['detail']['type'] == type_name and row['source_order'] == scenario_order:
+            detail: dict[str, Any] = row['detail']
+            return detail
+    raise AssertionError(f'{type_name} at {scenario_order} not found')
+
+
+def _history_row(rows: list[dict[str, Any]], event_type: str, scenario_order: int) -> dict[str, Any]:
+    for row in rows:
+        if row['detail']['type'] == event_type and row['source_order'] == scenario_order:
+            return row
+    raise AssertionError(f'{event_type} at {scenario_order} not found')
+
+
+def _all_rows_have_source(rows: list[dict[str, Any]]) -> bool:
+    return all(isinstance(row.get('source'), str) and row['source'] in {item.value for item in Source} for row in rows)
+
+
+def test_the_clean_history_passes_every_predicate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    clean = tmp_path / 'clean-history.jsonl'
+    _write_json_lines(clean, _clean_records())
+    assert check.main([str(clean)]) == 0
+    out = capsys.readouterr().out
+    assert 'check: clean' in out
+    assert len(PREDICATE_NAMES) == 6
+
+
+def test_effects_once_finds_a_repeat_with_another_operation_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        _only_detail(rows, 'EffectRepeat', 1)['operation_key'] = 'other-op'
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'effects_once:' in out
+    assert 'evidence:' in out
+
+
+def test_one_end_per_run_finds_a_wait_that_disagrees_with_the_end_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            detail = row['detail']
+            if detail['type'] == 'WaitOutcome' and detail['run_kind'] == 'workflow':
+                detail['end'] = 'FAILED'
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'one_end_per_run:' in out
+
+
+def test_growing_fencing_tokens_finds_a_retry_on_the_lost_workers_worker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        _only_detail(rows, 'AttemptFact', 2)['worker'] = 'w1'
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'growing_fencing_tokens:' in out
+
+
+def test_legal_end_order_finds_a_recorded_step_after_the_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        late = _history_row(rows, 'StepRecorded', 4).copy()
+        late['source_order'] = 8
+        late['detail'] = dict(late['detail'])
+        late['detail']['state'] = 'FAILED'
+        rows.append(late)
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'legal_end_order:' in out
+
+
+def test_no_steps_after_stop_finds_a_new_step_after_the_stop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        _history_row(rows, 'HistoryRunEnd', 6)['source_order'] = 7
+        _history_row(rows, 'WakeUpEnd', 7)['source_order'] = 8
+        new_step = _history_row(rows, 'StepRecorded', 4).copy()
+        new_step['source_order'] = 6
+        new_step['detail'] = {'type': 'StepRecorded', 'run_id': RUN, 'step': 2, 'kind': 'TASK', 'state': 'STARTED'}
+        rows.append(new_step)
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'no_steps_after_stop:' in out
+
+
+def test_bounded_wake_ups_finds_repeated_wake_up_generations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plant(rows: list[dict[str, Any]]) -> None:
+        repeated = _history_row(rows, 'WakeUpEnd', 7).copy()
+        repeated['source_order'] = 8
+        repeated['detail'] = {
+            'type': 'WakeUpEnd', 'run_id': RUN, 'generation': 1, 'worker': 'w1',
+            'steps_recorded': 0, 'ended_how': 'SUSPENDED',
+        }
+        rows.append(repeated)
+
+    clean, copied = _planted(tmp_path, plant)
+    assert check.main([str(clean)]) == 0
+    capsys.readouterr()
+    assert check.main([str(copied)]) == 1
+    out = capsys.readouterr().out
+    assert 'bounded_wake_ups:' in out
+
+
+def test_the_adapter_maps_ledger_and_engine_reads_to_typed_records() -> None:
+    raw: dict[str, object] = {
+        'schema': 1,
+        'client': 'python',
+        'scenario': SCENARIO,
+        'calls': [
+            {'record': 'call', 'seq': 1, 'call_id': 1, 'method': 'start', 'target': 'flow', 'run_id': RUN, 'arguments': 'start()'},
+            {'record': 'answer', 'seq': 2, 'call_id': 1, 'outcome': 'Started', 'reason_code': None, 'run_id': RUN, 'detail': 'Started'},
+        ],
+        'ledger': {
+            'starts': [
+                {'id': 1, 'body': 'step_a', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 1, 'fencing_token': 1, 'pid': 100, 'task_run_id': TASK}
+            ],
+            'effects': [{'effect': 'import', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 1, 'fencing_token': 1}],
+            'repeats': [],
+            'refusals': [],
+            'fences': [{'operation_key': 'op-1', 'fence': 1}],
+        },
+        'workflow_runs': {
+            RUN: {
+                'form': 'durable',
+                'history': [
+                    {'event': 'WorkflowRunStartedEvent', 'run': RUN, 'workflow_name': 'flow', 'workflow_version': 1},
+                    {'event': 'WorkflowRunEndedEvent', 'run': RUN, 'end': 'COMPLETED', 'cause': None},
+                ],
+                'steps': [],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+        'task_runs': {
+            TASK: {
+                'attempts': [{'number': 1, 'worker': 'w1', 'state': 'ended', 'end_kind': 'completed', 'end_code': None, 'ended_by': None}],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+    }
+    records = adapt_scenario(raw)
+    assert any(isinstance(record, Attempt) and isinstance(record.detail, BodyStart) for record in records)
+    assert any(isinstance(record, Effect) and isinstance(record.detail, EffectApplied) for record in records)
+    assert any(isinstance(record, End) and isinstance(record.detail, HistoryRunEnd) for record in records)
+    rows = [record_json(record) for record in records]
+    assert _all_rows_have_source(rows)
+    assert [record_from_json(row) for row in rows] == records
+    report = check_history(tuple(records))
+    assert report.records == len(records)
+    assert report.scenarios == 1
