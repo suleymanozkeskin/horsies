@@ -14,7 +14,8 @@
 //!   latch `wake_up_placement = 2`, and quarantine the run with
 //!   `QuarantineReason::WakeUpCrashLimitReached` once the configured
 //!   `wake_up_crash_limit` is reached (preserving any run deadline/end-window
-//!   timer on the isolated route for states `3` and `6`).
+//!   timer on the declared route for states `3` and `6`). A wake-up that runs
+//!   no code of its run takes the declared route, whatever the placement is.
 //! - Transient database, connection, lock, and statement-timeout errors NEVER
 //!   increment `wake_up_crash_count`.
 
@@ -1133,7 +1134,8 @@ pub async fn release_wake_up_unhosted(
 /// begun generation of the run goes back to the generation of its last record
 /// (the code-16 record of the loss), so the next begin of the run is again a
 /// fresh-process confirmation; the entry waits on the `ISOLATED` route of the
-/// run's effective version, due at once, with its permits returned.
+/// run's effective version (on the declared one when the wake-up runs no code of
+/// the run), due at once, with its permits returned.
 ///
 /// Outcomes: `Released`; `AlreadyEnded` (the entry was deleted);
 /// `LostClaim`, `WakeUpAbsent`, `RunAbsent` (nothing changed).
@@ -3046,7 +3048,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(timer_row.get::<_, i16>(0), 1);
-        assert_eq!(timer_row.get::<_, i32>(1), fx.route_capped_isolated);
+        // The wake-up of the timer only moves the run to its ending.
+        assert_eq!(timer_row.get::<_, i32>(1), fx.route_capped_shared);
         assert_eq!(timer_row.get::<_, DateTime<Utc>>(2), run_deadline);
 
         fx.pool.close();

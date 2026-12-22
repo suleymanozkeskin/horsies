@@ -362,6 +362,56 @@ async fn a_wake_up_that_runs_alone_once_keeps_the_isolated_route_until_the_run_e
     h.teardown().await;
 }
 
+/// Records the crash of `begun`, alone in its fresh child: every later wake-up
+/// that runs code of its run runs alone.
+async fn blame_the_crash_of(h: &GraphTestHarness, begun: &BegunWakeUp) {
+    let crash = WakeUpCrashRecordRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: CRASH_LIMIT,
+        failure: WakeUpFailureKind::BlamedCrash {
+            ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
+            exit: Some(killed()),
+            steps_recorded: StepsRecorded::CountFromJournal,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    let released = record_wake_up_crash_or_quarantine(&h.pool, StatementLog::Off, &crash)
+        .await
+        .expect("the crash is recorded");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+}
+
+/// A run that crashed once runs alone for the rest of its life. Its ending runs
+/// none of its code, so it takes the declared route: at the cancel, and after a
+/// crash of the ending itself.
+#[tokio::test]
+async fn a_run_that_crashed_ends_on_the_declared_route() {
+    let h = fixture().await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let crashed = h.begin_next_wake_up_of(FLOW).await;
+    blame_the_crash_of(&h, &crashed).await;
+    assert_eq!(place_of(&h, run).await, ALONE_ON_1);
+
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+    assert_eq!(place_of(&h, run).await, DECLARED_ON_1, "at the cancel");
+
+    let ending = h.begin_next_wake_up_of(FLOW).await;
+    blame_the_crash_of(&h, &ending).await;
+    assert_eq!(
+        place_of(&h, run).await,
+        DECLARED_ON_1,
+        "after a crash of the ending"
+    );
+    h.teardown().await;
+}
+
 /// A worker with no isolated child claims a confirmation on the declared
 /// route, and its release does not offer it to that worker again.
 #[tokio::test]

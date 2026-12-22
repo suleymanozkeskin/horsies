@@ -1774,7 +1774,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- clean wake-up end writes back: 1 the declared route of the version, 2 the
                                           -- ISOLATED route of the version for the rest of the run (set at the first
                                           -- blamed wake-up or when the suspect count reaches 2; never cleared; the
-                                          -- placement rule)
+                                          -- placement rule). A wake-up that runs no code of the run (an ending, or
+                                          -- the deadline of a quarantined run) takes the declared route
     build_stage smallint NULL,            -- graph: 1 built (shape_id set), 2 awaiting build (no shape, no step):
                                           -- every graph run starts in stage 2; the first wake-up of an active run in
                                           -- stage 2 builds it

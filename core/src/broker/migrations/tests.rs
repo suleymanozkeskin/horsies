@@ -1507,6 +1507,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",
         "horsies_next_wake_up_route",
+        "horsies_next_wake_up_runs_no_code",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
         "horsies_release_attempt_to_isolated_route",
@@ -1530,7 +1531,6 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_task_fact_leaf_name",
         "horsies_wake_up_claim_expiry_pass",
         "horsies_workflow_fact_leaf_name",
-        "horsies_workflow_run_is_ending",
     ];
 
     for form in [BaselineForm::Compact, BaselineForm::Readable] {

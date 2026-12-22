@@ -1288,7 +1288,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `wake_up_state` | `smallint` | no | 1 idle, 2 running |
 | `wake_up_crash_count` | `smallint` | no | consecutive counted crashes of wake-ups; at most the crash limit |
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
-| `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule) |
+| `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule). A wake-up that runs no code of the run (an ending, or the deadline of a quarantined run) takes the declared route |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |
 | `origin` | `smallint` | no | how the run started: 1 a caller's start, 2 a schedule fire (its fixed fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable function, 6 an end hook, 7 a start by a task run |
 | `hook_index` | `smallint` | yes | origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM) |
@@ -1767,6 +1767,7 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_mint_span_id`
 - `horsies_mint_trace_id`
 - `horsies_next_wake_up_route`
+- `horsies_next_wake_up_runs_no_code`
 - `horsies_now`
 - `horsies_owe_notice`
 - `horsies_owe_run_change`
@@ -1800,7 +1801,6 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_uuid_time`
 - `horsies_wake_up_claim_expiry_pass`
 - `horsies_workflow_fact_leaf_name`
-- `horsies_workflow_run_is_ending`
 - `horsies_workflow_run_lock_key`
 
 ## Trust Boundary
