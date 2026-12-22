@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 @final
 class TestClock:
-    """Database clock (`horsies_now()`) controlled by `TestRuntime`."""
+    """The database clock (`horsies_now()`) of the test runtime."""
 
     __slots__ = ('_core',)
     _core: _core.CoreTestRuntime
@@ -65,6 +65,7 @@ class TestClock:
         | DeployError[TestClockAdvanceDeploy]
         | TransientError[TestClockAdvanceTransient]
     ]:
+        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next step."""
         meta, values = wt.encode_test_clock_advance(by)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -93,7 +94,7 @@ class TestClock:
 
 @final
 class TestRuntime:
-    """In-process deterministic test runtime backed by a real PostgreSQL test database."""
+    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema."""
 
     __slots__ = ('_core', '_app', '_clock')
     _core: _core.CoreTestRuntime
@@ -115,8 +116,11 @@ class TestRuntime:
     ) -> Ok[TestRuntime] | Err[
         InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
     ]:
-        """Makes a fresh schema in the test database at `url` and registers `definitions`. `give_up_after` is the
-        bound of the app's calls: `None` is the core default, and zero is one try."""
+        """Makes a fresh schema in the test database at `url` and registers `definitions` with no worker profile
+        (`wake_up_crash_limit` 1 to 1,000; `give_up_after` 0 or more, default 5 s: the bound of the app's calls; zero is one
+        try). Refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test
+        database that another live runtime holds (`TEST_DATABASE_IN_USE`).
+        """
         refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
         if refusal is not None:
             return Err(refusal)
@@ -162,7 +166,7 @@ class TestRuntime:
         return self._clock
 
     def crash_at(self, point: CrashPoint) -> None:
-        """Simulates a process crash when the next engine pass reaches `point`, then recovers as a fresh worker."""
+        """The next pass of the engine that reaches `point` dies; a fresh worker recovers."""
         self._core.crash_at(point.value)
 
     def lose_next_reply(self, call: CallName) -> None:
@@ -179,6 +183,7 @@ class TestRuntime:
         self._core.lose_reply_until_give_up(call.value)
 
     async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+        """Runs one due item (an attempt, a wake-up, a timer, a schedule fire); `Ok(False)`: nothing was due."""
         meta, values = wt.encode_test_step()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -192,6 +197,7 @@ class TestRuntime:
         return Ok(wt.decode_test_step_answer(ans_meta, ans_values))
 
     async def lose_worker(self) -> Ok[None] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+        """Loses the worker with its claims; the next step recovers as a new worker."""
         meta, values = wt.encode_test_lose_worker()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -210,20 +216,26 @@ class TestRuntime:
         self,
         task: Task[In, T, E],
         stand_in: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]] | Callable[[Attempt, In], TaskResult[T, E]],
-    ) -> None: ...
+    ) -> None:
+        """Replaces the body of a task in this runtime."""
     @overload
     def with_body[In, T, E: Error](
         self,
         task: DatabaseStepTask[In, T, E],
         stand_in: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
         | Callable[[CallerTransaction, In], TaskResult[T, E]],
-    ) -> None: ...
+    ) -> None:
+        """Replaces the body of a database step task in this runtime."""
     def with_body(
         self,
         task: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any],
         # SAFETY: the stand-in has the signature of the body of the task; the typed overloads above check it.
         stand_in: Callable[..., Any],
     ) -> None:
+        """Replaces the body of a task in this runtime.
+
+        Replaces the body of a database step task in this runtime.
+        """
         if isinstance(task, DatabaseStepTask):
             runner, is_blocking = wrap_database_step_body(task, stand_in=stand_in)
             self._core.with_database_step_body(task.name, runner, is_blocking)
@@ -242,6 +254,7 @@ class TestRuntime:
         | DeployError[TestRunUntilIdleDeploy]
         | TransientError[TestRunUntilIdleTransient]
     ]:
+        """Runs every due item until idle (`max_steps` 1 to 1,000,000) and gives the number of steps."""
         meta, values = wt.encode_test_run_until_idle(max_steps)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:

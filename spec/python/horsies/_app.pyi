@@ -181,6 +181,16 @@ class Scheduler:
     def __init__(self, *, check_interval: timedelta = ...) -> None: ...
 
 class LogFormat(Enum):
+    """Where the worker process and its child processes write the log records of the core (`Telemetry.logs`).
+
+    - `TEXT` (the default): each record goes to Python `logging`, on the logger of its component (`horsies.worker`,
+      `horsies.sql` and the others). Your `logging` configuration decides the levels, the handlers and the format.
+    - `JSON`: each record is one JSON line on stderr, with the keys and the value forms of the Rust and TypeScript
+      clients: `ts`, `level`, `logger`, `message`, `process`, the correlation fields (a run id as `to_text()` of the id
+      gives it) and `exc`. The records do not reach the handlers, formatters or filters of Python `logging`. Your
+      `logging` configuration still decides which records are written: the effective level of each `horsies.*` logger.
+      The records that your own code logs stay with your `logging` configuration.
+    """
     TEXT = "TEXT"
     JSON = "JSON"
 
@@ -470,9 +480,11 @@ class DefinitionDefaults:
 @final
 @dataclass(frozen=True)
 class CheckPassed:
-    """`check` found no problem. `findings` lists what it could not check (for example a body with no source).
-    `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
-    the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`."""
+    """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
+    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
+    prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
+    """
     definitions: int
     builders_run: int
     findings: tuple[ConfigProblem, ...]
@@ -783,7 +795,7 @@ class RunFilter:
     ) -> RunFilter: ...
     @staticmethod
     def live_task_runs(*, task: AnyTask | str | None = None) -> RunFilter:
-        """`CLAIMED` and `RUNNING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty)."""
+        """`CLAIMED`, `RUNNING` and `CANCELLING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty)."""
     @staticmethod
     def children_of(run: AnyWorkflowRunRef) -> RunFilter: ...
     @staticmethod
