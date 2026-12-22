@@ -1890,6 +1890,7 @@ async fn end_after_stop(
                     | ChildFrame::NoticeEvents(_)
                     | ChildFrame::WakeUpEnded(_)
                     | ChildFrame::WakeUpEndNotWritten(_)
+                    | ChildFrame::WakeUpCodeMissing(_)
                     | ChildFrame::WakeUpStuck(_)
                     | ChildFrame::AttemptCall(_),
                 )

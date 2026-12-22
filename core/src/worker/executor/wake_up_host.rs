@@ -881,7 +881,7 @@ mod tests {
     use crate::worker::executor::protocol::{
         decode_child_frame, decode_parent_frame, encode_child_frame, encode_parent_frame,
         ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail, LeftoverName, ParentFrame,
-        RssReading, RunLease, RunLeaseMicros, StuckWork, WakeUpCancelCause,
+        RssReading, RunLease, RunLeaseMicros, StuckWork, WakeUpCancelCause, WakeUpCodeMissingFrame,
         WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
         HEADER_BYTES,
     };
@@ -1063,6 +1063,11 @@ mod tests {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall.to_db_code(),
                 steps_recorded: 2,
                 detail: FailureDetail::cut("the commit of the release failed: connection lost"),
+            }),
+            ChildFrame::WakeUpCodeMissing(WakeUpCodeMissingFrame {
+                dispatch: Some(DispatchNumber::new(4).unwrap()),
+                workflow_run_id: wu.workflow_run_id,
+                claim_generation: wu.claim_generation,
             }),
             ChildFrame::WakeUpStuck(WakeUpStuckFrame {
                 dispatch: None,

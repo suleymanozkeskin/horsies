@@ -30,7 +30,7 @@ use super::child_exits::Dispatched;
 use super::freed_seats::LeftOfRun;
 use super::wake_ups::{
     after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
-    record_of, settle_end, WakeUpDispatch,
+    record_of, settle_end, withdraw_version_of, WakeUpDispatch,
 };
 use crate::broker::claims::ClaimedWakeUp;
 use crate::worker::cancel_router::WakeUpFenceKey;
@@ -206,6 +206,12 @@ async fn settle_confirmation(
             release_unreached(&dispatch, &confirmation, cause).await;
             forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
         }
+        (WakeUpEnd::CodeMissing, Some(begun)) => {
+            withdraw_version_of(&dispatch, &begun);
+            let cause = NotRunCause::NoChildOfItsKind;
+            release_unreached(&dispatch, &confirmation, cause).await;
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+        }
         (end, Some(begun)) => {
             dispatch
                 .telemetry
@@ -226,6 +232,7 @@ async fn settle_confirmation(
         (
             end @ (WakeUpEnd::Ended(_)
             | WakeUpEnd::EndNotWritten(_)
+            | WakeUpEnd::CodeMissing
             | WakeUpEnd::LostWithChild(_)
             | WakeUpEnd::EndUnknown { .. }),
             None,

@@ -60,6 +60,7 @@ impl WorkerCoordinator {
                 .wake_up_routes
                 .iter()
                 .filter(|route| route.execution_mode == isolated)
+                .filter(|route| !self.withdrawn_versions.holds(route.workflow_version_id))
                 .map(|route| (route.route_id, route.queue_id))
                 .collect(),
             task_name_ids: self.registered_bodies.task_name_ids(),

@@ -1617,6 +1617,9 @@ async fn on_frame(
             generation,
             WakeUpReport::EndNotWritten(not_written),
         ),
+        ChildFrame::WakeUpCodeMissing(missing) => {
+            on_wake_up_report(pool, local, generation, WakeUpReport::CodeMissing(missing))
+        }
         ChildFrame::WakeUpStuck(stuck) => {
             on_wake_up_report(pool, local, generation, WakeUpReport::Stuck(stuck))
         }

@@ -476,10 +476,13 @@ mod attempt_confirmations;
 mod isolated_routes;
 mod unsettled_attempts;
 mod wake_up_ends;
+mod withdrawn_versions;
 
 pub use attempt_confirmations::{AttemptConfirmationBegin, ConfirmationBeginError};
 pub(crate) use isolated_routes::WaitingIsolatedRoute;
 pub use wake_up_ends::KeptWakeUpBegin;
+pub(crate) use withdrawn_versions::VersionWithdrawn;
+use withdrawn_versions::WithdrawnVersions;
 
 /// Records that errors after committed wake-up claims, begins or end
 /// writes left claimed entries to reconcile at the start of a claim pass,
@@ -567,6 +570,9 @@ pub struct WorkerCoordinator {
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
     wake_up_routes: Vec<WakeUpClaimRouteInput>,
+    /// The workflow versions whose code a child of this worker does not have:
+    /// the worker claims no wake-up of them any more.
+    withdrawn_versions: WithdrawnVersions,
     registered_workflow_versions: RegisteredWorkflowVersions,
     segment_limits: HashMap<(String, i16), crate::broker::registries::SegmentStepLimit>,
     wake_up_policy: Option<WakeUpPolicy>,
@@ -636,6 +642,7 @@ impl WorkerCoordinator {
             isolated_routes: config.isolated_routes,
             registered_bodies: config.registered_bodies,
             wake_up_routes: config.wake_up_routes,
+            withdrawn_versions: WithdrawnVersions::default(),
             registered_workflow_versions: config.registered_workflow_versions,
             segment_limits: config.segment_limits,
             wake_up_policy: config.wake_up_policy,
@@ -1164,6 +1171,7 @@ impl WorkerCoordinator {
             .wake_up_routes
             .iter()
             .filter(|route| modes.contains(&route.execution_mode))
+            .filter(|route| !self.withdrawn_versions.holds(route.workflow_version_id))
             .cloned()
             .collect();
         let Some(free_seats_nz) = NonZeroUsize::new(free_seats) else {
