@@ -40,7 +40,9 @@ use crate::worker::executor::wake_up_host::{
 };
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
-use crate::workflow_engine::wake_up::{BegunWakeUp, WakeUpPolicy, WakeUpReleaseOutcome};
+use crate::workflow_engine::wake_up::{
+    yield_wake_up, BegunWakeUp, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+};
 
 /// More time than one unit of database work has on the pools of the fixture
 /// (30 s, the default `pool_timeout_seconds`).
@@ -209,6 +211,110 @@ async fn an_inline_body_longer_than_a_unit_of_database_work_records_its_result()
             None,
         ))
     );
+}
+
+/// What ends the time of a wake-up while its body is between two calls.
+#[derive(Clone, Copy, Debug)]
+enum WakeUpIsOver {
+    WorkerStops,
+    TimeLimitPassed,
+}
+
+/// The body that runs one inline step and returns its output.
+async fn one_inline_step(ctx: &mut DurableContext) -> Result<DurableBodyResult, DurableBodyError> {
+    let config = InlineStepConfig::default();
+    let step = ctx
+        .inline_step("work.inline", b"1".to_vec(), config, &[], |input| async {
+            Ok(input)
+        })
+        .await?;
+    match step {
+        DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
+        other @ (DurableStepOutcome::Failed { .. }
+        | DurableStepOutcome::Cancelled { .. }
+        | DurableStepOutcome::Released { .. }) => panic!("the inline step ended {other:?}"),
+    }
+}
+
+/// The steps and the task runs in the record of `run`.
+async fn steps_and_task_runs(fx: &DurableFixture, run: Uuid) -> (i64, i64) {
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+                     WHERE workflow_run_id = $1), \
+                    (SELECT count(*) FROM horsies.horsies_task_runs \
+                     WHERE workflow_run_id = $1)",
+            &[&run],
+        )
+        .await
+        .expect("count the steps and the task runs");
+    (row.get(0), row.get(1))
+}
+
+/// Gives `begun` back as its host does after the stop of the worker.
+async fn give_back(fx: &DurableFixture, begun: &BegunWakeUp) {
+    let request = YieldWakeUpRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        steps_recorded: 0,
+        next_route_id: None,
+    };
+    let released = yield_wake_up(&fx.pool, StatementLog::Off, &request)
+        .await
+        .expect("the release runs");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+}
+
+/// The worker stops, or the time limit passes, while the body of a wake-up is
+/// between two calls. The next inline step does not begin: the record has nothing
+/// of it, and the next wake-up runs it.
+#[tokio::test]
+async fn an_inline_step_does_not_begin_in_a_wake_up_that_is_over_and_the_next_one_runs_it() {
+    for over in [WakeUpIsOver::WorkerStops, WakeUpIsOver::TimeLimitPassed] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let options = long_wake_up(&fx);
+        let stop = options.cancel.clone();
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let stopped = turn_of(&fx, &begun, &options, move |ctx| {
+            Box::pin(async move {
+                match over {
+                    WakeUpIsOver::WorkerStops => stop.cancel(),
+                    WakeUpIsOver::TimeLimitPassed => pass_time(WAKE_UP_LIMIT).await,
+                }
+                one_inline_step(ctx).await
+            })
+        })
+        .await;
+        assert!(
+            matches!(stopped, Ok(DurableTurnOutcome::WakeUpTimeLimit { .. })),
+            "{over:?}: {stopped:?}"
+        );
+        assert_eq!(steps_and_task_runs(&fx, run).await, (0, 0), "{over:?}");
+
+        give_back(&fx, &begun).await;
+        let next = turn(&fx, &long_wake_up(&fx), |ctx| {
+            Box::pin(one_inline_step(ctx))
+        })
+        .await;
+        assert!(
+            matches!(next, Ok(DurableTurnOutcome::Completed { .. })),
+            "{over:?}: {next:?}"
+        );
+        assert_eq!(
+            step_run_end(&fx, run).await,
+            Some(StepRunEnd::of_first_attempt(
+                RunEndKind::Completed,
+                SeatEndCode::BodyEnded,
+                None,
+            )),
+            "{over:?}"
+        );
+    }
 }
 
 /// An inline body that the wake-up time limit stops after more time than one

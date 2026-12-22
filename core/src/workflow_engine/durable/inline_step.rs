@@ -24,6 +24,9 @@
 //!   starts another attempt, are written when nothing of the attempt runs any
 //!   more ([`InlineAttemptScope::all_ended`]). Work that does not stop makes
 //!   its wake-up a stuck occupant of its seat.
+//! - No attempt begins in a wake-up that is over: its time limit passed, or its
+//!   worker stops. The begin writes nothing, and the next wake-up begins the
+//!   attempt, as for a database step.
 //! - A begin whose outcome is unknown (its connection was lost at the commit)
 //!   is sent again while the wake-up has time ([`begin_attempt`]). The wake-up
 //!   holds its claim, so the record says whether an earlier try committed: the
@@ -715,8 +718,8 @@ where
 /// Where the wake-up time limit fired for an inline step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitFiredAt {
-    /// Before the inline body started, during `begin_inline_attempt_tx`
-    /// (a Horsies DB call).
+    /// Before the inline body started, while the begin of its attempt was
+    /// committed (a Horsies DB call).
     BeforeBody,
     /// While the inline body ran under `WakeUpPhase::InlineStep`.
     InBody,
@@ -986,6 +989,18 @@ impl WakeUpTimeLeft<'_> {
         self.stop.is_cancelled() || self.left().is_zero()
     }
 
+    /// Whether an attempt of the step `req` may begin now.
+    ///
+    /// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over.
+    fn for_a_new_attempt(&self, req: &InlineStepRequest) -> Result<(), DurableBodyError> {
+        match self.is_over() {
+            false => Ok(()),
+            true => Err(DurableBodyError::WakeUpTimeLimit {
+                step_seq: req.step_seq,
+            }),
+        }
+    }
+
     /// Waits for `wait`, or for the time left when that is shorter, before the
     /// next write of a begin or an end. The last write starts at the time limit
     /// at the latest.
@@ -1096,8 +1111,10 @@ impl EarlierTries {
 /// before it, is not repeated: nothing is in flight, and the next wake-up begins
 /// the attempt.
 ///
-/// Errors: the failure of the last try. After an unknown outcome the attempt can
-/// be in flight in the record, so the wake-up must not end cleanly.
+/// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over before
+/// the attempt begins: nothing is written, and the next wake-up begins the
+/// attempt. Else the failure of the last try. After an unknown outcome the attempt
+/// can be in flight in the record, so the wake-up must not end cleanly.
 async fn begin_attempt(
     pool: &CorePool,
     log: StatementLog,
@@ -1105,10 +1122,11 @@ async fn begin_attempt(
     time: &WakeUpTimeLeft<'_>,
     mut deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
+    time.for_a_new_attempt(to_begin.req)?;
     let mut earlier = EarlierTries::NoneCommitted;
     let mut wait = END_RESEND_FIRST_WAIT;
     loop {
-        let begun = begin_inline_attempt_tx(pool, log, to_begin, earlier, deadline).await;
+        let begun = begin_inline_attempt_tx(pool, log, to_begin, earlier, time, deadline).await;
         let failed = match begun {
             Err(DurableBodyError::Broker(error)) if error.is_retryable() => error,
             settled => return settled,
@@ -1145,12 +1163,14 @@ enum InlineBeginStatus {
 /// A begin that one of them committed is answered, and nothing more is written.
 /// It comes before the state of the run: the attempt is in flight in the record,
 /// so it runs, as one does whose begin answered before the run was paused or
-/// entered its ending.
+/// entered its ending. A new begin is not committed when the time `time` of the
+/// wake-up is over by then.
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
     log: StatementLog,
     to_begin: &AttemptToBegin<'_>,
     earlier: EarlierTries,
+    time: &WakeUpTimeLeft<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
     let AttemptToBegin {
@@ -1415,6 +1435,7 @@ async fn begin_inline_attempt_tx(
             .await?;
         }
 
+        time.for_a_new_attempt(req)?;
         Ok(InlineBeginStatus::Begun { attempt, began_at })
     }
     .await;
