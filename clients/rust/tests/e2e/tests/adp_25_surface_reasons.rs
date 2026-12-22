@@ -938,8 +938,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn surface_02_an_attempt_released_at_drain_is_read_and_the_retry_completes() {
-    let (mut scenario, worker, app) =
-        begin("surface02_release", Program::SurfaceReasons).await;
+    let (mut scenario, worker, app) = begin("surface02_release", Program::SurfaceReasons).await;
     let url = scenario.url.clone();
     let first_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
     let run = send_task(&app, || program::SrCooperate::call(label_of("cooperate"))).await;
@@ -1260,8 +1259,7 @@ async fn surface_02_durable_wait_and_returned_outcomes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn surface_02_version_move_refusals_for_changed_limit_and_buffered_signal() {
-    let (mut scenario, worker, app) =
-        begin("surface02_move", Program::SurfaceReasons).await;
+    let (mut scenario, worker, app) = begin("surface02_move", Program::SurfaceReasons).await;
     let _id = live_worker_id(&app, scenario.workers.pid(worker)).await;
 
     // VersionMoveChangesRunLimit: the target version declares another run limit.
