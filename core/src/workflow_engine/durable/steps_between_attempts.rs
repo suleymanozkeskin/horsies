@@ -44,7 +44,8 @@ static END_TASK_RUN_BETWEEN_ATTEMPTS: TypedStatement = TypedStatement::new(
          p_error_codes => ARRAY[$5::text], \
          p_direct_invocations => ARRAY[t.invocation], \
          p_direct_task_name_ids => ARRAY[t.task_name_id], \
-         p_direct_workflow_run_ids => ARRAY[t.workflow_run_id] \
+         p_direct_workflow_run_ids => ARRAY[t.workflow_run_id], \
+         p_run_locked_at => $6 \
      ) e \
      WHERE t.id = $1 AND t.retention_class_id = $2",
     &[
@@ -53,6 +54,7 @@ static END_TASK_RUN_BETWEEN_ATTEMPTS: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Text,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -64,12 +66,21 @@ pub(super) struct StepBetweenAttempts {
     pub(super) task_run_id: Uuid,
 }
 
+/// The place of an end that a wake-up writes for a step of its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct EndByWakeUp {
+    /// The time that the wake-up read under the lock of the run.
+    pub(super) run_locked_at: DateTime<Utc>,
+    /// The place of the step among the ended steps of its run.
+    pub(super) ended_rank: i32,
+}
+
 /// Ends `step` of the ending run `run`, whose step rows are in `steps_leaf`:
 /// its task run ends cancelled by the ending with
 /// `CANCELLED_BY_WORKFLOW_ENDING`, and its step row becomes cancelled at the
-/// same time with the rank `ended_rank`. Writes in `tx`, under the run row
-/// lock and the exclusive lock of the run, which the caller holds. It does
-/// not write the counters of the run, starts no hook and does not commit.
+/// same time with the rank of `end`. Writes in `tx`, under the run row lock
+/// and the exclusive lock of the run, which the caller holds. It does not
+/// write the counters of the run, starts no hook and does not commit.
 ///
 /// Errors: a failed statement; [`BrokerError::TerminalizationContract`] when
 /// the step is not started or has an attempt in flight, or its task run is
@@ -82,19 +93,20 @@ pub(super) async fn end_step_between_attempts_in(
     run: WorkflowRunLocation,
     steps_leaf: &str,
     step: StepBetweenAttempts,
-    ended_rank: i32,
+    end: EndByWakeUp,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let ended_at = end_task_run_in(tx, log, run, step, deadline).await?;
+    let ended_at = end_task_run_in(tx, log, run, step, end.run_locked_at, deadline).await?;
     let place = StepEndPlace {
         ended_at,
-        ended_rank,
+        ended_rank: end.ended_rank,
     };
     cancel_step_row_in(tx, log, run, steps_leaf, step, place, deadline).await
 }
 
-/// Ends the task run of `step` cancelled by the ending, with no attempt, and
-/// gives its end time. Writes in `tx`; it does not commit.
+/// Ends the task run of `step` cancelled by the ending at `run_locked_at`, with
+/// no attempt, and gives its end time (never before the begin of its last
+/// attempt). Writes in `tx`; it does not commit.
 ///
 /// Errors: a failed statement; [`BrokerError::TerminalizationContract`] when
 /// the task run is gone or has another end.
@@ -103,6 +115,7 @@ async fn end_task_run_in(
     log: StatementLog,
     run: WorkflowRunLocation,
     step: StepBetweenAttempts,
+    run_locked_at: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, BrokerError> {
     let code = ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING;
@@ -116,6 +129,7 @@ async fn end_task_run_in(
         .value(&ended_by)
         .value(&outcome)
         .value(&code)
+        .value(&run_locked_at)
         .finish();
     let rows = query_in(tx, log, &end, deadline).await?;
     let Some(row) = first_row(rows) else {

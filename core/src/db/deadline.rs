@@ -268,9 +268,7 @@ impl WorkDeadline {
         self.class
     }
 
-    /// The time the unit had when the deadline was built. The room of a
-    /// unit of owed child starts compares the time left with it
-    /// (`workflow_engine::child_start::unit_room`).
+    /// The time the unit had when the deadline was built.
     pub(crate) fn bound(self) -> Duration {
         self.bound
     }
@@ -281,6 +279,17 @@ impl WorkDeadline {
         self.at
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
+    }
+
+    /// Whether at least half of the time of the unit is left. A unit that
+    /// repeats a step can start one more while it is: that step ends before the
+    /// deadline when it takes no longer than all the steps before it. Reads the
+    /// monotonic clock.
+    pub(crate) fn half_is_left(self) -> bool {
+        match self.left() {
+            Some(left) => left >= self.bound / 2,
+            None => false,
+        }
     }
 
     /// The longest wait of a checkout that starts now: the time left, or the

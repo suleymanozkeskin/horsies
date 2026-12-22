@@ -51,7 +51,7 @@ fn failed(code: &str, message: Option<&str>, data: Option<&[u8]>) -> EndTaskRunI
 }
 
 /// `item` failed with `code` and `message`, no error data and no retry.
-fn with_failure(item: EndTaskRunItem, code: BuiltInCode, message: &str) -> EndTaskRunItem {
+fn with_failure(item: &EndTaskRunItem, code: BuiltInCode, message: &str) -> EndTaskRunItem {
     EndTaskRunItem {
         kind: EndTaskRunKind::Failed {
             error_code: code.as_str().to_owned(),
@@ -59,7 +59,7 @@ fn with_failure(item: EndTaskRunItem, code: BuiltInCode, message: &str) -> EndTa
             error_data: None,
             retry: None,
         },
-        ..item
+        ..item.clone()
     }
 }
 
@@ -73,7 +73,7 @@ fn a_value_that_the_codec_refuses_is_left_out() {
     assert_eq!(
         storable_end(completed(Some(b"13")), fault, DETAIL),
         Some(with_failure(
-            completed(None),
+            &completed(None),
             BuiltInCode::WorkerSerializationError,
             "the result cannot be stored: the row is refused",
         ))
@@ -139,7 +139,7 @@ fn an_end_with_other_refused_content_keeps_only_the_cause() {
     let mut stopped = failed("TASK_CANCELLED", None, Some(b"{}"));
     stopped.seat_end = Some(SeatEndCode::StoppedAtStopRequest);
     let least = with_failure(
-        completed(None),
+        &completed(None),
         BuiltInCode::WorkerSerializationError,
         "the end of the attempt cannot be stored: the row is refused",
     );

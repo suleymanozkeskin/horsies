@@ -48,7 +48,7 @@ pub(super) fn storable_end(
         AttemptEndedBy::Worker => match fault {
             RowFault::ValueRefusedByCodec => without_refused_value(item, detail),
             RowFault::ErrorCodeNotRegistered => with_registered_code(item),
-            RowFault::ContentRefused => without_details(item, detail),
+            RowFault::ContentRefused => without_details(&item, detail),
         },
         AttemptEndedBy::Recovery
         | AttemptEndedBy::TaskRunCancel
@@ -125,7 +125,7 @@ fn with_registered_code(item: EndTaskRunItem) -> Option<EndTaskRunItem> {
 /// The end that holds only that the attempt of `item` ended and why its
 /// reported end cannot be stored. `None` when `item` holds no more than that.
 /// Pure.
-fn without_details(item: EndTaskRunItem, detail: &str) -> Option<EndTaskRunItem> {
+fn without_details(item: &EndTaskRunItem, detail: &str) -> Option<EndTaskRunItem> {
     let holds_no_more = item.seat_end == Some(SeatEndCode::BodyEnded)
         && item.exit_facts.is_none()
         && matches!(
@@ -148,7 +148,7 @@ fn without_details(item: EndTaskRunItem, detail: &str) -> Option<EndTaskRunItem>
                 error_data: None,
                 retry: None,
             },
-            ..item
+            ..item.clone()
         }),
     }
 }

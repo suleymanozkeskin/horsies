@@ -467,7 +467,7 @@ impl Stepper<'_> {
                 .await
                 .map_err(|error| confirmation_error(&error))?;
             if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
-                begun.push(attempt);
+                begun.push(*attempt);
             }
         }
         let did_work = !begun.is_empty()

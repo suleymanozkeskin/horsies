@@ -1,8 +1,9 @@
 //! Tests of the work of an inline step attempt: its body, the work that the
 //! body started, and the code of a host program, which the drop of the body
-//! does not end. No attempt starts beside the work of the attempt before it,
-//! and a wake-up does not end while a stopped step of it runs. Each test runs
-//! the engine's production path (`run_durable_wake_up`) on PostgreSQL.
+//! does not end. A timed-out body has the cancel grace of its task, no attempt
+//! starts beside the work of the attempt before it, and a wake-up does not end
+//! while a stopped step of it runs. Each test runs the engine's production path
+//! (`run_durable_wake_up`) on PostgreSQL.
 
 #![deny(
     clippy::too_many_lines,
@@ -17,10 +18,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::step_attempt_tests::{long_wake_up, turn};
+use super::step_attempt_tests::{
+    assert_timeout_recorded, long_wake_up, store_inline_task_options, turn,
+};
 use super::tests::DurableFixture;
 use super::*;
-use crate::worker::executor::child_host::{current_run, spawn_in_run, HostWork};
+use crate::test_support::pass_time;
+use crate::worker::executor::child_host::{
+    current_run, run_cancel_signal, run_cancel_state, spawn_in_run, CancelCause, HostWork,
+    RunCancelState,
+};
 
 /// The timeout of an attempt whose body does not end.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(50);
@@ -28,6 +35,10 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(50);
 /// The bound of a wake-up that must end: a defect shows as a failed test, not
 /// as a test that never ends.
 const WAKE_UP_ENDS_WITHIN: Duration = Duration::from_secs(60);
+
+/// The cancel grace of the task whose timed-out body sees its stop request:
+/// more than a loaded test runner needs for the end of that body.
+const CANCEL_GRACE: Duration = Duration::from_secs(30);
 
 /// How long a wake-up that must not end is watched after its stop.
 const WATCHED_AFTER_THE_STOP: Duration = Duration::from_secs(1);
@@ -157,6 +168,93 @@ async fn the_attempt_after_a_failure_does_not_start_beside_the_host_code_of_the_
         !host_code_runs_beside_the_next_attempt(RetriedEnd::Fails).await,
         "the next attempt can start while the host code of the failed one runs"
     );
+}
+
+/// Runs a wake-up whose inline step runs `body` with [`ATTEMPT_TIMEOUT`] and
+/// [`CANCEL_GRACE`], and asserts that the step ended with its timeout.
+async fn assert_timeout_of<B, Fut>(body: B)
+where
+    B: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send + 'static,
+{
+    let fx = DurableFixture::new().await;
+    let grace_micros = CANCEL_GRACE.as_micros();
+    let options = format!(r#"{{"execution":"SHARED_ASYNC","cancel_grace_micros":{grace_micros}}}"#);
+    store_inline_task_options(&fx, options.as_bytes()).await;
+    let run = fx.start_parent(b"{}").await;
+    let wake_up = long_wake_up(&fx);
+    let step = turn(&fx, &wake_up, move |ctx| {
+        Box::pin(async move {
+            let config = InlineStepConfig {
+                attempt_timeout: Some(ATTEMPT_TIMEOUT),
+                ..InlineStepConfig::default()
+            };
+            let input = b"{}".to_vec();
+            let _timed_out = ctx
+                .inline_step("work.inline", input, config, &[], |_input| body())
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    });
+    let outcome = tokio::time::timeout(WAKE_UP_ENDS_WITHIN, step)
+        .await
+        .expect("the wake-up ends");
+    assert_timeout_recorded(&fx, run, &outcome).await;
+}
+
+/// An inline body reads the stop request of its timeout and returns within its
+/// cancel grace, as the body of a task run can: it ends by its own return, and
+/// the step ends with the timeout.
+#[tokio::test]
+async fn a_timed_out_inline_body_that_reads_its_stop_request_ends_by_its_own_return() {
+    let read_at_its_return: Arc<Mutex<Option<RunCancelState>>> = Arc::new(Mutex::new(None));
+    let note = Arc::clone(&read_at_its_return);
+    assert_timeout_of(move || {
+        let note = Arc::clone(&note);
+        async move {
+            let stop_request = run_cancel_signal().expect("the body runs in its attempt");
+            stop_request.cancelled().await;
+            tokio::time::sleep(ATTEMPT_TIMEOUT).await;
+            *note.lock().expect("the note") = Some(run_cancel_state());
+            Ok(b"\"late\"".to_vec())
+        }
+    })
+    .await;
+    assert_eq!(
+        *read_at_its_return.lock().expect("the note"),
+        Some(RunCancelState::Requested {
+            cause: CancelCause::Deadline
+        }),
+        "the body was dropped before it returned"
+    );
+}
+
+/// An inline body goes on after its timeout and never ends: it runs for its
+/// cancel grace, and is then dropped. The step ends with the timeout.
+#[tokio::test]
+async fn a_timed_out_inline_body_that_goes_on_is_dropped_after_its_cancel_grace() {
+    const LAST_SECOND: Duration = Duration::from_secs(1);
+    let runs = Arc::new(AtomicBool::new(false));
+    let ran_up_to_the_last_second = Arc::new(AtomicBool::new(false));
+    let (body_runs, note) = (Arc::clone(&runs), Arc::clone(&ran_up_to_the_last_second));
+    assert_timeout_of(move || {
+        let (running, note) = (Running::start(&body_runs), Arc::clone(&note));
+        async move {
+            let _running = running;
+            let stop_request = run_cancel_signal().expect("the body runs in its attempt");
+            stop_request.cancelled().await;
+            pass_time(CANCEL_GRACE - LAST_SECOND).await;
+            note.store(true, Ordering::SeqCst);
+            pass_time(LAST_SECOND * 2).await;
+            std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
+        }
+    })
+    .await;
+    assert!(
+        ran_up_to_the_last_second.load(Ordering::SeqCst),
+        "the body was dropped before its cancel grace passed"
+    );
+    assert!(!runs.load(Ordering::SeqCst), "the body is dropped");
 }
 
 /// The work that a body started with `spawn_in_run` goes with the body at a
