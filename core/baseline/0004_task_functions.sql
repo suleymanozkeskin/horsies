@@ -731,6 +731,11 @@ $horsies$;
 --     and refused-write classification (avoiding parent-table partition lock fan-out);
 --   - aggregated permit stripe returns in ascending `(pool_id, stripe)` order;
 --   - one set-based `horsies_run_change_notices` probe after entry deletion.
+-- The batch writes one time. The end of a workflow step is written under the lock of its run, so a batch with a step
+-- reads the wall clock after it holds the lock: the start of the transaction can be before a command that held the lock
+-- first. A batch with no step takes no run lock and writes the start of its transaction.
+-- p_run_locked_at: the time that a caller read under lock X of the run that owns every item, when the caller writes rows
+-- of its own in the same operation (a wake-up that ends its open steps).
 CREATE FUNCTION horsies_end_task_run_batch(
     p_task_run_ids uuid[],
     p_retention_class_ids smallint[],
@@ -756,7 +761,8 @@ CREATE FUNCTION horsies_end_task_run_batch(
     p_direct_claimed_ats timestamptz[] DEFAULT NULL,
     p_direct_began_ats timestamptz[] DEFAULT NULL,
     p_direct_task_name_ids integer[] DEFAULT NULL,
-    p_direct_workflow_run_ids uuid[] DEFAULT NULL
+    p_direct_workflow_run_ids uuid[] DEFAULT NULL,
+    p_run_locked_at timestamptz DEFAULT NULL
 ) RETURNS TABLE (
     task_run_id uuid,
     write_status text,
@@ -770,7 +776,7 @@ AS $horsies$
 #variable_conflict use_column
 DECLARE
     v_n integer := coalesce(cardinality(p_task_run_ids), 0);
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_i integer;
     v_lock_key integer;
@@ -778,6 +784,7 @@ DECLARE
     v_has_any_error_code boolean := false;
     v_needs_code_check boolean := false;
     v_has_any_direct boolean := false;
+    v_is_run_locked boolean := false;
     v_direct_admitted boolean[];
     v_max_attempts_arr smallint[];
     v_error_code_ids integer[];
@@ -920,6 +927,7 @@ BEGIN
         ORDER BY 1
     LOOP
         PERFORM pg_advisory_xact_lock_shared(1213354823, v_lock_key);
+        v_is_run_locked := true;
     END LOOP;
 
     -- Acquire limit key advisory locks in ascending order before locking/mutating any queue row.
@@ -933,6 +941,12 @@ BEGIN
     LOOP
         PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
     END LOOP;
+    -- A direct step attempt ends in the transaction of its wake-up, which holds the lock of the run.
+    v_now := CASE
+        WHEN p_run_locked_at IS NOT NULL THEN p_run_locked_at
+        WHEN v_is_run_locked OR v_has_any_direct THEN horsies_clock_timestamp()
+        ELSE horsies_now()
+    END;
 
     -- Resolve registered error codes once for the batch (skipped completely when all items succeed).
     IF v_has_any_error_code THEN

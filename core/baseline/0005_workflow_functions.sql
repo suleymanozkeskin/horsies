@@ -16,6 +16,10 @@
 --
 -- Rules enforced throughout:
 --   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
+--   - A function that takes the workflow run lock `1213354823` reads its time with `horsies_clock_timestamp()` after it
+--     holds the lock, once, and writes that time in every row: two operations that wait for the lock together get times
+--     in the order in which they held it. `horsies_now()` is the start of the transaction, before the wait. A caller
+--     that holds the lock already and writes rows of its own passes its time as `p_run_locked_at`.
 --   - Strict lock order: `horsies_workflow_runs` leaf row `FOR UPDATE` ->
 --     workflow run advisory lock `1213354823` -> limit key advisory lock
 --     `1213354828` -> in-flight rows (`horsies_wake_up_queue`,
@@ -378,7 +382,7 @@ LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
@@ -429,6 +433,7 @@ BEGIN
 
     -- Lock order step 2: workflow run advisory lock X(R).
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := horsies_clock_timestamp();
 
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue
@@ -974,7 +979,8 @@ BEGIN
             END IF;
 
             PERFORM horsies_enter_workflow_ending(
-                p_workflow_run_id, p_retention_class_id, v_intended_end, 2::smallint, v_event_code
+                p_workflow_run_id, p_retention_class_id, v_intended_end, 2::smallint, v_event_code,
+                p_run_locked_at => v_now
             );
             v_run.state := 4::smallint;
         END IF;
@@ -1031,7 +1037,7 @@ LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
@@ -1073,6 +1079,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := horsies_clock_timestamp();
 
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue
@@ -1489,7 +1496,7 @@ LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
@@ -1521,6 +1528,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := horsies_clock_timestamp();
 
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue
@@ -1799,7 +1807,7 @@ LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
@@ -1881,6 +1889,7 @@ BEGIN
     ELSE
         PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
     END IF;
+    v_now := horsies_clock_timestamp();
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         IF v_run.state = p_end_state THEN
@@ -2367,7 +2376,7 @@ LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
@@ -2409,6 +2418,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := horsies_clock_timestamp();
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         RETURN QUERY SELECT 'ALREADY_ENDED'::text, v_run.state, NULL::bigint, NULL::timestamptz;
@@ -2649,6 +2659,8 @@ $horsies$;
 -- Ending-state transition helper (state 1/2 -> state 4 ENDING with paired workflow event + feed row)
 ------------------------------------------------------------------------------------------------------------------------
 
+-- p_run_locked_at: the time that a caller read under the run lock, when the caller holds the lock and writes rows of its
+-- own in the same operation (a wake-up). NULL: this function reads the time after it takes the lock.
 CREATE FUNCTION horsies_enter_workflow_ending(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -2657,13 +2669,14 @@ CREATE FUNCTION horsies_enter_workflow_ending(
     p_cause smallint,
     p_result_or_error bytea DEFAULT NULL,
     p_operator_reason text DEFAULT NULL,
-    p_event_data bytea DEFAULT NULL
+    p_event_data bytea DEFAULT NULL,
+    p_run_locked_at timestamptz DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_event_leaf text;
@@ -2703,6 +2716,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := coalesce(p_run_locked_at, horsies_clock_timestamp());
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         RETURN 'ALREADY_ENDED';

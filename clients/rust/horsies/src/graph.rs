@@ -45,6 +45,14 @@ impl<T> NodeValue<T> {
         }
     }
 
+    /// A node value that holds the real value `value`: for the check input of a graph whose input has a node value, and
+    /// for a test that calls a body with such an input. In a builder, [`WorkNode::value`] stands for the output of a node.
+    pub fn of(value: T) -> NodeValue<T> {
+        NodeValue {
+            form: NodeValueForm::Real(value),
+        }
+    }
+
     /// The real value, in the body of the later node. A stand-in has no value: using it outside a node input is a
     /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
     pub fn into_inner(self) -> T {
@@ -910,6 +918,19 @@ mod node_value_tests {
         assert!(refused.to_string().contains("unknown kind"), "{refused}");
         let refused = read(r#"{"Ok":7}"#).expect_err("the serde form of Result is no outcome");
         assert!(refused.to_string().contains("no `kind`"), "{refused}");
+    }
+
+    #[test]
+    fn a_node_value_made_of_a_value_holds_it_and_writes_and_reads_as_the_type_of_the_value() {
+        let made = NodeValue::of(7_u32);
+        assert_eq!(made.clone().into_inner(), 7);
+        let written = serde_json::to_string(&made).expect("writes");
+        assert_eq!(
+            written, "7",
+            "the value writes as its own type, not as a stand-in"
+        );
+        let read = serde_json::from_str::<NodeValue<u32>>(&written).expect("reads");
+        assert_eq!(read, made);
     }
 
     #[test]

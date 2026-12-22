@@ -221,9 +221,8 @@ pub fn settle_by_seal(
             QuarantineDetail::record_unreadable(
                 record,
                 &format!(
-                    "run {} step {}: the stored value does not decode into its declared type {}: {}",
-                    place.workflow_run_id,
-                    place.step_seq,
+                    "{} does not decode into its declared type {}: {}",
+                    unreadable_subject(record, place),
                     declared_type.as_str(),
                     cause.as_str()
                 ),
@@ -260,6 +259,23 @@ pub fn settle_by_seal(
             CodePlace::DurableFunctionBody,
             &format!("{}: {}", error_type.as_str(), message.as_str()),
         ))),
+    }
+}
+
+/// The record that did not read, in words: the stored input belongs to the
+/// run, every other record to the step of the last context call. Pure.
+fn unreadable_subject(record: UnreadableRecord, place: RecordUnreadablePlace) -> String {
+    match record {
+        UnreadableRecord::RunInput => format!("run {}: the stored input", place.workflow_run_id),
+        UnreadableRecord::StepInput
+        | UnreadableRecord::StepOutcome
+        | UnreadableRecord::RecordedValue
+        | UnreadableRecord::RecordedCall
+        | UnreadableRecord::WaitAnswer
+        | UnreadableRecord::ValueToStore => format!(
+            "run {} step {}: the stored value",
+            place.workflow_run_id, place.step_seq
+        ),
     }
 }
 

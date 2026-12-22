@@ -209,9 +209,11 @@ async fn scenario(mode: Mode) {
     let refused = app
         .signal(
             &full,
-            QUOTE.with(Quote {
-                item: FULL.to_owned(),
-            }),
+            QUOTE
+                .with(Quote {
+                    item: FULL.to_owned(),
+                })
+                .dedup_key("q3"),
         )
         .await;
     match refused {
@@ -224,6 +226,24 @@ async fn scenario(mode: Mode) {
         }
         other => panic!("third Quote: {other:?}"),
     }
+    let refused_again = app
+        .signal(
+            &full,
+            QUOTE
+                .with(Quote {
+                    item: FULL.to_owned(),
+                })
+                .dedup_key("q3"),
+        )
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &refused_again,
+            SignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
+        ),
+        "a refused signal left its dedup key: {refused_again:?}"
+    );
     let oversized_item = "x".repeat(
         usize::try_from(2 * STORED_VALUE_LIMIT_BYTES).expect("the oversize length fits usize"),
     );

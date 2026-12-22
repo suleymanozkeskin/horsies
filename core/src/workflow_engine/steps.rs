@@ -402,7 +402,7 @@ static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
     "UPDATE horsies.horsies_attempt_queue \
      SET state = 5::smallint, \
          stop_cause = 4::smallint, \
-         stop_requested_at = $2 \
+         stop_requested_at = greatest($2, begun_at) \
      WHERE task_run_id = ANY($1::uuid[]) \
        AND state = 3",
     &[ParameterType::UuidArray, ParameterType::Timestamptz],
@@ -452,7 +452,7 @@ static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "graph_steps_call_enter_workflow_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -462,6 +462,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,
         ParameterType::Text,
         ParameterType::Bytea,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -1166,6 +1167,14 @@ pub async fn execute_graph_wake_up(
                 let detail = graph_blueprint_data_refused_detail(&refused);
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
+            Ok(Err(GraphBuildFailure::InputUnreadable(unreadable))) => {
+                drop(conn);
+                let detail = QuarantineDetail::record_unreadable(
+                    UnreadableRecord::RunInput,
+                    &format!("run {}: {unreadable}", begun.workflow_run_id),
+                );
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+            }
             Err(_) => {
                 drop(conn);
                 let detail = QuarantineDetail::code_raised(
@@ -1711,6 +1720,7 @@ async fn commit_stage2_build_and_dispatch_in(
             steps_leaf,
             begun,
             StepRowsInLeaf::NoneYet { shape_id },
+            db_now,
         ),
         outcomes_leaf,
         signals_leaf,
@@ -2415,6 +2425,7 @@ async fn execute_stage1_slice_in(
                                 .value(&Option::<Vec<u8>>::None)
                                 .value(&Option::<String>::None)
                                 .value(&Option::<Vec<u8>>::None)
+                                .value(&db_now)
                                 .finish(),
                             deadline,
                         )
@@ -2603,7 +2614,13 @@ async fn execute_stage1_slice_in(
     let post_action = Box::pin(advance_graph_state_in(
         tx,
         log,
-        FlushedRun::of(run_leaf, steps_leaf, begun, StepRowsInLeaf::EveryStep),
+        FlushedRun::of(
+            run_leaf,
+            steps_leaf,
+            begun,
+            StepRowsInLeaf::EveryStep,
+            db_now,
+        ),
         outcomes_leaf,
         signals_leaf,
         pub_leaf,
@@ -3035,6 +3052,7 @@ async fn advance_graph_state_in(
                             .value(&Some(fail_env.clone()))
                             .value(&Option::<String>::None)
                             .value(&Option::<Vec<u8>>::None)
+                            .value(&db_now)
                             .finish(),
                         deadline,
                     )
@@ -3487,7 +3505,7 @@ async fn advance_graph_state_in(
                         log,
                         None,
                         chunk,
-                        EndBatchOptions::default(),
+                        EndBatchOptions::of_run_locked_at(db_now),
                         deadline,
                     )
                     .await

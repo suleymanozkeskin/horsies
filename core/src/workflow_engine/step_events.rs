@@ -70,7 +70,7 @@ fn step_change_events_sql(events_leaf: &str) -> String {
              INSERT INTO horsies.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
              ) \
-             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), \
+             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $8, \
                     u.step_seq, $4::smallint, u.state_after, $2, $3::bytea || int2send(u.step_kind) \
              FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
                   WITH ORDINALITY AS u(step_seq, state_after, step_kind, ord) \
@@ -96,7 +96,8 @@ fn step_change_events_sql(events_leaf: &str) -> String {
 }
 
 /// Writes one event "step change" for each of `changes`, in their order, with
-/// one feed group for each [`FEED_GROUP_EVENTS_MAXIMUM`] events.
+/// one feed group for each [`FEED_GROUP_EVENTS_MAXIMUM`] events. `at` is the
+/// time of the operation that changed the steps: the time of their rows.
 ///
 /// Effects: inserts event rows and feed group rows. Writes nothing when
 /// `changes` is empty. Does not commit.
@@ -107,6 +108,7 @@ pub(crate) async fn record_step_changes_in(
     log: StatementLog,
     scope: StepEventScope<'_>,
     changes: &[StepStateChange],
+    at: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     tx.watch_spans(scope.workflow_run_id, scope.retention_class_id);
@@ -130,6 +132,7 @@ pub(crate) async fn record_step_changes_in(
                 ParameterType::Int4Array,
                 ParameterType::Int2Array,
                 ParameterType::Int2Array,
+                ParameterType::Timestamptz,
             ],
             &[
                 &scope.workflow_run_id,
@@ -139,6 +142,7 @@ pub(crate) async fn record_step_changes_in(
                 &steps,
                 &states,
                 &kinds,
+                &at,
             ],
             deadline,
         )
@@ -148,10 +152,10 @@ pub(crate) async fn record_step_changes_in(
 }
 
 /// Writes the step change event of one step of a durable run, in the
-/// transaction that changed the step. A step whose task run carries its state
-/// ([`DurableStepKind::carries_task_run`]) writes none: its task run has its
-/// own events. This is the recorder of a graph run too
-/// ([`record_step_changes_in`]).
+/// transaction that changed the step, at the time `at` of the step's row. A
+/// step whose task run carries its state ([`DurableStepKind::carries_task_run`])
+/// writes none: its task run has its own events. This is the recorder of a
+/// graph run too ([`record_step_changes_in`]).
 ///
 /// Effects: inserts one event row and one feed group, or nothing for a step
 /// with a task run. Does not commit.
@@ -164,6 +168,7 @@ pub(crate) async fn record_durable_step_change_in(
     kind: DurableStepKind,
     step_seq: i32,
     state_after: DurableStepState,
+    at: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     tx.watch_spans(scope.workflow_run_id, scope.retention_class_id);
@@ -175,7 +180,7 @@ pub(crate) async fn record_durable_step_change_in(
                 step_kind: kind.to_db_code(),
                 state_after: state_after.to_db_code(),
             };
-            record_step_changes_in(tx, log, scope, &[change], deadline).await
+            record_step_changes_in(tx, log, scope, &[change], at, deadline).await
         }
     }
 }

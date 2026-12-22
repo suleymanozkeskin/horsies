@@ -9,7 +9,9 @@ use horsies::{
     StateChangeCause, StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode,
     WorkflowRef, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEvent, WorkflowRunStatus,
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
+use horsies_e2e::harness::{
+    Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
+};
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
@@ -19,6 +21,7 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::claims_desk::{
     self as program, ClaimIn, ClaimRef, Evidence, Settled, VerifyRef,
 };
+use horsies_e2e::run_lock::{HeldRunLock, wait_for_step_at_rest};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
@@ -657,4 +660,132 @@ scenario_per_mode!(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_05_bodies_that_ignore_their_stop_request_on_shared_async() {
     scenario(Mode::SharedAsync, false).await;
+}
+
+fn evidence(label: &str) -> horsies::SignalCall<Evidence, std::convert::Infallible> {
+    program::EVIDENCE
+        .with(Evidence {
+            note: label.to_owned(),
+        })
+        .match_key(label)
+}
+
+/// A claim that waits for its Evidence: no transaction of it needs the lock.
+async fn waiting_claim(app: &Client, url: &str, label: &'static str) -> ClaimRef {
+    let run = start_claim(
+        app,
+        Mode::SharedAsync,
+        true,
+        url,
+        label,
+        SHORT_SLEEP_SECONDS,
+        None,
+    )
+    .await;
+    let waiting = format!("{label}: the wait for Evidence");
+    wait_for_step_at_rest(app, &run, StepKind::WaitForFirst, &waiting).await;
+    run
+}
+
+/// Wait for the cancelled end of `run`; give its history.
+async fn ended_by_the_cancel(app: &Client, run: &ClaimRef) -> Vec<HistoryRow> {
+    let _end = wait_for_end(app, run, STEP_BOUND).await;
+    invariants::check_workflow_not_completed(
+        app,
+        run,
+        RunEndKind::Cancelled,
+        horsies::ReasonCode::CancelledByOperator,
+    )
+    .await;
+    invariants::history(app, run).await
+}
+
+fn signal_accepted_positions(events: &[HistoryRow]) -> Vec<usize> {
+    events
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row.event, WorkflowRunEvent::SignalAccepted { .. }))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// A signal and a cancel of one run wait for its lock together. The signal that gets the lock first is accepted and
+/// stands before the cancel in the history; the signal that gets it after the cancel is refused and leaves no event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock() {
+    let mut scenario = Scenario::start(WORKER, "ctl05_lock_order")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ClaimsDesk, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(Mode::SharedAsync, true), &url).expect("the app");
+    let _worker = live_worker_id(&app, pid).await;
+
+    // 1. The signal gets the lock first.
+    let run = waiting_claim(&app, &url, "L1").await;
+    let (accepted, cancelled) = HeldRunLock::take(&url, &run)
+        .await
+        .free_behind_both(
+            app.signal(&run, evidence("L1")),
+            app.cancel(&run, RunningSteps::StopRunningSteps, "L1"),
+        )
+        .await;
+    assert!(
+        matches!(cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    // guarantee: R31p
+    assert!(
+        matches!(&accepted, SignalOutcome::Signaled(sent) if sent.delivery == SignalDelivery::Delivered),
+        "the signal held the lock first: {accepted:?}"
+    );
+    let events = ended_by_the_cancel(&app, &run).await;
+    let accepted_at = signal_accepted_positions(&events);
+    let cancelled_at = cause_position(&events, StateChangeCause::EndingByOperatorCancel);
+    // guarantee: R31p
+    assert!(
+        matches!(accepted_at.as_slice(), [at] if *at < cancelled_at),
+        "the history shows the cancel before the signal that held the lock first: signal {accepted_at:?}, \
+         cancel {cancelled_at}: {events:?}"
+    );
+
+    // 2. The cancel gets the lock first.
+    let run = waiting_claim(&app, &url, "L2").await;
+    let (cancelled, refused) = HeldRunLock::take(&url, &run)
+        .await
+        .free_behind_both(
+            app.cancel(&run, RunningSteps::StopRunningSteps, "L2"),
+            app.signal(&run, evidence("L2")),
+        )
+        .await;
+    assert!(
+        matches!(cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    // guarantee: R31p
+    assert!(
+        matches!(
+            &refused,
+            SignalOutcome::NotSignaled(horsies::SignalReason::SignalRefusedWorkflowRunEnding(_))
+        ),
+        "the cancel held the lock first: {refused:?}"
+    );
+    let events = ended_by_the_cancel(&app, &run).await;
+    // guarantee: R31p
+    assert_eq!(
+        signal_accepted_positions(&events),
+        Vec::<usize>::new(),
+        "a refused signal stands in the history: {events:?}"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
 }

@@ -23,6 +23,13 @@ pub struct NodeValue<T> {
 }
 
 impl<T> NodeValue<T> {
+    /// A node value that holds the real value `value`: for the check input of a graph whose input has a node value, and
+    /// for a test that calls a body with such an input.
+    pub fn of(value: T) -> NodeValue<T> {
+        let _ = value;
+        unimplemented!("API design crate")
+    }
+
     /// The real value, in the body of the later node.
     pub fn into_inner(self) -> T {
         unimplemented!("API design crate")

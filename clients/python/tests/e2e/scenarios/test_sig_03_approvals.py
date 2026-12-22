@@ -18,9 +18,16 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_for_workers, wait_until
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads
+from tests.e2e.scenarios.helpers_a import (
+    RECOVERY_BOUND,
+    STEP_BOUND,
+    check_attempts_match_ledger,
+    check_fresh_app_reads,
+    step_record_times,
+)
 from tests.e2e.scenarios.helpers_f import start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.helpers_g import database_time
+from tests.e2e.scenarios.helpers_run_lock import run_lock_held, wait_for_step_at_rest
 from tests.e2e.scenarios.programs.approvals import (
     COOL_OFF,
     Audited,
@@ -35,6 +42,7 @@ from tests.e2e.scenarios.programs.approvals import (
     program,
 )
 from tests.e2e.scenarios.programs.common import Mode
+from tests.ss_support import uuid_of
 
 MODE_PARAMS: Final = [pytest.param(Mode.ISOLATED, id='isolated'), pytest.param(Mode.SHARED_ASYNC, id='shared_async')]
 E1: Final = 'E1'
@@ -60,6 +68,16 @@ def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str
             (ids,),
         ).fetchall()
     return {str(row[0]): row[1] for row in rows}
+
+
+def sleep_due(url: str, run: horsies.AnyWorkflowRunRef) -> datetime | None:
+    """When the one sleep node of `run` is due (step kind 5)."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s::uuid AND kind = 5',
+            (uuid_of(run),),
+        ).fetchone()
+    return row[0] if row is not None else None
 
 
 async def node_facts(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str) -> horsies.StepFacts:
@@ -89,10 +107,8 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         # guarantee: G05p
         assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
         again = await app.signal(run, approval, match_key=E1, dedup_key='m1')
-        # guarantee: G01p
         assert isinstance(again, horsies.Signaled) and again.sent.delivery is duplicate, again
         other = await app.signal(run, ManagerApproval(approver='manager-b'), match_key=E2)
-        # guarantee: G02p
         assert isinstance(other, horsies.Signaled) and other.sent.delivery is buffered, other
 
         # 2. A second run: the finance buffer of one holds one signal; the second is refused.
@@ -146,7 +162,10 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
             if isinstance(e, horsies.StepRecordedEvent) and e.step == sleep_number
         ]
         began = min(at for at, _ in records)
-        ended = max(at for at, state in records if state is horsies.StepStateCode.SUCCEEDED)
+        ended_records = [at for at, state in records if state is horsies.StepStateCode.SUCCEEDED]
+        # guarantee: G02p
+        assert len(ended_records) == 1, f'cool_off succeeded {len(ended_records)} times: {records}'
+        ended = ended_records[0]
         assert began >= manager_ended_at, (began, manager_ended_at)
         assert ended - manager_ended_at >= COOL_OFF - timedelta(0), f'the sleep node ended after {ended - manager_ended_at}'
         assert ended - began >= COOL_OFF - timedelta(0), f'the sleep node ended after {ended - began}'
@@ -330,4 +349,98 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, outcome
         await inv.check_signals_once(app, equal, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)])
         inv.check_effects_once(url, {'race_observe': {label for label in [*labels, EQUAL_LABEL]}})
+        await inv.check_no_stuck_run(app)
+
+
+async def wait_nap_due(app: horsies.AsyncHorsies, url: str, run: horsies.AnyWorkflowRunRef) -> datetime:
+    """Wait until the sleep node `nap` of `run` sleeps; give the time at which it is due."""
+    await wait_for_step_at_rest(app, run, horsies.StepKind.SLEEP, what='the sleep node asleep')
+    due = sleep_due(url, run)
+    assert due is not None, 'the sleep node has no due time'
+    return due
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sig_03_a_sleep_node_holds_no_seat_and_no_claim(scenario: Scenario) -> None:
+    """The worker has one seat, for the wake-ups of the graph and for the tasks. While the sleep node sleeps, another
+    task run takes that seat, and the queues hold no claim of the graph run: only its wake-up at the due time."""
+    prog = program(Mode.SHARED_ASYNC)
+    url = scenario.url
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.approvals:one_seat_app', name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        run = await start_workflow(app, prog.sleep_then_observe, RaceDone(label='asleep'))
+        due = await wait_nap_due(app, url, run)
+
+        sent = await app.send(prog.race_observe, RaceDone(label='beside'))
+        assert isinstance(sent, horsies.Sent), sent
+        beside = await app.wait(sent.run, max_wait=STEP_BOUND)
+        assert beside == horsies.Completed(RaceDone(label='beside')), beside
+        (attempt,) = await inv.attempts(app, sent.run)
+        assert isinstance(attempt, horsies.AttemptEnded) and attempt.began_at is not None, attempt
+        # guarantee: G01p
+        assert attempt.began_at < due, f'the one seat was busy until the sleep ended at {due}: {attempt}'
+
+        with psycopg.connect(url, autocommit=True) as connection:
+            wake_ups = connection.execute(
+                'SELECT state, worker_id, due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = %s::uuid',
+                (uuid_of(run),),
+            ).fetchall()
+            attempts = connection.execute(
+                'SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = %s::uuid', (uuid_of(run),)
+            ).fetchall()
+        assert await database_time(app) < due, 'the queues were read after the sleep'
+        # guarantee: G01p
+        assert wake_ups == [(1, None, due)], f'the wake-up of the sleeping run is claimed: {wake_ups}'
+        # guarantee: G01p
+        assert attempts == [], f'the sleeping run has an attempt: {attempts}'
+
+        end = await wait_end(app, run, bound=STEP_BOUND)
+        assert end == horsies.Completed(RaceDone(label='asleep')), end
+        inv.check_effects_once(url, {'race_observe': {'asleep', 'beside'}})
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again(scenario: Scenario) -> None:
+    """The wake-up that fires the sleep node commits the end of the sleep, and its worker dies before the wake-up ends.
+    The test holds the lock of the run between those two transactions. The wake-up that replaces the lost one finds the
+    sleep fired: the sleep ends once and the next node runs once."""
+    prog = program(Mode.SHARED_ASYNC)
+    locator = f'tests.e2e.scenarios.programs.approvals:app_{Mode.SHARED_ASYNC.value}'
+    url = scenario.url
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        run = await start_workflow(app, prog.sleep_then_observe, RaceDone(label='fired'))
+        due = await wait_nap_due(app, url, run)
+
+        async def nap_records() -> list[horsies.StepStateCode]:
+            return [state for _, state in await step_record_times(app, run, horsies.StepKind.SLEEP)]
+
+        async with run_lock_held(url, run) as lock:
+            await lock.let_one_pass(what='the begin of the wake-up that is due')
+            await lock.let_one_pass(what='the transaction that fires the sleep')
+            assert await nap_records() == [horsies.StepStateCode.STARTED, horsies.StepStateCode.SUCCEEDED], due
+            with psycopg.connect(url, autocommit=True) as connection:
+                wake_up = connection.execute(
+                    'SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = %s::uuid', (uuid_of(run),)
+                ).fetchall()
+            assert wake_up == [(2,)], f'the wake-up that fired the sleep has ended: {wake_up}'
+            first.kill_tree()
+
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        end = await wait_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(RaceDone(label='fired')), end
+        await inv.check_lost_wake_ups(app, run, killed_worker)
+        records = await nap_records()
+        # guarantee: G02p
+        assert records == [horsies.StepStateCode.STARTED, horsies.StepStateCode.SUCCEEDED], f'the sleep node fired again: {records}'
+        starts = [(start.body, start.key) for start in ledger.body_starts(url)]
+        # guarantee: G02p
+        assert starts == [('race_observe', 'fired')], f'the node after the sleep started again: {starts}'
+        inv.check_effects_once(url, {'race_observe': {'fired'}})
         await inv.check_no_stuck_run(app)

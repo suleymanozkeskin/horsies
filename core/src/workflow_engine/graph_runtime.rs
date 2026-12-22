@@ -720,6 +720,15 @@ impl fmt::Display for GraphBuildUserError {
 
 impl std::error::Error for GraphBuildUserError {}
 
+/// The stored input of a graph run does not decode into the input type that
+/// the builder declares. The builder code did not run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the stored input does not decode into its declared type {declared_type}: {cause}")]
+pub struct GraphInputUnreadable {
+    pub declared_type: String,
+    pub cause: String,
+}
+
 /// Why a graph builder gave no blueprint.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GraphBuildFailure {
@@ -732,6 +741,10 @@ pub enum GraphBuildFailure {
     /// `GRAPH_BUILD_REFUSED`, with the field path.
     #[error("{0}")]
     DataRefused(GraphBlueprintDataRefused),
+    /// The stored input does not read as the declared input. The run is
+    /// quarantined `RECORD_UNREADABLE`, with the record `RUN_INPUT`.
+    #[error("{0}")]
+    InputUnreadable(GraphInputUnreadable),
 }
 
 impl From<GraphBuildUserError> for GraphBuildFailure {
@@ -1460,6 +1473,12 @@ pub async fn check_graph_inputs(
                 all_problems.push(GraphValidationProblem::BuilderDataRefused {
                     input_index: idx,
                     refused,
+                });
+            }
+            Err(GraphBuildFailure::InputUnreadable(unreadable)) => {
+                all_problems.push(GraphValidationProblem::BuilderRaised {
+                    input_index: idx,
+                    message: unreadable.to_string(),
                 });
             }
         }

@@ -14,6 +14,7 @@ import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
 import * as helpersH from "./helpers_h.ts";
+import { readRows, runUuid, waitForStepAtRest, withRunLockHeld } from "./helpers_run_lock.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -243,8 +244,11 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           const began = Math.min(...records.map(([at]) => at));
           const endedValues = records.filter(([, state]) => state === "SUCCEEDED").map(([at]) => at);
 
-          assert.ok(endedValues.length > 0, "no sleep SUCCEEDED record");
-          const ended = Math.max(...endedValues);
+          // guarantee: G02p
+          assert.equal(endedValues.length, 1, `cool_off succeeded ${String(endedValues.length)} times: ${JSON.stringify(records)}`);
+          const ended = endedValues[0];
+
+          assert.ok(ended !== undefined, "no sleep SUCCEEDED record");
           const coolOffMs = harness.durationMs(COOL_OFF);
 
           assert.ok(began >= managerEndedAt, `${String(began)} before ${String(managerEndedAt)}`);
@@ -597,4 +601,143 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
       });
     }, 300_000);
   }
+});
+
+/** Wait until the sleep node `nap` of `run` sleeps; give the time at which it is due, in milliseconds since the epoch. */
+async function waitNapDue(app: H.Horsies, url: string, run: invariants.AnyGraphRunRef): Promise<number> {
+  await waitForStepAtRest(app, run, "SLEEP", "the sleep node asleep");
+
+  const rows = await readRows(
+    url,
+    "SELECT (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
+      + "FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 5",
+    [runUuid(run)],
+  );
+
+  return Number(helpersH.must(rows[0], "no sleep step")["due_ms"]);
+}
+
+describe("SIG-03 a sleep node holds no seat and no claim", () => {
+  test("sig_03_a_sleep_node_holds_no_seat_and_no_claim", async () => {
+    // The worker has one seat, for the wake-ups of the graph and for the tasks. While the sleep node sleeps, another
+    // task run takes that seat, and the queues hold no claim of the graph run: only its wake-up at the due time.
+    await harness.withScenario("sig03_one_seat", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const worker = workers.start("approvals_one_seat:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const run = await helpersH.startWorkflow(app, prog.sleepThenObserve, { label: "asleep" });
+        const due = await waitNapDue(app, url, run);
+        const sent = await app.send(prog.raceObserve, { label: "beside" });
+
+        assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+        if (sent.kind !== "SENT") {
+          return;
+        }
+
+        const beside = await helpers.waitForEnd(app, sent.run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(beside, { kind: "COMPLETED", value: { label: "beside" } }, JSON.stringify(beside));
+        const attempts = await invariants.attempts(app, sent.run);
+        const attempt = attempts[0];
+
+        assert.ok(attempts.length === 1 && attempt?.kind === "ENDED" && attempt.beganAt !== undefined, JSON.stringify(attempts));
+
+        if (attempt?.kind !== "ENDED" || attempt.beganAt === undefined) {
+          return;
+        }
+
+        // guarantee: G01p
+        assert.ok(
+          attempt.beganAt.getTime() < due,
+          `the one seat was busy until the sleep ended at ${new Date(due).toISOString()}: ${JSON.stringify(attempt)}`,
+        );
+
+        const wakeUps = await readRows(
+          url,
+          "SELECT state, worker_id, (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
+            + "FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1::uuid",
+          [runUuid(run)],
+        );
+
+        const openAttempts = await readRows(
+          url,
+          "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1::uuid",
+          [runUuid(run)],
+        );
+
+        assert.ok((await helpersG.databaseTime(app)).getTime() < due, "the queues were read after the sleep");
+        // guarantee: G01p
+        assert.deepEqual(
+          wakeUps,
+          [{ state: 1, worker_id: null, due_ms: due }],
+          `the wake-up of the sleeping run is claimed: ${JSON.stringify(wakeUps)}`,
+        );
+        // guarantee: G01p
+        assert.deepEqual(openAttempts, [], `the sleeping run has an attempt: ${JSON.stringify(openAttempts)}`);
+
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { label: "asleep" } }, JSON.stringify(end));
+        await invariants.checkEffectsOnce(url, { race_observe: new Set(["asleep", "beside"]) });
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
+});
+
+describe("SIG-03 a sleep node that fired in a lost wake-up does not fire again", () => {
+  test("sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again", async () => {
+    // The wake-up that fires the sleep node commits the end of the sleep, and its worker dies before the wake-up ends.
+    // The test holds the lock of the run between those two transactions. The wake-up that replaces the lost one finds
+    // the sleep fired: the sleep ends once and the next node runs once.
+    await harness.withScenario("sig03_fired", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const first = workers.start("approvals:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        const killedWorker = await harness.liveWorkerId(app, first.pid);
+        const run = await helpersH.startWorkflow(app, prog.sleepThenObserve, { label: "fired" });
+
+        const napRecords = async (): Promise<H.StepStateCode[]> =>
+          (await helpers.stepRecordTimes(app, run, "SLEEP")).map(([, state]) => state);
+
+        await waitNapDue(app, url, run);
+        await withRunLockHeld(url, run, async (lock) => {
+          await lock.letOnePass("the begin of the wake-up that is due");
+          await lock.letOnePass("the transaction that fires the sleep");
+          assert.deepEqual(await napRecords(), ["STARTED", "SUCCEEDED"]);
+
+          const wakeUps = await readRows(
+            url,
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1::uuid",
+            [runUuid(run)],
+          );
+
+          assert.deepEqual(wakeUps, [{ state: 2 }], `the wake-up that fired the sleep has ended: ${JSON.stringify(wakeUps)}`);
+          await first.killTree();
+        });
+
+        const second = workers.start("approvals:shared_async", { name: "w2" });
+
+        await harness.liveWorkerId(app, second.pid);
+        const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { label: "fired" } }, JSON.stringify(end));
+        await invariants.checkLostWakeUps(app, run, killedWorker);
+        const records = await napRecords();
+
+        // guarantee: G02p
+        assert.deepEqual(records, ["STARTED", "SUCCEEDED"], `the sleep node fired again: ${JSON.stringify(records)}`);
+        const starts = (await ledger.bodyStarts(url)).map((start) => [start.body, start.key]);
+
+        // guarantee: G02p
+        assert.deepEqual(starts, [["race_observe", "fired"]], `the node after the sleep started again: ${JSON.stringify(starts)}`);
+        await invariants.checkEffectsOnce(url, { race_observe: new Set(["fired"]) });
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
 });

@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -26,7 +27,12 @@ from tests.e2e.scenarios.helpers_a import (
     wait_for_end,
     wait_for_open_step,
 )
+from tests.e2e.scenarios.helpers_f import wait_body_started
+from tests.e2e.scenarios.helpers_g import database_time
+from tests.e2e.scenarios.helpers_run_lock import run_lock_held, wait_for_step_at_rest
+from tests.e2e.scenarios.programs import signal_window as win
 from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.gated import Label, gate_name
 from tests.e2e.scenarios.programs.orders import (
     COOL_OFF,
     PAID_ORDER_WINDOW,
@@ -41,6 +47,7 @@ from tests.e2e.scenarios.programs.orders import (
     program,
     ship_gate,
 )
+from tests.ss_support import uuid_of
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 
@@ -263,4 +270,117 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
             assert isinstance(state, horsies.Found), state
             number = task_steps[order_id][[b for b, _ in layout[order_id]].index(body)]
             assert state.value.origin == horsies.SentByRun(run=runs[order_id].id, step=number), (body, order_id, state.value.origin)
+        await inv.check_no_stuck_run(app)
+
+
+WINDOW_APP: Final = 'tests.e2e.scenarios.programs.signal_window:app'
+TIE_TIMEOUT: Final = timedelta(seconds=3)
+"""The time of the wait of the tie. The test takes the lock of the run before it passes, and reads that it did. Measured
+with three test files at a time: the test has the lock 2.8 s before it."""
+
+
+async def _end_of_wait_and_consumed_signal(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind
+) -> tuple[int, int]:
+    """The positions in the history of the end of the first wait of `kind` and of the one consumed signal."""
+    events = [event for _, event in await inv.history(app, run)]
+    ended = [
+        i for i, e in enumerate(events)
+        if isinstance(e, horsies.StepRecordedEvent) and e.kind is kind and e.state is horsies.StepStateCode.SUCCEEDED
+    ]
+    consumed = [i for i, e in enumerate(events) if isinstance(e, horsies.SignalConsumedEvent)]
+    assert ended and len(consumed) == 1, (ended, consumed)
+    return ended[0], consumed[0]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_dur_01_a_member_end_wins_over_a_signal_in_the_same_window(scenario: Scenario) -> None:
+    """The end of the last member of a wait stands at the lock of the run, and then a signal; both pass before the next
+    wake-up, which finds them together. The member end wins the wait, and the signal stays in the buffer: the next wait
+    takes it."""
+    prog = win.program()
+    url = scenario.url
+    windows = {
+        'child': (prog.child_vs_signal, horsies.StepKind.WAIT_FOR_FIRST),
+        'step': (prog.step_vs_signal, horsies.StepKind.WAIT_FOR_FIRST),
+        'all': (prog.all_vs_signal, horsies.StepKind.WAIT_FOR_ALL),
+    }
+    worker = scenario.workers.start(WINDOW_APP, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        for label, (waiting, kind) in windows.items():
+            started = await when_range_open(lambda w=waiting, i=Label(label=label): app.start(w, i))
+            assert isinstance(started, horsies.Started), started
+            run = started.run
+            # The begin of the member needs the lock too: it has passed when the body stands at its gate.
+            await wait_body_started(url, win.GATE_PREFIX, {label}, what=f'{label}: the member standing at its gate')
+            await wait_for_step_at_rest(app, run, kind, what=f'{label}: the open wait')
+            async with run_lock_held(url, run) as lock:
+                ledger.open_gate(url, gate_name(win.GATE_PREFIX, label))
+                await lock.wait_for_waiters(1, what=f'{label}: the end of the member')
+                signalling = await lock.queue(app.signal(run, win.Nudge(value=label)), what=f'{label}: the signal behind it')
+            sent = await signalling
+            # guarantee: R14p
+            # guarantee: D24p
+            assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is horsies.SignalDelivery.BUFFERED, f'{label}: {sent}'
+            end = await wait_for_end(app, run, bound=STEP_BOUND)
+            # guarantee: R14p
+            # guarantee: D24p
+            assert end == horsies.Completed(win.ended_by_member(label)), f'{label}: {end}'
+            ended, consumed = await _end_of_wait_and_consumed_signal(app, run, kind)
+            # guarantee: D24p
+            assert ended < consumed, f'{label}: the signal was consumed at {consumed}, the wait ended at {ended}'
+            await inv.check_signals_once(app, run, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)])
+        await inv.check_no_stuck_run(app)
+
+
+def _due_of_wait(url: str, run: horsies.AnyWorkflowRunRef) -> datetime:
+    """The time of the wait for first of `run` (step kind 13)."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s::uuid AND kind = 13',
+            (uuid_of(run),),
+        ).fetchone()
+    assert row is not None, f'{run.id} has no wait'
+    return row[0]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_dur_01_a_timer_wins_a_tie_with_a_signal(scenario: Scenario) -> None:
+    """The time of a wait passes, and its wake-up stands at the lock of the run; two signals stand behind it. The signals
+    pass before the wake-up answers the wait. The timer wins the wait and the first signal stays in the buffer; the buffer
+    of one is full, so the second signal is refused."""
+    prog = win.program()
+    url = scenario.url
+    worker = scenario.workers.start(WINDOW_APP, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        timer = win.TimerIn(label='tie', timeout_ms=int(TIE_TIMEOUT.total_seconds() * 1000))
+        started = await when_range_open(lambda: app.start(prog.timer_vs_signal, timer))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_for_step_at_rest(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='the open wait with a time')
+        due = _due_of_wait(url, run)
+        async with run_lock_held(url, run) as lock:
+            locked_at = await database_time(app)
+            assert locked_at < due, f'the test held the lock at {locked_at}, after the time of the wait {due}'
+            await lock.wait_for_waiters(1, what='the wake-up at the time of the wait')
+            assert await database_time(app) >= due, f'a wake-up stood at the lock before the time of the wait {due}'
+            first = await lock.queue(app.signal(run, win.Nudge(value='first')), what='the first signal behind it')
+            second = await lock.queue(app.signal(run, win.Nudge(value='second')), what='the second signal behind it')
+        buffered, refused = await first, await second
+        # guarantee: D24p
+        assert isinstance(buffered, horsies.Signaled) and buffered.sent.delivery is horsies.SignalDelivery.BUFFERED, buffered
+        # guarantee: D24p
+        assert isinstance(refused, horsies.NotSignaled) and isinstance(
+            refused.reason, horsies.SignalBufferFull
+        ), f'the full buffer took a second signal: {refused}'
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        # guarantee: D24p
+        assert end == horsies.Completed(win.TIMED_OUT), end
+        await inv.check_signals_once(
+            app, run, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)]
+        )
         await inv.check_no_stuck_run(app)

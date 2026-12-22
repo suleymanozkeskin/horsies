@@ -371,6 +371,7 @@ fn snapshot_loop_of(booted: &BootedWorker, shared: &ServeShared<'_>) -> Snapshot
         coordinator: Arc::clone(&parts.coordinator),
         children: parts.children.view(),
         dispatched: Arc::clone(shared.dispatched),
+        ahead: Arc::clone(shared.ahead),
         telemetry: parts.telemetry.telemetry.clone(),
         endpoint: parts.telemetry.endpoint.clone(),
         handler_child: parts.handler.child.view(),

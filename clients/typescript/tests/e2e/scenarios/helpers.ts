@@ -309,6 +309,23 @@ export async function waitForEnd(
   );
 }
 
+/** The answer of a signal in one word: the delivery of an accepted signal, the reason of a refused one. */
+export function signalAnswer(
+  outcome:
+    | { readonly kind: "SIGNALED"; readonly sent: { readonly delivery: string } }
+    | { readonly kind: "NOT_SIGNALED"; readonly reason: { readonly kind: string } }
+    | { readonly kind: "MAYBE_SIGNALED" },
+): string {
+  switch (outcome.kind) {
+    case "SIGNALED":
+      return outcome.sent.delivery;
+    case "NOT_SIGNALED":
+      return outcome.reason.kind;
+    case "MAYBE_SIGNALED":
+      return outcome.kind;
+  }
+}
+
 export async function describeRun(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<string> {
   const state = await app.state(run);
   const stepFacts = await invariants.steps(app, run);

@@ -14,9 +14,9 @@ use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     ChildAtParentEnd, GRAPH_JOIN_TREE_MAX_DEPTH, GraphBlueprint, GraphBuildContext,
     GraphBuildFailure, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-    NodeInputBinding, signal_match_key_digest,
+    GraphInputUnreadable, GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
+    GraphTimerTarget, NodeInputBinding, signal_match_key_digest,
 };
 use horsies_core::operations::wire::families::sends::values::{
     TaskSendDeadline, WorkflowStartDeadline,
@@ -746,9 +746,10 @@ pub(crate) fn run_graph_build<D: Graph>(
         ))
     })?;
     let input: D::Input = serde_json::from_slice(plain_bytes).map_err(|cause| {
-        GraphBuildFailure::Raised(GraphBuildUserError::new(format!(
-            "graph input did not decode: {cause}"
-        )))
+        GraphBuildFailure::InputUnreadable(GraphInputUnreadable {
+            declared_type: std::any::type_name::<D::Input>().to_owned(),
+            cause: cause.to_string(),
+        })
     })?;
     let origin = workflow_run_origin_of(&ctx.origin);
     let root_origin = workflow_run_origin_of(&ctx.root_origin);
@@ -1478,7 +1479,12 @@ mod tests {
         assert!(failure_message(opaque).contains("opaque"));
         let unreadable = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":1}")))
             .expect_err("unreadable");
-        assert!(failure_message(unreadable).contains("did not decode"));
+        match unreadable {
+            GraphBuildFailure::InputUnreadable(unreadable) => {
+                assert!(unreadable.cause.contains("invalid type"), "{unreadable:?}");
+            }
+            other => panic!("an input of another type is an unreadable record: {other:?}"),
+        }
         let panicked =
             run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"panic\"}")))
                 .expect_err("panic");

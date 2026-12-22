@@ -11,6 +11,7 @@ import {
   EndHook,
   Retry,
   defineDurableFunction,
+  defineSignal,
   defineTask,
   h,
   implement,
@@ -49,6 +50,12 @@ export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 4;
 export const GATE = "ending_poison";
 export const LABEL = "ending";
+
+export const EndingNote = defineSignal({
+  name: "ver02_ending_note",
+  payload: h.object({ text: h.string() }),
+  bufferLimit: 1,
+});
 
 export interface Label {
   readonly label: string;
@@ -108,6 +115,7 @@ export function program(mode: Mode): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     endHooks: [EndHook.task(hook)],
+    signals: [EndingNote],
   });
 
   const poisonStepBody = implement(poisonStep, async (attempt: Attempt, value) => {

@@ -1082,7 +1082,9 @@ fn build_check_only_app_code(
     struct CheckStubGraph;
     impl GraphTextBuilder for CheckStubGraph {
         fn build_text<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
-            Box::pin(async { Err(GraphBuildUserError::new("check-only stub cannot execute")) })
+            Box::pin(async {
+                Err(GraphBuildUserError::new("check-only stub cannot execute").into())
+            })
         }
     }
 
