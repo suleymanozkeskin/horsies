@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use super::super::support::{at, declared, until_hour};
 use super::{
-    fixture, go_arrives, step_through_the_run_lock, turn_under_the_lock, DATABASE_STEP, GO, HELD,
-    HOUR, PEER, PROGRESS, RETRIED_CODE, SIGNAL_CONSUMED, STATE_CHANGE, STEP_CHANGE,
+    fixture, go_arrives, step_through_the_run_lock, turn_under_the_lock,
+    turn_with_a_body_before_the_lock, DATABASE_STEP, GO, HELD, HOUR, PEER, PROGRESS, RETRIED_CODE,
+    SIGNAL_CONSUMED, STATE_CHANGE, STEP_CHANGE,
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -236,13 +237,13 @@ fn runs_a_retried_database_step(
 }
 
 #[tokio::test]
-async fn the_attempts_of_a_database_step_have_times_read_under_the_run_lock() {
+async fn the_ends_of_a_database_step_have_times_read_under_the_run_lock() {
     let h = fixture().await;
     h.install_test_clock().await;
     let run = h.start_graph(HELD, 1, b"{}").await;
     let attempts = Arc::new(AtomicUsize::new(0));
     let failed = ["step recorded_at 1", "superseded attempt 1 of "];
-    let first = turn_under_the_lock(
+    let first = turn_with_a_body_before_the_lock(
         &h,
         run,
         "the failed attempt",
@@ -256,7 +257,7 @@ async fn the_attempts_of_a_database_step_have_times_read_under_the_run_lock() {
     );
     h.advance_clock(2).await;
     let ended = ["task end ", "step ended_at 1", "outcome of step 1"];
-    let second = turn_under_the_lock(
+    let second = turn_with_a_body_before_the_lock(
         &h,
         run,
         "the second attempt",

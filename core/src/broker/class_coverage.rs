@@ -286,7 +286,10 @@ mod tests {
                 .capacity,
             4
         );
-        assert!(healthy.serving(ExecutionMode::SharedThread).is_none());
+        let of_blocking_tasks = healthy.serving(ExecutionMode::SharedThread).unwrap();
+        assert_eq!(of_blocking_tasks.budget, ExecutionMode::Isolated);
+        let shared_only = ExecutionClassBudgets::from_seat_counts(0, 4, 0, 0, &[]);
+        assert!(shared_only.serving(ExecutionMode::SharedThread).is_none());
 
         let all_down = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 6, &[]);
         assert_eq!(
