@@ -198,10 +198,10 @@ async fn a_destructor_that_calls_the_context_at_a_suspend_quarantines_the_run_an
 }
 
 /// A refused call of a method with no answer is a defect of the body. A destructor cannot raise it while the body
-/// unwinds: Rust would end the process. The first panic goes on, and it is the cause of the quarantine.
+/// unwinds: Rust would end the process, so the first panic goes on. A call that the client refuses never reaches the
+/// engine, and the panic is the cause of the quarantine. A call that the engine refuses is the cause itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_call_of_a_destructor_while_the_body_panics_leaves_the_first_panic_as_the_cause()
-{
+async fn a_refused_call_of_a_destructor_while_the_body_panics_holds_the_run_and_not_the_process() {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         Definitions::new()
@@ -210,10 +210,11 @@ async fn a_refused_call_of_a_destructor_while_the_body_panics_leaves_the_first_p
         TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
-            for call in [
-                RefusedCall::SecondReply,
-                RefusedCall::ValueWithNoText,
-                RefusedCall::BoundThatIsTooSmall,
+            let the_panic = "the body fails after its reply";
+            for (call, cause) in [
+                (RefusedCall::SecondReply, "(SIGNAL_ALREADY_REPLIED)"),
+                (RefusedCall::ValueWithNoText, the_panic),
+                (RefusedCall::BoundThatIsTooSmall, the_panic),
             ] {
                 let run = started(app.start(FailsWithARefusedCall::call(call)).await);
                 let _steps = runtime.run_until_idle(100).await.expect("idle");
@@ -229,12 +230,7 @@ async fn a_refused_call_of_a_destructor_while_the_body_panics_leaves_the_first_p
                             QuarantineReason::WorkflowCodeRaised,
                             "{call:?}: {held:?}"
                         );
-                        assert!(
-                            held.quarantine
-                                .detail
-                                .contains("the body fails after its reply"),
-                            "{call:?}: {held:?}"
-                        );
+                        assert!(held.quarantine.detail.contains(cause), "{call:?}: {held:?}");
                     }
                     other => panic!("the run is quarantined after {call:?}: {other}"),
                 }

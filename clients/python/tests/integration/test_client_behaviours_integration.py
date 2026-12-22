@@ -252,8 +252,14 @@ async def _int_signal_flow(ctx: horsies.AsyncWorkflowContext, mode: str) -> hors
     match await ctx.wait_first(_PingSig.arrival(match_key='m1'), until=timedelta(minutes=10)):
         case horsies.First(horsies.SignalReceived(payload=_PingSig(tag=tag)) as sig):
             await ctx.reply(sig, f'first:{tag}')
-            if mode == 'double_reply':
-                await ctx.reply(sig, f'second:{tag}')
+            match mode:
+                case 'double_reply':
+                    await ctx.reply(sig, f'second:{tag}')
+                case 'hidden_double_reply':
+                    with pytest.raises(horsies.HorsiesDefect):
+                        await ctx.reply(sig, f'second:{tag}')
+                case _:
+                    pass
             return horsies.Ok(f'replied:{tag}')
         case _:
             return horsies.Ok('timeout')
@@ -706,10 +712,12 @@ async def test_durable_signal_reply_dedup_conflict(db_url: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_the_run(db_url: str) -> None:
-    """A second `ctx.reply` to one signal is a defect (v10: `reply` has no outcome); the run is quarantined with the cause."""
+@pytest.mark.parametrize('mode', ['double_reply', 'hidden_double_reply'])
+async def test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_the_run(db_url: str, mode: str) -> None:
+    """A second `ctx.reply` to one signal is a defect (`reply` has no outcome). The run is quarantined with the call, also
+    when the body catches the defect, and the second reply is no step of the run."""
     async with await _open_rt(db_url) as rt:
-        started = await rt.app.start(_int_signal_flow, 'double_reply')
+        started = await rt.app.start(_int_signal_flow, mode)
         assert isinstance(started, horsies.Started)
         await _idle(rt)
         signaled = await rt.app.signal(started.run, _PingSig(tag='x'), match_key='m1')
@@ -718,6 +726,13 @@ async def test_durable_second_reply_to_one_signal_is_a_defect_that_quarantines_t
         state = await rt.app.state(started.run)
         assert isinstance(state, horsies.Found)
         assert isinstance(state.value.state, horsies.WorkflowRunQuarantined), state
+        quarantine = state.value.state.quarantine
+        assert quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, quarantine
+        assert 'ctx.reply is refused: ' in quarantine.detail, quarantine
+        assert '(SIGNAL_ALREADY_REPLIED)' in quarantine.detail, quarantine
+        page = await rt.app.steps(started.run, page_size=50)
+        assert isinstance(page, horsies.Found), page
+        assert len(page.value.items) == 2, page
 
 
 @pytest.mark.integration

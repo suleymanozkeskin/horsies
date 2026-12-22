@@ -124,6 +124,12 @@ impl ContextCallName {
         }
     }
 
+    /// The text of a refusal that is a defect of the code: the call and its
+    /// `cause`, which ends with the code of the refusal. Pure.
+    pub(crate) fn refused_text(self, cause: &str) -> String {
+        format!("ctx.{} is refused: {cause}", self.text())
+    }
+
     /// What the refusal of an argument of the call is.
     ///
     /// A recorded value over its limit is no refusal here: the step of the

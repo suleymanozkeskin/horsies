@@ -41,7 +41,8 @@ use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
+    AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
+    WorkflowEventKind,
 };
 use crate::catalog::{DeployCode, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
@@ -102,6 +103,7 @@ use crate::workflow_engine::durable::segments::{
 };
 use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
+    NoTimeToBegin,
 };
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
@@ -1127,8 +1129,17 @@ impl LeafNames {
 // DurableContext passed into durable function bodies
 // ---------------------------------------------------------------------------
 
-/// Live deterministic execution context passed to a durable function body
-/// during one begun wake-up turn.
+/// The end of a task step that failed at its start, so it has no task run.
+struct TaskStepEndedAtStart {
+    step_seq: i32,
+    input_digest: Uuid,
+    /// The database time of the start, which is the end too.
+    ended_at: DateTime<Utc>,
+    ended_rank: i32,
+    code: &'static str,
+    message: String,
+}
+
 /// A refusal of `new_segment` whose record is not written yet: the step that
 /// the refused call took and the open steps that it met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1248,6 +1259,8 @@ impl ContextWakeUp {
     }
 }
 
+/// Live deterministic execution context passed to a durable function body
+/// during one begun wake-up turn.
 pub struct DurableContext {
     pub(super) pool: Arc<CorePool>,
     pub(super) log: StatementLog,
@@ -1609,8 +1622,32 @@ impl DurableContext {
             let mut limit_key_digest: Option<Uuid> = None;
             let mut limit_wait_seq: Option<i64> = None;
             let mut queue_state: i16 = 1;
-            let deadline_at_start = resolve_step_deadline(req.deadline, db_now)
-                .map_err(DurableBodyError::InvalidCall)?;
+            let deadline_at_start = match resolve_step_deadline(req.deadline, db_now) {
+                Ok(resolved) => resolved,
+                Err(NoTimeToBegin::DeadlinePassed { deadline: passed }) => {
+                    let ended = TaskStepEndedAtStart {
+                        step_seq,
+                        input_digest,
+                        ended_at: db_now,
+                        ended_rank: run.next_ended_rank,
+                        code: DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
+                        message: format!(
+                            "the deadline {passed} of task step {:?} passed before its start",
+                            req.task_name
+                        ),
+                    };
+                    let recorded =
+                        self.fail_task_step_at_start_in(&mut tx, ended, meta, deadline);
+                    // Boxed: the future of each task step does not grow by a rare end.
+                    let (step_row, outcome_row) = Box::pin(recorded).await?;
+                    return Ok((step_row, Some(outcome_row), false));
+                }
+                Err(NoTimeToBegin::LengthGivesNoLaterTime { due_at }) => {
+                    return Err(DurableBodyError::InvalidCall(
+                        InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at },
+                    ));
+                }
+            };
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
@@ -4950,6 +4987,63 @@ impl DurableContext {
         self.record_step_change_in(tx, kind, step_seq, DurableStepState::Failed, now, deadline)
             .await?;
         Ok(())
+    }
+
+    /// Records the task step of `ended` as failed at its start, in `tx`: it
+    /// has no task run. Gives its rows, as a replay loads them.
+    async fn fail_task_step_at_start_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        ended: TaskStepEndedAtStart,
+        metadata: DurableStepMetadata,
+        deadline: WorkDeadline,
+    ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), BrokerError> {
+        let error_code_id =
+            lookup_engine_error_code_id_in(tx, self.log, ended.code, deadline).await?;
+        let envelope = encode_step_error_envelope(ended.code, Some(&ended.message), None);
+        self.insert_failed_step_in_tx(
+            tx,
+            ended.step_seq,
+            DurableStepKind::QueuedTask,
+            None,
+            None,
+            Some(ended.input_digest),
+            ended.ended_at,
+            ended.ended_rank,
+            &metadata.encode(),
+            error_code_id,
+            &envelope,
+            deadline,
+        )
+        .await?;
+        let step = RecordedStepRow {
+            step_seq: ended.step_seq,
+            kind: DurableStepKind::QueuedTask,
+            state: DurableStepState::Failed,
+            segment: self.cursor.segment(),
+            task_run_id: None,
+            child_workflow_run_id: None,
+            input_digest: Some(ended.input_digest),
+            due_at: None,
+            started_at: Some(ended.ended_at),
+            ended_at: Some(ended.ended_at),
+            ended_rank: Some(ended.ended_rank),
+            wait_member_step_seqs: None,
+            remaining_members: None,
+            inline_attempt_claimed_at: None,
+            inline_attempt_began_at: None,
+            inline_attempt_claim_generation: None,
+            metadata: Some(metadata),
+        };
+        let outcome = RecordedStepOutcomeRow {
+            step_seq: ended.step_seq,
+            outcome_kind: 2,
+            error_code_id: Some(error_code_id),
+            error_code: Some(ended.code.to_owned()),
+            envelope: Some(envelope),
+            signal_seq: None,
+        };
+        Ok((step, outcome))
     }
 
     async fn persist_recorded_value(
