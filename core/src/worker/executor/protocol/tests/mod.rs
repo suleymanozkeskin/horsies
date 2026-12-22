@@ -23,6 +23,7 @@ mod version_thirteen;
 mod version_three;
 mod version_twelve;
 mod version_twenty;
+mod version_twenty_two;
 
 use std::num::NonZeroU64;
 
@@ -493,6 +494,7 @@ fn the_init_frame_of_a_host_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
+            sends_and_starts: crate::client::SendsAndStarts::Allowed,
             child_kind: isolated_kind(),
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -507,7 +509,7 @@ fn the_init_frame_of_a_host_child() {
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
                 r#""check":true}},"#,
-                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
             ),
             b"",
         ),
@@ -536,6 +538,7 @@ fn the_init_frame_of_a_python_child() {
                 1_048_576,
             )
             .expect("1 MiB is a stored value limit"),
+            sends_and_starts: crate::client::SendsAndStarts::Allowed,
             child_kind: ChildKind::SharedAsync(SharedAsyncChild {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
@@ -564,7 +567,7 @@ fn the_init_frame_of_a_python_child() {
                 r#""seats":100,"pool":{"min_size":0,"max_size":1,"check":true},"#,
                 r#""executor_threads":32,"max_drain_time_micros":15000000,"#,
                 r#""database_step_connections":0},"#,
-                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
             ),
             b"",
         ),
@@ -585,6 +588,7 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
@@ -618,7 +622,7 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
                 r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}}"#,
                 r#"{limit},"max_drain_time_micros":15000000,"#,
                 r#""database_step_connections":0}},"#,
-                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}}}}"#,
+                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}}}}"#,
             ),
             limit = limit,
         ),
@@ -692,6 +696,7 @@ fn init_with(connection: ChildConnection) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -713,7 +718,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
                 r#""check":true}},"#,
-                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+                r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
             ),
             b"",
         ),
@@ -761,7 +766,7 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
                 r#""connection":{}}},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
                 r#""check":true}}}},"#,
-                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}}}}"#,
+                r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}}}}"#,
             ),
             connection
         ),
@@ -807,7 +812,7 @@ fn an_init_frame_without_its_connection_settings_is_refused() {
             r#""database":{"database_url":"postgresql://u@h/db"},"process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true}},"#,
-            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
+            r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}"#,
         ),
         b"",
     );
@@ -1606,6 +1611,7 @@ fn metadata_over_its_bound_is_not_sent() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: isolated_kind(),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,

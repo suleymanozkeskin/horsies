@@ -218,7 +218,8 @@ hash_blocking: TASK_STUCK
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again, alone in an isolated child, only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
 | A thread body is still running at its deadline | `TASK_STUCK` | A thread cannot be cancelled. The worker kills the child when no run in it has time left. |
-| An `async def` body ends at a cancel after its timeout | `TASK_TIMEOUT` | The worker cancels the coroutine. A coroutine that does not end gets a second cancel. |
+| An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then the worker cancels the coroutine. |
+| An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
 
 A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 

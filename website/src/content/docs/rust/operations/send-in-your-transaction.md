@@ -56,6 +56,7 @@ pub async fn send_with_the_order(
 - Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
+- The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
 ## Separate App Database and Outbox
 

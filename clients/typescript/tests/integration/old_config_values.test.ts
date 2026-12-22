@@ -1,6 +1,6 @@
 // What `Horsies.create` does with the values of its configuration that are not bounds: the database URL never reaches
-// the app, its JSON, its inspected form or a refusal; a value outside a closed union is a defect; a text with a lone
-// surrogate. A refusal that the stub promises (`INVALID_CONFIG`) and that 0.9.0 raises as a defect would be a `test.failing`; none is left.
+// the app, its JSON, its inspected form or a refusal; a value outside a closed union; a text with a lone surrogate. Each
+// one is the refusal that the stub promises (`INVALID_CONFIG`): `Horsies.create` throws for no setting.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { inspect } from "node:util";
 import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, Horsies, HorsiesDefect, implement, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
@@ -62,8 +62,13 @@ describe("the database URL stays out of the app and out of every refusal", () =>
 });
 
 describe("a value outside its closed union, and a text with a lone surrogate", () => {
-  test("a log format outside its union is a defect", () => {
-    assert.throws(() => Horsies.create(DEFINITIONS, untyped({ database: { url: URL }, telemetry: { logs: "YAML" } })), HorsiesDefect);
+  // The page of the app configuration says that `create` never throws for a setting, and the Python client answers the
+  // same problem for the same value.
+  test("a log format outside its union is refused as INVALID_CONFIG, not raised", () => {
+    const refused = Horsies.create(DEFINITIONS, untyped({ database: { url: URL }, telemetry: { logs: "YAML" } }));
+
+    assert.ok(refused.kind === "ERR");
+    assert.deepEqual(refused.error.problems.map((problem) => [problem.code, problem.subject.text]), [["VALUE_OUT_OF_BOUND", "config telemetry.logs"]]);
   });
 
   test("each log format is accepted, and a config with no telemetry is accepted", () => {

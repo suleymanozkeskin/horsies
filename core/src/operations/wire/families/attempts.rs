@@ -188,8 +188,8 @@ pub(crate) fn refuse_large_call(call: &WireCall, family: ClientFamily) -> WireRe
 
 /// Runs the operation of the wire name `op` that `attempt.app` offers (a send,
 /// a start, a state read, a command) as the attempt of `handle`. It builds
-/// from the client that serves the worker, and runs with the fence of the
-/// attempt as its origin.
+/// from the facts of the client that serves the worker, and runs with the
+/// fence of the attempt as its origin.
 ///
 /// Errors: the refusal of the call. A name that no operation of
 /// `attempt.app` has (an operation that waits, or an unknown one), and a call
@@ -204,8 +204,7 @@ async fn run_app_operation(
         path: "meta.op".to_owned(),
         cause: ShapeCause::VariantUnknown,
     };
-    let (_, app) = handle.here();
-    let AttemptApp::OfClient(facts) = app else {
+    let AttemptApp::OfClient(facts) = handle.here().app else {
         raise_shape(None, &unknown)
     };
     let Some(operation) = client_operation_of(op) else {

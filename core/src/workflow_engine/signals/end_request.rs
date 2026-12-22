@@ -129,10 +129,13 @@ pub enum EndRequestAnswer {
 }
 
 /// An end request that the run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EndRequestRefusal {
-    /// A graph run takes no end request (a graph's graceful stop is a cancel).
-    GraphRunRefusesEndRequest,
+    /// The run is a run of the graph `found`. An end request names a run of a
+    /// durable function (a graph's graceful stop is a cancel).
+    RunOfAnotherDefinition {
+        found: crate::refusal::RegisteredName,
+    },
     /// The run is paused, quarantined or ending.
     NotAllowedInState { state: WorkflowRunState },
     /// The run has ended.
@@ -410,7 +413,7 @@ pub(crate) async fn request_end_locked_in_tx(
             return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
         }
     }
-    match static_refusal(command, &facts) {
+    match static_refusal(command, &facts)? {
         Some(StaticRefusal::Refusal(refusal)) => return refuse(refusal),
         Some(StaticRefusal::RunEnded { state }) => {
             let ended_at = read_ended_at(tx, log, &leaves, command.target, deadline).await?;
@@ -471,8 +474,10 @@ async fn read_and_lock_target(
     let unlocked =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
             .await?;
-    if let Some(refusal) = unlocked.and_then(|facts| form_refusal(facts.form)) {
-        return Ok(LockedTarget::FormRefuses(refusal));
+    if let Some(facts) = unlocked {
+        if let Some(refusal) = form_refusal(location.workflow_run_id, &facts)? {
+            return Ok(LockedTarget::FormRefuses(refusal));
+        }
     }
     let facts =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::ForUpdate, deadline)
@@ -486,12 +491,21 @@ async fn read_and_lock_target(
     Ok(LockedTarget::Found(Box::new(LockedRun { leaves, facts })))
 }
 
-/// The refusal that a run's form gives an end request: a graph run takes
-/// none (a graph's graceful stop is a cancel). Pure.
-const fn form_refusal(form: WorkflowForm) -> Option<EndRequestRefusal> {
-    match form {
-        WorkflowForm::Graph => Some(EndRequestRefusal::GraphRunRefusesEndRequest),
-        WorkflowForm::DurableFunction => None,
+/// The refusal that the form of the run `workflow_run_id` gives an end
+/// request: a graph run takes none (a graph's graceful stop is a cancel).
+/// Pure.
+///
+/// Errors: as [`TargetRunFacts::definition_name`].
+fn form_refusal(
+    workflow_run_id: Uuid,
+    facts: &TargetRunFacts,
+) -> Result<Option<EndRequestRefusal>, BrokerError> {
+    match facts.form {
+        WorkflowForm::Graph => {
+            let found = facts.definition_name(workflow_run_id)?;
+            Ok(Some(EndRequestRefusal::RunOfAnotherDefinition { found }))
+        }
+        WorkflowForm::DurableFunction => Ok(None),
     }
 }
 
@@ -506,19 +520,26 @@ enum StaticRefusal {
 }
 
 /// The refusals that the run's form, state and the issuer give. Pure.
-fn static_refusal(command: &EndRequestCommand, facts: &TargetRunFacts) -> Option<StaticRefusal> {
+///
+/// Errors: as [`form_refusal`].
+fn static_refusal(
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+) -> Result<Option<StaticRefusal>, BrokerError> {
     if let EndRequestIssuer::DurableRun {
         workflow_run_id, ..
     } = command.issuer
     {
         if workflow_run_id == command.target.workflow_run_id {
-            return Some(StaticRefusal::Refusal(EndRequestRefusal::CommandOnOwnRun));
+            return Ok(Some(StaticRefusal::Refusal(
+                EndRequestRefusal::CommandOnOwnRun,
+            )));
         }
     }
-    if let Some(refusal) = form_refusal(facts.form) {
-        return Some(StaticRefusal::Refusal(refusal));
+    if let Some(refusal) = form_refusal(command.target.workflow_run_id, facts)? {
+        return Ok(Some(StaticRefusal::Refusal(refusal)));
     }
-    match facts.state {
+    Ok(match facts.state {
         WorkflowRunState::Active => None,
         WorkflowRunState::Paused
         | WorkflowRunState::Quarantined
@@ -531,7 +552,7 @@ fn static_refusal(command: &EndRequestCommand, facts: &TargetRunFacts) -> Option
         | WorkflowRunState::Failed
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => Some(StaticRefusal::RunEnded { state: facts.state }),
-    }
+    })
 }
 
 /// The time at which the run ended. The run row is locked and its state is an

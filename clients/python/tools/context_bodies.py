@@ -3,7 +3,8 @@ signatures of the spec stubs (`_context.pyi` for the async classes, `_blocking.p
 
 Every body is written once, in async form. The blocking classes come from the same text by one transform
 (`to_blocking` in `gen_context_calls.py`): `await self._eng._call_async(` becomes `self._eng._call_blocking(`,
-`await self._core.run_wire_async(` becomes `self._core.run_wire_blocking(`, and `async def` becomes `def`.
+`await self._core.run_wire_async(` becomes `self._core.run_wire_blocking(`, the turn of a writer is a `threading.Lock`,
+and `async def` becomes `def`.
 """
 
 from __future__ import annotations
@@ -19,34 +20,39 @@ Do not edit.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import typing
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, Never, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
-from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
+from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId
-from horsies.core.codec import decode_bytes, encode_value
+from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
+    LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,
+    decode_recorded_value,
     decode_reply_answer,
     decode_step_outcome_fields,
-    encode_ctx_retention,
+    encode_reply_value,
     encode_wait_all_early,
     encode_wait_all_member,
     encode_wait_first_member,
-    retention_of_ref,
+    encoded_or_defect,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_message
+from horsies.core.refusals import WireRefusal
 from horsies.core.wire_sends import (
     build_attempt_publish_call,
     build_attempt_read_published_call,
@@ -55,9 +61,12 @@ from horsies.core.wire_sends import (
     decode_attempt_read_published_reply,
     decode_write_output_reply,
 )
+from horsies.core.text_refusal import text_refusal
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
+    if text is None:
+        raise HorsiesDefect('attempt.run', 'core fact missing: this attempt names no task run')
     try:
         return UUID(text)
     except ValueError as err:
@@ -68,18 +77,26 @@ def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
     """The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does
     not try classes to find one."""
     value = core_attempt.retention_class_id
-    if value < 1:
+    if value is None or value < 1:
         raise HorsiesDefect(call, 'core fact missing: this attempt names no retention class of its claim')
     return value
 
 
+def _raise_refused_progress(refusal: WireRefusal | None, call: str) -> None:
+    """Judge the answer of a progress write (`attempt.output.write`, `attempt.publish`), which gives no outcome.
+
+    The core records a failure that is not a defect of the body, and answers it as a success. A refusal that comes back
+    is such a defect: an argument outside its bounds, or a value over its registered size limit. It raises here.
+    """
+    if refusal is not None:
+        raise HorsiesDefect(call, f'the core refused the call: {refusal!r}')
+
+
 def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoStopRequest:
-    if not core_attempt.stop_requested():
+    request = core_attempt.stop_request()
+    if request is None:
         return NoStopRequest()
-    raw_cause = core_attempt.stop_cause()
-    micros = core_attempt.stop_requested_at_us()
-    if raw_cause is None or micros is None:
-        raise HorsiesDefect('attempt.stop_request', 'core fact missing: a stop request that names no cause or no time')
+    raw_cause, micros = request
     match raw_cause:
         case 'DEADLINE':
             cause = StopCause.TIMEOUT_PASSED
@@ -94,7 +111,20 @@ def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoSt
 
 
 def _td_us_ctx(td: timedelta) -> int:
-    return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
+    """The microseconds of a timer. A wait and a sleep have no maximum, so a length that is too long for the wire crosses
+    as the longest one that it carries."""
+    microseconds = (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
+    return max(-LENGTH_MICROSECONDS_MAXIMUM, min(microseconds, LENGTH_MICROSECONDS_MAXIMUM))
+
+
+_LATEST_INSTANT: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=LENGTH_MICROSECONDS_MAXIMUM)
+"""The last time that the wire carries, in the year 2255: a time is a count of microseconds from 1970."""
+
+
+def _instant_ctx(until: datetime) -> datetime:
+    """The time of a timer. A wait and a sleep have no maximum, so a time that is too late for the wire crosses as the last
+    one that it carries. A time with no time zone goes on as it is: the encoder refuses it."""
+    return until if until.utcoffset() is None else min(until, _LATEST_INSTANT)
 
 
 def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
@@ -102,7 +132,7 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
         return wc.CtxWaitFirstReqUntilBound(
             target=wc.CtxWaitFirstReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
-    return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=until))
+    return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -112,13 +142,13 @@ def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUnt
         return wc.CtxWaitAllReqUntilBound(
             target=wc.CtxWaitAllReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
-    return wc.CtxWaitAllReqUntilBound(target=wc.CtxWaitAllReqUntilBoundTargetUntil(instant=until))
+    return wc.CtxWaitAllReqUntilBound(target=wc.CtxWaitAllReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
 def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     if isinstance(until, timedelta):
         return wc.CtxSleepReqTargetAfterDuration(duration_micros=_td_us_ctx(until))
-    return wc.CtxSleepReqTargetUntil(instant=until)
+    return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
 def _record_return_type(compute: Callable[[], Any]) -> object:
@@ -136,13 +166,9 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                 target=wc.CtxReadOtherRunReqTargetTaskRun(
                     run=wc.CtxReadOtherRunReqTargetTaskRunRun(
                         task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
-                            retention_of_ref(run),
-                            wc.CtxReadOtherRunReqTargetTaskRunRunRetentionDays,
-                            wc.CtxReadOtherRunReqTargetTaskRunRunRetentionForever,
-                        ),
+                        retention=wc.CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(),
                     ),
-                    task_name=run.task_name,
+                    task_name=run._task_name or '',
                 ),
                 what=what,
             )
@@ -152,13 +178,9 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
             target=wc.CtxReadOtherRunReqTargetWorkflowRun(
                 run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(
                     workflow_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
-                        retention_of_ref(run),
-                        wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays,
-                        wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever,
-                    ),
+                    retention=wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(),
                 ),
-                workflow_name=run.workflow_name,
+                workflow_name=run._workflow_name or '',
             ),
             what=what,
         )
@@ -172,11 +194,7 @@ def _encode_cmd_wf(
         wc.CtxCommandWorkflowRunReq(
             target=wc.CtxCommandWorkflowRunReqTarget(
                 workflow_run_id=run.id._uuid,
-                retention=encode_ctx_retention(
-                    retention_of_ref(run),
-                    wc.CtxCommandWorkflowRunReqTargetRetentionDays,
-                    wc.CtxCommandWorkflowRunReqTargetRetentionForever,
-                ),
+                retention=wc.CtxCommandWorkflowRunReqTargetRetentionNotKnown(),
             ),
             action=action,
             reason=reason,
@@ -187,14 +205,6 @@ def _encode_cmd_wf(
 def _running_steps_ctx(running_steps: RunningSteps) -> Literal['WAITING_OR_CLAIMED_ONLY', 'INCLUDE_RUNNING']:
     return 'WAITING_OR_CLAIMED_ONLY' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'INCLUDE_RUNNING'
 
-
-def _invalid_input(call: CallName, field_name: str, detail: str) -> Any:
-    return InvalidCall(
-        code=InvalidCallCode.INPUT_REFUSED,
-        field=field_name,
-        subject=ReasonSubject(call=call, target=None),
-        detail=detail,
-    )
 '''
 
 POSTLUDE = '''\
@@ -217,13 +227,27 @@ _CTX = 'AsyncWorkflowContext'
 
 EXTRAS: dict[str, str] = {
     _OUT: '''\
-__slots__ = ('_core', '_next_seq')
+__slots__ = ('_core', '_next_seq', '_turn')
 _core: _core.CoreAttempt
 _next_seq: int
+_turn: asyncio.Lock
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
     self._core = core_attempt
     self._next_seq = 1
+    self._turn = asyncio.Lock()
+
+async def _write_in_turn(self, chunk: bytes) -> None:
+    """Write `chunk` with the next chunk number, when no other write of the attempt runs.
+
+    The core takes the numbers of an attempt in order and each one once, so the writes of an attempt run one at a
+    time: a number is used again only when the core refused the write that had it."""
+    async with self._turn:
+        retention_class = _attempt_retention_class(self._core, 'attempt.output.write')
+        meta, values = build_write_output_call(_attempt_task_uuid(self._core), retention_class, self._next_seq, chunk)
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        _raise_refused_progress(decode_write_output_reply(answered, ans_meta, ans_values), 'attempt.output.write')
+        self._next_seq += 1
 ''',
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
@@ -258,18 +282,18 @@ def __init__(self, engine: DurableContextEngine) -> None:
 
 # ---- output writer
 BODIES[(_OUT, 'write')] = '''\
-seq = self._next_seq
-retention_class = _attempt_retention_class(self._core, 'attempt.output.write')
-meta, values = build_write_output_call(_attempt_task_uuid(self._core), retention_class, seq, chunk)
-answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-refusal = decode_write_output_reply(answered, ans_meta, ans_values)
-if refusal is None:
-    self._next_seq += 1
+# A caller that is cancelled leaves its write to end: the core runs it to its end, so its number is used.
+await asyncio.shield(self._write_in_turn(chunk))
 '''
 
 # ---- attempt
 BODIES[(_ATT, 'output')] = 'return self._output'
-BODIES[(_ATT, 'operation_key')] = 'return self._core.operation_key'
+BODIES[(_ATT, 'operation_key')] = '''\
+key = self._core.operation_key
+if key is None:
+    raise HorsiesDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
+return key
+'''
 BODIES[(_ATT, 'fencing_token')] = '''\
 token = self._core.fencing_token
 if token is None:
@@ -278,7 +302,12 @@ return token
 '''
 BODIES[(_ATT, 'app')] = 'return self._app'
 BODIES[(_ATT, 'run')] = 'return self._run'
-BODIES[(_ATT, 'number')] = 'return self._core.attempt'
+BODIES[(_ATT, 'number')] = '''\
+number = self._core.attempt
+if number is None:
+    raise HorsiesDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
+return number
+'''
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
@@ -297,7 +326,7 @@ built = build_attempt_publish_call(self._run._uuid, retention_class, published, 
 if isinstance(built, InvalidCall):
     raise HorsiesDefect('attempt.publish', f'the publish call is invalid: {built.code.value} (field {built.field})')
 answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
-_ = decode_attempt_publish_reply(answered, ans_meta, ans_values)
+_raise_refused_progress(decode_attempt_publish_reply(answered, ans_meta, ans_values), 'attempt.publish')
 '''
 BODIES[(_ATT, 'read_published')] = '''\
 retention_class = _attempt_retention_class(self._core, 'attempt.read_published')
@@ -374,6 +403,7 @@ async def run_child(
             wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
         ),
         call=CallName.START,
+        named_as='ctx.run_child',
     )
 '''
 BODIES[(_CTX, 'start_child')] = '''\
@@ -417,13 +447,13 @@ def _send(keyed: bool) -> str:
 encoded = self._eng.encode_send(task, input, {key}, deadline, delay, priority, retention, queue)
 if isinstance(encoded, InvalidCall):
     # SAFETY: the encoded InvalidCall is the refused invalid-call outcome of this send.
-    return cast('{alias}[TaskRunRef[In, T, E]]', NotSent(encoded))
+    return cast('{alias}[TaskRunRef[In, T, E]]', track_if_failed(NotSent(encoded), CallName.SEND.value))
 meta, values = encoded
 return await self._eng._call_async(
     meta,
     values,
     lambda m, v: self._eng.decode_send_answer(
-        wc.decode_ctx_send_answer(m, v), task, retention=retention, keyed={keyed_literal}
+        wc.decode_ctx_send_answer(m, v), task, keyed={keyed_literal}
     ),
     call=CallName.SEND,
     invalid_as=NotSent,
@@ -446,12 +476,12 @@ async def {name}(
 ) -> Any:
     encoded = self._eng.encode_start(workflow, input, {key}, deadline, delay, priority, retention)
     if isinstance(encoded, InvalidCall):
-        return NotStarted(encoded)
+        return track_if_failed(NotStarted(encoded), CallName.START.value)
     meta, values = encoded
     return await self._eng._call_async(
         meta,
         values,
-        lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
+        lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
         call=CallName.START,
         invalid_as=NotStarted,
     )
@@ -473,7 +503,7 @@ async def signal(
 ) -> Any:
     prepared = self._eng.prepare_signal(run, payload, match_key, dedup_key)
     if isinstance(prepared, InvalidCall):
-        return NotSignaled(prepared)
+        return track_if_failed(NotSignaled(prepared), CallName.SIGNAL.value)
     meta, values = prepared.encode(await self.new_id())
     return await self._eng._call_async(
         meta,
@@ -496,7 +526,7 @@ async def signal_or_start(
 ) -> Any:
     encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
     if isinstance(encoded, InvalidCall):
-        return NotSignaledOrStarted(encoded)
+        return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
     meta, values = encoded
     return await self._eng._call_async(
         meta,
@@ -530,18 +560,12 @@ return await self._eng._call_async(
 )
 '''
 BODIES[(_CTX, 'publish')] = '''\
-encoded = encode_value(value)
-if isinstance(encoded, Err):
-    raise HorsiesDefect('ctx.publish', f'the value cannot be encoded: {encoded.error.message}')
-raw = encoded.value
+raw = encoded_or_defect(value, 'ctx.publish', 'the value', declared=published._value_type)
 meta, values = wc.encode_ctx_publish(wc.CtxPublishReq(name=published.name, plain_value=raw))
 await self._eng._call_async(meta, values, decode_publish_answer, call=CallName.PUBLISH)
 '''
 BODIES[(_CTX, 'reply')] = '''\
-encoded = encode_value(value)
-if isinstance(encoded, Err):
-    raise HorsiesDefect('ctx.reply', f'the reply value cannot be encoded: {encoded.error.message}')
-raw = encoded.value
+raw = encode_reply_value(received, value)
 meta, values = wc.encode_ctx_reply(
     wc.CtxReplyReq(
         received=wc.CtxReplyReqReceived(
@@ -621,19 +645,12 @@ begin_ans = cast(
 if isinstance(begin_ans, Err):
     return begin_ans
 if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
-    out = begin_ans.outcome
-    if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeSucceeded):
-        recorded = decode_bytes(out.output, ret_tp)
-        if isinstance(recorded, Err):
-            raise HorsiesDefect('ctx.record', f'the recorded value does not decode into the return type: {recorded.error.message}')
-        return Ok(cast('V', recorded.value))
-    if isinstance(out, wc.CtxRecordBeginAnsRecordedOutcomeFailed):
-        return Err(_invalid_input(CallName.START, 'compute', out.error_message or out.error_code))
-    raise HorsiesDefect('ctx.record', f'unexpected recorded outcome {type(out).__name__}')
+    # SAFETY: the recorded value decoded with the return type of `compute`.
+    return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
 slot = begin_ans.slot
 try:
     val = compute()
-except Exception as exc:
+except (Exception, KeyboardInterrupt, SystemExit) as exc:
     f_meta, f_values = wc.encode_ctx_record_finish(
         wc.CtxRecordFinishReq(
             slot=slot,
@@ -644,7 +661,7 @@ except Exception as exc:
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
     raise
-encoded = encode_value(val)
+encoded = encode_as_declared(val, ret_tp)
 if isinstance(encoded, Err):
     f_meta, f_values = wc.encode_ctx_record_finish(
         wc.CtxRecordFinishReq(
@@ -668,7 +685,8 @@ fin = cast(
 )
 if isinstance(fin, Err):
     return fin
-return Ok(val)
+# SAFETY: the recorded value decoded with the return type of `compute`.
+return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(fin, ret_tp)))
 '''
 BODIES[(_CTX, 'now')] = '''\
 meta, values = wc.encode_ctx_now(wc.CtxNowReq())
@@ -695,6 +713,9 @@ async def cancel(
     running_steps: RunningSteps | None = None,
     reason: str,
 ) -> Any:
+    refused = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+    if refused is not None:
+        return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
     if isinstance(run, TaskRunRef):
         if scope is None:
             raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
@@ -705,11 +726,7 @@ async def cancel(
             wc.CtxCancelTaskRunReq(
                 target=wc.CtxCancelTaskRunReqTarget(
                     task_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
-                        retention_of_ref(run),
-                        wc.CtxCancelTaskRunReqTargetRetentionDays,
-                        wc.CtxCancelTaskRunReqTargetRetentionForever,
-                    ),
+                    retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
                 ),
                 scope=wire_scope,
                 reason=reason,
@@ -739,15 +756,25 @@ async def cancel(
 '''
 
 
-def _command(call: str, action: str, *, target_run: bool = False) -> str:
-    target = ', target_run=run.id' if target_run else ''
+def _refused_reason(call: str) -> str:
+    """The refusal of a reason text that UTF-8 cannot encode, before the call is built."""
     return f"""\
+refused = text_refusal(CallName.{call}, 'reason', reason)
+if refused is not None:
+    return track_if_failed(NotApplied(cast('Any', refused)), CallName.{call}.value)
+"""
+
+
+def _command(call: str, action: str, *, decoder: str = 'decode_command_wf_answer', argument: str = '') -> str:
+    argument = argument or f'CallName.{call}'
+    return f"""\
+{_refused_reason(call)}\
 meta, values = _encode_cmd_wf(run, {action}, reason)
 return await self._eng._call_async(
     meta,
     values,
-    lambda m, v: self._eng.decode_command_wf_answer(
-        wc.decode_ctx_command_workflow_run_answer(m, v), CallName.{call}{target}
+    lambda m, v: self._eng.{decoder}(
+        wc.decode_ctx_command_workflow_run_answer(m, v), {argument}
     ),
     call=CallName.{call},
     invalid_as=NotApplied,
@@ -760,24 +787,23 @@ BODIES[(_CTX, 'resume')] = _command('RESUME_WORKFLOW_RUN', 'wc.CtxCommandWorkflo
 BODIES[(_CTX, 'unblock')] = _command(
     'UNBLOCK_WORKFLOW_RUN',
     'wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq)',
-    target_run=True,
+    argument='CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id',
 )
 BODIES[(_CTX, 'fail')] = _command(
     'FAIL_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps))'
 )
 BODIES[(_CTX, 'move_to_version')] = _command(
-    'MOVE_WORKFLOW_TO_VERSION', 'wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version)'
+    'MOVE_WORKFLOW_TO_VERSION',
+    'wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version)',
+    decoder='decode_move_to_version_answer',
+    argument='version',
 )
-BODIES[(_CTX, 'request_end')] = '''\
+BODIES[(_CTX, 'request_end')] = _refused_reason('REQUEST_WORKFLOW_END') + '''\
 meta, values = wc.encode_ctx_request_end(
     wc.CtxRequestEndReq(
         target=wc.CtxRequestEndReqTarget(
             workflow_run_id=run.id._uuid,
-            retention=encode_ctx_retention(
-                retention_of_ref(run),
-                wc.CtxRequestEndReqTargetRetentionDays,
-                wc.CtxRequestEndReqTargetRetentionForever,
-            ),
+            retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
         ),
         window=window,
         reason=reason,

@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::bodies::{AttemptView, StandInFailure, StandInResult, StandIns, TaskStandIn};
+use super::bodies::{run_stand_in, AttemptView, StandInFailure, StandInResult, StandIns};
 use super::crash::{crash_pending, crash_site};
 use super::faults::{AttemptFaults, RuntimeShared};
 use super::{CrashPoint, Worker};
@@ -35,11 +35,12 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{CodeEnum, SeatEndCode};
 use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::{AttemptLineage, RawTaskResult, RegisteredTask};
+use crate::core::task::result_blocks::result_over_bound_error;
+use crate::core::task::{AttemptLineage, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError};
 use crate::core::OperationalCode;
-use crate::events::{AttemptNumber, MaxRetries};
+use crate::events::MaxRetries;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
@@ -207,7 +208,8 @@ pub(crate) struct Stepper<'a> {
     /// The code of the app that the runtime runs now.
     pub(crate) code: &'a Arc<AppCode>,
     pub(crate) shared: &'a Arc<RuntimeShared>,
-    pub(crate) attempt_app: AttemptApp,
+    /// What the `attempt.app` calls of the bodies read of the app.
+    pub(crate) app_facts: AttemptAppFacts,
 }
 
 impl Stepper<'_> {
@@ -400,7 +402,8 @@ impl Stepper<'_> {
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),
-            ids: crate::client::IdClock::DatabaseClock,
+            app_facts: self.app_facts.clone(),
+            faults: self.attempt_faults(),
         };
         let run = Box::pin(run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
@@ -531,6 +534,14 @@ impl Stepper<'_> {
         Ok(())
     }
 
+    /// The fault seam of the attempt of a body, queued or inline: the lost
+    /// reply of the runtime.
+    fn attempt_faults(&self) -> FaultSeam {
+        FaultSeam::TestRuntime(Arc::new(AttemptFaults {
+            shared: Arc::clone(self.shared),
+        }))
+    }
+
     /// The handle of the body of `attempt`: its fence, a direct path on the
     /// pools of the in-process worker, and the lost reply of the runtime.
     fn attempt_handle(&self, attempt: &PreparedBegunAttempt) -> Result<AttemptHandle, StepError> {
@@ -552,18 +563,15 @@ impl Stepper<'_> {
             value_codec_of(self.code.codec()),
             0,
         ));
-        let faults = FaultSeam::TestRuntime(Arc::new(AttemptFaults {
-            shared: Arc::clone(self.shared),
-        }));
         Ok(AttemptHandle::direct(
             CallOrigin::Attempt(QueuedAttempt {
                 fence,
                 tree_root: attempt.tree_root,
             }),
             connected,
-            faults,
+            self.attempt_faults(),
         )
-        .serving_app(self.attempt_app.clone()))
+        .serving_app(AttemptApp::OfClient(self.app_facts.clone())))
     }
 
     /// Runs the body that the app registers for the task of `view`, with
@@ -688,24 +696,6 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
     }
 }
 
-/// Runs the stand-in body: an async body on this task, a blocking body on a
-/// thread of the blocking pool.
-async fn run_stand_in(
-    stand_in: TaskStandIn,
-    handle: AttemptHandle,
-    view: AttemptView,
-) -> StandInResult {
-    match stand_in {
-        TaskStandIn::Async(body) => body(handle, view).await,
-        TaskStandIn::Blocking(body) => {
-            match tokio::task::spawn_blocking(move || body(handle, view)).await {
-                Ok(result) => result,
-                Err(joined) => std::panic::resume_unwind(joined.into_panic()),
-            }
-        }
-    }
-}
-
 /// Runs the registered body of a task as the child host runs it: the body
 /// gets the attempt in its scope, and a panic of the body is an unhandled
 /// exception of the attempt.
@@ -735,7 +725,7 @@ async fn run_registered_task(
         }
     };
     match raw {
-        Ok(result) => stand_in_result_of(result),
+        Ok(result) => stand_in_result_of(&view.task_name, result),
         Err(panicked) => StandInResult::Failed(StandInFailure {
             error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
             error_message: Some(panicked.0),
@@ -752,10 +742,7 @@ async fn run_registered_task(
 /// A view that holds a number outside its bound is a defect of the claim
 /// that built it: the claim checked the number when it read the row.
 fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
-    let attempt = u32::try_from(view.attempt)
-        .ok()
-        .and_then(|number| AttemptNumber::try_from(number).ok())
-        .expect("the claimed attempt number is inside its bound");
+    let attempt = view.attempt_number();
     let max_retries = u32::try_from(view.max_attempts.saturating_sub(1))
         .ok()
         .and_then(|retries| MaxRetries::try_from(retries).ok())
@@ -770,33 +757,31 @@ fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
         .in_lineage(view.operation_key, lineage)
 }
 
-/// The result of a body in the terms of a stand-in result. Pure.
-fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
+/// The result of the body of the task `task_name` in the terms of a stand-in
+/// result. A result above the bound of a result value fails with the error that
+/// the child host stores for it. Pure.
+fn stand_in_result_of(task_name: &str, result: RawTaskResult) -> StandInResult {
+    let above_the_bound =
+        || failed_as_a_stand_in(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match result {
+        RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => above_the_bound(),
         RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
-        RawTaskResult::OverBound(_over) => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::WorkerSerializationError
-                .wire_value()
-                .to_owned(),
-            error_message: Some(crate::core::task::result_blocks::result_over_bound_message()),
-            error_data: None,
-        }),
-        RawTaskResult::StopRequested => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
-            error_message: Some(
-                "the body returned StopRequested, and no stop request reached its run".to_owned(),
-            ),
-            error_data: None,
-        }),
-        RawTaskResult::Err(error) => StandInResult::Failed(StandInFailure {
-            error_code: error.error_code.to_string(),
-            error_message: error.message.clone(),
-            error_data: error
-                .data
-                .as_ref()
-                .map(|data| data.get().as_bytes().to_vec()),
-        }),
+        RawTaskResult::OverBound(_over) => above_the_bound(),
+        RawTaskResult::StopRequested => StandInResult::StopRequested,
+        RawTaskResult::Err(error) => failed_as_a_stand_in(error),
     }
+}
+
+/// The error of a body in the terms of a stand-in result. Pure.
+fn failed_as_a_stand_in(error: TaskError) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: error.error_code.to_string(),
+        error_data: error
+            .data
+            .as_ref()
+            .map(|data| data.get().as_bytes().to_vec()),
+        error_message: error.message,
+    })
 }
 
 /// The key of a workflow version in the code registry, when its name and
@@ -826,21 +811,36 @@ fn graph_registry_of(code: &AppCode) -> GraphBuilderRegistry {
 /// with the retry that the stored retry policy of `task` admits. Pure but
 /// for the jitter of the policy.
 fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
-    match result {
-        StandInResult::Completed(result_bytes) => ReadEnd::Completed { result_bytes },
-        StandInResult::Failed(StandInFailure {
-            error_code,
-            error_message,
-            error_data,
-        }) => ReadEnd::Failed {
-            seat_end: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            retry_delay: compute_retry_delay(task, Some(&error_code)),
-            error_code,
-            error_message,
-            error_data,
-            retry_placement: RetryPlacement::SameClass,
-        },
+    let StandInFailure {
+        error_code,
+        error_message,
+        error_data,
+    } = match result {
+        StandInResult::Completed(result_bytes) => return ReadEnd::Completed { result_bytes },
+        StandInResult::Failed(failure) => failure,
+        // A test runtime stops no queued attempt.
+        StandInResult::StopRequested => stopped_with_no_request(),
+    };
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        retry_delay: compute_retry_delay(task, Some(&error_code)),
+        error_code,
+        error_message,
+        error_data,
+        retry_placement: RetryPlacement::SameClass,
+    }
+}
+
+/// The failure of a body that returned a stop request, when none reached its
+/// run. Pure.
+fn stopped_with_no_request() -> StandInFailure {
+    StandInFailure {
+        error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
+        error_message: Some(
+            "the body returned StopRequested, and no stop request reached its run".to_owned(),
+        ),
+        error_data: None,
     }
 }
 
@@ -862,5 +862,44 @@ mod stuck_wake_up_tests {
             "{ended:?}"
         );
         assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
+    }
+}
+
+#[cfg(test)]
+mod stand_in_result_tests {
+    use super::*;
+    use crate::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
+
+    /// The error of a result above the bound of a result value has its code,
+    /// its message and its data, as the child host stores it.
+    #[test]
+    fn a_result_above_the_bound_fails_with_the_whole_error_of_the_child_host() {
+        let refused = ResultBlocks::with_bound(4)
+            .append(b"12345")
+            .expect_err("the output is above the bound of its blocks");
+
+        let ended = stand_in_result_of("work.print", RawTaskResult::OverBound(refused));
+
+        let StandInResult::Failed(failure) = ended else {
+            panic!("the body fails: {ended:?}")
+        };
+        assert_eq!(failure.error_code, "WORKER_SERIALIZATION_ERROR");
+        assert_eq!(
+            failure.error_message,
+            Some(format!(
+                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+            ))
+        );
+        let data: serde_json::Value =
+            serde_json::from_slice(&failure.error_data.expect("the error names the bound"))
+                .expect("the data is JSON");
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "task_name": "work.print",
+                "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                "refused_outcome": "value",
+            })
+        );
     }
 }

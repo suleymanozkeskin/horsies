@@ -13,12 +13,15 @@ import sys
 from collections.abc import AsyncGenerator, Sequence
 
 import psutil
+import psycopg
 import pytest
+from psycopg import sql
 
 import horsies
 import horsies._core as _core
+from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import test_task_processes_live as helpers
-from tests.e2e.serve_programs import serve_tasks
+from tests.e2e.serve_programs import serve_tasks, starts_a_program_app
 from tests.e2e.test_six_programs_live_worker import _producer, _wait_for_live_worker
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -185,6 +188,109 @@ async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url:
     out = (tmp_path / 'out.log').read_text(encoding='utf-8')
     assert code == 1, (code, out)
     assert "WORKER_ENTRY_NOT_RERUNNABLE" in out and "field=sys.orig_argv" in out and 'COMMAND_TEXT' in out, out
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_second_serve_at_the_same_time_is_a_defect_and_the_first_worker_runs_its_tasks_and_stops(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_twice_at_once_script.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+        worker.send_signal(signal.SIGTERM)
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 0, (code, out)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    assert 'a worker of this program runs already: serve one app for each process' in out, out
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_program_that_a_task_of_horsies_worker_starts_serves_its_own_app_in_its_children(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    script = str(_PROGRAMS / 'serve_async_script.py')
+    command = ['-m', 'horsies.core.cli', 'worker', 'tests.e2e.serve_programs.starts_a_program_app:app']
+    admin_url, name, program_url = create_temp_database()
+    program = starts_a_program_app.ProgramToRun(
+        script=script,
+        database_url=program_url,
+        output_file=str(tmp_path / 'program.log'),
+        stop_file=str(tmp_path / 'stop'),
+    )
+    try:
+        async with _program_worker(command, db_url, tmp_path):
+            async with (
+                _producer(starts_a_program_app.DEFINITIONS, db_url) as outer,
+                _producer(serve_tasks.DEFINITIONS, program_url) as inner,
+            ):
+                await _wait_for_live_worker(outer, timeout_s=60)
+                run = await helpers._sent(outer, starts_a_program_app.run_program, program)
+                await _wait_for_live_worker(inner, timeout_s=60)
+                found = await _facts_of_each_seat(inner)
+                (tmp_path / 'stop').write_text('stop', encoding='utf-8')
+                ended = await helpers._end(outer, run, seconds=60)
+    finally:
+        drop_temp_database(admin_url, name)
+    assert {facts.main_file for facts in found.values()} == {script}, found
+    assert isinstance(ended, horsies.Completed) and ended.value == 0, (ended, pathlib.Path(program.output_file).read_text())
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_drained_worker_ends_its_serve_with_the_drain_as_the_cause(db_url: str, tmp_path: pathlib.Path) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_async_script.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            health = await app.ops.health()
+            assert isinstance(health, horsies.Found) and len(health.value.workers) == 1, health
+            drained = await app.ops.drain_worker(health.value.workers[0].id, reason='the test drains the worker')
+            assert isinstance(drained, horsies.Applied), drained
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 0, (code, out)
+    assert 'serve ended: Ok(WorkerStopped(cause=<WorkerStopCause.DRAIN_REQUEST:' in out, out
+
+
+def _rename_database(admin_url: str, name: str, new_name: str) -> None:
+    with psycopg.connect(admin_url, autocommit=True) as connection:
+        connection.execute(
+            sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(name), sql.Identifier(new_name))
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_program_that_serves_again_after_a_refusal_still_delivers_notices_to_its_handler(
+    tmp_path: pathlib.Path,
+) -> None:
+    admin_url, name, url = create_temp_database()
+    away = f'{name}_away'
+    notices = tmp_path / 'notices.log'
+    program = [str(_PROGRAMS / 'serve_again_script.py')]
+    extra_env = {'HORSIES_NOTICE_MARKER_FILE': str(notices)}
+
+    def was_refused() -> bool:
+        return 'refused: DATABASE_DROPPED' in (tmp_path / 'out.log').read_text(encoding='utf-8')
+
+    def has_notice() -> bool:
+        return notices.exists() and notices.read_text(encoding='utf-8') != ''
+
+    _rename_database(admin_url, name, away)
+    try:
+        async with _program_worker(program, url, tmp_path, extra_env=extra_env):
+            await helpers.until(was_refused, seconds=_BOOT_REFUSAL_SECONDS, what='the first serve was refused')
+            _rename_database(admin_url, away, name)
+            async with _producer(serve_tasks.DEFINITIONS, url) as app:
+                await _wait_for_live_worker(app, timeout_s=60)
+                await _facts_of_each_seat(app)
+                await helpers.until(has_notice, seconds=30, what='the handler of the program got a notice')
+    finally:
+        drop_temp_database(admin_url, name)
+        drop_temp_database(admin_url, away)
 
 
 async def helpers_wait_for_exit(proc: subprocess.Popen[str]) -> int:

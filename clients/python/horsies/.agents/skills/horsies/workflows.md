@@ -165,7 +165,7 @@ Rules of a durable function:
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Ask open steps and children to stop. |
-| `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. |
+| `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
 | `await ctx.patch_applies(PATCH)` | True in runs that started after the patch was declared. |
 | `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
@@ -246,7 +246,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`: `check` does not report a missing one, and the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start, command and wait
 

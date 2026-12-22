@@ -288,7 +288,7 @@ fn test_app() -> ChildApp {
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
     loss_bodies::register(&mut registry, &mut workflows);
-    app_relay_bodies::register(&mut registry);
+    app_relay_bodies::register(&mut registry, &mut workflows);
     relay_bodies::register(&mut registry);
     left_call_bodies::register(&mut registry);
     timer_bodies::register(&mut registry, &mut workflows);

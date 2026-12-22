@@ -2,7 +2,7 @@
 //! run limits, schedules, and graph shape validation.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -686,6 +686,49 @@ bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
     g.end(&a, AllOf::new().completed(&a).completed(&a))
 });
 
+bad_graph!(BadGraphReadsStandIn, "bad_graph_reads_stand_in", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    a.value().into_inner();
+    g.end(&a, AllOf::new().completed(&a))
+});
+
+bad_graph!(BadGraphHugeQuorum, "bad_graph_huge_quorum", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let j = g.join("j", QuorumOf::new(70_000).completed(&a));
+    g.end(&a, AllOf::new().completed(&a).completed(&j))
+});
+
+bad_graph!(BadGraphDeepJoin, "bad_graph_deep_join", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let deep = (0..20).fold(Join::from(AllOf::new().completed(&a)), |inner, _| {
+        AllOf::new().join(inner).into()
+    });
+    let j = g.join("j", deep);
+    g.end(&a, AllOf::new().completed(&a).completed(&j))
+});
+
+/// The line of the sleep of `SleepsPastItsDeadline`, written by its builder.
+static SLEEP_LINE: AtomicU32 = AtomicU32::new(0);
+
+struct SleepsPastItsDeadline;
+impl Graph for SleepsPastItsDeadline {
+    const NAME: &'static str = "sleeps_past_its_deadline";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let deadline = RunDeadline::After(Duration::from_secs(60));
+        GraphSpec::new(Execution::Shared, deadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        SLEEP_LINE.store(line!() + 1, Ordering::SeqCst);
+        let nap = g.sleep("nap", Duration::from_secs(7_200));
+        g.end(&work, AllOf::new().completed(&work).completed(&nap))
+    }
+}
+
 struct OneAttemptRetryTask;
 #[horsies::task]
 impl Task for OneAttemptRetryTask {
@@ -734,7 +777,7 @@ fn codes_and_subjects(err: &horsies::InvalidConfig) -> Vec<(CheckProblemCode, St
 
 #[test]
 fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
-    let cases: [(Definitions, CheckProblemCode); 4] = [
+    let cases: [(Definitions, CheckProblemCode); 7] = [
         (
             Definitions::new()
                 .task::<HighQueueTask>()
@@ -759,6 +802,24 @@ fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
                 .graph::<BadGraphEndMemberTwice>(),
             CheckProblemCode::GraphJoinMemberRepeated,
         ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphReadsStandIn>(),
+            CheckProblemCode::NodeValueUsedOutsideInput,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphHugeQuorum>(),
+            CheckProblemCode::QuorumAboveDependencyCount,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphDeepJoin>(),
+            CheckProblemCode::GraphJoinTreeTooDeep,
+        ),
     ];
     for (definitions, code) in cases {
         let err = horsies::check(&definitions).expect_err("the mistake is refused");
@@ -766,6 +827,28 @@ fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
             err.problems.iter().map(|problem| problem.code).collect();
         assert_eq!(codes, vec![code], "{err:?}");
     }
+}
+
+#[test]
+fn a_problem_of_a_graph_node_names_the_line_of_the_builder_call_that_made_the_node() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<SleepsPastItsDeadline>(),
+    )
+    .expect_err("a sleep longer than the deadline is refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        [(
+            CheckProblemCode::SleepLongerThanDeadline,
+            "workflow sleeps_past_its_deadline version 1 node nap".to_owned()
+        )]
+    );
+    let ProblemLocation::AtSource(source) = &err.problems[0].location else {
+        panic!("a place in the source was expected: {err:?}");
+    };
+    assert!(source.file.ends_with("config_and_checks.rs"), "{source:?}");
+    assert_eq!(source.line, SLEEP_LINE.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -959,6 +1042,26 @@ fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
     assert_eq!(passed.builders_run, 1);
 
     let _client = Client::create(defs, full_worker_config()).expect("full config should create");
+}
+
+#[test]
+fn the_debug_form_of_the_database_settings_does_not_show_a_password() {
+    const URL: &str = "postgresql://app:pass-in-url@127.0.0.1:55433/x?password=pass-in-query";
+    let shown = [
+        format!("{:?}", Database::new(URL)),
+        format!("{:?}", Database::new(UNUSED_DB).pooler_session_url(URL)),
+        format!(
+            "{:?}",
+            AppDatabase::new("shop", URL, RelayWake::ListenOnDatabaseUrl)
+        ),
+        format!("{:?}", RelayWake::ListenOnSessionUrl(URL.to_owned())),
+        format!("{:?}", TestSettings::new(URL)),
+    ];
+    let with_password: Vec<&String> = shown
+        .iter()
+        .filter(|text| text.contains("pass-in"))
+        .collect();
+    assert_eq!(with_password, Vec::<&String>::new());
 }
 
 #[test]
@@ -1399,6 +1502,147 @@ fn graph_static_checks_catch_duplicate_node_quorum_sink_and_panic() {
         has_code(&err, CheckProblemCode::GraphBuilderRaisedOnCheckInput),
         "{err:?}"
     );
+}
+
+/// A graph that starts the graph `$child` with its own input and no wait.
+macro_rules! graph_that_starts {
+    ($name:ident, $text:literal, $child:ident) => {
+        struct $name;
+        impl Graph for $name {
+            const NAME: &'static str = $text;
+            const VERSION: u16 = 1;
+            const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+            type Input = i64;
+            type Output = ();
+            fn spec() -> GraphSpec<Self> {
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
+                    .queue(Q_DEFAULT)
+                    .retention(Retention::days(7))
+            }
+            fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
+                let child = g.child("child", $child::call(input));
+                g.end(&child, AllOf::new().completed(&child))
+            }
+        }
+    };
+}
+
+graph_that_starts!(StartsRight, "starts_right", StartsLeft);
+graph_that_starts!(StartsLeft, "starts_left", StartsRight);
+
+#[test]
+fn two_graphs_that_start_each_other_with_no_wait_cannot_end_from_each_check_input() {
+    let definitions = Definitions::new()
+        .graph::<StartsLeft>()
+        .graph::<StartsRight>();
+    let err = horsies::check(&definitions).expect_err("child graphs with no end must fail check");
+    let mut listed = codes_and_subjects(&err);
+    listed.sort_by(|left, right| left.1.cmp(&right.1));
+    let expected = ["starts_left", "starts_right"].map(|graph| {
+        (
+            CheckProblemCode::ChildNestingCannotEnd,
+            format!("workflow {graph} version 1 check input 0"),
+        )
+    });
+    assert_eq!(listed, expected, "{err:?}");
+}
+
+/// A graph that starts itself with one less, until zero.
+struct CountsDown;
+impl Graph for CountsDown {
+    const NAME: &'static str = "counts_down";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = i64;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+    }
+    fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
+        if input == 0 {
+            let work = g.task("work", HighQueueTask::call(()));
+            return g.end(&work, AllOf::new().completed(&work));
+        }
+        let below = g.child("below", CountsDown::call(input - 1));
+        g.end(&below, AllOf::new().completed(&below))
+    }
+}
+
+#[test]
+fn a_graph_that_starts_itself_until_its_input_says_stop_passes() {
+    horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<CountsDown>(),
+    )
+    .expect("the input ends the nesting");
+}
+
+struct MisspelledKeyTask;
+#[horsies::task]
+impl Task for MisspelledKeyTask {
+    const NAME: &'static str = "misspelled_key_task";
+    type Input = KeyedIn;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("tennant", |input: &KeyedIn| input.tenant.clone()))
+    }
+    async fn run(_attempt: Attempt, _input: KeyedIn) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct KeyOfAWholeNumberGraph;
+impl Graph for KeyOfAWholeNumberGraph {
+    const NAME: &'static str = "key_of_a_whole_number_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = i64;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
+    }
+    fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+#[test]
+fn a_run_limit_whose_key_field_is_no_member_of_the_input_is_refused_with_the_members() {
+    let cases = [
+        (
+            Definitions::new().task::<MisspelledKeyTask>(),
+            "task misspelled_key_task",
+            "it has tenant, id",
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<KeyOfAWholeNumberGraph>(),
+            "workflow key_of_a_whole_number_graph version 1",
+            "it has no fields",
+        ),
+    ];
+    for (definitions, subject, members) in cases {
+        let err = horsies::check(&definitions).expect_err("the key field is refused");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::RunLimitKeyOfAnotherInput,
+                subject.to_owned()
+            )],
+            "{err:?}"
+        );
+        assert!(err.problems[0].detail.ends_with(members), "{err:?}");
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

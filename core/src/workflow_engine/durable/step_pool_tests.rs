@@ -325,11 +325,7 @@ async fn hosted_turn(
     body: &dyn DurableBody,
 ) -> Result<DurableWakeUpReport, BrokerError> {
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let hosted = HostedCode {
-        code: Arc::new(code),
-        database_app: database_step_app_database(),
-        ids: crate::client::IdClock::Wall,
-    };
+    let hosted = HostedCode::of_test(Arc::new(code));
     run_hosted_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,

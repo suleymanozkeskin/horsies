@@ -1937,12 +1937,7 @@ impl DurableContext {
         };
         let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
-                return Ok(DurableHandle {
-                    step_seq: row.step_seq,
-                    kind: DurableStepKind::ChildWorkflow,
-                    task_run_id: None,
-                    child_workflow_run_id: row.child_workflow_run_id,
-                });
+                return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -2469,12 +2464,8 @@ impl DurableContext {
                     self.failed_steps += 1;
                     self.next_ended_rank += 1;
                 }
-                let handle = DurableHandle {
-                    step_seq: step_row.step_seq,
-                    kind: DurableStepKind::ChildWorkflow,
-                    task_run_id: None,
-                    child_workflow_run_id: step_row.child_workflow_run_id,
-                };
+                let handle =
+                    self.child_handle(step_row.step_seq, step_row.child_workflow_run_id)?;
                 self.cursor.register_persisted_step(step_row, outcome_row);
                 Ok(handle)
             }
@@ -2486,6 +2477,34 @@ impl DurableContext {
                 Err(err)
             }
         }
+    }
+
+    /// The handle of the child step `step_seq`, whose record names the run
+    /// `started`. A child that was refused at its start (a full run limit, the
+    /// nesting depth) has no run: its handle names the id that the run would
+    /// have. So a body always has the ref of its child, the end of the step
+    /// says why the child did not start, and a call on the ref finds no run.
+    ///
+    /// Errors: the root run id of this run holds no time. Pure.
+    fn child_handle(
+        &self,
+        step_seq: i32,
+        started: Option<Uuid>,
+    ) -> Result<DurableHandle, DurableBodyError> {
+        let child = match started {
+            Some(child) => child,
+            None => mint_child_workflow_run_id(
+                self.root_workflow_run_id,
+                self.wake_up.workflow_run_id(),
+                step_seq,
+            )?,
+        };
+        Ok(DurableHandle {
+            step_seq,
+            kind: DurableStepKind::ChildWorkflow,
+            task_run_id: None,
+            child_workflow_run_id: Some(child),
+        })
     }
 
     /// Whether the run accepted a stop (a cancel or fail command in its inbox,
@@ -3747,16 +3766,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                let decoded = self
-                    .cursor
-                    .decode_outcome(
-                        row.step_seq,
-                        self.codec.as_ref(),
-                        self.root_workflow_run_id,
-                        CodecRole::Output,
-                    )
-                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded);
+                return self.recorded_outcome(row.step_seq);
             }
             // A started step has a retry due (or a lost attempt that a
             // later wake-up recovered): its next attempt runs now, and its
@@ -3883,7 +3893,7 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                self.recorded_step_outcome(step_seq)
+                self.recorded_outcome(step_seq)
             }
             InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
@@ -3983,16 +3993,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                let decoded = self
-                    .cursor
-                    .decode_outcome(
-                        row.step_seq,
-                        self.codec.as_ref(),
-                        self.root_workflow_run_id,
-                        CodecRole::Output,
-                    )
-                    .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded);
+                return self.recorded_outcome(row.step_seq);
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
@@ -4026,7 +4027,6 @@ impl DurableContext {
 
         let call = DatabaseStepCall {
             target,
-            wake_up_pool: &self.pool,
             log: self.log,
             codec: self.codec.as_ref(),
             req: &req,
@@ -4122,7 +4122,7 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                self.recorded_step_outcome(step_seq)
+                self.recorded_outcome(step_seq)
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
@@ -4372,9 +4372,15 @@ impl DurableContext {
         advanced: Result<ReplayDecision, ReplayMismatch>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
-        let Some(step_seq) = decision.starts_work_at() else {
-            return Ok(decision);
-        };
+        match decision.starts_work_at() {
+            Some(step_seq) => Err(self.stop_dry_replay_at(step_seq)),
+            None => Ok(decision),
+        }
+    }
+
+    /// The suspend that ends the body of a replay test at the step `step_seq`,
+    /// which has no recorded outcome: the test runs no step.
+    pub(super) fn stop_dry_replay_at(&mut self, step_seq: i32) -> DurableBodyError {
         let signal = DurableSuspendSignal {
             step_seq,
             wake_up_generation: self.wake_up.generation(),
@@ -4382,7 +4388,7 @@ impl DurableContext {
             next_due_at: None,
         };
         self.cursor.arm_suspend(signal.clone());
-        Err(DurableBodyError::Suspend(signal))
+        DurableBodyError::Suspend(signal)
     }
 
     /// The outcome of the ended step `step_seq` as its record gives it. The
@@ -4391,7 +4397,10 @@ impl DurableContext {
     /// the record too: it gets the outcome that each replay gets.
     ///
     /// Errors: a record that cannot be read quarantines the run.
-    fn recorded_step_outcome(&self, step_seq: i32) -> Result<DurableStepOutcome, DurableBodyError> {
+    pub(super) fn recorded_outcome(
+        &self,
+        step_seq: i32,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
         self.cursor
             .decode_outcome(
                 step_seq,

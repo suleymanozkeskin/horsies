@@ -216,7 +216,7 @@ def test_a_failed_write_of_the_boot_failed_frame_writes_one_stderr_line_and_stil
     monkeypatch.setattr(os, '_exit', _exit_by_exception)
 
     with pytest.raises(_ProcessExit):
-        child_main._report_boot_failure(3, RuntimeError('boom'))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+        child_main.report_boot_failure(3, RuntimeError('boom'), 'TASK_LOOP_CREATE_FAILED')
 
     assert capsys.readouterr().err == 'horsies child: cannot write the boot_failed frame: broken pipe\n'
 
@@ -228,9 +228,27 @@ def test_a_written_boot_failed_frame_writes_nothing_on_stderr(
     monkeypatch.setattr(os, '_exit', _exit_by_exception)
 
     with pytest.raises(_ProcessExit):
-        child_main._report_boot_failure(3, RuntimeError('boom'))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+        child_main.report_boot_failure(3, RuntimeError('boom'), 'TASK_LOOP_CREATE_FAILED')
 
     assert capsys.readouterr().err == ''
+
+
+def test_the_report_of_a_failed_boot_gives_the_name_and_the_text_of_the_error_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[tuple[str, str | None, str, str]] = []
+
+    def encode(cause: str, errno: str | None, error_name: str, detail: str) -> bytes:
+        given.append((cause, errno, error_name, detail))
+        return b''
+
+    monkeypatch.setattr('horsies._core.encode_boot_failed_frame', encode, raising=False)
+    monkeypatch.setattr(child_main, '_write_frame', _write_frame_works)
+    monkeypatch.setattr(os, '_exit', _exit_by_exception)
+
+    with pytest.raises(_ProcessExit):
+        child_main.report_boot_failure(3, ImportError('no module in /srv/\udcff'), 'APP_LOAD_FAILED')
+
+    # The worker writes `ImportError: no module in ...`.
+    assert given == [('APP_LOAD_FAILED', None, 'ImportError', 'no module in /srv/\\udcff')]
 
 
 def test_child_launch_with_bad_words_writes_the_bad_arguments_line_of_child_main_and_exits(

@@ -317,7 +317,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::db::CancelRequestOutcome;
+    use crate::db::{AbortedBy, CancelRequestOutcome};
 
     #[test]
     fn a_reply_lost_after_its_bound_is_a_connection_failure() {
@@ -337,7 +337,7 @@ mod tests {
         let failure = StatementFailure::NotSent {
             statement: "probe",
             cause: NotSentCause::TransactionAborted {
-                failed_statement: "earlier",
+                by: AbortedBy::RefusedCall,
             },
         };
         assert_eq!(failure.failure_cause(), FailureCause::PreconditionFailed);

@@ -17,8 +17,6 @@ use uuid::Uuid;
 use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback};
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
 
-const CALLER_TX_QUEUE: usize = 32;
-
 /// One typed parameter sent to JS for a `CallerStatement`.
 #[napi(object)]
 pub struct NativeCallerParam {
@@ -92,7 +90,7 @@ impl std::error::Error for JsDriverError {}
 
 /// Async `CallerTransaction` backed by a JS `JsCallback`.
 pub struct JsCallerTransaction {
-    callback: Arc<JsCallback<NativeCallerStatement, NativeCallerAnswer, CALLER_TX_QUEUE>>,
+    callback: Arc<JsCallback<NativeCallerStatement, NativeCallerAnswer>>,
 }
 
 impl JsCallerTransaction {

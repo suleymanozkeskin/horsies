@@ -17,8 +17,9 @@ use horsies_core::host::{
     RecordedReadRefusal, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     RecordedTaskRunCancel, RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal,
-    WorkflowAbsenceReason,
+    UnreadableRecord, WorkflowAbsenceReason,
 };
+use horsies_core::operations::reads::DecodedValue;
 use horsies_core::operations::wire::context::calls::WireContextCall;
 use horsies_core::operations::wire::context::members::{
     CancelScopeWire, EndingTaskPolicyWire, LongText, MatchKeyWire, RunLocationWire,
@@ -38,12 +39,12 @@ use horsies_core::operations::wire::context::requests::{
 use horsies_core::operations::wire::context::requests::{SendCall, StartCall as WireStartCall};
 use horsies_core::operations::wire::context::scalars::{Small, StepPriority};
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
+    DeadlineScope, LocationRetentionWire, TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::Decimal;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
-    ValueCodecError, decode_stored_bytes,
+    ValueCodec as CoreValueCodec, ValueCodecError, decode_stored_bytes,
 };
 use uuid::Uuid;
 
@@ -108,33 +109,25 @@ fn once_of(call: CallName, key: &Once) -> Result<ContextOnceWire, InvalidCall> {
     })
 }
 
-/// The priority of the queue of a task, which a send that names no priority
-/// takes. The task was resolved by the call, so a missing spec is a defect.
-fn task_queue_priority_of(inner: &DurableInner, task_name: &str) -> u8 {
-    match inner.specs.task(task_name) {
-        Some(spec) => spec.queue_priority,
-        None => crate::link::defect(
-            format!("task {task_name}"),
-            "the call resolved the task, and its spec is gone".to_owned(),
-        ),
-    }
-}
-
+/// The request of `ctx.send` for `call`, with the idempotency key `key` when it has one.
+///
+/// The core stores the priority and the number of attempts as the request gives them. The attempts come from the
+/// definition that made the call. The priority is the one of the call, else the one of the queue that the call names,
+/// else the one of the queue of the definition. A task that the database does not register is refused by its name
+/// (`SENT_RUN_NOT_IN_DEFINITIONS`), whatever the request holds.
 fn send_call_of<In: Value, T, E>(
-    inner: &DurableInner,
+    specs: &CallSpecs,
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
 ) -> Result<SendCall, InvalidCall> {
     let name = CallName::Send;
-    let (_target, item) = wire::task_target_and_item(&inner.specs, call, key, name)?;
-    let max_attempts = inner
-        .specs
-        .task(call.task_name())
-        .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
-        .unwrap_or(1);
-    let priority = match item.priority {
-        Some(priority) => crate::link::narrowed::<i64, i16>("priority", priority.get()),
-        None => i16::from(task_queue_priority_of(inner, call.task_name())),
+    let (_target, item) = wire::task_target_and_item(specs, call, key, name)?;
+    let definition = call.send_facts();
+    let max_attempts = crate::link::narrowed::<u32, i16>("max_attempts", definition.max_attempts);
+    let priority = match (item.priority, &call.options().queue) {
+        (Some(priority), _) => crate::link::narrowed::<i64, i16>("priority", priority.get()),
+        (None, Some(named)) => i16::from(named.priority()),
+        (None, None) => i16::from(definition.queue_priority),
     };
     let deadline = match call.options().deadline.as_ref() {
         None => None,
@@ -282,8 +275,8 @@ pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
     call: TaskCall<In, T, E>,
 ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedNewRunReason> {
     let name = CallName::Send;
-    let wire_call =
-        send_call_of(inner, &call, None).map_err(reason_of_invalid::<RecordedNewRunReason>)?;
+    let wire_call = send_call_of(&inner.specs, &call, None)
+        .map_err(reason_of_invalid::<RecordedNewRunReason>)?;
     let answer = inner
         .dispatch_named(name, WireContextCall::Send(wire_call))
         .await
@@ -314,7 +307,7 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
     key: Once,
 ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
     let name = CallName::Send;
-    let wire_call = send_call_of(inner, &call, Some(&key))
+    let wire_call = send_call_of(&inner.specs, &call, Some(&key))
         .map_err(reason_of_invalid::<RecordedKeyedNewRunReason>)?;
     let answer = inner
         .dispatch_named(name, WireContextCall::Send(wire_call))
@@ -439,7 +432,6 @@ fn workflow_id_of_core(id: Uuid) -> WorkflowRunId {
 pub struct OtherRun {
     id: RunId,
     name: String,
-    version: Option<u16>,
 }
 
 impl OtherRun {
@@ -447,7 +439,6 @@ impl OtherRun {
         OtherRun {
             id: run.to_run_id(),
             name: run.definition_name().to_owned(),
-            version: run.definition_version(),
         }
     }
 
@@ -456,7 +447,6 @@ impl OtherRun {
         OtherRun {
             id: run.run_id(),
             name: run.workflow_name_str().to_owned(),
-            version: run.workflow_version_opt(),
         }
     }
 
@@ -465,7 +455,6 @@ impl OtherRun {
         OtherRun {
             id: RunId::Workflow(workflow_id_of_core(id)),
             name: String::new(),
-            version: None,
         }
     }
 
@@ -498,43 +487,22 @@ impl OtherRun {
         }
     }
 
-    pub(crate) fn workflow_location(
-        &self,
-        specs: &CallSpecs,
-        call: CallName,
-    ) -> Result<RunLocationWire, InvalidCall> {
-        let retention = match self.version {
-            None => horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown,
-            Some(version) if self.name.is_empty() => {
-                let _ = version;
-                horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown
-            }
-            Some(version) => {
-                let retention = specs.workflow_retention(&self.name, version);
-                wire::retention_wire(call, retention)?.into()
-            }
-        };
-        Ok(RunLocationWire {
+    /// Where the workflow run lives, for a call on it. A run lives in the retention class that its start named, and a
+    /// child run in the class of its root, so the retention of its definition does not say where it lives. The core
+    /// finds the run by its id.
+    pub(crate) fn workflow_location(&self) -> RunLocationWire {
+        RunLocationWire {
             workflow_run_id: self.uuid(),
-            retention,
-        })
+            retention: LocationRetentionWire::NotKnown,
+        }
     }
 
-    pub(crate) fn task_location(
-        &self,
-        specs: &CallSpecs,
-        call: CallName,
-    ) -> Result<TaskLocationWire, InvalidCall> {
-        let retention = if self.name.is_empty() {
-            horsies_core::operations::wire::families::sends::values::LocationRetentionWire::NotKnown
-        } else {
-            let retention = specs.task_retention(&self.name);
-            wire::retention_wire(call, retention)?.into()
-        };
-        Ok(TaskLocationWire {
+    /// Where the task run lives, for a call on it: as [`Self::workflow_location`].
+    pub(crate) fn task_location(&self) -> TaskLocationWire {
+        TaskLocationWire {
             task_run_id: self.uuid(),
-            retention,
-        })
+            retention: LocationRetentionWire::NotKnown,
+        }
     }
 }
 
@@ -703,9 +671,7 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
     let call = CallName::Signal;
     let target = OtherRun::of(run);
     let invalid = reason_of_invalid::<RecordedSignalReason>;
-    let location = target
-        .workflow_location(&inner.specs, call)
-        .map_err(invalid)?;
+    let location = target.workflow_location();
     let retention = location.retention;
     let signal = wire::signal_wire(call, signal).map_err(invalid)?;
     // The core needs a client UUIDv7 as the request id; a recorded new id repeats on replay, so a replay of the call
@@ -928,18 +894,14 @@ pub(crate) async fn signal_or_start<
 // state, published
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn read_target_of(
-    inner: &DurableInner,
-    call: CallName,
-    target: &OtherRun,
-) -> Result<ReadTargetWire, InvalidCall> {
+fn read_target_of(call: CallName, target: &OtherRun) -> Result<ReadTargetWire, InvalidCall> {
     match &target.id {
         RunId::Task(_) => Ok(ReadTargetWire::TaskRun {
-            run: target.task_location(&inner.specs, call)?,
+            run: target.task_location(),
             task_name: wire::text(call, "run", &target.name)?,
         }),
         RunId::Workflow(_) => Ok(ReadTargetWire::WorkflowRun {
-            run: target.workflow_location(&inner.specs, call)?,
+            run: target.workflow_location(),
             workflow_name: wire::text(call, "run", &target.name)?,
         }),
     }
@@ -952,7 +914,7 @@ async fn read_other_run<N: FromAnyRefusal>(
     what: ReadWhatWire,
 ) -> Result<RecordedRead, N> {
     let wire_call = ReadOtherRunCall {
-        target: read_target_of(inner, call, target).map_err(reason_of_invalid::<N>)?,
+        target: read_target_of(call, target).map_err(reason_of_invalid::<N>)?,
         what,
     };
     match inner
@@ -1046,20 +1008,54 @@ pub(crate) async fn published<R: RunRef, V: Value>(
         root,
         role: CoreCodecRole::PublishedValue,
     };
-    match decode_stored_bytes(Some(inner.codec.as_ref()), &stored, &context) {
-        Ok(plain) => match serde_json::from_slice::<V>(&plain) {
-            Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
-            Err(cause) => crate::link::defect(
-                format!("{call:?}"),
-                format!("the stored published value does not read as its type: {cause}"),
-            ),
-        },
-        Err(ValueCodecError::Erased(_)) => Err(from_any(AnyRefusal::ValueErased(ValueErased {
-            subject: target.subject(call),
-            detail: "the stored value was erased".to_owned(),
-        }))),
-        Err(other) => crate::link::defect(
-            format!("{call:?}"),
+    inner.reading(|| {
+        match value_of_another_run(
+            inner.codec.as_ref(),
+            &stored,
+            &context,
+            UnreadableRecord::RecordedCall,
+        ) {
+            DecodedValue::Decoded(plain) => match crate::json_values::value_of_json::<V>(&plain) {
+                Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::RecordedCall,
+                    std::any::type_name::<V>(),
+                    format!("the published value of a recorded read does not decode: {cause}"),
+                ),
+            },
+            DecodedValue::Erased(_) => Err(from_any(AnyRefusal::ValueErased(ValueErased {
+                subject: target.subject(call),
+                detail: "the stored value was erased".to_owned(),
+            }))),
+        }
+    })
+}
+
+/// A stored value of another run, after the value codec of this app: its plain bytes, or that it was erased.
+///
+/// A value that the codec refuses (its `decode` panics) and bytes with no codec header end the wake-up as the
+/// unreadable record `record`, as a value of the run's own journal does. An encoded value in an app that has no codec
+/// is a defect.
+pub(crate) fn value_of_another_run(
+    codec: &dyn CoreValueCodec,
+    stored: &[u8],
+    context: &CoreCodecContext,
+    record: UnreadableRecord,
+) -> DecodedValue {
+    match decode_stored_bytes(Some(codec), stored, context) {
+        Ok(plain) => DecodedValue::Decoded(plain),
+        Err(ValueCodecError::Erased(erased)) => DecodedValue::Erased(erased),
+        Err(
+            refused @ (ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::MalformedHeader { .. }),
+        ) => crate::link::unreadable_record(record, context.role.as_str(), refused.to_string()),
+        Err(
+            other @ (ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }),
+        ) => crate::link::defect(
+            "ValueCodec".to_owned(),
             format!("the stored value did not decode: {other}"),
         ),
     }
@@ -1076,30 +1072,43 @@ pub(crate) async fn reply<P, R: Value>(
     value: R,
 ) {
     let call = CallName::Reply;
-    let plain = match serde_json::to_vec(&value) {
+    let plain = match crate::json_values::json_bytes_of(&value) {
         Ok(plain) => plain,
-        Err(cause) => crate::link::defect(
-            format!("{call:?}"),
-            format!("the reply value does not encode: {cause}"),
-        ),
+        Err(cause) => {
+            inner.defect_unless_unwinding(crate::HorsiesDefect {
+                subject: format!("{call:?}"),
+                cause: format!("the reply value does not encode: {cause}"),
+            });
+            return;
+        }
     };
     match inner
-        .answer(call, inner.handle.reply(received.core.clone(), plain).await)
+        .answer_unless_unwinding(call, inner.handle.reply(received.core.clone(), plain).await)
         .await
     {
-        RecordedReply::Replied => {}
-        RecordedReply::AlreadyReplied { replied_at_micros } => crate::link::defect(
-            format!("{call:?}"),
-            format!(
-                "the signal has a reply already (replied at {replied_at_micros} microseconds); a second reply is a defect of the body"
-            ),
-        ),
+        None | Some(RecordedReply::Replied) => {}
+        Some(RecordedReply::AlreadyReplied { replied_at_micros }) => {
+            inner.defect_unless_unwinding(crate::HorsiesDefect {
+                subject: format!("{call:?}"),
+                cause: format!(
+                    "the signal has a reply already (replied at {replied_at_micros} microseconds); a second reply is a defect of the body"
+                ),
+            });
+        }
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // commands: cancel, pause, resume, unblock, fail, request_end, move_to_version
 // ---------------------------------------------------------------------------------------------------------------------
+
+/// The refusal of a command whose record is gone, so the core cannot say if the command was applied.
+fn record_dropped_by_retention(subject: ReasonSubject) -> AnyRefusal {
+    AnyRefusal::RunDroppedByRetention(RunDroppedByRetention {
+        subject,
+        detail: "the record of the command was dropped by retention".to_owned(),
+    })
+}
 
 fn command_refusal_any(
     call: CallName,
@@ -1155,14 +1164,16 @@ fn command_refusal_any(
                 detail: "the version does not accept a signal that the run buffers".to_owned(),
             })
         }
-        CommandRefusal::RequestRecordLostToRetention { .. }
-        | CommandRefusal::VersionMoveOfGraphRun
-        | CommandRefusal::VersionNotRegistered { .. } => crate::link::defect(
-            format!("{call:?}"),
-            format!(
-                "the recorded command was refused with {refusal:?}, which the reasons of this call do not list"
-            ),
-        ),
+        CommandRefusal::VersionNotRegistered { version } => AnyRefusal::InvalidCall(InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            field: "version".to_owned(),
+            subject,
+            detail: format!("the version {version} is not registered"),
+        }),
+        CommandRefusal::RequestRecordLostToRetention { .. } => record_dropped_by_retention(subject),
+        CommandRefusal::RunOfAnotherDefinition { found } => {
+            run_of_another_definition(NameKind::Workflow, &found, subject, call)
+        }
     }
 }
 
@@ -1175,9 +1186,7 @@ async fn command_workflow_run<N: FromAnyRefusal>(
     reason: &str,
 ) -> Result<CommandAnswer, N> {
     let wire_call = CommandCall {
-        target: target
-            .workflow_location(&inner.specs, call)
-            .map_err(reason_of_invalid::<N>)?,
+        target: target.workflow_location(),
         action,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1334,15 +1343,17 @@ pub(crate) async fn move_to_version<N: FromAnyRefusal>(
     reason: &str,
 ) -> Result<VersionMoveRecorded, N> {
     let call = CallName::MoveWorkflowToVersion;
-    if version == 0 {
-        return Err(reason_of_invalid(wire::invalid_call(
-            call,
-            InvalidCallCode::CountOutOfRange,
-            "version",
-            "a version is 1 or more",
-        )));
-    }
-    let wire_version = Small(crate::link::narrowed::<u16, i16>("version", version));
+    let wire_version = match i16::try_from(version) {
+        Ok(checked) if checked >= 1 => Small(checked),
+        Ok(_) | Err(_) => {
+            return Err(reason_of_invalid(wire::invalid_call(
+                call,
+                InvalidCallCode::CountOutOfRange,
+                "version",
+                format!("the version {version} is outside 1..=32,767"),
+            )));
+        }
+    };
     let action = CommandActionWire::MoveToVersion {
         version: wire_version,
     };
@@ -1365,9 +1376,7 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
 ) -> Result<EndRequestAnswer, N> {
     let call = CallName::RequestWorkflowEnd;
     let wire_call = RequestEndCall {
-        target: target
-            .workflow_location(&inner.specs, call)
-            .map_err(reason_of_invalid::<N>)?,
+        target: target.workflow_location(),
         window: window_wire(call, window).map_err(reason_of_invalid::<N>)?,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1416,13 +1425,12 @@ fn end_request_refusal_any(
         CoreEndRequestRefusal::CommandOnOwnRun => {
             command_refusal_any(call, subject, None, CommandRefusal::CommandOnOwnRun)
         }
-        CoreEndRequestRefusal::GraphRunRefusesEndRequest
-        | CoreEndRequestRefusal::RequestRecordLostToRetention { .. } => crate::link::defect(
-            format!("{call:?}"),
-            format!(
-                "the recorded end request was refused with {refusal:?}, which the reasons of this call do not list"
-            ),
-        ),
+        CoreEndRequestRefusal::RequestRecordLostToRetention { .. } => {
+            record_dropped_by_retention(subject)
+        }
+        CoreEndRequestRefusal::RunOfAnotherDefinition { found } => {
+            run_of_another_definition(NameKind::Workflow, &found, subject, call)
+        }
     }
 }
 
@@ -1439,9 +1447,7 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
         CancelScope::OnlyIfNotRunning => CancelScopeWire::OnlyIfNotRunning,
     };
     let wire_call = CancelTaskCall {
-        target: target
-            .task_location(&inner.specs, call)
-            .map_err(reason_of_invalid::<N>)?,
+        target: target.task_location(),
         scope,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1516,6 +1522,70 @@ mod tests {
             .downcast_ref::<HorsiesDefect>()
             .expect("the payload is a HorsiesDefect")
             .clone()
+    }
+
+    struct Ships;
+
+    #[crate::task]
+    impl crate::Task for Ships {
+        const NAME: &'static str = "ships";
+        type Input = i64;
+        type Output = i64;
+        type Error = crate::NoError;
+
+        fn spec() -> crate::TaskSpec<Self> {
+            crate::TaskSpec::new(crate::Execution::Shared, std::time::Duration::from_secs(30))
+                .queue(crate::Queue::new("fast", 7))
+                .retry(crate::Retry::fixed(4, std::time::Duration::from_secs(1)))
+        }
+
+        async fn run(
+            _attempt: crate::Attempt,
+            input: i64,
+        ) -> Result<i64, crate::AttemptStop<crate::NoError>> {
+            Ok(input)
+        }
+    }
+
+    /// Another program of the same database can have registered the task, and then the core sends the run.
+    #[test]
+    fn a_send_of_a_task_that_the_definitions_do_not_list_has_the_facts_of_its_definition() {
+        use crate::Task;
+
+        let specs = CallSpecs {
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+        };
+        let request = send_call_of(&specs, &Ships::call(1), None).expect("a request");
+        assert_eq!(
+            (request.priority, request.max_attempts),
+            (Small(7), Small(4))
+        );
+        let named = send_call_of(&specs, &Ships::call(1).priority(3), None).expect("a request");
+        assert_eq!((named.priority, named.max_attempts), (Small(3), Small(4)));
+    }
+
+    #[test]
+    fn a_send_to_a_named_queue_has_the_priority_of_that_queue_and_not_of_the_queue_of_its_task() {
+        use crate::Task;
+
+        const BULK: crate::Queue = crate::Queue::new("bulk", 90);
+        let specs = CallSpecs {
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+        };
+        let request = |call: TaskCall<i64, i64, crate::NoError>| {
+            send_call_of(&specs, &call, None).expect("a request")
+        };
+        assert_eq!(request(Ships::call(1).queue(BULK)).priority, Small(90));
+        assert_eq!(
+            request(Ships::call(1).queue(BULK).priority(3)).priority,
+            Small(3)
+        );
     }
 
     #[test]
@@ -1595,6 +1665,41 @@ mod tests {
             RecordedSignalReason::RunOfAnotherDefinition(other) => {
                 assert_eq!(other.found.kind, NameKind::Workflow);
                 assert_eq!(other.found.name, "dur.peer");
+            }
+            other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_command_and_a_recorded_end_request_of_a_graph_run_name_the_graph() {
+        let found = || {
+            horsies_core::refusal::RegisteredName::new("wf.graph".to_owned())
+                .expect("a registered name")
+        };
+        let the_graph = NamedTarget {
+            kind: NameKind::Workflow,
+            name: "wf.graph".to_owned(),
+        };
+        let moved: RecordedVersionMoveReason = from_any(command_refusal_any(
+            CallName::MoveWorkflowToVersion,
+            subject(),
+            None,
+            CommandRefusal::RunOfAnotherDefinition { found: found() },
+        ));
+        match moved {
+            RecordedVersionMoveReason::RunOfAnotherDefinition(other) => {
+                assert_eq!(other.found, the_graph);
+            }
+            other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
+        }
+        let ended: RecordedRequestEndReason = from_any(end_request_refusal_any(
+            CallName::RequestWorkflowEnd,
+            subject(),
+            CoreEndRequestRefusal::RunOfAnotherDefinition { found: found() },
+        ));
+        match ended {
+            RecordedRequestEndReason::RunOfAnotherDefinition(other) => {
+                assert_eq!(other.found, the_graph);
             }
             other => panic!("expected RunOfAnotherDefinition, got {other:?}"),
         }
@@ -1730,16 +1835,37 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_command_refusal_that_no_reason_set_lists_is_a_defect() {
-        let defect = defect_of(|| {
-            let _ = command_refusal_any(
-                CallName::MoveWorkflowToVersion,
-                subject(),
-                None,
-                CommandRefusal::VersionNotRegistered { version: 3 },
-            );
-        });
-        assert!(defect.cause.contains("VersionNotRegistered"), "{defect}");
+    fn a_recorded_version_move_to_a_version_that_is_not_registered_is_an_invalid_call() {
+        let reason: RecordedVersionMoveReason = from_any(command_refusal_any(
+            CallName::MoveWorkflowToVersion,
+            subject(),
+            None,
+            CommandRefusal::VersionNotRegistered { version: 3 },
+        ));
+        match reason {
+            RecordedVersionMoveReason::InvalidCall(invalid) => {
+                assert_eq!(invalid.code, RecordedMoveVersionInvalid::CountOutOfRange);
+                assert_eq!(invalid.field, "version");
+                assert!(invalid.detail.contains('3'), "{}", invalid.detail);
+            }
+            other => panic!("expected InvalidCall, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_command_whose_record_was_dropped_is_the_reason_of_a_dropped_run() {
+        let reason: RecordedWorkflowCommandReason = from_any(command_refusal_any(
+            CallName::PauseWorkflowRun,
+            subject(),
+            None,
+            CommandRefusal::RequestRecordLostToRetention {
+                deleted_below: instant(),
+            },
+        ));
+        assert!(matches!(
+            reason,
+            RecordedWorkflowCommandReason::RunDroppedByRetention(_)
+        ));
     }
 
     #[test]
@@ -1766,6 +1892,17 @@ mod tests {
         assert!(
             matches!(reason, RecordedRequestEndReason::RunAlreadyEnded(ref ended) if ended.end == RunEndKind::Completed)
         );
+        let reason: RecordedRequestEndReason = from_any(end_request_refusal_any(
+            CallName::RequestWorkflowEnd,
+            subject(),
+            CoreEndRequestRefusal::RequestRecordLostToRetention {
+                deleted_below: Some(instant()),
+            },
+        ));
+        assert!(matches!(
+            reason,
+            RecordedRequestEndReason::RunDroppedByRetention(_)
+        ));
     }
 
     #[test]

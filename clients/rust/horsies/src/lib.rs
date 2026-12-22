@@ -10,7 +10,8 @@
 //!   reason or one reason set, and `?` passes a failure on and never an answer.
 //! - Every reason implements [`Reason`]: `code()`, `retry()`, `subject()`, `detail()`. An outcome enum does not, so
 //!   no general arm joins an answer and a failure.
-//! - `publish` and `output.write` give no outcome: horsies records a failure there, and the run goes on.
+//! - `publish` and `output.write` give no outcome. In a task attempt horsies records a failed write, and the attempt
+//!   goes on. In a durable body a published value over the registered limit quarantines the run.
 //! - A durable body returns `Result<T, RunStop<E>>`, so `?` works on a step with no declared error.
 //! - Every failure enum implements `Display` and `std::error::Error`. No outcome or reason enum is
 //!   `#[non_exhaustive]`: a new variant fails every `match` that has no wildcard.
@@ -209,6 +210,7 @@ mod calls;
 mod change_waits;
 mod checks;
 mod child;
+mod child_nesting;
 mod client;
 mod code_sets;
 mod commands;
@@ -223,6 +225,8 @@ mod generated_defaults;
 mod graph;
 mod graph_build;
 mod held_apply;
+mod input_shape;
+mod json_values;
 mod link;
 mod lost_parse;
 mod mirror;

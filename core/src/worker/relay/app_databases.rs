@@ -270,10 +270,10 @@ async fn start_relay(
         log: _,
     } = settings;
     let server = ServerAddress::of_url(declared.database_url(), environment).map_err(|cause| {
-        AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::Url {
-            role: PoolRole::AppOutboxRelay,
+        AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::of_url(
+            PoolRole::AppOutboxRelay,
             cause,
-        })
+        ))
     })?;
     let pool = app_outbox_relay_pool(declared.database_url(), config, loops, environment)
         .map_err(AppOutboxRelayRefusal::PoolSettings)?;

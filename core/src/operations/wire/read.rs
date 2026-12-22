@@ -97,6 +97,9 @@ pub struct ValueRefused {
     /// The argument of the call. `None` until the record that holds the member
     /// names it.
     pub field: Option<CallField>,
+    /// The index, from 0, of the list item that holds the value. `None` for a
+    /// value outside a list, and for a refusal of the list itself.
+    pub item: Option<usize>,
     pub detail: String,
 }
 
@@ -115,6 +118,18 @@ impl ReadFailure {
         match self {
             Self::Value(refused) => Self::Value(ValueRefused {
                 field: refused.field.or(Some(field)),
+                ..refused
+            }),
+            Self::Shape(shape) => Self::Shape(shape),
+        }
+    }
+
+    /// The same failure with the index `item` of the list item that holds the
+    /// refused value.
+    pub fn in_item(self, item: usize) -> Self {
+        match self {
+            Self::Value(refused) => Self::Value(ValueRefused {
+                item: Some(item),
                 ..refused
             }),
             Self::Shape(shape) => Self::Shape(shape),
@@ -185,6 +200,7 @@ impl<'a> Reader<'a> {
         ReadFailure::Value(ValueRefused {
             code,
             field: None,
+            item: None,
             detail: format!("{}: {}", self.path, detail.into()),
         })
     }

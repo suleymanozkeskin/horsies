@@ -25,7 +25,7 @@ pub(crate) fn install_defect_panic_hook() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
             if let Some(defect) = info.payload().downcast_ref::<crate::HorsiesDefect>() {
-                print_defect(info, defect);
+                print_defect_text(&defect_panic_text(defect, info.location()));
                 return;
             }
             if let Some(defect) = info.payload().downcast_ref::<UnreadableRecordDefect>() {
@@ -58,8 +58,12 @@ pub(crate) fn defect_panic_text(
     format!("panicked at {location_text}:\nhorsies defect at {defect}")
 }
 
-fn print_defect(info: &PanicHookInfo<'_>, defect: &crate::HorsiesDefect) {
-    let text = defect_panic_text(defect, info.location());
+/// Prints a defect that cannot panic: a destructor met it while its thread unwinds.
+pub(crate) fn print_defect(defect: &crate::HorsiesDefect) {
+    print_defect_text(&format!("horsies defect at {defect}"));
+}
+
+fn print_defect_text(text: &str) {
     let _write_refused = writeln!(std::io::stderr(), "{text}");
 }
 

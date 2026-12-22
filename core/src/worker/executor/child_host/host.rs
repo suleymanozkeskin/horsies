@@ -31,10 +31,12 @@ use super::seats::{
     SEAT_THREAD_NAME,
 };
 use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
+use crate::client::{AttemptAppFacts, IdClock};
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::db::KeptOpen;
 use crate::host::AppCode;
 use crate::manifest::PoolRecycle;
+use crate::operations::wire::operation::BuildFacts;
 use crate::process_exit::ProcessExit;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
@@ -658,6 +660,17 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
     }
 }
 
+/// The facts of the client that serves the worker, as the init frame gives
+/// them: what the calls that the steps of a wake-up make read of the app. The
+/// run ids of a worker's client come from the wall clock. Pure.
+fn app_facts_of(init: &InitFrame) -> AttemptAppFacts {
+    AttemptAppFacts::of_worker_parent(BuildFacts {
+        stored_value_limit: init.stored_value_limit,
+        sends_and_starts: init.sends_and_starts,
+        ids: IdClock::Wall,
+    })
+}
+
 /// The database of the child's wake-ups: none on the plain task path (the
 /// init frame gives no database), else the pool of the child's kind on the
 /// database of the init frame, built inside `runtime` (a pool that keeps
@@ -683,6 +696,7 @@ fn wake_up_database_of(
         pool.check,
         init.notice_forwarding,
         step_connections_of(kind),
+        app_facts_of(init),
     )
     .map_err(|error| error.to_string())
 }
@@ -1856,6 +1870,7 @@ mod tests {
             )
             .expect("1 MiB is a stored value limit"),
             child_kind,
+            sends_and_starts: crate::client::SendsAndStarts::Allowed,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: WorkerEndedSpans::NoSpans,
         }

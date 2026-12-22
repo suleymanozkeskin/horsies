@@ -283,7 +283,7 @@ The sender reads the answer with `app.wait_reply(sent, max_wait=)`:
 | `StillOpen(state)` | `max_wait` passed. |
 | `NotRead(reason)` | The wait could not read. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`. It lists the receiving durable function in `waits_on`: a wait on a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

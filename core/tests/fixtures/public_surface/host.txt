@@ -98,6 +98,8 @@ use DurableSuspendToken
 use DurableTaskRequest
 use EndFailure
 use EndPathEntry
+use EndPathLatch
+use EndPathRefused
 use EndPathStep
 use EndRequestAnswer
 use EndRequestRefusal
@@ -309,6 +311,9 @@ use child_runtime_shape
 use current_attempt
 use current_run
 use default_child_runtime_shape
+use end_path_latch
+use enter_end_path
+use in_end_path
 use in_host_callback
 use parse_graph_blueprint_data
 use run_bounded_host_callback

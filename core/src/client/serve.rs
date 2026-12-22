@@ -127,11 +127,11 @@ impl ClientCore {
     /// installs the schema and registers the definitions.
     ///
     /// Steps, in order: the guards; the stage (a closed client is a defect);
-    /// the worker choice; the notice handlers: the registration of `on_notice`
-    /// closes, and when it holds a handler, the names of its handlers are
-    /// written into the worker manifest; then the worker runs. A second `serve`
-    /// on one client, for example after a `TransientError`, serves the same
-    /// handlers.
+    /// the worker choice; the notice handlers: the registration ends (`Open`
+    /// becomes `Served`), and when a handler is registered the names are
+    /// written into the handlers of the worker manifest; then the worker runs.
+    /// Serving again on one client, for example after a transient refusal,
+    /// runs a worker with the same manifest and the same handlers.
     ///
     /// Answers: [`ServeStopped`] when the worker stopped gracefully. A worker
     /// whose build is older than the oldest version that the database serves
@@ -160,7 +160,7 @@ impl ClientCore {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
-        match self.notice_handlers_of_serve() {
+        match self.handlers_of_served_worker() {
             EventHandlers::NoHandlers => {}
             handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }

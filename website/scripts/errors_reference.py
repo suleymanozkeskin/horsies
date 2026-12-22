@@ -9,8 +9,9 @@ Run with the Python of the client (no `uv run`: it would build the extension):
     clients/python/.venv/bin/python website/scripts/errors_reference.py --check
     clients/python/.venv/bin/python website/scripts/errors_reference.py --write --reasons PATH/reasons.toml
 
-`--check` compares the codes of each section of the page with the enum of the
-section, and the reason names of the table with the reason classes of the client.
+`--check` compares the codes of each section of the page, and the number of codes
+that the page names, with the enum of the section, and the reason names of the table
+with the reason classes of the client.
 With `--reasons PATH` it also compares the whole page with the generated text.
 `--write` needs `--reasons`: the meanings and the `retry` condition of each reason
 come from the `reasons.toml` of the API model. The meanings of the codes of an
@@ -149,7 +150,7 @@ QUARANTINE = {
     "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times.",
     "STEP_NOT_IN_DEFINITIONS": "The run has a step whose task is not in the definitions of the worker.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A recorded send or start names a definition that the worker does not have.",
-    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read names a run whose definition the worker does not have.",
+    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of a body names a run whose definition is not in the `waits_on` of the function.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
     "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail names the record.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
@@ -216,7 +217,7 @@ tags: [errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code may not equal a built-in code or `WORKFLOW_STOPPED`: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. It may not equal a built-in code, `WORKFLOW_STOPPED`, an outcome kind or a reason name or code: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
@@ -331,10 +332,15 @@ def table_codes(text: str) -> set[str]:
     return set(re.findall(r'^\| `([A-Za-z_]+)` \|', text, re.MULTILINE))
 
 
-def line_codes(text: str, label: str) -> set[str]:
+def list_item(text: str, label: str) -> str:
+    """Return the line of the list item of `label`."""
     line = next((l for l in text.split('\n') if l.startswith(f'- `{label}`')), None)
     if line is None:
         sys.exit(f'errors_reference: the page has no list item for `{label}`')
+    return line
+
+
+def line_codes(line: str) -> set[str]:
     return set(re.findall(r'`([A-Z][A-Z0-9_]+)`', line.split(':', 1)[1]))
 
 
@@ -357,8 +363,17 @@ def compare_codes(problems: list[str], where: str, page_codes: set[str], enum: t
         problems.append(f'{where}: page lacks {sorted(have - page_codes)}, page has too many {sorted(page_codes - have)}')
 
 
+def compare_number(problems: list[str], text: str, enum: type[Enum]) -> None:
+    """Compare the number of codes that `text` names, as `(30 codes`, with the enum."""
+    named = re.search(r'\((\d+) codes', text)
+    page_number = 'no number of' if named is None else named.group(1)
+    if page_number != str(len(enum)):
+        problems.append(f'`{enum.__name__}`: the page says {page_number} codes, the client has {len(enum)}')
+
+
 def check_structure(page: str) -> list[str]:
-    """Compare each code list of the page with the enum of the client. Return one line per difference."""
+    """Compare each code list of the page, and the number of codes that it names, with the enum of the client. Return one
+    line per difference."""
     problems: list[str] = []
     sections: list[tuple[str, type[Enum]]] = [
         ('### Failure Codes (`BuiltInCode`)', r.BuiltInCode),
@@ -374,11 +389,15 @@ def check_structure(page: str) -> list[str]:
         ('TransientError', r.TransientCode),
         ('DeployError', r.DeployCode),
         ('InvalidCall', r.InvalidCallCode),
-        ('CallerTransactionFailed', r.CallerTransactionCode),
     ]
     for label, enum in lists:
-        compare_codes(problems, f'`{label}`', line_codes(coded, label), enum)
+        line = list_item(coded, label)
+        compare_number(problems, line, enum)
+        compare_codes(problems, f'`{label}`', line_codes(line), enum)
+    one_more_family = list_item(coded, 'CallerTransactionFailed')
+    compare_codes(problems, '`CallerTransactionFailed`', line_codes(one_more_family), r.CallerTransactionCode)
     config = section_text(page, '## Configuration Problems')
+    compare_number(problems, config, _app.CheckProblemCode)
     compare_codes(problems, '`CheckProblemCode`', set(re.findall(r'`([A-Z][A-Z0-9_]+)`', config)), _app.CheckProblemCode)
     page_reasons = table_codes(section_text(page, '## Reasons of Calls'))
     client_reasons = client_reason_names()

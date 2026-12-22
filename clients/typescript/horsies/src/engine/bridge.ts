@@ -4,7 +4,14 @@
 
 import { loadAddon } from "../native/load.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
+import { thrownFacts } from "../native/call/thrown-facts.ts";
+import type { PanicRule } from "../thrown-errors.ts";
 import { HorsiesDefect } from "./results.ts";
+
+/** The largest count that the bridge reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number
+ * outside this range and read `NaN` as 0 with no error, so the package refuses such a count before the call. The core
+ * judges every smaller bound. */
+export const LARGEST_BRIDGE_COUNT = 4_294_967_295;
 
 export interface NativeWireReply {
   readonly answered: boolean;
@@ -100,6 +107,16 @@ export interface NativeFeedPosition {
   readonly kind?: string | null;
   readonly group?: bigint | null;
   readonly index?: number | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
+/** What a change token names; `kind` is `"STATE"` or `"PUBLISHED"`, the wait that made the token. */
+export interface NativeChangeTokenFacts {
+  readonly ok: boolean;
+  readonly kind?: string | null;
+  readonly runUuid?: string | null;
+  readonly position?: number | null;
   readonly code?: string | null;
   readonly detail?: string | null;
 }
@@ -291,7 +308,7 @@ export interface NativeDurableAnswer {
   readonly outcome?: string | null;
   /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
   readonly reasonCode?: string | null;
-  /** The record and declared type of a kind `RECORD_UNREADABLE`, and its decode cause. */
+  /** The record and the declared type of a `RECORD_UNREADABLE` end, and why the record does not decode. */
   readonly record?: string | null;
   readonly declaredType?: string | null;
   readonly cause?: string | null;
@@ -364,9 +381,15 @@ export interface NativeHostCallbacks {
   readonly typeCheck?: (callId: bigint, arg: NativeTypeCheckArg) => void;
 }
 
+/** What came first for an attempt whose body returned. `ENTERED`: the return, so the timeout of the attempt no longer
+ * applies. `ALREADY_STOPPED`: its timeout, a cancel or a lost claim, so the core drops what the body returned. */
+export type NativeEndPathAnswer = "ENTERED" | "ALREADY_STOPPED";
+
 export interface NativeCoreAttempt {
   metadata(): NativeEnvelope<NativeAttemptMeta>;
   stopRequest(): NativeEnvelope<NativeStopRequested | null>;
+  /** The body returned a value or an error. The answer comes later in a seat worker, which asks its main thread. */
+  enterEndPath(): NativeEnvelope<NativeEndPathAnswer> | Promise<NativeEnvelope<NativeEndPathAnswer>>;
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
 }
 
@@ -521,11 +544,31 @@ export interface NativeChildMode {
   readonly error?: string | null;
 }
 
+/** What became of the report of a child that cannot serve (`reportBootFailure`). */
+export interface NativeBootFailureReport {
+  /** The code that the process must end with. */
+  readonly exitCode: number;
+  /** Why the worker gets no cause. Absent: the worker gets it. */
+  readonly notSent?: string | null;
+}
+
+/** What a run answered to the registration of one piece of host-held work. */
+export type NativeHostWorkRegistration =
+  /** The run waits for the piece until `hostWorkEnd`. */
+  | { readonly kind: "registered"; readonly pieceId: bigint }
+  /** The run is being stopped: it takes no new piece. */
+  | { readonly kind: "runEnding" }
+  /** The run holds the most pieces that one run may hold (`hostWorkBound`). */
+  | { readonly kind: "tooMuchWork" }
+  /** The body settled and every piece ended before: the run waits for nothing any more. */
+  | { readonly kind: "runOver" };
+
 export interface BridgeAddon {
   readonly CoreStopSignal: new () => NativeCoreStopSignal;
   settleCallbackReturned<T>(callId: bigint, value: T): NativeEnvelope<string>;
   settleCallbackThrew(callId: bigint, name: string, message: string): NativeEnvelope<string>;
-  takeCallback(callId: bigint): NativeEnvelope<string>;
+  takeCallback(callId: bigint): NativeEnvelope<"settled" | "unknownCall">;
+  setPanicRule(rule: PanicRule): NativeEnvelope<undefined>;
   createCoreClient(
     configJson: string,
     definitionsBundleJson: string,
@@ -595,6 +638,13 @@ export interface BridgeAddon {
     index: number,
   ): NativeEnvelope<NativeTextOutcome>;
   parseChangeToken(text: string): NativeEnvelope<NativeTextOutcome>;
+  changeTokenFacts(text: string): NativeEnvelope<NativeChangeTokenFacts>;
+  formatStateChangeToken(runUuid: string, stateChangeSeq: number): NativeEnvelope<NativeTextOutcome>;
+  formatPublishedChangeToken(
+    runUuid: string,
+    valueNameId: number,
+    publishCount: number,
+  ): NativeEnvelope<NativeTextOutcome>;
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
   parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
@@ -618,6 +668,8 @@ export interface BridgeAddon {
   ): Promise<NativeEnvelope<NativeResetOutcome>>;
   childMode(argv: ReadonlyArray<string>): NativeEnvelope<NativeChildMode>;
   markChildProcess(): NativeEnvelope<undefined>;
+  childHostStarted(): NativeEnvelope<boolean>;
+  reportBootFailure(socketFd: number, errno: string | null, errorName: string, detail: string): NativeEnvelope<NativeBootFailureReport>;
   setLogFormat(format: NativeLogFormat): NativeEnvelope<undefined>;
   serveChild(
     socketFd: number,
@@ -634,7 +686,7 @@ export interface BridgeAddon {
   loopRelease(): NativeEnvelope<undefined>;
   setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
   hostWorkBound(): NativeEnvelope<number>;
-  hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<bigint | null>;
+  hostWorkRegister(runToken: bigint, name: string): NativeEnvelope<NativeHostWorkRegistration>;
   hostWorkEnd(runToken: bigint, pieceId: bigint): NativeEnvelope<undefined>;
   endPathEnter(): NativeEnvelope<undefined>;
   endPathLeave(): NativeEnvelope<undefined>;
@@ -719,10 +771,10 @@ export function unwrapSync<T>(subject: string, call: () => NativeEnvelope<T>): T
   throw defectFromThrown(envelope.thrown);
 }
 
-/** Unwrap an asynchronous `NativeEnvelope<T>`, throwing `HorsiesDefect` on thrown codes. */
+/** Unwrap an asynchronous `NativeEnvelope<T>`, throwing `HorsiesDefect` on thrown codes. The call starts at once. */
 export async function unwrapAsync<T>(
   subject: string,
-  call: () => Promise<NativeEnvelope<T>>,
+  call: () => NativeEnvelope<T> | Promise<NativeEnvelope<T>>,
 ): Promise<T> {
   let envelope: NativeEnvelope<T>;
 
@@ -741,7 +793,9 @@ export async function unwrapAsync<T>(
 
 /**
  * Wrap a sync or async JS callback so it settles via `settleCallbackReturned`
- * or `settleCallbackThrew` and never throws into Node-API.
+ * or `settleCallbackThrew` and never throws into Node-API. A call that the core
+ * ended before this thread took it (its attempt ended while another body held
+ * the thread) does not run `fn`.
  */
 export function wrapNativeCallback<Arg, Ans>(
   fn: (arg: Arg) => Ans | PromiseLike<Ans>,
@@ -750,8 +804,8 @@ export function wrapNativeCallback<Arg, Ans>(
 
   return (callId: bigint, arg: Arg): void => {
     const settleErr = (cause: unknown): void => {
-      const name = cause instanceof Error ? cause.name : "Error";
-      const message = cause instanceof Error ? cause.message : String(cause);
+      // Both are texts for every thrown value: a settle call that fails would leave the core waiting with no bound.
+      const { name, message } = thrownFacts(cause);
 
       try {
         addon.settleCallbackThrew(callId, name, message);
@@ -763,6 +817,10 @@ export function wrapNativeCallback<Arg, Ans>(
     let result: Ans | PromiseLike<Ans>;
 
     try {
+      if (unwrapSync("takeCallback", () => addon.takeCallback(callId)) === "unknownCall") {
+        return;
+      }
+
       result = fn(arg);
     } catch (cause) {
       settleErr(cause);

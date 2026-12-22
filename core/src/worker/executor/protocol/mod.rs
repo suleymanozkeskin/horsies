@@ -27,6 +27,10 @@
 //!   hook of the child returned an error, panicked or ran past its bound, and
 //!   `detail` is its cause. The child writes its last log lines after the
 //!   frame and ends itself with the exit code of a failed start hook.
+//! - The init frame carries `sends_and_starts`: `allowed` or `turned_off`, the
+//!   setting of the client that serves the worker. A child that runs a wake-up
+//!   refuses the creating calls of its inline steps by it. An init frame
+//!   without the member is malformed.
 //!
 //! A peer of version 21 is refused at boot.
 //!

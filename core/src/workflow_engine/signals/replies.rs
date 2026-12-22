@@ -23,7 +23,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -91,7 +93,8 @@ pub(crate) enum ReplyFact<Value> {
     ReceiverAbsent(WorkflowAbsenceReason),
 }
 
-/// Reads the reply fact of one sent signal in one statement.
+/// Reads the reply fact of one sent signal in one statement. A receiver with no
+/// row is classified by the id range that covers its id, in a second one.
 pub(crate) async fn read_reply_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -121,16 +124,27 @@ pub(crate) async fn read_reply_fact_in_tx(
         deadline,
     )
     .await?;
-    match first_row(rows) {
-        Some(row) => Ok(decode_reply_fact(
-            &row,
-            READ_REPLY_FACT,
-            |stored: Vec<u8>| stored,
-        )?),
-        None => Ok(ReplyFact::ReceiverAbsent(
-            WorkflowAbsenceReason::RunNotFound,
-        )),
-    }
+    let Some(row) = first_row(rows) else {
+        let reason = absence_of_receiver_in(tx, log, sent.receiver, deadline).await?;
+        return Ok(ReplyFact::ReceiverAbsent(reason));
+    };
+    let stored = |value: Vec<u8>| value;
+    Ok(decode_reply_fact(&row, READ_REPLY_FACT, stored)?)
+}
+
+/// Why `receiver`, whose leaf exists, has no row in it: by the id range that covers
+/// its id. The purge removes an ended run from a leaf that an open run pins, so the leaf
+/// is there and the row is not. Reads only.
+///
+/// Errors: the statement failed.
+async fn absence_of_receiver_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    receiver: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<WorkflowAbsenceReason, BrokerError> {
+    let run = (receiver.workflow_run_id, receiver.retention_class_id);
+    classify_absent_run_in(tx, log, run, LeafPresence::Present, deadline).await
 }
 
 fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
@@ -155,9 +169,10 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
 
 /// Reads the reply facts of the signals `dedup_digests`, sent to `receiver` with the
 /// tables `leaves`, in their order and in one statement. The values of the replies stay
-/// in the database. A receiver with no row gives each signal the same answer.
+/// in the database. A receiver with no row gives each signal the same answer, from a
+/// second statement ([`absence_of_receiver_in`]).
 ///
-/// Errors: the statement failed, or a row breaks its contract.
+/// Errors: a statement failed, or a row breaks its contract.
 pub(crate) async fn read_reply_facts_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -185,8 +200,8 @@ pub(crate) async fn read_reply_facts_in_tx(
     )
     .await?;
     if rows.is_empty() {
-        let no_row = ReplyFact::ReceiverAbsent(WorkflowAbsenceReason::RunNotFound);
-        return Ok(vec![no_row; dedup_digests.len()]);
+        let reason = absence_of_receiver_in(tx, log, receiver, deadline).await?;
+        return Ok(vec![ReplyFact::ReceiverAbsent(reason); dedup_digests.len()]);
     }
     if rows.len() != dedup_digests.len() {
         return Err(RowDecodeError::Shape {

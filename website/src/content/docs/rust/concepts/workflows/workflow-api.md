@@ -94,6 +94,15 @@ A durable function is a type with an `async fn run(ctx: WorkflowContext, input) 
 body. Every call on `ctx` is recorded; a replay returns the recorded answer. The body is deterministic: the
 `#[horsies::workflow]` scan refuses a clock read, randomness, environment, file, network or database call directly.
 
+The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. The same rule
+holds for the value of a child, a send, a start, a signal, a publish and a reply. A replay builds the value again and
+compares its JSON text with the recorded text. A `HashSet` or a `HashMap` gives its entries in another order each time,
+so the replay finds another input and quarantines the run with `STEP_INPUT_CHANGED`.
+
+A keyed call compares the JSON text too. Use ordered collections in the input of a keyed send or start, and in the
+payload of a signal with a dedup key: a repeat with an equal `HashMap` can be another request for the same key. A task
+output and a recorded value of `ctx.record` are not compared, so a `HashMap` works there.
+
 ```rust
 use std::time::Duration;
 
@@ -129,11 +138,14 @@ impl DurableFunction for OrderFlow {
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
 - `.waits_on(Definition::definition())` declares a possible step or child target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`. `horsies::check` and `Client::create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+- A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) declares the definition of that run in `.waits_on`. The body scan does not name these targets, and `horsies::check` does not report them. A read or a wait of a run whose definition is not declared quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `.waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
+- A recorded value that does not read as its declared type quarantines the run with `RECORD_UNREADABLE`: the `ctx` call panics. A body that takes the panic (the `JoinError` of a spawned task, `catch_unwind` in a helper) does not change that, and each later `ctx` call panics too.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
+- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`: the call comes after the suspend and quarantines the run with `DURABLE_SUSPEND_SWALLOWED`, and a call that gives a value (`run_step`, `record`) ends the process, as each panic in a destructor does during an unwind. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
+- A body makes one `ctx` call at a time. A call that comes while another one runs (`tokio::join!`, a spawned task, a future that was dropped before its call ended) is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the panic of the refusal. To run steps beside each other, start each one with `ctx.start_step` and wait with `ctx.wait_all`.
 
 <!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
 ```rust
@@ -171,7 +183,7 @@ impl DurableFunction for SettleOrder {
 |---|---|
 | `ctx.run_step(Task::call(input)).await` | Run a queued task and wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. |
+| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call. Its body writes your tables in the transaction that records the step. The transaction locks the run until the step ends: a signal, a cancel and a pause of the run wait for it. A call that waited for 30 s (the default of `acquire_timeout`) is refused with `DATABASE_STATEMENT_TIMED_OUT`, and nothing was written. Keep the step short. |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
@@ -273,6 +285,9 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 `GraphSpec::new(execution, deadline, check_input)` takes one check input, and `.check_input(input)` adds more (1 to
 100 in all). `horsies::check(&definitions)` runs the builder on each check input and validates the nodes, joins and
 end with no database. A builder that fails on a check input gives the check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
+A node of another builder gives `NODE_OF_ANOTHER_BUILDER`, and a stand-in that the builder reads gives
+`NODE_VALUE_USED_OUTSIDE_INPUT`. Child graphs that start each other with no end give `CHILD_NESTING_CANNOT_END`. A problem
+of a node names the line of the builder call that made the node.
 A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. For a durable function with an unnameable call and no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
 
 The nodes, field tokens and data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).

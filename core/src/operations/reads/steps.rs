@@ -30,7 +30,8 @@ use crate::operations::reads::paging::{page_within, window_of, ListKind, PageAsk
 use crate::operations::reads::public_state::PublicWorkflowStep;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
-    check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition,
+    check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition, ExpectedForm,
+    ExpectedWorkflow,
 };
 use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
 use crate::operations::{
@@ -46,6 +47,7 @@ use crate::refusal::{
 pub struct ReadSteps {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub page: PageAsked,
 }
 
@@ -55,6 +57,7 @@ pub struct ReadSteps {
 pub struct ReadStep {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub step: StepAddress,
     pub definition: StepDefinition,
 }
@@ -90,7 +93,11 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
     let call = CallName::Steps;
     let window = window_of(ListKind::Steps, &op.page)?;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    check_workflow_definition(&ctx, call, op.run, expected).await?;
     let read = read_workflow_steps(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
@@ -183,7 +190,11 @@ async fn check_step_definition(
             ctx,
             CallName::Step,
             WorkflowRunId::new(child),
-            &expected,
+            // The name decides: a workflow name has one form.
+            ExpectedWorkflow {
+                definition: &expected,
+                form: ExpectedForm::Any,
+            },
         )
         .await
         .map(drop)
@@ -210,7 +221,11 @@ async fn check_step_definition(
 async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, Failure> {
     let call = CallName::Step;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    check_workflow_definition(&ctx, call, op.run, expected).await?;
     let read = read_workflow_step(
         ctx.pool(),
         ctx.log(),

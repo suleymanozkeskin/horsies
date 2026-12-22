@@ -67,6 +67,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
+use crate::client::{AttemptAppFacts, FaultSeam};
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::host::DurableBody;
@@ -135,6 +136,9 @@ pub(super) struct ChildWakeUpCore {
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
     registry_cache: Arc<crate::workflow_engine::durable::registry_cache::DurableRegistryCache>,
+    /// The facts of the client that serves the worker, for the calls that the
+    /// steps of the wake-ups make.
+    app_facts: AttemptAppFacts,
     /// The feed events that the transactions of the pool committed and the
     /// parent has not got yet; none when the parent does not forward
     /// notices.
@@ -204,8 +208,9 @@ impl ChildWakeUpCore {
 
 /// Builds the pool of the wake-ups of a child from `config`, keeping
 /// `kept_open` connections open and pinging each at checkout with `check`, and
-/// the pool of its database steps when `step_connections` gives them some.
-/// Must run inside the child's runtime when it keeps connections open.
+/// the pool of its database steps when `step_connections` gives them some. The
+/// calls that the steps of the wake-ups make read `app_facts`. Must run inside
+/// the child's runtime when it keeps connections open.
 ///
 /// Errors: [`PoolSettingsError`] when the settings are refused; no
 /// connection is open then.
@@ -215,6 +220,7 @@ pub(super) fn open_wake_up_database(
     check: bool,
     forwarding: NoticeForwarding,
     step_connections: StepConnections,
+    app_facts: AttemptAppFacts,
 ) -> Result<WakeUpDatabase, PoolSettingsError> {
     let handle = CoreHandle::open(
         config,
@@ -251,6 +257,7 @@ pub(super) fn open_wake_up_database(
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
+        app_facts,
         notice_tap,
     })))
 }
@@ -764,7 +771,8 @@ async fn durable_turn(
         HostedCode {
             code: Arc::clone(&turn.app_code),
             database_app: database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
+            app_facts: turn.core.app_facts.clone(),
+            faults: FaultSeam::Production,
         },
         body.as_ref(),
     )

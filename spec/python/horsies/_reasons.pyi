@@ -653,7 +653,7 @@ class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
 
 @final
 class RunOfAnotherDefinition(_RetryAfterCallChange):
-    """The typed ref names a run of another definition (`found`)."""
+    """The ref names a run of another definition, or of the other workflow form (`found`)."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_OF_ANOTHER_DEFINITION]: ...
     @property

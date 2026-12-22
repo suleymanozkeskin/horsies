@@ -52,7 +52,17 @@ from horsies._reasons import (
     RetryCondition,
 )
 from horsies._runs import AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, SignalSent, TaskRunId, WorkflowRunId
-from horsies.core.codec_failures import DecodeFailure
+from horsies.core.codec_failures import (
+    BytesNotJson,
+    DecodeFailure,
+    ErrorCodeNotDeclared,
+    MemberMissing,
+    MemberNotInType,
+    NoUnionBranch,
+    TextNotUtf8,
+    ValueRefused,
+    WrongJsonKind,
+)
 from horsies.core.refusals import (
     CallAgainWire,
     KeyConflictWire,
@@ -223,6 +233,16 @@ def maybe_written[R: Reason](
             return MaybeRead(_same_call_only(reason, verb))
 
 
+def _lost_run_refs(refs_of: RefsOf | None, run_ids: RunIds, verb: WriteVerb) -> tuple[Any, ...]:
+    """The refs of the runs that a lost write of `verb` may have created. Runs that a verb with no refs names are a
+    defect."""
+    if refs_of is not None:
+        return refs_of(run_ids)
+    if run_ids:
+        raise HorsiesDefect('failed_write', f'the lost {verb.value} names runs, and the call gave no way to make refs of them')
+    return ()
+
+
 def failed_write[R: Reason](
     refusal: WireRefusal,
     verb: WriteVerb,
@@ -231,17 +251,18 @@ def failed_write[R: Reason](
     refs_of: RefsOf | None = None,
     # SAFETY: the callback gives the run ref type of the calling verb (task or workflow), which `failed_write` does not name.
     conflict_ref_of: Callable[[TaskRunId | WorkflowRunId], Any] | None = None,
+    lost_text: str | None = None,
 ) -> FailedWriteOutcome[R]:
     """The failed outcome of a write that the core refused or whose reply was lost.
 
-    A `KeyConflictWire` gives `KeyConflict(run)`, which needs `conflict_ref_of`. A wire refusal with no v10 reason is a
-    defect: the call that can meet it says so before it calls this.
+    A `KeyConflictWire` gives `KeyConflict(run)`, which needs `conflict_ref_of`. An `OutcomeUnknowable` gives the
+    `Maybe...` of the verb, because the write may have committed; `lost_text` is the text of the lost call that
+    `app.repeat` ran again. A wire refusal with no v10 reason is a defect: the call that can meet it says so before it
+    calls this.
     """
     match refusal:
         case LostWriteWire() as lost:
-            if refs_of is None and lost.new_runs:
-                raise HorsiesDefect('failed_write', f'the lost {verb.value} names runs, and the call gave no way to make refs of them')
-            runs = refs_of(lost.new_runs) if refs_of is not None else ()
+            runs = _lost_run_refs(refs_of, lost.new_runs, verb)
             return maybe_written(
                 verb, lost_reply_of(lost), decoder=decoder, runs=runs, text=lost.text, lost_decoder=lost.decoder
             )
@@ -254,6 +275,9 @@ def failed_write[R: Reason](
                 text=None,
                 lost_decoder=None,
             )
+        case OutcomeUnknowable() as unknowable:
+            runs = _lost_run_refs(refs_of, unknowable.run_ids, verb)
+            return maybe_written(verb, unknowable, decoder=decoder, runs=runs, text=lost_text, lost_decoder=None)
         case KeyConflictWire() as conflict:
             if conflict_ref_of is None:
                 raise HorsiesDefect('failed_write', f'{verb.value} met a key conflict, and has no run type for it')
@@ -287,14 +311,28 @@ def not_read[R: Reason](
 
 
 def value_unreadable(call: CallName, failure: DecodeFailure) -> NotRead[DeployError[DeployCode]]:
-    """`NotRead(DeployError(RUN_VALUE_UNREADABLE))` for a stored value that does not decode into its declared type.
+    """`NotRead(DeployError(...))` for a stored value that does not decode into its declared type: `RUN_VALUE_UNREADABLE`,
+    or `RUN_ERROR_CODE_UNKNOWN` for an error that the definition of the reader does not declare.
 
-    The value is in the database and is not changed. A deployment change (a type that fits the stored value) lets the
-    same read work.
+    The value is in the database and is not changed. A deployment change (a definition that fits the stored value) lets
+    the same read work.
     """
+    match failure:
+        case ErrorCodeNotDeclared():
+            code = DeployCode.RUN_ERROR_CODE_UNKNOWN
+        case (
+            BytesNotJson()
+            | TextNotUtf8()
+            | WrongJsonKind()
+            | MemberMissing()
+            | ValueRefused()
+            | NoUnionBranch()
+            | MemberNotInType()
+        ):
+            code = DeployCode.RUN_VALUE_UNREADABLE
     return NotRead(
         DeployError(
-            code=DeployCode.RUN_VALUE_UNREADABLE,
+            code=code,
             subject=ReasonSubject(call=call, target=None),
             detail=failure.message,
         )

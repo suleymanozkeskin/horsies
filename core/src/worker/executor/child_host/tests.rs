@@ -770,6 +770,45 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
     assert_eq!(culprit_of(HostCulprit::Unknown), LoopCulprit::Unknown);
 }
 
+/// The frame of a blocked host loop names the held wake-up, with its dispatch
+/// number, while its body is in flight; not before, not after, and not for
+/// another workflow run or for a task run with the same id.
+#[test]
+fn a_host_loop_frame_names_the_wake_up_in_flight_of_the_held_workflow_run() {
+    use crate::worker::executor::wake_up_host::{TimedBodies, WakeUpBodyDecision};
+    let watch = PollWatch::without_thread(Instant::now());
+    let dispatch = DispatchNumber::new(6).unwrap();
+    let workflow_run_id = Uuid::from_u128(6);
+    let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit) {
+        ChildFrame::LoopBlocked(blocked) => blocked.culprit,
+        other => panic!("expected a loop report, got {other:?}"),
+    };
+    let held = HostCulprit::WakeUp(workflow_run_id);
+    assert_eq!(culprit_of(held), LoopCulprit::Unknown, "not in flight yet");
+    let body = watch.timed(
+        dispatch,
+        workflow_run_id,
+        Box::pin(std::future::pending::<WakeUpBodyDecision>()),
+    );
+    assert_eq!(
+        culprit_of(held),
+        LoopCulprit::WakeUp {
+            dispatch,
+            workflow_run_id,
+        }
+    );
+    assert_eq!(
+        culprit_of(HostCulprit::WakeUp(Uuid::from_u128(7))),
+        LoopCulprit::Unknown
+    );
+    assert_eq!(
+        culprit_of(HostCulprit::Run(workflow_run_id)),
+        LoopCulprit::Unknown
+    );
+    drop(body);
+    assert_eq!(culprit_of(held), LoopCulprit::Unknown, "ended");
+}
+
 /// The watch of the main thread of a shared thread child: a host loop that
 /// stops turning gives one `loop_blocked` frame after the block limit, with
 /// no named culprit (the main thread holds no run), and no second frame.

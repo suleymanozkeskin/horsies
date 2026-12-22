@@ -5,8 +5,9 @@ import { HorsiesDefect } from "../defect.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
 import { writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
-import { asSchemaInternal, toWireJsonValue } from "./schema.ts";
+import { asSchemaInternal, memberOf, toWireJsonValue } from "./schema.ts";
 import type { SchemaInternal } from "./schema.ts";
+import { callerSite, type SourceSite } from "./caller_site.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
@@ -224,6 +225,44 @@ function requireSameBuilder(member: { readonly _builder?: BuilderIdentity | unde
   }
 }
 
+/** The largest quorum that the blueprint holds: `min_met` is an unsigned number of 16 bits. */
+const LARGEST_BLUEPRINT_QUORUM = 65_535;
+
+/** The largest workflow version that the blueprint holds: a signed number of 16 bits. */
+const LARGEST_BLUEPRINT_VERSION = 32_767;
+
+/** The rule of a join as the blueprint holds it. A quorum outside the numbers of the blueprint becomes the nearest one,
+ * which the check refuses with the code of the quorum. A quorum that is no whole number is a mistake of the builder. */
+function encodeJoinRule(rule: JoinRuleJson): JoinRuleJson {
+  if (typeof rule === "string") {
+    return rule;
+  }
+
+  const count = rule.QUORUM_OF.min_met;
+
+  if (!Number.isInteger(count)) {
+    throw new HorsiesDefect("GraphBuilder", `QuorumOf takes a whole number of members, got ${String(count)}`);
+  }
+
+  return { QUORUM_OF: { min_met: Math.min(Math.max(count, 0), LARGEST_BLUEPRINT_QUORUM) } };
+}
+
+/** The version of a child workflow or of an end hook. A version that no workflow can have is a mistake of the builder: the
+ * check names the definition that has it. */
+function encodeVersion(workflow: string, version: number): number {
+  if (!Number.isInteger(version) || Math.abs(version) > LARGEST_BLUEPRINT_VERSION) {
+    throw new HorsiesDefect("GraphBuilder", `the workflow ${workflow} has the version ${String(version)}, which is not between 1 and ${LARGEST_BLUEPRINT_VERSION}`);
+  }
+
+  return version;
+}
+
+/** The microseconds of a deadline, from zero: the blueprint holds no number below it. The check refuses a deadline of zero,
+ * so it refuses one below zero with the same code. */
+function encodeDeadlineMicros(length: Duration, field: string): number {
+  return Math.max(0, durationToMicros(length, field));
+}
+
 function encodeJoinTree(join: Join, builder: BuilderIdentity): JoinTreeJson {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = join as unknown as JoinInternal;
@@ -251,7 +290,7 @@ function encodeJoinTree(join: Join, builder: BuilderIdentity): JoinTreeJson {
     throw new HorsiesDefect("GraphBuilder", "invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
   });
 
-  return { rule: internal._rule, members };
+  return { rule: encodeJoinRule(internal._rule), members };
 }
 
 function encodeWaitsFor(waitsFor: Node | Join | undefined, builder: BuilderIdentity): JoinTreeJson | null {
@@ -377,19 +416,21 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
     const staticObj: Record<string, WireValue> = {};
     const bindings: BindingDataJson[] = [];
 
-    for (const [key, val] of Object.entries(record)) {
+    for (const key of Object.keys(record)) {
+      if (record[key] !== undefined && !Object.hasOwn(fields, key)) {
+        throw new HorsiesDefect("GraphBuilder", `a node input has the member ${JSON.stringify(key)}, which its schema does not have`);
+      }
+    }
+
+    // The members stand in the order of the schema, as a send writes them: two equal inputs have one text.
+    for (const [key, fieldSchema] of Object.entries(fields)) {
+      const val = memberOf(record, key);
       const placeholder = extractBinding(val);
 
       if (placeholder !== null) {
         requireBindingBuilder(placeholder, builder);
         bindings.push(toBindingJson(key, placeholder));
       } else if (val !== undefined) {
-        const fieldSchema = fields[key];
-
-        if (fieldSchema === undefined) {
-          throw new HorsiesDefect("GraphBuilder", `a node input has the member ${JSON.stringify(key)}, which its schema does not have`);
-        }
-
         staticObj[key] = staticWire(fieldSchema, val, `$.${key}`);
       }
     }
@@ -481,7 +522,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
     return { AT: { instant: fact.instant.toISOString(), scope: fact.scope } };
   }
 
-  return { AFTER_DUE: { micros: durationToMicros(fact.duration, "deadline"), scope: fact.scope } };
+  return { AFTER_DUE: { micros: encodeDeadlineMicros(fact.duration, "deadline"), scope: fact.scope } };
 }
 
 function encodeChildDeadline(deadline: Duration | undefined): unknown {
@@ -489,7 +530,7 @@ function encodeChildDeadline(deadline: Duration | undefined): unknown {
     return "OF_VERSION";
   }
 
-  return { AFTER_DUE: { micros: durationToMicros(deadline, "deadline") } };
+  return { AFTER_DUE: { micros: encodeDeadlineMicros(deadline, "deadline") } };
 }
 
 export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown[] {
@@ -517,7 +558,7 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
           task_name: h._taskName,
           deadline:
             h._deadline !== undefined
-              ? { AFTER_END: { micros: durationToMicros(h._deadline, "endHooks.deadline") } }
+              ? { AFTER_END: { micros: encodeDeadlineMicros(h._deadline, "endHooks.deadline") } }
               : "NO_DEADLINE",
         },
       };
@@ -534,7 +575,7 @@ export function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly 
     return {
       WORKFLOW_VERSION: {
         workflow_name: h._workflowName,
-        version: h._workflowVersion,
+        version: encodeVersion(h._workflowName, h._workflowVersion),
       },
     };
   });
@@ -601,6 +642,31 @@ export function buildGraphBlueprintJson<I, O>(
   origin: Origin,
   rootOrigin: Origin,
 ): string {
+  return buildGraph({ body, input, origin, rootOrigin, siteOfNode: () => undefined }).blueprintJson;
+}
+
+/** A built graph, with the place of the builder call that made each node, by the step number of the node. */
+export interface BuiltGraph {
+  readonly blueprintJson: string;
+  readonly nodeSites: ReadonlyMap<number, SourceSite>;
+}
+
+/** Builds a graph for the check: the run of the builder also takes the place of each node. */
+export function buildGraphForCheck<I, O>(body: GraphBody<I, O>, input: I): BuiltGraph {
+  const caller: Origin = { kind: "SENT_BY_CALLER" };
+
+  return buildGraph({ body, input, origin: caller, rootOrigin: caller, siteOfNode: callerSite });
+}
+
+function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
+  readonly body: GraphBody<I, O>;
+  readonly input: I;
+  readonly origin: Origin;
+  readonly rootOrigin: Origin;
+  /** The place of the builder call that makes a node; a run that needs no places gives none. */
+  readonly siteOfNode: () => SourceSite | undefined;
+}): BuiltGraph {
+  const nodeSites = new Map<number, SourceSite>();
   const nodes: unknown[] = [];
   const builderId: BuilderIdentity = Symbol("horsies.graph.builder");
   let nextStepSeq = 1;
@@ -608,6 +674,12 @@ export function buildGraphBlueprintJson<I, O>(
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
     if (hasLoneSurrogate(id)) {
       throw new GraphBuildMistake("TEXT_NOT_UTF8", `the node id ${JSON.stringify(id)} has a lone surrogate that UTF-8 cannot encode`);
+    }
+
+    const site = siteOfNode();
+
+    if (site !== undefined) {
+      nodeSites.set(stepSeq, site);
     }
 
     return {
@@ -699,7 +771,7 @@ export function buildGraphBlueprintJson<I, O>(
         body: {
           CHILD_WORKFLOW: {
             workflow_name: workflow.name,
-            version: workflow.version,
+            version: encodeVersion(workflow.name, workflow.version),
             priority_override: null,
             static_input_json: staticInputJson,
             input_bindings: bindings,
@@ -848,5 +920,5 @@ export function buildGraphBlueprintJson<I, O>(
     },
   };
 
-  return JSON.stringify(blueprint);
+  return { blueprintJson: JSON.stringify(blueprint), nodeSites };
 }

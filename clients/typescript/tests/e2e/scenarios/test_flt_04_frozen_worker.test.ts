@@ -296,6 +296,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     const exitCode = await w1.waitForExit(harness.durationMs(harness.WORKER_STOP_BOUND));
 
     assert.equal(exitCode, SELF_STOPPED_BY_LIVENESS_EXIT, `${String(exitCode)}: ${w1.logTail()}`);
+    assert.match(w1.logTail(), /worker self-stopping via liveness watchdog/u);
     assert.deepEqual(await w1.leakedChildren(), []);
     const state = await readWorkerState(app, w1Id);
 

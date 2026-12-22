@@ -337,12 +337,12 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
         issuer: EndRequestIssuer::Operator,
     };
     let refused = request_end(&h.pool, StatementLog::Off, None, None, &command).await;
-    assert!(matches!(
-        refused,
-        Err(EndRequestError::Refused(
-            EndRequestRefusal::GraphRunRefusesEndRequest
-        ))
-    ));
+    let Err(EndRequestError::Refused(EndRequestRefusal::RunOfAnotherDefinition { found })) =
+        refused
+    else {
+        panic!("a graph run takes no end request: {refused:?}");
+    };
+    assert_eq!(found.as_str(), "wf.sig");
     let rows = count(
         &h,
         "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",

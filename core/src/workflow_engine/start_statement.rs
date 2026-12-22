@@ -22,11 +22,12 @@
 //! 7. Drain due state-7 entries for each touched limit key, then arrive
 //!    non-replayed immediate limited items via `horsies_run_limit_arrive_locked`
 //!    (`subject_kind = 2`; `REFUSED` rolls back the entire batch).
-//! 8. Batch-insert `horsies_workflow_runs` + packed feed event kind 4 into
-//!    `horsies_feed_pending` in ONE statement (`build_stage = 2` deferred for
-//!    graphs; `segment = 1, segment_first_seq = 0` for durable functions).
-//! 9. Batch-insert `horsies_wake_up_queue` in ascending `workflow_run_id` order,
-//!    owe one route notice per distinct route with a state-1 entry, commit
+//! 8. Batch-insert `horsies_workflow_runs`, their `horsies_wake_up_queue`
+//!    entries in ascending `workflow_run_id` order, and the packed feed event
+//!    kind 4 of `horsies_feed_pending`, in ONE statement (`build_stage = 2`
+//!    deferred for graphs; `segment = 1, segment_first_seq = 0` for durable
+//!    functions).
+//! 9. Owe one route notice per distinct route with a state-1 entry, commit
 //!    synchronously, and drain the owed notices as the caller's [`NoticeDrain`] says.
 
 use chrono::{DateTime, Utc};

@@ -41,6 +41,7 @@ async fn a_state_read_of_a_workflow_run_answers_its_detail_and_checks_the_defini
     let state = |expected| ReadWorkflowState {
         run: run_id(id),
         expected,
+        form: ExpectedForm::Any,
     };
     let detail = run(&on, state(ExpectedDefinition::Any))
         .await
@@ -63,6 +64,7 @@ async fn a_state_read_of_an_unknown_run_is_run_not_found_and_of_a_fresh_id_may_s
     let read = |id| ReadWorkflowState {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     };
     assert_eq!(
         refusal_of(&on, read(NO_RUN)).await,
@@ -87,6 +89,7 @@ async fn an_input_read_answers_the_plain_bytes_and_refuses_an_erased_key_and_an_
     let input = |id| ReadWorkflowInput {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     };
     assert_eq!(
         run(&on, input(id)).await.expect("the input").as_bytes(),
@@ -109,6 +112,7 @@ async fn a_steps_read_pages_the_steps_in_order_and_ends_with_no_cursor() {
     let steps = |page| ReadSteps {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         page,
     };
     let first = run(&on, steps(first_page(2))).await.expect("page 1");
@@ -140,6 +144,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
         ReadSteps {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             page: first_page(10),
         },
     )
@@ -150,6 +155,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
     let by_seq = |seq: i32| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         step: StepAddress(StepSelector::BySeq(seq)),
         definition: StepDefinition(NamedTarget {
             kind: NameKind::Task,
@@ -170,6 +176,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
             ReadStep {
                 run: run_id(durable),
                 expected: ExpectedDefinition::Any,
+                form: ExpectedForm::Any,
                 step: StepAddress(StepSelector::BySeq(0)),
                 definition: StepDefinition(NamedTarget {
                     kind: NameKind::Task,
@@ -190,6 +197,7 @@ async fn a_steps_read_refuses_a_cursor_of_another_list_and_an_unbuilt_graph() {
     let steps = |page| ReadSteps {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         page,
     };
     assert_eq!(
@@ -219,6 +227,7 @@ async fn a_step_read_answers_a_node_and_refuses_an_unknown_node_and_another_defi
     let step = |node: &str, kind: NameKind, definition: &str| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId(node.to_owned())),
         definition: StepDefinition(NamedTarget {
             kind,
@@ -251,6 +260,7 @@ async fn a_step_read_before_the_graph_is_built_is_graph_not_built_yet() {
     let read = ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId("a".to_owned())),
         definition: StepDefinition(NamedTarget {
             kind: NameKind::Task,
@@ -268,6 +278,7 @@ async fn a_step_read_of_a_durable_function_run_takes_a_number_and_refuses_a_node
     let step = |selector| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         step: StepAddress(selector),
         definition: StepDefinition(NamedTarget {
             kind: NameKind::Task,
@@ -293,6 +304,7 @@ async fn the_end_hooks_of_an_open_run_are_not_started_and_those_of_an_ended_run_
     let run_hooks = ReadRunEndHooks {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     };
     assert_eq!(
         run(&on, run_hooks).await.expect("the hooks"),
@@ -302,6 +314,7 @@ async fn the_end_hooks_of_an_open_run_are_not_started_and_those_of_an_ended_run_
     let open_hooks = ReadRunEndHooks {
         run: run_id(open),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     };
     assert_eq!(
         run(&on, open_hooks).await.expect("the hooks"),
@@ -317,6 +330,7 @@ async fn the_end_hooks_of_a_step_refuse_each_address_that_names_no_step() {
     let hooks = |run, step| ReadStepEndHooks {
         run: run_id(run),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         step: StepAddress(step),
     };
     assert_eq!(
@@ -353,6 +367,7 @@ async fn a_history_read_pages_the_events_and_refuses_a_cursor_of_another_list() 
     let history = |page| ReadHistory {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         page,
     };
     let all = run(&on, history(first_page(1_000)))
@@ -387,6 +402,7 @@ async fn a_history_read_pages_the_events_and_refuses_a_cursor_of_another_list() 
             ReadHistory {
                 run: run_id(NO_RUN),
                 expected: ExpectedDefinition::Any,
+                form: ExpectedForm::Any,
                 page: first_page(1),
             }
         )
@@ -403,6 +419,7 @@ async fn a_published_read_names_the_value_a_workflow_run_published_or_has_not_ye
     let read = |value: &str| ReadWorkflowPublished {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         value: name_of(value),
     };
     assert_eq!(
@@ -430,6 +447,7 @@ async fn a_published_read_names_the_value_a_workflow_run_published_or_has_not_ye
             ReadWorkflowPublished {
                 run: run_id(NO_RUN),
                 expected: ExpectedDefinition::Any,
+                form: ExpectedForm::Any,
                 value: name_of("status"),
             }
         )

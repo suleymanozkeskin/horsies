@@ -48,9 +48,19 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        '_decoded_or_unreadable',
+        '_unreadable',
         'raises `_UnreadableRecord`: it unwinds the durable body to the wrapper, which reports the unreadable recorded '
         'value through the wake-up end as RECORD_UNREADABLE. A value cannot return through the frames of user code.',
+    ),
+    Boundary(
+        'core/durable.py',
+        'DurableContextEngine._require_readable_records',
+        'raises the kept `_UnreadableRecord` again: a body that took the signal of the record ends at its next call.',
+    ),
+    Boundary(
+        'core/durable.py',
+        'DurableContextEngine.reading',
+        'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
     ),
     Boundary(
         'core/codec.py',
@@ -70,7 +80,8 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/caller_tx.py',
         'make_async_driver_runner._run',
-        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement.',
+        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement. It '
+        'forwards the cancel of the caller too: the caller leaves the call.',
     ),
     Boundary(
         'core/caller_tx.py',
@@ -105,10 +116,21 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/docs_fetcher.py',
+        '_refuse_entries_of_others',
+        'raises `DocsFetchError`: get-docs may not write to the output folder; `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
         '_assemble_output',
         'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
         'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_move_back',
+        'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
     ),
     Boundary(
         'core/worker/preload_main.py',

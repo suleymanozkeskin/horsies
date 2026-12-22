@@ -191,7 +191,7 @@ SELECT y56_check('E4 the end request digest has its own domain: a user dedup key
     AND md5('end request|' || :'r')::uuid <> md5('request id|' || :'r')::uuid);
 SELECT y56_request_end(:'g', '1 minute', uuidv7()) AS e5 \gset
 SELECT y56_check('E5 a graph run refuses the request; no window, no signal', :'e5'
-    = 'refused: GRAPH_RUN_REFUSES_END_REQUEST' AND (SELECT end_window_ends_at IS NULL FROM horsies_workflow_runs WHERE id = :'g')
+    = 'refused: RUN_OF_ANOTHER_DEFINITION' AND (SELECT end_window_ends_at IS NULL FROM horsies_workflow_runs WHERE id = :'g')
     AND NOT EXISTS (SELECT 1 FROM horsies_workflow_run_signals WHERE workflow_run_id = :'g'));
 SELECT y56_check('E6 the request woke the durable run by inbox kind 2 (no command code of its own); the graph run has no item',
     (SELECT count(*) = 1 FROM horsies_workflow_run_inbox WHERE workflow_run_id IN (:'r', :'g') AND kind = 2)

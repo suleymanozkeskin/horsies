@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
 
-from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, record_looked_at
+from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
 from horsies._reasons import HorsiesDefect
 """
 

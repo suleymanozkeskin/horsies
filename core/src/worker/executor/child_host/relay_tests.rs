@@ -210,28 +210,85 @@ async fn a_reply_for_a_call_that_no_longer_waits_is_dropped() {
 }
 
 #[tokio::test]
-async fn a_call_that_the_body_drops_leaves_no_entry_and_gives_its_place_back() {
+async fn a_sent_call_that_the_body_drops_keeps_its_place_until_the_parent_replies() {
     let (relay, mut queued) = relay();
     let handle = relay.attempt_of(occupant());
     let calls: Vec<_> = (0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT)
         .map(|index| spawn_call(&handle, &format!("d{index}")))
         .collect();
+    let mut sent = Vec::new();
     for _ in 0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT {
-        let _frame = next_call(&mut queued).await;
+        sent.push(next_call(&mut queued).await.0);
     }
     for call in calls {
         call.abort();
+        assert!(call.await.is_err(), "the body dropped the call");
     }
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(relay.waiting(), 0);
 
     let again = spawn_call(&handle, "after");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        queued.count(),
+        0,
+        "the parent still counts the calls that the body dropped, so a further call waits in the child"
+    );
+
+    relay.deliver(reply_to(sent[0], answered("late")));
     let (id, _meta) = next_call(&mut queued).await;
     relay.deliver(reply_to(id, answered("after")));
     assert_eq!(
         tokio::time::timeout(WAIT, again).await.unwrap().unwrap(),
         answered("after")
     );
+}
+
+#[tokio::test]
+async fn a_call_that_the_body_drops_before_its_frame_is_queued_gives_its_place_back() {
+    let (writer, mut queued) = FrameWriter::without_thread(1);
+    let relay = ChildRelay::new(writer);
+    let other = relay.attempt_of(AttemptOccupant::Isolated {
+        task_id: Uuid::from_u128(2),
+        claim_generation: 1,
+    });
+    let first = spawn_call(&other, "fills the lane");
+    while queued.count() == 0 {
+        tokio::task::yield_now().await;
+    }
+
+    let handle = relay.attempt_of(occupant());
+    let calls: Vec<_> = (0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT)
+        .map(|index| spawn_call(&handle, &format!("n{index}")))
+        .collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for call in calls {
+        call.abort();
+        assert!(call.await.is_err(), "the body dropped the call");
+    }
+    assert_eq!(relay.waiting(), 1, "only the call of the other run is held");
+
+    let (first_id, _meta) = next_call(&mut queued).await;
+    let again = spawn_call(&handle, "after");
+    let (id, meta) = next_call(&mut queued).await;
+    assert!(meta.contains(r#""tag":"after""#), "{meta}");
+    relay.deliver(reply_to(first_id, answered("first")));
+    relay.deliver(reply_to(id, answered("after")));
+    assert_eq!(
+        tokio::time::timeout(WAIT, again).await.unwrap().unwrap(),
+        answered("after")
+    );
+    let _first = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_calls_that_a_body_dropped_leave_the_table_when_its_attempt_is_gone() {
+    let (relay, mut queued) = relay();
+    let handle = relay.attempt_of(occupant());
+    let call = spawn_call(&handle, "dropped");
+    let _frame = next_call(&mut queued).await;
+    call.abort();
+    assert!(call.await.is_err(), "the body dropped the call");
+    drop(handle);
+    assert_eq!(relay.waiting(), 0);
 }
 
 async fn defect_of_call(

@@ -20,6 +20,7 @@ use crate::link::{built_in_code_of_core, defect, narrowed};
 use crate::mirror;
 use crate::outcomes::{CommandApplied, NotCompleted, StepError};
 use crate::reasons::*;
+use crate::run_ops::StoredErrorUnread;
 use crate::runs::*;
 
 /// `CommandApplied` of a core command answer.
@@ -241,14 +242,6 @@ pub(crate) fn workflow_run_state_of(state: &PublicWorkflowRunState) -> WorkflowR
 // Ends
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The one end of a run that is not a value or a declared error, as an end reason `N` (`NotCompleted`).
-pub(crate) fn not_completed_of<N: EndReasonWire>(call: &str, wire: EndWire) -> NotCompleted<N> {
-    match N::from_wire(wire) {
-        Ok(reason) => NotCompleted { reason },
-        Err(cause) => defect(call.to_owned(), cause),
-    }
-}
-
 /// How a stored end reads: the value, the data of the declared error, or the end that gives `NotCompleted`.
 pub(crate) enum EndRead {
     Value(DecodedValue),
@@ -294,6 +287,21 @@ fn returned_failed_outcome_end(
     }
 }
 
+/// The end with the declared error `code` and its stored data. The core stores the code with no data when the data is
+/// over the stored value limit.
+pub(crate) fn declared_end(code: &str, data: Option<&DecodedValue>) -> EndRead {
+    match data {
+        Some(DecodedValue::Erased(_)) => EndRead::Erased,
+        Some(data) => EndRead::Declared {
+            code: code.to_owned(),
+            data: data.clone(),
+        },
+        None => EndRead::Unreadable(format!(
+            "the declared error `{code}` is stored with no data: its data was over the stored value limit"
+        )),
+    }
+}
+
 /// The end of a task run.
 pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
     use horsies_core::catalog::RunEndKind as Kind;
@@ -307,17 +315,9 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
             ),
         },
         Kind::Failed => match &end.cause {
-            CoreEndCause::DeclaredError(code) => match &end.error_data {
-                Some(DecodedValue::Erased(_)) => EndRead::Erased,
-                Some(data) => EndRead::Declared {
-                    code: code.code.as_str().to_owned(),
-                    data: data.clone(),
-                },
-                None => defect(
-                    "wait".to_owned(),
-                    "a declared error holds no data".to_owned(),
-                ),
-            },
+            CoreEndCause::DeclaredError(code) => {
+                declared_end(code.code.as_str(), end.error_data.as_ref())
+            }
             CoreEndCause::BuiltIn(code) => {
                 let client_code = built_in_code_of_core(*code);
                 if client_code == BuiltInCode::FailedOutcomeReturned {
@@ -396,17 +396,7 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
                     *ended_at,
                 );
             }
-            match data {
-                Some(DecodedValue::Erased(_)) => EndRead::Erased,
-                Some(data) => EndRead::Declared {
-                    code: code.clone(),
-                    data: data.clone(),
-                },
-                None => defect(
-                    "wait".to_owned(),
-                    "a declared workflow error holds no data".to_owned(),
-                ),
-            }
+            declared_end(code, data.as_ref())
         }
         PublicWorkflowRunEnd::SystemFailure {
             code,
@@ -464,17 +454,7 @@ pub(crate) fn step_end_read(
                     ended_at,
                 );
             }
-            match data {
-                Some(DecodedValue::Erased(_)) => EndRead::Erased,
-                Some(data) => EndRead::Declared {
-                    code: code.clone(),
-                    data: data.clone(),
-                },
-                None => defect(
-                    "step".to_owned(),
-                    "a declared step error holds no data".to_owned(),
-                ),
-            }
+            declared_end(code, data.as_ref())
         }
         PublicStepOutcome::SystemFailure { code, message } => {
             EndRead::Other(EndWire::SystemFailure {
@@ -509,38 +489,42 @@ pub(crate) fn step_end_read(
                 released_at: *released_at,
             })
         }
-        PublicStepOutcome::SignalConsumed { .. } => defect(
-            "step".to_owned(),
-            format!("a step of a definition has the outcome {outcome:?}"),
-        ),
+        PublicStepOutcome::SignalConsumed { payload, .. } => match payload {
+            Some(DecodedValue::Erased(_)) => EndRead::Erased,
+            Some(payload) => EndRead::Value(payload.clone()),
+            None => EndRead::Value(DecodedValue::Decoded(b"null".to_vec())),
+        },
     }
 }
 
 /// The result of an end read for a value type `T` and a declared error `E`: the value, the declared error, the end
-/// reason, or the fact that a value was erased.
+/// reason, or the fact that a value was erased or does not read.
 pub(crate) enum EndResult<T, E, N> {
     Outcome(Result<T, StepError<E, N>>),
     Erased,
     Unreadable(String),
+    /// The end is a declared error with this code, which the error type `E` does not name.
+    UnknownErrorCode(String),
+    /// The end has a reason that the reason set `N` does not list; the text names it.
+    OutsideReasons(String),
 }
 
-/// Reads an end with the readers of its types. A stored value or error that does not read as its type is a defect:
-/// the types of a ref come from the definition that wrote the value.
+/// Reads an end with the readers of its types, for `call`: the subject of an end reason names it. A stored value or
+/// error that does not read as its type is [`EndResult::Unreadable`]: another version of the definition wrote it.
 pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
-    call: &str,
+    call: CallName,
     end: EndRead,
     read_value: fn(&[u8]) -> Result<T, String>,
-    read_error: fn(&str, &str) -> Result<E, String>,
+    read_error: fn(&str, &str) -> Result<E, StoredErrorUnread>,
 ) -> EndResult<T, E, N> {
     match end {
         EndRead::Erased => EndResult::Erased,
         EndRead::Unreadable(cause) => EndResult::Unreadable(cause),
         EndRead::Value(DecodedValue::Decoded(bytes)) => match read_value(&bytes) {
             Ok(value) => EndResult::Outcome(Ok(value)),
-            Err(cause) => defect(
-                call.to_owned(),
-                format!("a stored value does not read as its type: {cause}"),
-            ),
+            Err(cause) => EndResult::Unreadable(format!(
+                "the stored value does not read as its type: {cause}"
+            )),
         },
         EndRead::Value(DecodedValue::Erased(_)) => EndResult::Erased,
         EndRead::Declared {
@@ -548,18 +532,21 @@ pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
             data: DecodedValue::Decoded(bytes),
         } => match read_error(&code, &String::from_utf8_lossy(&bytes)) {
             Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
-            Err(cause) => defect(
-                call.to_owned(),
-                format!("a stored error does not read as its type: {cause}"),
-            ),
+            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code),
+            Err(StoredErrorUnread::DataUnreadable(cause)) => EndResult::Unreadable(format!(
+                "the stored error `{code}` does not read as its type: {cause}"
+            )),
         },
         EndRead::Declared {
             data: DecodedValue::Erased(_),
             ..
         } => EndResult::Erased,
-        EndRead::Other(wire) => {
-            EndResult::Outcome(Err(StepError::NotCompleted(not_completed_of(call, wire))))
-        }
+        EndRead::Other(wire) => match N::from_wire(wire) {
+            Ok(reason) => EndResult::Outcome(Err(StepError::NotCompleted(NotCompleted {
+                reason: reason.read_by(call),
+            }))),
+            Err(cause) => EndResult::OutsideReasons(cause),
+        },
     }
 }
 
@@ -575,30 +562,32 @@ fn ended_by_of(ended_by: Option<horsies_core::catalog::EndedBy>) -> EndedBy {
 }
 
 /// The data state of a declared error in an attempt: no data, encoded data, or data erased by retention.
-fn attempt_error_data_of(error_data: &Option<DecodedValue>) -> EncodedErrorData {
+///
+/// Errors: why the stored bytes are no UTF-8 text. A value codec of the app that has another key gives such bytes.
+fn attempt_error_data_of(error_data: &Option<DecodedValue>) -> Result<EncodedErrorData, String> {
     match error_data {
-        None => EncodedErrorData::NoData,
-        Some(DecodedValue::Erased(_)) => EncodedErrorData::Erased(ErrorDataErased),
+        None => Ok(EncodedErrorData::NoData),
+        Some(DecodedValue::Erased(_)) => Ok(EncodedErrorData::Erased(ErrorDataErased)),
         Some(DecodedValue::Decoded(bytes)) => match String::from_utf8(bytes.clone()) {
-            Ok(text) => EncodedErrorData::Encoded(EncodedValue {
+            Ok(text) => Ok(EncodedErrorData::Encoded(EncodedValue {
                 size_bytes: bytes.len() as u64,
                 text,
-            }),
-            Err(_) => defect(
-                "attempts".to_owned(),
-                "the stored data of a declared error is not UTF-8 text".to_owned(),
-            ),
+            })),
+            Err(cause) => Err(format!(
+                "the stored data of a declared error is no UTF-8 text: {cause}"
+            )),
         },
     }
 }
 
-fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd {
-    match &entry.cause {
+/// How an attempt ended. Errors: why the data of its error does not read.
+fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> Result<AttemptEnd, String> {
+    let end = match &entry.cause {
         CoreEndCause::NoCause => AttemptEnd::Completed { ended_at },
         CoreEndCause::DeclaredError(code) => AttemptEnd::Failed {
             error: EncodedError {
                 code: code.code.as_str().to_owned(),
-                data: attempt_error_data_of(&entry.error_data),
+                data: attempt_error_data_of(&entry.error_data)?,
             },
             ended_at,
         },
@@ -621,13 +610,16 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
             ended_by: ended_by_of(entry.ended_by),
             ended_at,
         },
-    }
+    };
+    Ok(end)
 }
 
 /// The facts of one attempt: open while the attempt is live, released at a drain, or ended. A row of the attempts read
 /// always has a worker and a claim time; the read does not list an attempt that no worker claimed. A row without one
 /// is a defect of the core.
-pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
+///
+/// Errors: why the data of the error of the attempt does not read.
+pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> Result<AttemptFacts, String> {
     let number = narrowed::<_, u32>("attempts", entry.attempt);
     let Some(worker_id) = entry.worker_id else {
         defect(
@@ -644,13 +636,13 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
         )
     };
     match entry.status {
-        TaskAttemptEntryStatus::Live(_) => AttemptFacts::Open(AttemptOpen {
+        TaskAttemptEntryStatus::Live(_) => Ok(AttemptFacts::Open(AttemptOpen {
             number,
             worker,
             claims,
             claimed_at,
             began_at: entry.began_at,
-        }),
+        })),
         TaskAttemptEntryStatus::ReleasedAtDrain => {
             let (Some(began_at), Some(released_at)) = (entry.began_at, entry.ended_at) else {
                 defect(
@@ -660,14 +652,14 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
                     ),
                 )
             };
-            AttemptFacts::ReleasedAtDrain(AttemptReleasedAtDrain {
+            Ok(AttemptFacts::ReleasedAtDrain(AttemptReleasedAtDrain {
                 number,
                 worker,
                 claims,
                 claimed_at,
                 began_at,
                 released_at,
-            })
+            }))
         }
         TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
             let Some(ended_at) = entry.ended_at else {
@@ -676,7 +668,7 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
                     "an ended attempt record is missing ended_at".to_owned(),
                 )
             };
-            AttemptFacts::Ended(AttemptEnded {
+            Ok(AttemptFacts::Ended(AttemptEnded {
                 number,
                 worker,
                 claims,
@@ -685,8 +677,8 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
                 ended_how: entry.ended_how.map(built_in_code_of_core),
                 exit_kind: entry.exit_kind.map(mirror::child_process_exit_kind_of_core),
                 exit_value: entry.exit_value,
-                end: attempt_end_of(entry, ended_at),
-            })
+                end: attempt_end_of(entry, ended_at)?,
+            }))
         }
     }
 }
@@ -894,7 +886,8 @@ mod attempt_tests {
 
     #[test]
     fn a_drain_release_row_reads_as_an_attempt_released_at_a_drain_with_its_release_time() {
-        let facts = attempt_facts_of(&row(TaskAttemptEntryStatus::ReleasedAtDrain));
+        let facts = attempt_facts_of(&row(TaskAttemptEntryStatus::ReleasedAtDrain))
+            .expect("the attempt reads");
         match &facts {
             AttemptFacts::ReleasedAtDrain(released) => {
                 assert_eq!(released.number, 1);
@@ -962,7 +955,8 @@ mod attempt_tests {
     fn an_attempt_ended_by_a_passed_deadline_reads_with_its_deadline_cause() {
         let ended = attempt_facts_of(&final_row_ended_by(CoreEndCause::Deadline(
             horsies_core::catalog::DeadlineCause::DeadlinePassedWaitingForLimitPlace,
-        )));
+        )))
+        .expect("the attempt reads");
         assert_eq!(
             ended.to_string(),
             "ENDED BY_HORSIES DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -973,7 +967,8 @@ mod attempt_tests {
     fn an_attempt_ended_by_a_built_in_code_reads_with_that_code() {
         let ended = attempt_facts_of(&final_row_ended_by(CoreEndCause::BuiltIn(
             horsies_core::catalog::BuiltInCode::TaskStuck,
-        )));
+        )))
+        .expect("the attempt reads");
         assert_eq!(ended.to_string(), "ENDED BY_HORSIES TASK_STUCK");
     }
 
@@ -990,13 +985,13 @@ mod attempt_tests {
 
     #[test]
     fn a_failed_attempt_keeps_its_error_data_state_encoded_erased_or_absent() {
-        assert_eq!(attempt_error_data_of(&None), EncodedErrorData::NoData);
+        assert_eq!(attempt_error_data_of(&None), Ok(EncodedErrorData::NoData));
         assert_eq!(
             attempt_error_data_of(&Some(DecodedValue::Decoded(br#"{"cents":5}"#.to_vec()))),
-            EncodedErrorData::Encoded(EncodedValue {
+            Ok(EncodedErrorData::Encoded(EncodedValue {
                 text: r#"{"cents":5}"#.to_owned(),
                 size_bytes: 11,
-            })
+            }))
         );
         let erased = DecodedValue::Erased(horsies_core::values::ValueErased {
             role: horsies_core::values::CodecRole::ErrorData,
@@ -1004,7 +999,14 @@ mod attempt_tests {
         });
         assert_eq!(
             attempt_error_data_of(&Some(erased)),
-            EncodedErrorData::Erased(ErrorDataErased)
+            Ok(EncodedErrorData::Erased(ErrorDataErased))
         );
+    }
+
+    #[test]
+    fn error_data_of_an_attempt_that_is_no_text_is_unreadable_not_a_defect() {
+        let cause = attempt_error_data_of(&Some(DecodedValue::Decoded(vec![0xff, 0xfe])))
+            .expect_err("the bytes start no UTF-8 sequence");
+        assert!(cause.contains("no UTF-8 text"), "{cause}");
     }
 }

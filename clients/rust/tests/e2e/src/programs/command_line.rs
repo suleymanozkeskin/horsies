@@ -18,6 +18,8 @@ pub const WORKER_VARIABLE: &str = "E2E_CLI_WORKER";
 pub const NO_WORKER: &str = "none";
 /// The value of [`WORKER_VARIABLE`] for [`WorkerChoice::SharedAndIsolated`].
 pub const SHARED_AND_ISOLATED: &str = "shared_and_isolated";
+/// The value of [`WORKER_VARIABLE`] for [`WorkerChoice::RepeatedTaskName`].
+pub const REPEATED_TASK_NAME: &str = "repeated_task_name";
 /// The name of the worker of the program.
 const WORKER_NAME: &str = "cli-e2e";
 /// The isolated child processes of [`WorkerChoice::SharedAndIsolated`]: one is enough for one isolated task.
@@ -63,6 +65,25 @@ impl Task for IsolatedPing {
     }
 }
 
+/// A second task with the name of [`Ping`]: definitions that hold both have a problem.
+pub struct PingAgain;
+
+#[horsies::task]
+impl Task for PingAgain {
+    const NAME: &'static str = "cli_e2e_ping";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, TASK_TIMEOUT)
+    }
+
+    async fn run(_attempt: Attempt, input: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
 /// The worker of the program, by the value of [`WORKER_VARIABLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerChoice {
@@ -73,6 +94,9 @@ pub enum WorkerChoice {
     /// [`SHARED_AND_ISOLATED`]: an isolated child process beside the shared ones; the definitions hold [`Ping`] and
     /// [`IsolatedPing`].
     SharedAndIsolated,
+    /// [`REPEATED_TASK_NAME`]: the worker of [`WorkerChoice::SharedAsync`], and definitions with a problem ([`Ping`]
+    /// and [`PingAgain`] have one name).
+    RepeatedTaskName,
 }
 
 impl WorkerChoice {
@@ -81,6 +105,7 @@ impl WorkerChoice {
         match value {
             Some(NO_WORKER) => WorkerChoice::NoWorker,
             Some(SHARED_AND_ISOLATED) => WorkerChoice::SharedAndIsolated,
+            Some(REPEATED_TASK_NAME) => WorkerChoice::RepeatedTaskName,
             Some(_) | None => WorkerChoice::SharedAsync,
         }
     }
@@ -91,6 +116,7 @@ pub fn definitions(choice: WorkerChoice) -> Definitions {
     match choice {
         WorkerChoice::NoWorker | WorkerChoice::SharedAsync => Definitions::new().task::<Ping>(),
         WorkerChoice::SharedAndIsolated => Definitions::new().task::<Ping>().task::<IsolatedPing>(),
+        WorkerChoice::RepeatedTaskName => Definitions::new().task::<Ping>().task::<PingAgain>(),
     }
 }
 
@@ -99,7 +125,9 @@ pub fn config(choice: WorkerChoice, database_url: &str) -> Config {
     let config = Config::new(Database::new(database_url));
     match choice {
         WorkerChoice::NoWorker => config,
-        WorkerChoice::SharedAsync => config.worker(shared_async_worker(WORKER_NAME)),
+        WorkerChoice::SharedAsync | WorkerChoice::RepeatedTaskName => {
+            config.worker(shared_async_worker(WORKER_NAME))
+        }
         WorkerChoice::SharedAndIsolated => config.worker(mixed_worker_seats(
             WORKER_NAME,
             ISOLATED_PROCESSES,

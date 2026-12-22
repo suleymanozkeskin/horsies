@@ -100,12 +100,20 @@ static OWED_COLUMNS: &[CallerColumn] = &[
     column("caller_transaction", CallerType::Int8),
 ];
 
-/// Inserts the task runs and their feed event of an inline send. The columns
-/// that an array cannot hold as `NULL` come as a value array and a presence
-/// array (`1` present, `0` absent): the caller contract has no `NULL`
+/// Inserts the task runs of an inline send, their queue entries and their feed
+/// event, in one statement: a caller that drops the call (a timeout) and then
+/// commits stores all of them or none of them, never a run that no worker
+/// finds.
+///
+/// The entry of an unlimited run is claimable (state `1`); the entry of a
+/// limited run waits in state `7` until its due time. `$26` is the database
+/// clock of the call: the time at which a waiting entry was parked.
+///
+/// The columns that an array cannot hold as `NULL` come as a value array and a
+/// presence array (`1` present, `0` absent): the caller contract has no `NULL`
 /// elements in an array.
-static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
-    "enqueue_caller_insert_task_runs_and_feed",
+static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::new(
+    "enqueue_caller_insert_task_runs_queue_and_feed",
     "WITH inserted AS ( \
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
@@ -142,6 +150,34 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at, \
                    rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
+     ), queued AS ( \
+         INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+             lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+             begun_at, stop_requested_at, deadline, route_id, worker_id, \
+             task_name_id, run_limit_id, priority, state, attempt, claims, \
+             origin, suspect_count, stop_cause, retention_class_id, \
+             queue_stripe, cluster_stripe \
+         ) \
+         SELECT \
+             q.task_run_id, NULL, CASE WHEN q.limited = 1 THEN q.limit_key_digest END, q.due_at, \
+             CASE WHEN q.limited = 1 THEN q.due_at END, \
+             NULL, NULL, CASE WHEN q.limited = 1 THEN $26::timestamptz END, NULL, NULL, \
+             NULL, NULL, CASE WHEN q.has_deadline = 1 THEN q.deadline END, q.route_id, NULL, \
+             q.task_name_id, CASE WHEN q.limited = 1 THEN q.run_limit_id END, q.priority, \
+             CASE WHEN q.limited = 1 THEN 7::smallint ELSE 1::smallint END, 1::smallint, 0::smallint, \
+             $21::smallint, 0::smallint, NULL, q.retention_class_id, \
+             NULL, NULL \
+         FROM unnest( \
+             $1::uuid[], $2::smallint[], $3::uuid[], $8::timestamptz[], $9::smallint[], \
+             $10::timestamptz[], $11::integer[], $12::integer[], $14::integer[], $15::smallint[], \
+             $17::smallint[] \
+         ) AS q( \
+             task_run_id, limited, limit_key_digest, due_at, has_deadline, \
+             deadline, task_name_id, route_id, run_limit_id, priority, \
+             retention_class_id \
+         ) \
+         ORDER BY q.task_run_id \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -188,55 +224,7 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Uuid,
         ParameterType::Int4,
-    ],
-);
-
-/// Inserts the attempt queue entries of an inline send: an entry of an
-/// unlimited run is claimable (state `1`); an entry of a limited run waits in
-/// state `7` until its due time.
-static CALLER_INSERT_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
-    "enqueue_caller_insert_attempt_queue",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
-         task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
-         lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
-         begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
-         origin, suspect_count, stop_cause, retention_class_id, \
-         queue_stripe, cluster_stripe \
-     ) \
-     SELECT \
-         u.task_run_id, NULL, CASE WHEN u.limited = 1 THEN u.limit_key_digest END, u.due_at, \
-         CASE WHEN u.limited = 1 THEN u.due_at END, \
-         NULL, NULL, CASE WHEN u.limited = 1 THEN $12::timestamptz END, NULL, NULL, \
-         NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline END, u.route_id, NULL, \
-         u.task_name_id, CASE WHEN u.limited = 1 THEN u.run_limit_id END, u.priority, \
-         CASE WHEN u.limited = 1 THEN 7::smallint ELSE 1::smallint END, 1::smallint, 0::smallint, \
-         $13::smallint, 0::smallint, NULL, u.retention_class_id, \
-         NULL, NULL \
-     FROM unnest( \
-         $1::uuid[], $2::smallint[], $3::uuid[], $4::timestamptz[], $5::smallint[], \
-         $6::timestamptz[], $7::integer[], $8::integer[], $9::integer[], $10::smallint[], \
-         $11::smallint[] \
-     ) AS u( \
-         task_run_id, limited, limit_key_digest, due_at, has_deadline, \
-         deadline, route_id, task_name_id, run_limit_id, priority, \
-         retention_class_id \
-     ) \
-     ORDER BY u.task_run_id",
-    &[
-        ParameterType::UuidArray,
-        ParameterType::Int2Array,
-        ParameterType::UuidArray,
-        ParameterType::TimestamptzArray,
-        ParameterType::Int2Array,
-        ParameterType::TimestamptzArray,
-        ParameterType::Int4Array,
-        ParameterType::Int4Array,
-        ParameterType::Int4Array,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
         ParameterType::Timestamptz,
-        ParameterType::Int2,
     ],
 );
 
@@ -505,8 +493,8 @@ async fn load_route_map<T: CallerTransaction>(
     Ok(map)
 }
 
-/// The values that the two inserts of an inline send bind, one entry for each
-/// item, in item order.
+/// The values that the insert of an inline send binds, one entry for each item,
+/// in item order.
 struct InsertColumns {
     ids: Vec<Uuid>,
     limited: Vec<i16>,
@@ -595,7 +583,8 @@ impl InsertColumns {
     }
 }
 
-/// Inserts the task runs with their feed event, then the queue entries.
+/// Inserts the task runs with their queue entries and their feed event, in one
+/// statement.
 async fn insert_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     columns: InsertColumns,
@@ -604,22 +593,7 @@ async fn insert_rows<T: CallerTransaction>(
     durable_sender: Option<crate::broker::enqueue_task::DurableSendLineage>,
     db_now: DateTime<Utc>,
 ) -> Result<(), CallerCallError> {
-    let queue_values = vec![
-        param(columns.ids.clone()),
-        param(columns.limited.clone()),
-        param(columns.limit_keys.clone()),
-        param(columns.due_ats.clone()),
-        param(columns.has_deadline.clone()),
-        param(columns.deadlines.clone()),
-        param(columns.route_ids.clone()),
-        param(columns.task_name_ids.clone()),
-        param(columns.run_limit_ids.clone()),
-        param(columns.priorities.clone()),
-        param(columns.classes.clone()),
-        param(db_now),
-        param(origin),
-    ];
-    let run_values = vec![
+    let values = vec![
         param(columns.ids),
         param(columns.limited),
         param(columns.limit_keys),
@@ -645,21 +619,15 @@ async fn insert_rows<T: CallerTransaction>(
         param_opt(lineage.map(|l| l.rerun_root_task_run_id)),
         param_opt(durable_sender.map(|d| d.sent_by_workflow_run_id)),
         param_opt(durable_sender.map(|d| d.sent_by_step_seq)),
+        param(db_now),
     ];
-    let runs = CallerStatement::with_shape(
-        &CALLER_INSERT_TASK_RUNS_AND_FEED,
-        run_values,
+    let insert = CallerStatement::with_shape(
+        &CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED,
+        values,
         &[],
         RowShape::NoRows,
     )?;
-    let _rows = run.execute(&runs).await?;
-    let queue = CallerStatement::with_shape(
-        &CALLER_INSERT_ATTEMPT_QUEUE,
-        queue_values,
-        &[],
-        RowShape::NoRows,
-    )?;
-    let _rows = run.execute(&queue).await?;
+    let _feed_rows = run.execute(&insert).await?;
     Ok(())
 }
 
@@ -704,8 +672,11 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
         build(&LOAD_TASK_REGISTRATIONS, TASK_COLUMNS, at_most),
         build(&LOAD_QUEUES_BY_NAME, QUEUE_COLUMNS, at_most),
         build(&LOAD_ATTEMPT_ROUTES, ROUTE_COLUMNS, at_most),
-        build(&CALLER_INSERT_TASK_RUNS_AND_FEED, &[], RowShape::NoRows),
-        build(&CALLER_INSERT_ATTEMPT_QUEUE, &[], RowShape::NoRows),
+        build(
+            &CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED,
+            &[],
+            RowShape::NoRows,
+        ),
         build(&CALLER_OWE_NOTICES, OWED_COLUMNS, RowShape::One),
     ]
 }

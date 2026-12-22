@@ -15,11 +15,14 @@ def exception_message(exc: BaseException) -> str:
 
     A pydantic `ValidationError` names the field of each problem and the rule it broke; it never holds the refused value
     (the value may be a secret and its size has no bound). Any other exception gives its own `str`: its text is the
-    author's own words.
+    author's own words. When its `__str__` raises, the text says so, and the end keeps the type of the exception.
     """
     if isinstance(exc, ValueError) and _is_model_refusal(exc):
         return f'validation failed: {model_problems(exc)}'
-    return str(exc)
+    try:
+        return str(exc)
+    except Exception as unreadable:
+        return f'<exception __str__ failed: {type(unreadable).__name__}>'
 
 
 def exception_end_text(exc: BaseException) -> str:

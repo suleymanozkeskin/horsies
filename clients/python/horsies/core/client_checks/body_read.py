@@ -12,6 +12,7 @@ from typing import Final
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._catalog.defaults import BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES
+from horsies._sites import SourceSite, function_site, normalize_file
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem
 
 
@@ -76,6 +77,38 @@ def read_body(fn: Callable[..., object]) -> BodyRead:
     return BodySourceNotAvailable(cause='the source holds no function definition')
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class BodyPlace:
+    """Where the source of a function stands in its file. A node of the tree of `read_body` gets its place from it: that
+    tree starts at line 1 and has no indent."""
+
+    file: str
+    first_line: int
+    lines: tuple[str, ...]
+    indent: int
+
+    def site_of(self, node: ast.expr | ast.stmt | ast.ExceptHandler) -> SourceSite:
+        """The line and the column of the node in the file, both from 1. `ast` counts a column in bytes of UTF-8."""
+        row = self.lines[node.lineno - 1] if node.lineno <= len(self.lines) else ''
+        before = row[self.indent :].encode('utf-8')[: node.col_offset].decode('utf-8', errors='ignore')
+        return self.file, self.first_line + node.lineno - 1, self.indent + len(before) + 1
+
+
+def body_place(fn: Callable[..., object]) -> BodyPlace | None:
+    """The place of the source of `fn`, or `None` when it cannot be read."""
+    try:
+        lines, first_line = inspect.getsourcelines(fn)
+        file = inspect.getsourcefile(fn)
+    # kein-slop: ignore[no-swallowed-failure] -- `None` is the named state "no readable source"; `read_body` reports the cause
+    except (OSError, TypeError):
+        return None
+    if file is None or not lines:
+        return None
+    source = ''.join(lines)
+    removed = len(lines[0]) - len(textwrap.dedent(source).split('\n', 1)[0] + '\n')
+    return BodyPlace(file=normalize_file(file), first_line=first_line, lines=tuple(lines), indent=max(0, removed))
+
+
 def parse_function_tree(fn: Callable[..., object]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     match read_body(fn):
         case BodyParsed(tree=tree):
@@ -94,9 +127,10 @@ def body_unreadable_problems(function: Callable[..., object], subject: HostSubje
         case BodyParsed():
             return []
         case BodySourceNotAvailable(cause=cause):
-            return [host_problem(CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE, subject, f'the body cannot be read: {cause}')]
+            detail = f'the body cannot be read: {cause}'
+            return [host_problem(CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE, subject, detail, function_site(function))]
         case BodyScanBoundReached(bound=bound, detail=detail):
-            return [host_problem(CheckProblemCode.BODY_SCAN_BOUND_REACHED, subject, f'{bound}: {detail}')]
+            return [host_problem(CheckProblemCode.BODY_SCAN_BOUND_REACHED, subject, f'{bound}: {detail}', function_site(function))]
 
 
 HOST_FINDING_CODES: Final[frozenset[str]] = frozenset(

@@ -83,8 +83,8 @@ pub(crate) use environment::PASSWORD_FILE_NAME;
 pub(crate) use failure::IN_FAILED_SQL_TRANSACTION;
 pub use failure::{
     classify_transient_or_deploy, error_scope, is_undefined_table, sqlstate_code_transience,
-    sqlstate_transience, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure,
-    DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
+    sqlstate_transience, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
     SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };

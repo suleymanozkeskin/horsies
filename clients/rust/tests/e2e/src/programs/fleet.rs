@@ -146,8 +146,19 @@ macro_rules! define_checkpoint {
     };
 }
 
+/// One program. The check of the definitions reads every step call that stands in a body, so a program holds only the
+/// call of the checkpoint that it makes: an inline step or a queued step.
 macro_rules! fleet_program {
-    ($module:ident, $execution:expr, $supervisor_signals:tt, $inline_checkpoint:tt) => {
+    ($module:ident, $execution:expr, $supervisor_signals:tt, true) => {
+        fleet_program!(@program $module, $execution, $supervisor_signals, true, run_inline_step, inline_call);
+    };
+    ($module:ident, $execution:expr, $supervisor_signals:tt, false) => {
+        fleet_program!(@program $module, $execution, $supervisor_signals, false, run_step, call);
+    };
+    (
+        @program $module:ident, $execution:expr, $supervisor_signals:tt, $inline_checkpoint:tt,
+        $run_checkpoint:ident, $checkpoint_call:ident
+    ) => {
         pub mod $module {
             use super::*;
 
@@ -350,12 +361,9 @@ macro_rules! fleet_program {
                             Err(failure) => return Err(failure.into()),
                         }
                     }
-                    let step_result = if $inline_checkpoint {
-                        ctx.run_inline_step(Checkpoint::inline_call(value.clone()))
-                            .await
-                    } else {
-                        ctx.run_step(Checkpoint::call(value.clone())).await
-                    };
+                    let step_result = ctx
+                        .$run_checkpoint(Checkpoint::$checkpoint_call(value.clone()))
+                        .await;
                     match step_result {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),

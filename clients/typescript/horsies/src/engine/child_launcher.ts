@@ -4,7 +4,10 @@
 //
 // A child tells the addon that it is a child before the module import: the first core call of the child then starts
 // the runtime with the shape of a child of the core host, not with the shape of a producer process.
+//
+// From here until the child host starts, a program that throws or ends reports its cause to the worker (`watchBoot`).
 
+import { watchBoot } from "./child_boot_failure.ts";
 import { recordChildProcessState, takeChildMarker } from "./child_process_state.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 
@@ -12,5 +15,6 @@ const state = takeChildMarker(process.argv, process.ppid);
 
 if (state !== undefined) {
   recordChildProcessState(state);
+  watchBoot(state);
   unwrapSync("markChildProcess", () => getAddon().markChildProcess());
 }

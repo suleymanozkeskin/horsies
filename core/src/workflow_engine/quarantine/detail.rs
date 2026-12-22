@@ -155,8 +155,9 @@ pub enum UnreadableRecord {
     RecordedCall,
     /// The stored answer of a wait step.
     WaitAnswer,
-    /// A value of the run (a step output, a published value, a recorded value)
-    /// that the codec did not encode for storage.
+    /// A value of the run (a step input or output, a published value, a
+    /// recorded value, a signal payload, a reply) that the codec did not encode
+    /// for storage.
     ValueToStore,
     /// A row that the engine keeps for the run, or the answer of one of its
     /// statements, that breaks the contract of its reader.

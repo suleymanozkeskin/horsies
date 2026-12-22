@@ -668,6 +668,14 @@ async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> QuarantineId {
     QuarantineId::from_event_seq(seq)
 }
 
+/// Unblocks the quarantined run `run`, as an operator does.
+pub(super) async fn unblock(fx: &DurableFixture, run: Uuid) {
+    let quarantine = quarantine_of(fx, run).await;
+    let _answer = operator_command(fx, run, WorkflowRunCommandAction::Unblock { quarantine })
+        .await
+        .expect("the unblock applies");
+}
+
 /// The state, the intended end and the quarantine reason of `run`.
 async fn standing_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>, Option<i16>) {
     let row = fx
@@ -727,14 +735,7 @@ async fn a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command() {
             None
         )
     );
-    let quarantine = quarantine_of(&fx, unblocked).await;
-    operator_command(
-        &fx,
-        unblocked,
-        WorkflowRunCommandAction::Unblock { quarantine },
-    )
-    .await
-    .expect("the unblock applies");
+    unblock(&fx, unblocked).await;
     assert_eq!(
         standing_of(&fx, unblocked).await,
         (WorkflowRunState::Active.to_db_code(), None, None)

@@ -25,7 +25,7 @@ use super::value_failure::{value_failure, ValueFailure};
 use super::RelayError;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::TaskReadError;
+use crate::broker::history_reads::{read_task_run_definition, TaskReadError};
 use crate::broker::outbox::call_names::{
     decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_start_batch,
     decode_outbox_task_rerun, decode_outbox_task_send, decode_outbox_task_send_batch,
@@ -37,13 +37,14 @@ use crate::broker::outbox::{
     HeldSignalCommand, HeldSignalValues, TaskRerunCommandPayload, WorkflowRerunCommand,
 };
 use crate::broker::registries::WorkflowForm;
+use crate::broker::workflow_reads::{read_workflow_run_definition, WorkflowReadOutcome};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
     PreparedTaskSendBatch, SendValidationError, TaskSendItem,
 };
 use crate::core::history::identity::fingerprint::task_request_digest;
-use crate::core::history::reads::TaskAbsenceReason;
+use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
 use crate::core::history::rerun::{
     prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, retention_class_of_rerun,
     to_rerun_command_payload, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
@@ -394,7 +395,8 @@ fn rerun_refusal_by_code<E: RefusalOf + std::fmt::Display>(error: E) -> ResolveE
     }
 }
 
-/// What `error` does to the task rerun of a row. Pure.
+/// What `error` does to the task rerun of a row. A failed read of the source is
+/// a failure of the database: the call stays queued for the next pass. Pure.
 fn map_task_rerun_error(error: TaskRerunError) -> ResolveError {
     match error {
         TaskRerunError::Broker(broker) | TaskRerunError::Read(TaskReadError::Broker(broker)) => {
@@ -461,6 +463,58 @@ fn map_rerun_limit_error(error: RerunLimitError) -> ResolveError {
     }
 }
 
+/// Refuses the rerun `command` when its source is a run of another task than
+/// the ref of the call named (`None`: a ref made from an id names no task). An
+/// absent source is no refusal here: the read of the source gives the reason.
+async fn check_rerun_task(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &OutboxTaskRerun,
+) -> Result<(), ResolveError> {
+    let Some(named) = &command.source_task_name else {
+        return Ok(());
+    };
+    let source = command.source_task_run_id;
+    let read = read_task_run_definition(pool, log, source)
+        .await
+        .map_err(|error| map_task_rerun_error(TaskRerunError::Read(error)))?;
+    match read {
+        TaskReadOutcome::Found(found) if found != *named => {
+            Err(refused(CallRefusedAtApply::RunOfAnotherDefinition {
+                target_id: source,
+            }))
+        }
+        TaskReadOutcome::Found(_) | TaskReadOutcome::Absent { .. } => Ok(()),
+    }
+}
+
+/// As [`check_rerun_task`], for the workflow that the ref of the call named and
+/// for its form, which each ref names. The version is not compared: a run
+/// keeps its workflow when it moves to another version.
+async fn check_rerun_workflow(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &OutboxWorkflowRerun,
+) -> Result<(), ResolveError> {
+    let source = command.source_workflow_run_id;
+    let read = read_workflow_run_definition(pool, log, source, None)
+        .await
+        .map_err(|error| ResolveError::Database(error.into_broker()))?;
+    let WorkflowReadOutcome::Found(found) = read else {
+        return Ok(());
+    };
+    let is_the_named_workflow = match &command.target {
+        Some((named, _version)) => found.workflow_name == *named,
+        None => true,
+    };
+    match is_the_named_workflow && found.form == command.form {
+        true => Ok(()),
+        false => Err(refused(CallRefusedAtApply::RunOfAnotherDefinition {
+            target_id: source,
+        })),
+    }
+}
+
 async fn resolve_task_rerun(
     tx: &mut Transaction<'_>,
     pool: &CorePool,
@@ -469,6 +523,7 @@ async fn resolve_task_rerun(
     command: &OutboxTaskRerun,
     deadline: WorkDeadline,
 ) -> Result<TaskRerunCommandPayload, ResolveError> {
+    check_rerun_task(pool, log, command).await?;
     let once = match &command.key {
         None => None,
         Some(once) => {
@@ -524,6 +579,7 @@ async fn resolve_workflow_rerun(
     codec: Option<&dyn ValueCodec>,
     command: &OutboxWorkflowRerun,
 ) -> Result<(WorkflowRerunCommand, WorkflowForm), ResolveError> {
+    check_rerun_workflow(pool, log, command).await?;
     let key = match &command.key {
         None => crate::core::history::rerun::RerunKey::Unkeyed,
         Some(once) => {

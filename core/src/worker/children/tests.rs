@@ -62,6 +62,7 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(&WorkerLivenessTiming::default()),
@@ -246,6 +247,21 @@ fn a_child_gets_the_database_only_when_its_worker_serves_workflows() {
     }
     for init in &with_workflows {
         assert_eq!(init.database, Some(database()), "{:?}", init.child_kind);
+    }
+}
+
+/// The init frame of every kind carries the sends and starts setting of the
+/// client that serves the worker: a wake-up child refuses by it.
+#[test]
+fn every_init_frame_carries_the_sends_and_starts_setting_of_the_worker() {
+    for setting in [SendsAndStarts::Allowed, SendsAndStarts::TurnedOff] {
+        let facts = PoolFacts {
+            sends_and_starts: setting,
+            ..facts(8)
+        };
+        for init in init_frames(&all_kinds(), &facts) {
+            assert_eq!(init.sends_and_starts, setting, "{:?}", init.child_kind);
+        }
     }
 }
 

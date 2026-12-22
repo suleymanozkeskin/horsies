@@ -1,7 +1,6 @@
 //! The reads of the task run of an inline step: its live attempt while the
-//! body runs, and its end values after. A recorded read runs in a `READ
-//! COMMITTED` transaction: an attempt that ends between two of its reads gives
-//! the end, or the wait for the next attempt.
+//! body runs, its end values after, and what a read gives when the attempt ends
+//! while the read runs: the end, or the wait for the next attempt.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,6 +14,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use super::end_statement_tests::{fails_an_inline_step_with_a_retry, runs_an_inline_step, turn};
@@ -25,7 +25,8 @@ use super::{run_durable_wake_up, DurableBodyResult, DurableRunOptions, InlineSte
 use crate::broker::claims::load_retention_classes_in;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::history_reads::{
-    read_stored_task_run_state_in_tx, read_task_run_attempts, read_task_run_detail,
+    assert_reads_as_on_the_pool, detail_in_a_transaction, read_stored_task_run_state_in_tx,
+    read_task_run_attempts, read_task_run_detail,
 };
 use crate::catalog::RunEndKind;
 use crate::core::history::reads::{
@@ -33,6 +34,7 @@ use crate::core::history::reads::{
     TaskRunLifecycleState,
 };
 use crate::core::lifecycle::AttemptQueueState;
+use crate::db::step_gate::{with_step_gate, SessionIndex, StepGate};
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
 use crate::operations::reads::public_state::PublicTaskRunLifecycle;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
@@ -45,7 +47,14 @@ struct SeenByBody {
     worker_id: Option<i32>,
 }
 
+/// The detail of the task run `run`. A read in a transaction gives the same.
 async fn detail_of(pool: &Arc<CorePool>, run: Uuid) -> TaskRunDetail {
+    assert_reads_as_on_the_pool(pool, run, None, None).await;
+    detail_on_the_pool(pool, run).await
+}
+
+/// The detail of the task run `run`, read in one snapshot.
+async fn detail_on_the_pool(pool: &Arc<CorePool>, run: Uuid) -> TaskRunDetail {
     match read_task_run_detail(pool, StatementLog::Off, run, None, None, None)
         .await
         .expect("the task run reads")
@@ -365,4 +374,109 @@ async fn the_end_of_a_step_task_run_that_failed_holds_the_message_and_the_data_o
         last.error_data,
         Some(DecodedValue::Decoded(b"{\"why\":1}".to_vec()))
     );
+}
+
+/// The statement of a read that looks at the live facts of an inline step. The
+/// look for the end of the run stands before it.
+const LOOK_AT_THE_STEP: &str = "history_reads_inline_attempt_step";
+
+/// The longest wait for the end of the held step. Engine tuning: a longer one
+/// changes only when a broken test fails.
+const STEP_END_WAIT: Duration = Duration::from_secs(20);
+
+/// The body of an inline step that runs until the test lets it end.
+#[derive(Default)]
+struct HeldBody {
+    task_run: Mutex<Option<Uuid>>,
+    runs: Notify,
+    may_end: Notify,
+}
+
+/// Runs one wake-up of a durable run whose inline step has the body `held`.
+async fn run_held_inline_step(fx: &DurableFixture, held: Arc<HeldBody>) {
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let _report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                let _outcome = ctx
+                    .inline_step_attempt(
+                        "work.inline",
+                        b"{}".to_vec(),
+                        InlineStepConfig::default(),
+                        &[],
+                        move |facts, _input| {
+                            let held = Arc::clone(&held);
+                            async move {
+                                *held.task_run.lock().expect("the lock") =
+                                    Some(facts.step_task_run_id);
+                                held.runs.notify_one();
+                                held.may_end.notified().await;
+                                Ok(b"{}".to_vec())
+                            }
+                        },
+                    )
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up runs");
+}
+
+/// Waits until the task run `run` has its end.
+async fn until_ended(pool: &Arc<CorePool>, run: Uuid) {
+    let ended = async {
+        while let TaskRunLifecycleState::Live(_) = detail_on_the_pool(pool, run).await.state {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(STEP_END_WAIT, ended)
+        .await
+        .expect("the held step ends");
+}
+
+/// Reads the run of the held step in a transaction. The step ends after the
+/// read looked for the end of the run and before it looks at the step.
+async fn read_while_the_step_ends(pool: &Arc<CorePool>, held: &HeldBody) -> TaskRunDetail {
+    held.runs.notified().await;
+    let run = held.task_run.lock().expect("the lock").expect("a body");
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gate = StepGate::new(SessionIndex(0), arrivals);
+    let of_reader = Arc::clone(pool);
+    let reading = tokio::spawn(with_step_gate(gate, async move {
+        detail_in_a_transaction(&of_reader, run).await
+    }));
+    while let Some(arrival) = arrived.recv().await {
+        if arrival.statement == LOOK_AT_THE_STEP {
+            held.may_end.notify_one();
+            until_ended(pool, run).await;
+        }
+        arrival.release.send(()).expect("the read waits");
+    }
+    reading.await.expect("the read ends")
+}
+
+/// Each statement of a `READ COMMITTED` transaction has its own snapshot. The
+/// step shows no attempt after its end, and the look for the end came too
+/// early: the read looks for the end once more, and does not call the stored
+/// data broken.
+#[tokio::test]
+async fn a_read_in_a_transaction_finds_the_end_of_an_inline_step_that_ends_between_two_statements()
+{
+    let fx = DurableFixture::new().await;
+    let held = Arc::new(HeldBody::default());
+    let ((), detail) = tokio::join!(
+        run_held_inline_step(&fx, Arc::clone(&held)),
+        read_while_the_step_ends(&fx.pool, &held),
+    );
+    let TaskRunLifecycleState::Ended(end) = &detail.state else {
+        panic!("the step ended: {:?}", detail.state);
+    };
+    assert_eq!(end.outcome, RunEndKind::Completed);
 }

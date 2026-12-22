@@ -6,7 +6,7 @@
 
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { DEFAULT_RETENTION_DAYS } from "./generated_defaults.ts";
-import { getAddon, unwrapSync } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapSync } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
@@ -262,6 +262,8 @@ export interface WorkflowImplementationInternal extends WorkflowImplementation {
     | ((ctx: WorkflowContext, input: unknown) => Promise<WorkflowResult<unknown, unknown>>)
     | undefined;
   readonly _graphBody?: GraphBody<unknown, unknown> | undefined;
+  /** The `implement` call: where the body stands. */
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface SchedulePatternInternal extends SchedulePatternType {
@@ -1146,6 +1148,7 @@ function implementImpl(
         ctx: WorkflowContext,
         input: unknown,
       ) => Promise<WorkflowResult<unknown, unknown>>,
+      _site: callerSite(),
     };
 
     return Object.freeze(impl);
@@ -1158,6 +1161,7 @@ function implementImpl(
     _kind: "GRAPH",
     _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as GraphDefinitionInternal<unknown, unknown>,
     _graphBody: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ body as GraphBody<unknown, unknown>,
+    _site: callerSite(),
   };
 
   return Object.freeze(impl);
@@ -1167,8 +1171,10 @@ function implementImpl(
 // SAFETY: `implementImpl` accepts every body form of `implementApi`; the overloads of the public type pick the form.
 export const implement: implementApi = implementImpl as implementApi;
 
+/** A part of a time of day with two digits. A number that is not whole stands in the text as it is, so the core refuses
+ * the time and nothing is cut. */
 function formatTwoDigits(value: number): string {
-  return String(Math.trunc(value)).padStart(2, "0");
+  return String(value).padStart(2, "0");
 }
 
 function formatHms(hour: number, minute: number, second: number): string {
@@ -1221,6 +1227,27 @@ function fractionalIsoSeconds(microseconds: number): string {
   return `PT${String(whole)}.${part}S`;
 }
 
+/** The refusal of `fireTimes`: the code of the core and the argument that it is for. */
+function refusedFireTimes(code: InvalidCallCode, field: string, detail: string): Err<InvalidCall<FireTimesInvalid>> {
+  // SAFETY: each caller gives a code that the declared refusals of `fireTimes` name.
+  return err(makeInvalidCall(code, "PARSE", detail, field) as InvalidCall<FireTimesInvalid>);
+}
+
+/** The argument of `fireTimes` that a refusal of the core is for. */
+function fieldOfFireTimesCode(code: string): string {
+  switch (code) {
+    case "TIME_ZONE_MISSING":
+      return "timezone";
+    case "COUNT_OUT_OF_RANGE":
+      return "limit";
+    case "WINDOW_ENDS_BEFORE_START":
+    case "DURATION_OUT_OF_RANGE":
+      return "end";
+    default:
+      return "pattern";
+  }
+}
+
 function makeSchedulePattern(
   patternDoc: Record<string, unknown> | string,
 ): SchedulePatternType {
@@ -1237,11 +1264,14 @@ function makeSchedulePattern(
       readonly end: Date;
       readonly limit: number;
     }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>> {
-      if (!Number.isInteger(options.limit)) {
-        return err(
-          // SAFETY: COUNT_OUT_OF_RANGE is one of the declared refusals of `fireTimes`.
-          makeInvalidCall("COUNT_OUT_OF_RANGE", "PARSE", `limit ${String(options.limit)} is not a whole number`, "limit") as InvalidCall<FireTimesInvalid>,
-        );
+      if (!Number.isInteger(options.limit) || options.limit < 0 || options.limit > LARGEST_BRIDGE_COUNT) {
+        return refusedFireTimes("COUNT_OUT_OF_RANGE", "limit", `limit ${String(options.limit)} is not a whole number from 0 to ${LARGEST_BRIDGE_COUNT}`);
+      }
+
+      for (const [field, time] of [["start", options.start], ["end", options.end]] as const) {
+        if (Number.isNaN(time.getTime())) {
+          return refusedFireTimes("DURATION_OUT_OF_RANGE", field, `${field} is no valid Date`);
+        }
       }
 
       const startUs = BigInt(options.start.getTime()) * 1_000n;
@@ -1258,15 +1288,14 @@ function makeSchedulePattern(
       );
 
       if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
-        // SAFETY: core refusal envelope narrows to the declared codes of this call.
-        const invalid = makeInvalidCall(
-          (res.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
-          "PARSE",
-          res.detail ?? "invalid schedule fireTimes arguments",
-          "pattern",
-        ) as InvalidCall<FireTimesInvalid>;
+        const code = res.code ?? "TEXT_FORM_MALFORMED";
 
-        return err(invalid);
+        return refusedFireTimes(
+          // SAFETY: the bridge gives the code of a refusal of the core for these arguments.
+          code as InvalidCallCode,
+          fieldOfFireTimesCode(code),
+          res.detail ?? "invalid schedule fireTimes arguments",
+        );
       }
 
       return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));
@@ -1278,12 +1307,12 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    // A part of a second is written in the text as it is, so the core refuses it and no part is cut.
-    const wholeSeconds = Math.trunc(every.microseconds / MICROS_PER_SECOND);
-    const partMicroseconds = every.microseconds - wholeSeconds * MICROS_PER_SECOND;
-    const text = formatIso8601Seconds(wholeSeconds);
+    // A part of a second and a sign stand in the text as they are, so the core refuses them and nothing is cut.
+    const length = Math.abs(every.microseconds);
+    const wholeSeconds = Math.trunc(length / MICROS_PER_SECOND);
+    const text = length === wholeSeconds * MICROS_PER_SECOND ? formatIso8601Seconds(wholeSeconds) : fractionalIsoSeconds(length);
 
-    return makeSchedulePattern({ kind: "interval", every: partMicroseconds <= 0 ? text : fractionalIsoSeconds(every.microseconds) });
+    return makeSchedulePattern({ kind: "interval", every: every.microseconds < 0 ? `-${text}` : text });
   },
   hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
     return makeSchedulePattern({

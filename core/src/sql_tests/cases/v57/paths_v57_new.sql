@@ -559,7 +559,7 @@ BEGIN
                 ELSE 'Delivered (to wait ' || v_wait || ')' END;
 END $$;
 
--- request_end(window): the form is read first; a graph run refuses GRAPH_RUN_REFUSES_END_REQUEST with
+-- request_end(window): the form is read first; a graph run refuses RUN_OF_ANOTHER_DEFINITION with
 -- nothing
 -- written (no lock waited for: a run's form never changes). A durable function run: the run row, X(R), the command id
 -- probe, the state test, the dedup row of the end request; then the window, the operator command row (kind 11, with
@@ -581,7 +581,7 @@ BEGIN
     IF NOT FOUND THEN RETURN 'refused: RUN_NOT_FOUND'; END IF;
     IF v_form = 1 THEN
         PERFORM pg_sleep(p_hold);
-        RETURN 'refused: GRAPH_RUN_REFUSES_END_REQUEST (nothing written)';
+        RETURN 'refused: RUN_OF_ANOTHER_DEFINITION (nothing written)';
     END IF;
     SELECT r.state, v.workflow_id INTO v_state, v_workflow FROM horsies_workflow_runs r
     JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id WHERE r.id = p_run FOR UPDATE OF r;

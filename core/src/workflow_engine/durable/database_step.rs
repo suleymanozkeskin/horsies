@@ -106,16 +106,17 @@ use crate::core::value_codec::{
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
     CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, DiscardReason, FirstRows,
-    IsolationLevel, LateCancel, NotSentCause, ParameterType, PooledConnection, RollbackOutcome,
-    SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole, PooledConnection,
+    RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
+use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
+use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::step_hooks::{
     read_declared_step_hook_plan_in, read_step_hook_plan_in,
 };
@@ -126,9 +127,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{
-    DetailTarget, QuarantineDetail, StepDefinitionMiss, UnreadableRecord,
-};
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
@@ -140,14 +139,6 @@ static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_db_step_lock_workflow_run_excl",
     "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
-);
-
-static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
-    "durable_db_step_lookup_task_name",
-    "SELECT task_name_id, options_id \
-     FROM horsies.horsies_task_names \
-     WHERE name = $1",
-    &[ParameterType::Text],
 );
 
 static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
@@ -321,9 +312,6 @@ pub struct DatabaseStepRequest {
 /// The wake-up facts that one database step call runs under.
 pub(crate) struct DatabaseStepCall<'a> {
     pub(crate) target: &'a DatabaseStepTarget,
-    /// The pool of the wake-up: the calls of the body that read outside the
-    /// step's transaction use it, never a second connection of the step's pool.
-    pub(crate) wake_up_pool: &'a CorePool,
     pub(crate) log: StatementLog,
     pub(crate) codec: &'a dyn ValueCodec,
     pub(crate) req: &'a DatabaseStepRequest,
@@ -353,8 +341,9 @@ pub struct DatabaseStepTx<'a, 'tx> {
     stored_value_limit: usize,
     creating_run: Uuid,
     creating_step_seq: i32,
-    /// The pool of the wake-up.
-    pool: &'a CorePool,
+    /// The role of the pool of the step, for the refusal of a statement that
+    /// comes after the fire of the watchdog.
+    pool_role: PoolRole,
     ids: IdClock,
 }
 
@@ -362,6 +351,11 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Returns the underlying PostgreSQL transaction for direct user SQL.
     pub fn tx(&mut self) -> &mut Transaction<'tx> {
         self.tx
+    }
+
+    /// The workflow run whose wake-up runs this step.
+    pub const fn workflow_run_id(&self) -> Uuid {
+        self.creating_run
     }
 
     /// PostgreSQL backend PID (`pg_backend_pid()`) of this transaction.
@@ -401,7 +395,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
                 Err(StatementFailure::NotSent {
                     statement,
                     cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
-                        role: self.pool.role(),
+                        role: self.pool_role,
                         waited: Duration::ZERO,
                     }),
                 })
@@ -418,6 +412,10 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         )
     }
 
+    /// What a call of the body runs on: the transaction of the step, its
+    /// deadline and the facts of the run. It gives no pool: the step holds a
+    /// connection of its pool, and in an isolated child process it is the only
+    /// one, so a call that asks for a second one can never go on.
     pub(crate) fn caller_parts(
         &mut self,
     ) -> (
@@ -427,7 +425,6 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         &dyn ValueCodec,
         usize,
         Uuid,
-        &CorePool,
     ) {
         let deadline = self.unit_deadline();
         (
@@ -437,14 +434,16 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
             self.codec,
             self.stored_value_limit,
             self.creating_run,
-            self.pool,
         )
     }
 
     /// Runs one caller-transaction operation inside this database step's
     /// transaction from its wire form (`{"op", "args"}` plus value bytes). A
     /// send, a start or a signal commits or rolls back with the step's own
-    /// transaction. A refusal is a [`crate::operations::wire::WireReply::Refused`].
+    /// transaction. A refusal is a [`crate::operations::wire::WireReply::Refused`],
+    /// and it leaves the transaction able only to roll back
+    /// ([`DatabaseStepTx::refuse_commit`]); a call that the client refused
+    /// itself does the same and answers nothing.
     /// A defect panics with a [`crate::refusal::HorsiesDefect`] payload.
     pub async fn run_caller_wire(
         &mut self,
@@ -454,11 +453,19 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         use crate::operations::list::caller_operation_of;
         use crate::operations::wire::families::caller;
         use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
-        use crate::operations::wire::run::{parse_meta, raise_shape, reply_of};
+        use crate::operations::wire::run::{
+            parse_meta, raise_shape, reply_of, reply_of_refused_by_client, CallerCallMeta,
+        };
         use crate::operations::wire::WIRE_META_MAXIMUM;
 
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
-        let (op, args) = meta.op_and_args();
+        let (op, args) = match meta.caller_call() {
+            CallerCallMeta::Operation { op, args } => (op, args),
+            CallerCallMeta::RefusedByClient(_refused) => {
+                self.refuse_commit();
+                return reply_of_refused_by_client(family);
+            }
+        };
         let area = ValueArea::new(&call.values);
         let result = match caller_operation_of(op) {
             Some(name) => caller::run_in_database_step(name, args, area, self).await,
@@ -470,23 +477,54 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
                 },
             ),
         };
+        let result = result.map_err(lift_refusal);
+        self.end_refused_call(&result);
         reply_of(result, family)
+    }
+
+    /// Makes the transaction of the step able only to roll back, because a
+    /// call of the body in it was refused: the writes of the body and its
+    /// calls commit together, or not at all. No later statement or call of the
+    /// body is sent, and an output that the body returns does not commit; a
+    /// failure that the body raises ends the attempt as before. It sends
+    /// nothing itself.
+    ///
+    /// The core calls it for each refusal that it gives. A client calls it for
+    /// a call that it refuses itself.
+    pub fn refuse_commit(&mut self) {
+        self.tx.abort_for_refused_call();
+    }
+
+    /// The end of a call with the result `result`: a refusal leaves the
+    /// transaction able only to roll back, an answer changes nothing.
+    fn end_refused_call<A>(&mut self, result: &Result<A, crate::refusal::Refusal>) {
+        match result {
+            Ok(_answer) => {}
+            Err(_refusal) => self.refuse_commit(),
+        }
     }
 
     /// Runs the typed caller-transaction operation `O` from its request inside
     /// this database step's transaction. A send, a start or a signal commits
     /// or rolls back with the step's own transaction.
     ///
-    /// Errors: the refusal of the call (or of its wire bounds / build). A
-    /// defect panics with a [`crate::refusal::HorsiesDefect`] payload.
+    /// Errors: the refusal of the call (or of its wire bounds / build), which
+    /// leaves the transaction able only to roll back
+    /// ([`DatabaseStepTx::refuse_commit`]). A defect panics with a
+    /// [`crate::refusal::HorsiesDefect`] payload.
     pub async fn run_caller<O: crate::operations::wire::operation::WireCallerOperation>(
         &mut self,
         request: O::Request,
     ) -> Result<O::Answer, crate::refusal::Refusal> {
         let target = O::target_of(&request);
-        let request =
-            crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request)?;
-        O::run_in_database_step(request, self).await
+        let result =
+            match crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request) {
+                Ok(request) => O::run_in_database_step(request, self).await,
+                Err(refusal) => Err(refusal),
+            };
+        let result = result.map_err(lift_refusal);
+        self.end_refused_call(&result);
+        result
     }
 
     /// Executes an arbitrary SQL query inside the database step transaction.
@@ -876,7 +914,7 @@ async fn connection_of_step(
     tokio::select! {
         biased;
         () = call.cancel.cancelled() => Ok(None),
-        connection = checkout_batch(&call.target.pool, &LOOKUP_TASK_NAME_META, deadline) => {
+        connection = checkout_batch(&call.target.pool, &STEP_TASK, deadline) => {
             Ok(Some(connection?))
         }
     }
@@ -911,7 +949,19 @@ async fn prepare_step(
     };
     let class = req.retention_class_id;
     let run = req.workflow_run_id;
-    let (task_name_id, options_id) = registered_task_on(conn, call, deadline).await?;
+    let ListedTask {
+        task_name_id,
+        options_id,
+        stored_options: _,
+    } = listed_task_on(
+        conn,
+        call.log,
+        req.workflow_version_id,
+        req.step_seq,
+        &req.task_name,
+        deadline,
+    )
+    .await?;
     Ok(Some(PreparedStep {
         task_run_id,
         task_name_id,
@@ -921,48 +971,6 @@ async fn prepare_step(
         steps_leaf: retention_leaf_name("horsies_workflow_run_steps", run, class, meta)?,
         outcomes_leaf: retention_leaf_name("horsies_workflow_run_step_outcomes", run, class, meta)?,
     }))
-}
-
-/// The registered task of the step and its options, checked against the
-/// version's `step_definitions`. Errors: a task that is not registered or
-/// not listed quarantines the run.
-async fn registered_task_on(
-    conn: &mut PooledConnection,
-    call: &DatabaseStepCall<'_>,
-    deadline: WorkDeadline,
-) -> Result<(i32, i32), DurableBodyError> {
-    let req = call.req;
-    let rows = query_on(
-        conn,
-        call.log,
-        &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepNotInDefinitions {
-                step_seq: req.step_seq,
-                target: DetailTarget::task(&req.task_name),
-                miss: StepDefinitionMiss::NotRegistered,
-            },
-        ));
-    };
-    let task_name_id: i32 = column(row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
-    let options_id: i32 = column(row, &LOOKUP_TASK_NAME_META, "options_id")?;
-    require_step_listed_on(
-        conn,
-        call.log,
-        req.workflow_version_id,
-        req.step_seq,
-        StepDefinition::Task {
-            task_name_id,
-            name: &req.task_name,
-        },
-        deadline,
-    )
-    .await?;
-    Ok((task_name_id, options_id))
 }
 
 /// Runs one attempt in its own transaction: open it under the fence, run
@@ -1286,13 +1294,16 @@ where
             stored_value_limit: call.req.config.stored_value_limit,
             creating_run: call.req.workflow_run_id,
             creating_step_seq: call.req.step_seq,
-            pool: call.wake_up_pool,
+            pool_role: call.target.pool.role(),
             ids: call.target.ids,
         };
         body(step_tx).await
     };
-    let result = match (result, watchdog.fired.read()) {
-        (Ok(output), WatchdogFire::NotFired) => {
+    // A transaction that can only roll back has no constraint to check: the end
+    // of the attempt names what aborted it.
+    let can_commit = watchdog.fired.read() == WatchdogFire::NotFired && tx.aborted_by().is_none();
+    let result = match result {
+        Ok(output) if can_commit => {
             let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
             call.log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
             tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
@@ -1300,9 +1311,7 @@ where
                 .map(|()| output)
                 .map_err(DatabaseStepBodyError::Sql)
         }
-        (ended, WatchdogFire::NotFired | WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit) => {
-            ended
-        }
+        ended => ended,
     };
     let ran = started.elapsed();
     let watched = watchdog.disarm_and_join().await;
@@ -1681,7 +1690,9 @@ async fn end_attempt(
 }
 
 /// The body returned: its output, stored; an output above the stored value
-/// limit fails the step with `RESULT_TOO_LARGE`, which no policy retries.
+/// limit fails the step with `RESULT_TOO_LARGE`, which no policy retries. A body
+/// that went on after a failed statement or a refused call has no transaction to
+/// commit: the attempt fails, and its message names the cause.
 async fn end_returned(
     mut tx: Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1690,6 +1701,14 @@ async fn end_returned(
     output: Vec<u8>,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
+    if let Some(by) = tx.aborted_by() {
+        let failure = unhandled(format!(
+            "the body returned an output, but its transaction can only roll back: {by}"
+        ));
+        let retry = &call.req.config.retry;
+        let then = retry.after_failure(open.attempt, failure.error_code.as_str());
+        return end_failed(tx, call, step, open, failure, then, deadline).await;
+    }
     let context = CodecContext {
         root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::Output,

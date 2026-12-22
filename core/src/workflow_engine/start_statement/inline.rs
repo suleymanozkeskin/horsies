@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 
 use super::engine::{broken_run_deadline, form_of};
-use super::insert::{insert_statements, owe_notices_statement, started_of, StartNotices};
+use super::insert::{insert_statement, owe_notices_statement, started_of, StartNotices};
 use super::resolve::{
     closed_range_refusal, period_entries, range_assignments, refuse_unopened_classes,
     registered_limit_of, resolve_items, resolve_timings, stored_limit_of, ClassKinds,
@@ -359,9 +359,10 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
         .collect()
 }
 
-/// Writes the run, its feed event and its wake-up entry, then owes `notices`:
-/// the doorbell of the route of the run, or the notice of its arrival at its
-/// run limit. Gives what the caller's transaction owes at its commit.
+/// Writes the run, its feed event and its wake-up entry in one statement, then
+/// owes `notices`: the doorbell of the route of the run, or the notice of its
+/// arrival at its run limit. Gives what the caller's transaction owes at its
+/// commit.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],
@@ -370,10 +371,8 @@ async fn write_rows<T: CallerTransaction>(
     lineage: StartLineage,
     notices: StartNotices,
 ) -> Result<OwedAtCommit, InlineStartError> {
-    let statements =
-        insert_statements(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
-    run.execute(&statements.runs).await?;
-    run.execute(&statements.wake_ups).await?;
+    let insert = insert_statement(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
+    let _feed_rows = run.execute(&insert).await?;
     if notices.is_empty() {
         return Ok(OwedAtCommit::Nothing);
     }

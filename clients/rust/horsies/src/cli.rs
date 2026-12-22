@@ -386,7 +386,10 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 /// client does not run on a runtime thread.
 pub fn run(client: Client) -> ExitCode {
     crate::calls::serve_pending_child(&client.inner);
-    let mut arguments: Vec<String> = std::env::args().collect();
+    // An argument that is not UTF-8 is no word of a command: it is read with replacement characters and refused.
+    let mut arguments: Vec<String> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
     let program = match arguments.is_empty() {
         true => "horsies".to_owned(),
         false => arguments.remove(0),

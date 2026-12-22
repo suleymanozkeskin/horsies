@@ -14,7 +14,7 @@ use crate::broker::enqueue_task::{
     SendMode, SendTaskError,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
+use crate::broker::history_reads::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::repeat::{
@@ -44,6 +44,10 @@ pub const OPERATOR_COMMAND_TASK_RERUN: i16 = 10;
 pub const OPERATOR_ANSWER_RUN_CREATED: i16 = 3;
 
 const RERUN_OPERATOR_DETAIL_VERSION: u8 = 1;
+
+/// The statement that the checkout of a source read names.
+static READ_RERUN_SOURCE_CHECKOUT: TypedStatement =
+    TypedStatement::new("rerun_read_source_checkout", "SELECT 1", &[]);
 
 static INSERT_RERUN_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "rerun_insert_operator_command",
@@ -104,28 +108,48 @@ pub enum TaskRerunAnswer {
     Refused(TaskRerunRefusal),
 }
 
-/// Loads the source task run and (when `request.input_override` is `None`) its
-/// decoded stored input from PostgreSQL using leaf-named by-id reads. The
-/// input is decoded under the context of the source's stored input (a
-/// scheduled source under its schedule's synthetic root), with the root of
-/// `request.source_codec_root_override` when the caller names one.
+/// Reads the source of a rerun on a connection of `pool`, in one snapshot: see
+/// [`read_rerun_source_in`].
 pub(crate) async fn read_rerun_source_on_pool(
     pool: &CorePool,
     log: StatementLog,
     request: &TaskRerunRequest,
     config: &PrepareSendConfig<'_>,
 ) -> Result<RerunSourceSnapshot, TaskRerunError> {
-    let detail = read_task_run_detail(
-        pool,
-        log,
-        request.source_task_run_id,
-        request.source_retention_class_id,
-        config.codec,
-        request.source_codec_root_override,
-    )
-    .await?;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_RERUN_SOURCE_CHECKOUT, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let source = read_rerun_source_in(&mut tx, log, request, config, deadline).await;
+    roll_back(tx, deadline).await?;
+    source
+}
 
-    let detail = match detail {
+/// Loads the source task run and (when `request.input_override` is `None`) its
+/// decoded stored input in the open transaction `tx`, using leaf-named by-id
+/// reads. The input is decoded under the context of the source's stored input
+/// (a scheduled source under its schedule's synthetic root), with the root of
+/// `request.source_codec_root_override` when the caller names one. Reads only,
+/// and does not end `tx`.
+///
+/// Errors: a failed statement (`tx` is then aborted), a stored row outside its
+/// contract, a value that the codec cannot read.
+pub(crate) async fn read_rerun_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+    deadline: WorkDeadline,
+) -> Result<RerunSourceSnapshot, TaskRerunError> {
+    let read = TaskRunRead {
+        task_run_id: request.source_task_run_id,
+        known_retention_class_id: request.source_retention_class_id,
+        codec: config.codec,
+        codec_root_override: request.source_codec_root_override,
+    };
+    let detail = match read_task_run_detail_in(tx, log, read, deadline).await? {
         TaskReadOutcome::Absent {
             task_run_id,
             reason,
@@ -151,16 +175,11 @@ pub(crate) async fn read_rerun_source_on_pool(
     let decoded_input = if request.input_override.is_some() {
         None
     } else {
-        let input_read = read_task_run_input(
-            pool,
-            log,
-            detail.run.task_run_id,
-            Some(detail.run.retention_class_id),
-            config.codec,
-            request.source_codec_root_override,
-        )
-        .await?;
-        match input_read {
+        let in_its_class = TaskRunRead {
+            known_retention_class_id: Some(detail.run.retention_class_id),
+            ..read
+        };
+        match read_task_run_input_in(tx, log, in_its_class, deadline).await? {
             TaskReadOutcome::Found(read) => Some(read.input),
             TaskReadOutcome::Absent {
                 task_run_id,

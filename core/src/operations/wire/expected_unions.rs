@@ -164,7 +164,6 @@ pub(crate) const EXPECTED_UNIONS: &[(&str, &[&str])] = &[
     (
         "ReadHistory",
         &[
-            "ValueErased",
             "RunNotFound",
             "RunDroppedByRetention",
             "RunNotFoundMayStillCommit",
@@ -547,7 +546,6 @@ pub(crate) const EXPECTED_UNIONS: &[(&str, &[&str])] = &[
         "SignalWorkflowInCaller",
         &[
             "CallerTransactionFailed",
-            "RunDroppedByRetention",
             "InvalidCall",
             "DeployError",
             "TransientError",
@@ -667,7 +665,6 @@ pub(crate) const EXPECTED_UNIONS: &[(&str, &[&str])] = &[
             "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
-            "GraphRunRefusesEndRequest",
             "OutcomeUnknown",
             "RunNotFound",
             "RunDroppedByRetention",
@@ -684,7 +681,6 @@ pub(crate) const EXPECTED_UNIONS: &[(&str, &[&str])] = &[
             "CommandIdReused",
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
-            "VersionMoveOfGraphRun",
             "VersionMoveChangesRunLimit",
             "VersionMoveDropsBufferedSignal",
             "OutcomeUnknown",
@@ -1015,18 +1011,13 @@ pub(crate) const EXPECTED_UNIONS: &[(&str, &[&str])] = &[
     ),
     (
         "RepeatOfRequestWorkflowEnd",
-        &[
-            "RunAlreadyEnded",
-            "CommandNotAllowedInState",
-            "GraphRunRefusesEndRequest",
-        ],
+        &["RunAlreadyEnded", "CommandNotAllowedInState"],
     ),
     (
         "RepeatOfMoveWorkflowToVersion",
         &[
             "RunAlreadyEnded",
             "CommandNotAllowedInState",
-            "VersionMoveOfGraphRun",
             "VersionMoveChangesRunLimit",
             "VersionMoveDropsBufferedSignal",
         ],

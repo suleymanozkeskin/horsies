@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Self, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Self, cast, final, overload
 
 import horsies._core as _core
 from horsies._app import AsyncCallerTransaction, AsyncHorsies, InvalidConfig
@@ -17,7 +17,15 @@ from horsies._catalog.catalog import CrashPoint as CrashPoint
 from horsies._context import AsyncAttempt
 from horsies._definitions import DatabaseStepTask, Definitions, Error, Task
 from horsies._outcomes import Err, Ok, TaskResult
-from horsies._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
+from horsies._reasons import (
+    CallName,
+    DeployError,
+    InvalidCall,
+    InvalidCallCode,
+    ReasonSubject,
+    StepLimitReached,
+    TransientError,
+)
 from horsies.core.compile import (
     compile_test_runtime_inputs,
     client_refusal,
@@ -29,6 +37,7 @@ from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
 from horsies.core.retry_wire import td_us
 from horsies.core.wire_fields import required_field
+from horsies.core.wire_sends import _duration_out_of_range
 
 if TYPE_CHECKING:
     from horsies._codes import (
@@ -48,6 +57,32 @@ if TYPE_CHECKING:
     )
 
 
+_LARGEST_BRIDGE_COUNT: Final[int] = 2**32 - 1
+"""The largest count that the bridge carries: an unsigned number of 32 bits. The core judges every smaller one."""
+
+
+def _argument_refusal[Code: InvalidCallCode](code: Code, field: str, detail: str) -> InvalidCall[Code]:
+    """The refusal `code` of the argument `field` of a test runtime call. The core reads such an argument as a malformed
+    call, so the client answers it."""
+    return InvalidCall(code=code, field=field, subject=ReasonSubject(call=CallName.TEST_RUNTIME, target=None), detail=detail)
+
+
+def _count_refusal(count: int, field: str, minimum: int, maximum: int) -> InvalidCall[TestRunUntilIdleInvalid] | None:
+    """`COUNT_OUT_OF_RANGE` for a `count` outside `minimum` to `maximum`, else `None`."""
+    if minimum <= count <= maximum:
+        return None
+    return _argument_refusal(InvalidCallCode.COUNT_OUT_OF_RANGE, field, f'{field} {count} is outside {minimum} to {maximum}')
+
+
+def _advance_refusal(by: timedelta) -> InvalidCall[TestClockAdvanceInvalid] | None:
+    """`DURATION_OUT_OF_RANGE` for a clock step below zero or one that does not fit the wire, else `None`. The core
+    refuses zero and a step above its maximum."""
+    if by < timedelta(0):
+        return _argument_refusal(InvalidCallCode.DURATION_OUT_OF_RANGE, 'by', f'by is {by}; the test clock moves forward only')
+    # SAFETY: the helper gives the code `DURATION_OUT_OF_RANGE` only, a member of `TestClockAdvanceInvalid`.
+    return cast('InvalidCall[TestClockAdvanceInvalid] | None', _duration_out_of_range(CallName.TEST_RUNTIME, 'by', by))
+
+
 @final
 class TestClock:
     """Database clock (`horsies_now()`) controlled by `TestRuntime`."""
@@ -65,6 +100,9 @@ class TestClock:
         | DeployError[TestClockAdvanceDeploy]
         | TransientError[TestClockAdvanceTransient]
     ]:
+        refused = _advance_refusal(by)
+        if refused is not None:
+            return Err(refused)
         meta, values = wt.encode_test_clock_advance(by)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -117,7 +155,9 @@ class TestRuntime:
     ]:
         """Makes a fresh schema in the test database at `url` and registers `definitions`. `give_up_after` is the
         bound of the app's calls: `None` is the core default, and zero is one try."""
-        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
+        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after) or _count_refusal(
+            wake_up_crash_limit, 'wake_up_crash_limit', 0, _LARGEST_BRIDGE_COUNT
+        )
         if refusal is not None:
             return Err(refusal)
         inputs = compile_test_runtime_inputs(definitions)
@@ -242,6 +282,11 @@ class TestRuntime:
         | DeployError[TestRunUntilIdleDeploy]
         | TransientError[TestRunUntilIdleTransient]
     ]:
+        refused = _count_refusal(
+            max_steps, 'max_steps', _defaults.RUN_UNTIL_IDLE_STEPS_MINIMUM, _defaults.RUN_UNTIL_IDLE_STEPS_MAXIMUM
+        )
+        if refused is not None:
+            return Err(refused)
         meta, values = wt.encode_test_run_until_idle(max_steps)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:

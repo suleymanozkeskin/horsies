@@ -228,6 +228,7 @@ def test_an_applied_signal_gives_signaled_with_the_delivery_of_the_core() -> Non
     answer = _apply(HeldVerb.SIGNAL).applied(applied)
     assert isinstance(answer, horsies.Signaled)
     assert isinstance(answer.sent, horsies.SignalSent) and answer.sent.delivery is horsies.SignalDelivery.DELIVERED
+    assert answer.sent.buffered is None
 
 
 def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_run() -> None:
@@ -244,6 +245,7 @@ def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_r
     first = _apply(HeldVerb.SIGNAL_OR_START).applied(started)
     assert isinstance(first, horsies.StartedWithSignal)
     assert first.sent.delivery is horsies.SignalDelivery.BUFFERED
+    assert first.sent.buffered == 1
     open_run = wo.CallAnswerAnsAppliedOutcomeSignaledOpenRun(
         run=wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunRun(run=_RUN_A, retention_class_id=3),
         answer=wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAccepted(
@@ -260,6 +262,7 @@ def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_r
     )
     second = _apply(HeldVerb.SIGNAL_OR_START).applied(open_run)
     assert isinstance(second, horsies.SignaledOpenRun)
+    assert second.sent.buffered is None
 
 
 # --- The answer of each verb for the refusal that the apply stored

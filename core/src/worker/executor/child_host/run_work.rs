@@ -516,10 +516,41 @@ pub enum CancelCause {
 ///
 /// Errors: [`EndPathRefused::NotInARun`]; nothing changed then.
 pub fn enter_end_path() -> Result<EndPathEntry, EndPathRefused> {
-    match RUN_SCOPE.try_with(RunScope::enter_end_path) {
-        Ok(entry) => Ok(entry),
+    end_path_latch().map(|latch| latch.enter())
+}
+
+/// The latch of the end path of one run ([`enter_end_path`]), for a host
+/// whose body returns outside the place where the core knows the run: on the
+/// loop of the host's runtime, or, for a blocking body, on a thread of that
+/// runtime while the thread of the run waits for the answer. The host takes
+/// it where the body starts ([`end_path_latch`]) and asks it from any
+/// thread.
+#[derive(Clone)]
+pub struct EndPathLatch {
+    cancel: RunCancelSignal,
+    latch: BlockingLatch,
+}
+
+impl EndPathLatch {
+    /// The answer of [`enter_end_path`] for the run of this latch.
+    pub fn enter(&self) -> EndPathEntry {
+        self.latch.enter(&self.cancel)
+    }
+}
+
+/// The latch of the current run, read as [`enter_end_path`] reads the run.
+/// Pure read.
+///
+/// Errors: [`EndPathRefused::NotInARun`].
+pub fn end_path_latch() -> Result<EndPathLatch, EndPathRefused> {
+    let of_async_run = RUN_SCOPE.try_with(|scope| EndPathLatch {
+        cancel: scope.cancel_signal(),
+        latch: BlockingLatch::Signal,
+    });
+    match of_async_run {
+        Ok(latch) => Ok(latch),
         Err(_outside_async_run) => match blocking_run() {
-            BlockingRun::Run { cancel, latch, .. } => Ok(latch.enter(&cancel)),
+            BlockingRun::Run { cancel, latch, .. } => Ok(EndPathLatch { cancel, latch }),
             BlockingRun::NoRun => Err(EndPathRefused::NotInARun),
         },
     }
@@ -727,14 +758,25 @@ fn signal_state_of(word: u64) -> SignalState {
     }
 }
 
-/// The time at which the stop in the stored signal value `word` reached the run.
-/// Pure.
-fn stop_time_of(word: u64) -> DateTime<Utc> {
-    let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
-        unreachable!("the stop time of a fired signal fits an i64: {outside}")
-    });
-    DateTime::<Utc>::from_timestamp_micros(micros)
-        .unwrap_or_else(|| unreachable!("the stop time {micros} of a fired signal is a time"))
+/// The stop request that a stored signal value stands for. A cancel can
+/// replace the notice of a worker drain, and the return of the body can clear
+/// it, while another thread of the body reads: the cause and its time come
+/// from the one word, so they belong together.
+fn stop_request_of(word: u64) -> RunStopRequest {
+    match signal_state_of(word) {
+        SignalState::NotFired | SignalState::EndPath => RunStopRequest::NotRequested,
+        SignalState::Fired { cause } => {
+            let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
+                unreachable!("the stop time of a fired signal fits an i64: {outside}")
+            });
+            RunStopRequest::Requested {
+                cause,
+                requested_at: DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
+                    unreachable!("the stop time {micros} of a fired signal is a time")
+                }),
+            }
+        }
+    }
 }
 
 impl RunCancelSignal {
@@ -793,26 +835,19 @@ impl RunCancelSignal {
     /// The time at which the stop that fired the signal reached the run, or
     /// none while the signal has not fired. Pure read.
     pub fn requested_at(&self) -> Option<DateTime<Utc>> {
-        let word = self.shared.state.load(Ordering::Acquire);
-        match signal_state_of(word) {
-            SignalState::NotFired | SignalState::EndPath => None,
-            SignalState::Fired { cause: _ } => Some(stop_time_of(word)),
+        match self.stop_request() {
+            RunStopRequest::Requested {
+                cause: _,
+                requested_at,
+            } => Some(requested_at),
+            RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
         }
     }
 
-    /// The stop request that fired this signal: its first cause and the time it
-    /// reached the run. Both come from one read of the signal: between two reads
-    /// another stop can take the place of a worker drain, or the end path of the
-    /// run can. Pure read.
+    /// The stop request that fired this signal: its cause and the time at
+    /// which it reached the run, from one read of the state word. Pure read.
     pub fn stop_request(&self) -> RunStopRequest {
-        let word = self.shared.state.load(Ordering::Acquire);
-        match signal_state_of(word) {
-            SignalState::Fired { cause } => RunStopRequest::Requested {
-                cause,
-                requested_at: stop_time_of(word),
-            },
-            SignalState::NotFired | SignalState::EndPath => RunStopRequest::NotRequested,
-        }
+        stop_request_of(self.shared.state.load(Ordering::Acquire))
     }
 
     /// The first cause of the signal, once it fires; at once when it fired
@@ -1268,13 +1303,18 @@ pub(super) mod entry_counts {
 /// On a current-thread runtime, on a runtime of any other flavor, and
 /// outside a runtime, `work` runs in place (`block_in_place` panics there).
 /// A child always runs on a multi-thread runtime; a test that polls a body
-/// on a current-thread runtime takes the other arm.
+/// on a current-thread runtime takes the other arm. The body of a test run
+/// ([`with_test_run_scope`]) encodes in place on each runtime: the test polls
+/// it, and it may do that in a `LocalSet`, where `block_in_place` panics too.
 ///
 /// Not done: no deadline, cancel or stop is checked here, and `work` is not
 /// bounded. Pure apart from `work`.
 #[doc(hidden)]
 pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
     let _mark = EndPathMark::enter();
+    if in_a_test_run() {
+        return work();
+    }
     match tokio::runtime::Handle::try_current() {
         Ok(handle) =>
         {
@@ -1292,6 +1332,15 @@ pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
             }
         }
         Err(_no_runtime) => work(),
+    }
+}
+
+/// Whether the calling thread runs the body of a test run
+/// ([`with_test_run_scope`], [`with_test_blocking_run_scope`]). Pure read.
+fn in_a_test_run() -> bool {
+    match run_task_attempt().map(|attempt| attempt.place()) {
+        Ok(AttemptPlace::TestRun(_)) => true,
+        Ok(AttemptPlace::Claimed(_)) | Err(TaskAttemptRefused::NotInARun) => false,
     }
 }
 
@@ -2775,6 +2824,47 @@ mod tests {
         );
     }
 
+    /// A host takes the latch where its blocking body starts, and asks it
+    /// from the thread on which the body returned.
+    #[test]
+    fn the_latch_of_a_blocking_run_answers_on_another_thread() {
+        let signal = RunCancelSignal::new();
+        let enter_elsewhere = || {
+            let latch = end_path_latch().expect("the thread of the body is in its run");
+            std::thread::spawn(move || latch.enter())
+                .join()
+                .expect("the thread ends")
+        };
+        let entry = in_blocking_run(
+            test_token(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            enter_elsewhere,
+        );
+        assert_eq!(entry, EndPathEntry::Latched);
+        assert_eq!(signal.fire(CancelCause::Deadline), Fire::EndPath);
+
+        let stopped = RunCancelSignal::new();
+        assert_eq!(stopped.fire(CancelCause::Deadline), Fire::Won);
+        let entry = in_blocking_run(
+            test_token(),
+            stopped,
+            BlockingLatch::Signal,
+            enter_elsewhere,
+        );
+        assert_eq!(
+            entry,
+            EndPathEntry::AlreadyStopped {
+                cause: CancelCause::Deadline
+            }
+        );
+    }
+
+    #[test]
+    fn outside_a_run_there_is_no_latch() {
+        assert_eq!(end_path_latch().err(), Some(EndPathRefused::NotInARun));
+    }
+
     #[test]
     fn the_refusals_of_spawn_and_cancel_signal_say_a_child() {
         assert_eq!(
@@ -3027,6 +3117,34 @@ mod stop_request_tests {
         }
     }
 
+    /// A reader takes the state word one time, so no reader gets the cause of
+    /// the drain with the time of the cancel that replaced it.
+    #[tokio::test]
+    async fn a_cancel_that_replaces_the_notice_of_a_drain_gives_its_own_cause_and_time() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            let word = || signal.shared.state.load(Ordering::Acquire);
+            let request = |cause, requested_at| RunStopRequest::Requested {
+                cause,
+                requested_at,
+            };
+            assert_eq!(signal.fire_at(CancelCause::WorkerDraining, at()), Fire::Won);
+            let of_the_drain = word();
+            let later = at() + TimeSpan::hours(1);
+            assert_eq!(signal.fire_at(CancelCause::Operator, later), Fire::Won);
+            let of_the_cancel = word();
+            assert_eq!(
+                [of_the_drain, of_the_cancel].map(stop_request_of),
+                [
+                    request(CancelCause::WorkerDraining, at()),
+                    request(CancelCause::Operator, later),
+                ]
+            );
+            assert_eq!(signal.stop_request(), stop_request_of(of_the_cancel));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_test_run_with_a_requested_cancel_gives_the_time_of_its_install() {
         let facts = test_facts().with_cancel(TestRunCancel::Requested {
@@ -3060,6 +3178,21 @@ mod stop_request_tests {
             assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
             assert_eq!(signal.requested_at(), None);
             assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
+    }
+
+    /// The body of a host returns on the loop of the host, outside the run.
+    #[tokio::test]
+    async fn the_latch_of_an_async_run_answers_on_another_thread() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            let latch = end_path_latch().expect("a run");
+            let entry = std::thread::spawn(move || latch.enter())
+                .join()
+                .expect("the thread ends");
+            assert_eq!(entry, EndPathEntry::Latched);
+            assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
         })
         .await;
     }

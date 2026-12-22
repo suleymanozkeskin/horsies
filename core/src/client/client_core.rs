@@ -21,6 +21,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::catalog::{DeployCode, TransientCode};
 use crate::check::CheckedClient;
+use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::{
     connected_for, name_capacity_of, value_codec_of, ClientShared, ClientStage, ConnectWait,
@@ -36,20 +37,21 @@ use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
+use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
 use crate::operations::{
     dispatch_caller, CallCopy, CallMode, CallName, CallOrigin, CallerOperation, CoreOperation,
 };
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
-    BoundedText, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
-    RefusalDetail, RefusalKind, RefusalSubject,
+    BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
+    Refusal, RefusalDetail, RefusalKind, RefusalSubject,
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
-use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
+use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
 use crate::worker_manifest::EventHandlers;
 
-/// The subject of the call, after the guards and the check of turned-off sends
-/// and starts of the client of `shared`.
+/// The subject of the call, after the guards, the check that the client of
+/// `shared` is open and the check of turned-off sends and starts.
 ///
 /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
 pub(crate) fn guarded_subject(
@@ -61,26 +63,29 @@ pub(crate) fn guarded_subject(
     if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
         raise_defect(DefectSubject::Call(call), cause);
     }
-    admitted_subject(shared, call, target)
+    check_open(&shared.stage, call);
+    admitted_subject(shared.checked.config().sends_and_starts(), call, target)
 }
 
-/// The subject of the call, after the check that the client is open and the
-/// check of turned-off sends and starts. A call of an attempt makes this
-/// check only: the guards of [`check_call_guards`] protect a client in a task
-/// child, and the worker parent that runs the call is no task child.
+/// Checks that the client at `stage` is open. A call after its close raises
+/// the defect `ClientUsedAfterClose`.
+pub(crate) fn check_open(stage: &StageCell, call: CallName) {
+    if stage.is_closed() {
+        raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
+    }
+}
+
+/// The subject of the call, after the check of turned-off sends and starts.
+/// Pure.
 ///
 /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
 pub(crate) fn admitted_subject(
-    shared: &ClientShared,
+    sends_and_starts: SendsAndStarts,
     call: CallName,
     target: crate::refusal::SubjectTarget,
 ) -> Result<RefusalSubject, Refusal> {
-    if shared.stage.is_closed() {
-        raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
-    }
     let subject = RefusalSubject { call, target };
-    let creates = run_creation_of(call);
-    match (shared.checked.config().sends_and_starts(), creates) {
+    match (sends_and_starts, run_creation_of(call)) {
         (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
             RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
             subject,
@@ -92,13 +97,29 @@ pub(crate) fn admitted_subject(
     }
 }
 
+/// The stored value limit that the definitions of `checked` declare. The check
+/// refuses a limit outside the bound of its type, so such a limit here is a
+/// defect.
+fn stored_value_limit_of(checked: &CheckedClient) -> StoredValueLimitBytes {
+    let bytes = checked.definitions().cluster_settings.stored_value_limit;
+    match u64::try_from(bytes).map(StoredValueLimitBytes::new) {
+        Ok(Some(limit)) => limit,
+        Ok(None) | Err(_) => raise_defect(
+            DefectSubject::Component(CoreComponent::ClientHandle),
+            DefectCause::ContractBroken {
+                what: ContractDefect::ConstantOutsideItsBound,
+            },
+        ),
+    }
+}
+
 /// The notice handlers of a client with a worker.
 pub(crate) enum NoticeRegistration {
     /// `serve` has not started: a registration adds a handler.
     Open(EventHandlerSet),
-    /// `serve` started, and its worker serves these handlers. The worker of a
-    /// later `serve` serves them too. A later registration is a defect.
-    Closed(EventHandlers),
+    /// `serve` started: the names of the handlers, for the manifest of each
+    /// worker that this client serves. A later registration is a defect.
+    Served(EventHandlers),
 }
 
 /// The core part of one client.
@@ -134,7 +155,7 @@ impl ClientCore {
         ClientCore {
             shared: Arc::new(ClientShared {
                 checked,
-                stage: StageCell::new(),
+                stage: Arc::new(StageCell::new()),
             }),
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
             faults,
@@ -393,6 +414,26 @@ impl ClientCore {
         }
     }
 
+    /// Makes the transaction `caller` able only to roll back, because the
+    /// client refused `call` itself: an argument of the call has no wire form,
+    /// so the call never reached the core. A refusal of the core does the same
+    /// ([`ClientCore::run_caller`]). The refusal of the client stays the
+    /// answer of the call. It commits and rolls back nothing.
+    ///
+    /// A transaction that is not confirmed as able only to roll back is the
+    /// defect `CallerTransactionNotAborted`.
+    pub async fn end_call_refused_by_client<T: CallerTransaction>(
+        &self,
+        call: CallName,
+        caller: &mut T,
+    ) {
+        let subject = RefusalSubject {
+            call,
+            target: crate::refusal::SubjectTarget::NoTarget,
+        };
+        let _confirmed = end_failed_call(caller, &subject).await;
+    }
+
     /// [`ClientCore::run_caller`] without the end of a failed call: the
     /// transaction stays as the call left it.
     pub(crate) async fn run_caller_leaving_transaction<O: CallerOperation, T: CallerTransaction>(
@@ -431,9 +472,22 @@ impl ClientCore {
         self.connected(call, &subject, allowed, wait).await
     }
 
-    /// The checked inputs and the id clock of this client, for the wire.
-    pub(crate) fn wire_facts(&self) -> (&CheckedClient, IdClock) {
-        (&self.shared.checked, self.ids)
+    /// The facts of this client that the builds of its calls read.
+    fn build_facts(&self) -> BuildFacts {
+        BuildFacts {
+            stored_value_limit: stored_value_limit_of(&self.shared.checked),
+            sends_and_starts: self.shared.checked.config().sends_and_starts(),
+            ids: self.ids,
+        }
+    }
+
+    /// What the build of a call reads that the app makes on `connected`.
+    pub(crate) fn build_context<'a>(&'a self, connected: &'a Connected) -> BuildContext<'a> {
+        BuildContext {
+            connected,
+            facts: self.build_facts(),
+            caller: BuildCaller::App(&self.shared.checked),
+        }
     }
 
     /// The subject of the call, after the guards and the check of turned-off
@@ -457,13 +511,15 @@ impl ClientCore {
         Connected::detached(codec, capacity)
     }
 
-    /// The facts that the attempts of the worker of this client build
-    /// `attempt.app` operations from.
-    pub(crate) fn attempt_app(&self) -> crate::client::AttemptApp {
-        crate::client::AttemptApp::OfClient(crate::client::AttemptAppFacts::new(
-            Arc::clone(&self.shared),
-            self.ids,
-        ))
+    /// The facts of this client that the attempts of its worker read for
+    /// `attempt.app`.
+    pub(crate) fn attempt_app_facts(&self) -> AttemptAppFacts {
+        AttemptAppFacts::of_client(self.build_facts(), Arc::clone(&self.shared.stage))
+    }
+
+    /// The `attempt.app` of the attempts of the worker of this client.
+    pub(crate) fn attempt_app(&self) -> AttemptApp {
+        AttemptApp::OfClient(self.attempt_app_facts())
     }
 
     /// The connected client for the call `call`.
@@ -516,8 +572,8 @@ impl ClientCore {
     ///
     /// Errors: [`EventHandlerRefused`]; nothing is registered.
     ///
-    /// A client with no worker, or a client whose `serve` started,
-    /// is a defect ([`DefectCause::NoticeHandlerWithoutWorker`],
+    /// A client with no worker, or a client whose `serve` started, is a
+    /// defect ([`DefectCause::NoticeHandlerWithoutWorker`],
     /// [`DefectCause::NoticeHandlerAfterServeStarted`]). A client that holds
     /// [`MAX_EVENT_HANDLERS`] handlers already is a defect too
     /// ([`DefectCause::NoticeHandlerLimitReached`]): the most that an app
@@ -532,7 +588,7 @@ impl ClientCore {
             (_, CheckedWorker::NoWorker) => {
                 raise_defect(subject, DefectCause::NoticeHandlerWithoutWorker)
             }
-            (NoticeRegistration::Closed(_), CheckedWorker::Worker(_)) => {
+            (NoticeRegistration::Served(_), CheckedWorker::Worker(_)) => {
                 raise_defect(subject, DefectCause::NoticeHandlerAfterServeStarted)
             }
             (NoticeRegistration::Open(set), CheckedWorker::Worker(_))
@@ -544,16 +600,17 @@ impl ClientCore {
         }
     }
 
-    /// The registered notice handlers, as the manifest of a worker holds them.
-    /// It closes the registration: each `serve` of this client gets the same
-    /// handlers. `NoHandlers` when none was registered.
-    pub(crate) fn notice_handlers_of_serve(&self) -> EventHandlers {
+    /// The notice handlers for the manifest of a worker that `serve` starts.
+    /// The first call ends the registration (`Open` becomes `Served`). Each
+    /// later call answers the same handlers: a worker that is served again,
+    /// for example after a transient refusal, delivers the same notices.
+    pub(crate) fn handlers_of_served_worker(&self) -> EventHandlers {
         let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
         let handlers = match &*notices {
             NoticeRegistration::Open(set) => set.manifest(),
-            NoticeRegistration::Closed(handlers) => handlers.clone(),
+            NoticeRegistration::Served(handlers) => handlers.clone(),
         };
-        *notices = NoticeRegistration::Closed(handlers.clone());
+        *notices = NoticeRegistration::Served(handlers.clone());
         handlers
     }
 

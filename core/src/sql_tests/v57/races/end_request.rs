@@ -91,15 +91,11 @@ async fn an_end_request_of_a_graph_run_is_refused_without_waiting_for_a_held_sig
     let h = signals_fixture().await;
     let graph = h.start_graph(GRAPH, 1, b"{}").await;
     let answer = request_end_beside_a_held_signal(&h, graph, GRAPH, APPROVAL, false).await;
-    assert!(
-        matches!(
-            answer,
-            Err(EndRequestError::Refused(
-                EndRequestRefusal::GraphRunRefusesEndRequest
-            ))
-        ),
-        "got {answer:?}"
-    );
+    let Err(EndRequestError::Refused(EndRequestRefusal::RunOfAnotherDefinition { found })) = answer
+    else {
+        panic!("a graph run takes no end request: {answer:?}");
+    };
+    assert_eq!(found.as_str(), GRAPH);
     let observer = h.db.connect().await;
     assert_eq!(
         accept_answers(&observer, graph).await.len(),

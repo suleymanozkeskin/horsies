@@ -238,6 +238,15 @@ fn the_gate_latches_the_end_path_and_the_deadline_loses() {
     assert_eq!(gate.finish(), GateEnd::Returned);
 }
 
+/// The run recorded the return before the latch was asked, as it can when a
+/// host asks from another thread: the body returned first.
+#[test]
+fn the_latch_of_a_gate_that_recorded_the_return_answers_latched() {
+    let gate = gate_in_body();
+    assert_eq!(gate.finish(), GateEnd::Returned);
+    assert_eq!(gate.enter_end_path(), EndPathEntry::Latched);
+}
+
 /// An operator cancel in the end path moves the gate to an end-path stop; the
 /// serve loop sends no frame for it, and the return of the body gives the
 /// stop with its cause.

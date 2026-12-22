@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 24;
+export const EVENT_CONTRACT_VERSION = 25;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -130,6 +130,19 @@ export interface OptionalReasonPresent {
 export type OptionalReason =
   | OptionalReasonAbsent
   | OptionalReasonPresent;
+
+export interface EndRequestReasonNoticeGiven {
+  readonly tag: "Given";
+  readonly value: string;
+}
+
+export interface EndRequestReasonNoticeErased {
+  readonly tag: "Erased";
+}
+
+export type EndRequestReasonNotice =
+  | EndRequestReasonNoticeGiven
+  | EndRequestReasonNoticeErased;
 
 export interface RunRefNoticeTask {
   readonly tag: "Task";
@@ -377,7 +390,7 @@ export interface WorkflowRunNoticeEndRequested {
   readonly tag: "EndRequested";
   readonly run: string;
   readonly windowEndsAt: bigint;
-  readonly reason: string;
+  readonly reason: EndRequestReasonNotice;
 }
 
 export interface WorkflowRunNoticeSignalConsumed {
@@ -1518,6 +1531,52 @@ function readOptionalReason(value: EventWireValue | undefined): FieldResult<Opti
   }
 }
 
+function readEndRequestReasonNoticeGiven(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeGiven> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedValue = readText(fields[0], 1024);
+
+  if (!decodedValue.ok) {
+    return refuseInside("value", decodedValue);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "Given",
+      value: decodedValue.value,
+    }),
+  );
+}
+
+function readEndRequestReasonNoticeErased(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeErased> {
+  if (fields.length !== 0) {
+    return refuse(`expected 0 items, found ${fields.length}`);
+  }
+
+  return accept(Object.freeze({ tag: "Erased" }));
+}
+
+function readEndRequestReasonNotice(value: EventWireValue | undefined): FieldResult<EndRequestReasonNotice> {
+  const variant = readVariant(value, "EndRequestReasonNotice");
+
+  if (!variant.ok) {
+    return variant;
+  }
+
+  const { tag, fields } = variant.value;
+
+  switch (tag) {
+    case "Given":
+      return within("Given", readEndRequestReasonNoticeGiven(fields));
+    case "Erased":
+      return within("Erased", readEndRequestReasonNoticeErased(fields));
+    default:
+      return refuse(`EndRequestReasonNotice has no value ${JSON.stringify(cutName(tag))}`);
+  }
+}
+
 function readRunRefNoticeTask(fields: ReadonlyArray<EventWireValue>): FieldResult<RunRefNoticeTask> {
   if (fields.length !== 1) {
     return refuse(`expected 1 items, found ${fields.length}`);
@@ -2396,7 +2455,7 @@ function readWorkflowRunNoticeEndRequested(fields: ReadonlyArray<EventWireValue>
     return refuseInside("window_ends_at", decodedWindowEndsAt);
   }
 
-  const decodedReason = readText(fields[2], 1024);
+  const decodedReason = readEndRequestReasonNotice(fields[2]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);

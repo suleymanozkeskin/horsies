@@ -181,11 +181,7 @@ async fn live_run_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn Dur
         StatementLog::Off,
         &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
         &options,
-        HostedCode {
-            code: recorded,
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(recorded),
         body,
     )
     .await
@@ -438,26 +434,92 @@ async fn a_new_step_inside_the_wake_up_after_the_recorded_steps_replays_clean() 
     }
 }
 
-/// A build that has no body for a recorded step quarantines the run at that
-/// step.
+/// A run that no wake-up began yet replays clean when the first call of its
+/// body is an inline or a database step.
 #[tokio::test]
-async fn a_recorded_step_whose_body_the_build_does_not_have_is_a_difference() {
+async fn a_run_whose_first_call_is_a_step_inside_the_wake_up_replays_clean_before_it_begins() {
     let fx = DurableFixture::new().await;
-    let steps = StepBodies::that_end(AttemptEnd::Succeeds);
-    let body = body_with_a_step_in_its_wake_up(StepInWakeUp::Inline);
-    let recorded = code_with_steps(None, Some(&steps));
-    let _run = live_run_of(&fx, recorded, body.as_ref()).await;
-    let report = replay(&fx, code_with(Some(body)), 10)
+    let _not_begun = fx.start_parent(b"{}").await;
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let steps = StepBodies::that_end(AttemptEnd::Succeeds);
+        let code = code_with_steps(Some(body_with_a_step_in_its_wake_up(kind)), Some(&steps));
+        assert_replays_clean_without_a_step(&fx, code, &steps, kind).await;
+    }
+}
+
+/// A step that ended needs no body: a build that has none for its task reads
+/// the record, in the replay test as in a wake-up.
+#[tokio::test]
+async fn an_ended_step_whose_body_the_build_does_not_have_replays_clean() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let steps = StepBodies::that_end(AttemptEnd::Succeeds);
+        let body = body_with_a_step_in_its_wake_up(kind);
+        let _run = live_run_of(&fx, code_with_steps(None, Some(&steps)), body.as_ref()).await;
+        assert_replays_clean_without_a_step(&fx, code_with(Some(body)), &steps, kind).await;
+    }
+}
+
+/// The task of a step of `kind`.
+const fn task_of(kind: StepInWakeUp) -> &'static str {
+    match kind {
+        StepInWakeUp::Inline => INLINE_TASK,
+        StepInWakeUp::Database => DATABASE_TASK,
+    }
+}
+
+/// Asserts that the replay on a build with `body` and with no step body
+/// reports `run`, the one live run: the first difference names the task of the
+/// step. The replay writes no row.
+async fn assert_the_missing_body_is_the_difference(
+    fx: &DurableFixture,
+    run: Uuid,
+    body: Arc<dyn DurableBody>,
+    kind: StepInWakeUp,
+) {
+    let rows = journal_size(fx).await;
+    let report = replay(fx, code_with(Some(body)), 10)
         .await
         .expect("the replay runs");
     let [group] = report.groups.as_slice() else {
-        panic!("one group of one difference, got {report:?}");
+        panic!("{kind:?}: one group of one difference, got {report:?}");
     };
+    assert_eq!(
+        (group.total, group.runs.as_slice()),
+        (1, [run].as_slice()),
+        "{kind:?}"
+    );
+    let missing = format!("no registered body for the step task {}", task_of(kind));
     assert!(
-        group.first_difference.contains(INLINE_TASK),
-        "{}",
+        group.first_difference.contains(&missing),
+        "{kind:?}: {}",
         group.first_difference
     );
+    assert_eq!(
+        journal_size(fx).await,
+        rows,
+        "{kind:?}: the replay wrote a row"
+    );
+}
+
+/// A step that has to run needs its body: a new step of a run that no wake-up
+/// began, and the next attempt of an open step. A build that has no body for
+/// its task would quarantine the run there, so the replay test reports the run.
+#[tokio::test]
+async fn a_step_that_has_to_run_and_has_no_body_in_the_build_is_a_difference() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let body = body_with_a_step_in_its_wake_up(kind);
+
+        let fx = DurableFixture::new().await;
+        let not_begun = fx.start_parent(b"{}").await;
+        assert_the_missing_body_is_the_difference(&fx, not_begun, Arc::clone(&body), kind).await;
+
+        let fx = DurableFixture::new().await;
+        let steps = StepBodies::that_end(AttemptEnd::IsFlaky);
+        let recorded = code_with_steps(None, Some(&steps));
+        let waits_for_a_retry = live_run_of(&fx, recorded, body.as_ref()).await;
+        assert_the_missing_body_is_the_difference(&fx, waits_for_a_retry, body, kind).await;
+    }
 }
 
 /// Whether a body asks for a new segment while its queued step is open.

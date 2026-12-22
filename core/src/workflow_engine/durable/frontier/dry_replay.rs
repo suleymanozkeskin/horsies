@@ -13,9 +13,10 @@
 //!   replay mode);
 //! - the body that returns must have consumed every recorded step.
 //!
-//! The step calls of the body find the registered step bodies of the build, as
-//! in a wake-up: a step whose body the build does not have is a difference,
-//! because the build would quarantine the run at that call. No step body runs.
+//! The step calls of the body look for their step bodies in the registered
+//! code of the build. No step body runs. A step that has to run and whose body
+//! the build does not have is a difference, because the build would quarantine
+//! the run at that call.
 
 #![deny(
     clippy::too_many_lines,

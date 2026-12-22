@@ -27,6 +27,7 @@ use std::sync::Arc;
 use super::worker_telemetry::{HandlerChildInputs, HandlerChildNeed};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::BrokerPools;
+use crate::client::SendsAndStarts;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::children::ChildLaunch;
 use crate::worker::executor::handler_child::{
@@ -130,6 +131,7 @@ pub(super) struct HandlerChildStart<'a> {
     pub(super) need: HandlerChildNeed,
     pub(super) launch: &'a ChildLaunch,
     pub(super) stored_value_limit: StoredValueLimitBytes,
+    pub(super) sends_and_starts: SendsAndStarts,
     pub(super) cpus: ChildCpus,
     pub(super) spawner: SpawnerHandle,
 }
@@ -148,6 +150,7 @@ pub enum HandlerChildEnd {
 fn handler_init(
     launch: &ChildLaunch,
     stored_value_limit: StoredValueLimitBytes,
+    sends_and_starts: SendsAndStarts,
     ended_spans: WorkerEndedSpans,
 ) -> InitFrame {
     InitFrame {
@@ -158,6 +161,7 @@ fn handler_init(
         child_kind: ChildKind::Handler,
         start_hook: launch.start_hook,
         stored_value_limit,
+        sends_and_starts,
         notice_forwarding: NoticeForwarding::NotForwarded,
         ended_spans,
     }
@@ -178,7 +182,12 @@ impl HandlerChildParts {
                 } = *inputs;
                 let config = HandlerChildConfig {
                     command: start.launch.command.clone(),
-                    init: handler_init(start.launch, start.stored_value_limit, ended_spans_setting),
+                    init: handler_init(
+                        start.launch,
+                        start.stored_value_limit,
+                        start.sends_and_starts,
+                        ended_spans_setting,
+                    ),
                     cpus: start.cpus,
                     kill_wait: CHILD_KILL_WAIT,
                     bounds: HandlerChildBounds::WORKER,

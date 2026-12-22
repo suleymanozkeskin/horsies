@@ -38,6 +38,10 @@ A call in a caller transaction gives one of these:
 
 A failed call leaves your transaction able only to roll back. The commit of your code decides, so a call in a caller transaction has no `Maybe...` outcome.
 
+A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome: roll the transaction back. horsies runs no statement on your connection after the cancel.
+
+The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
+
 ## Example: The Order and Its Receipt Commit Together
 
 `place_order` inserts an order and sends the task that issues the receipt, in one transaction. `place_order_once` sends with a key, which is held, and reads the answer after the commit.

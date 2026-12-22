@@ -405,7 +405,7 @@ pub(super) enum WaitsFor {
     /// A child that ran no task: a slot retired its used child for this
     /// occupant and boots a fresh one. The occupant keeps its place in the
     /// queue, and a fresh child of another slot may take it before.
-    BootingChild,
+    FreshChildThatBoots,
 }
 
 impl WaitsFor {
@@ -563,8 +563,8 @@ impl QueuedOccupant {
     /// A slot boots a fresh child for the occupant.
     fn slot_boots_for_it(&mut self) {
         match self {
-            Self::Attempt(run) => run.waits_for = WaitsFor::BootingChild,
-            Self::WakeUp(wake_up) => wake_up.waits_for = WaitsFor::BootingChild,
+            Self::Attempt(run) => run.waits_for = WaitsFor::FreshChildThatBoots,
+            Self::WakeUp(wake_up) => wake_up.waits_for = WaitsFor::FreshChildThatBoots,
         }
     }
 
@@ -620,13 +620,13 @@ impl SlotQueue {
         for (at, occupant) in self.runs.iter().enumerate() {
             match (occupant.waits_for(), history) {
                 (WaitsFor::AnyChild, _)
-                | (WaitsFor::FreshChild | WaitsFor::BootingChild, ChildHistory::NoTaskRun) => {
+                | (WaitsFor::FreshChild | WaitsFor::FreshChildThatBoots, ChildHistory::NoTaskRun) => {
                     return FirstFor::Run(at)
                 }
                 (WaitsFor::FreshChild, ChildHistory::RanTasks) => {
                     return FirstFor::BootFreshChild(at)
                 }
-                (WaitsFor::BootingChild, ChildHistory::RanTasks) => {}
+                (WaitsFor::FreshChildThatBoots, ChildHistory::RanTasks) => {}
             }
         }
         FirstFor::Nothing
@@ -637,7 +637,7 @@ impl SlotQueue {
     fn waiting_for_idle(&self) -> usize {
         self.runs
             .iter()
-            .filter(|occupant| occupant.waits_for() != WaitsFor::BootingChild)
+            .filter(|occupant| occupant.waits_for() != WaitsFor::FreshChildThatBoots)
             .count()
     }
 }

@@ -135,6 +135,12 @@ pub enum PoolSettingsError {
     /// The statement layer refused the URL of a pool.
     #[error("the URL of the {role} pool is refused: {cause}")]
     Url { role: PoolRole, cause: UrlError },
+    /// A libpq variable is set that libpq would apply to the connections of
+    /// the pool, and the core does not apply it. The check of a client reads
+    /// no variable, so only the connect finds this. The cause names the
+    /// variable and what to do.
+    #[error("the {role} pool does not open: {cause}")]
+    LibpqVariable { role: PoolRole, cause: UrlError },
     /// A TLS file, `~/.pgpass` or the process user name could not be read.
     #[error("the connection plan of the {role} pool could not be loaded: {cause}")]
     Plan {
@@ -147,6 +153,17 @@ pub enum PoolSettingsError {
         role: PoolRole,
         cause: PoolSizingError,
     },
+}
+
+impl PoolSettingsError {
+    /// The refusal `cause` of the parse of the URL of the pool `role`: of a
+    /// set libpq variable, or of the text of the URL. Pure.
+    pub(crate) fn of_url(role: PoolRole, cause: UrlError) -> PoolSettingsError {
+        match cause.names_a_variable() {
+            true => PoolSettingsError::LibpqVariable { role, cause },
+            false => PoolSettingsError::Url { role, cause },
+        }
+    }
 }
 
 impl BrokerPools {
@@ -776,7 +793,7 @@ fn open_pool(
 ) -> Result<CorePool, PoolSettingsError> {
     let role = plan.role;
     let settings = parse_connection_url(url, environment)
-        .map_err(|cause| PoolSettingsError::Url { role, cause })?;
+        .map_err(|cause| PoolSettingsError::of_url(role, cause))?;
     let connect = ConnectPlan::load(&settings, environment, socket, purpose)
         .map_err(|cause| PoolSettingsError::Plan { role, cause })?;
     Ok(CorePool::new(plan, Arc::new(connect)))

@@ -450,7 +450,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
     )
     async def missing_send_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -488,7 +488,7 @@ def program() -> Program:
         raise AssertionError('unreachable')
 
     @horsies.durable_function(
-        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
     )
     async def missing_segment_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx

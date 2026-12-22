@@ -1,0 +1,351 @@
+"""A signal to a run whose record retention dropped, an end request or a version move of a graph run, a read or a wait by
+a ref of the other workflow form, and a rerun by a ref of another definition: each call answers with the reason of its
+contract, in a caller transaction, in a database step, from the app and from a durable body."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Never
+
+import psycopg
+import pytest
+
+import horsies
+from tests.task_support import TEST_TIMEOUT, WEEK, shared_graph, shared_task
+
+DAY = timedelta(days=1)
+ONE_DAY = horsies.Retention.days(1)
+# The test runtime drops no partition: its purge removes the record of an ended run after the retention. The purge leaves
+# a record to the drop of its partition when that drop is at most one partition away, as it always is with a retention of
+# one day.
+PURGED_AFTER = WEEK
+ECHO_NAME = 'other_runs_echo'
+RECEIVER_NAME = 'other_runs_receiver'
+GRAPH_NAME = 'other_runs_graph'
+THE_GRAPH = horsies.NamedTarget(kind=horsies.NameKind.WORKFLOW, name=GRAPH_NAME)
+STATUS = horsies.PublishedValue('status', str)
+
+
+@horsies.signal('other_runs.go', buffer_limit=4)
+@dataclass(frozen=True)
+class _Go(horsies.Signal[Never]):
+    tag: str
+
+
+@shared_task(ECHO_NAME, retention=ONE_DAY)
+async def _echo(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@shared_task('other_runs_other_task', retention=ONE_DAY)
+async def _other_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.durable_function(
+    RECEIVER_NAME,
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=DAY,
+    retention=PURGED_AFTER,
+    signals=(_Go,),
+)
+async def _receiver(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+    _taken = await ctx.wait_first(_Go.arrival(), until=timedelta(hours=12))
+    return horsies.Ok(value)
+
+
+@shared_graph(GRAPH_NAME, check_input=1, retention=ONE_DAY)
+def _graph(g: horsies.GraphBuilder, value: int) -> horsies.GraphEnd[int]:
+    node = g.task('node', _echo, value)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
+@horsies.database_step_task('other_runs_signal_in_step', timeout=TEST_TIMEOUT, retry=horsies.Retry.none())
+async def _signal_in_step(tx: horsies.AsyncCallerTransaction, receiver: str) -> horsies.TaskResult[str]:
+    """Signals the run of its input in the step's transaction, and gives the text of the held call."""
+    match await tx.signal(_receiver.ref(_run_id(receiver)), _Go(tag='late')):
+        case horsies.SignalHeld(call=call):
+            return horsies.Ok(call.to_text())
+        case refused:
+            return horsies.Ok(f'the signal was refused: {refused}')
+
+
+@horsies.durable_function(
+    'other_runs_signals_in_step', version=1, execution=horsies.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+)
+async def _signals_in_step(ctx: horsies.AsyncWorkflowContext, receiver: str) -> horsies.WorkflowResult[str]:
+    match await ctx.run_database_step(_signal_in_step, receiver):
+        case horsies.Completed(value=text):
+            return horsies.Ok(text)
+        case failure:
+            return failure
+
+
+@horsies.durable_function(
+    'other_runs_asker', version=1, execution=horsies.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+)
+async def _asker(ctx: horsies.AsyncWorkflowContext, run: str) -> horsies.WorkflowResult[list[str]]:
+    """Asks the run of its input to end and to move to version 2, and gives the definition that each answer found."""
+    ref = horsies.DurableRunRef.of_id(_run_id(run))
+    ended = await ctx.request_end(ref, window=DAY, reason='stop')
+    moved = await ctx.move_to_version(ref, version=2, reason='next')
+    return horsies.Ok([_found_by(ended), _found_by(moved)])
+
+
+DEFINITIONS = horsies.Definitions(
+    tasks=(_echo, _other_task, _signal_in_step), workflows=(_receiver, _graph, _signals_in_step, _asker)
+)
+
+
+def _run_id(text: str) -> horsies.WorkflowRunId:
+    parsed = horsies.WorkflowRunId.parse(text)
+    assert isinstance(parsed, horsies.Ok), parsed
+    return parsed.value
+
+
+def _found_by(outcome: object) -> str:
+    """The definition that a refused command found, or the whole outcome."""
+    match outcome:
+        case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return found.name
+        case _:
+            return repr(outcome)
+
+
+async def _open(db_url: str) -> horsies.TestRuntime:
+    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+async def _idle(rt: horsies.TestRuntime) -> None:
+    result = await rt.run_until_idle(max_steps=500)
+    assert isinstance(result, horsies.Ok), result
+
+
+async def _dropped_run(rt: horsies.TestRuntime) -> horsies.DurableRunRef[int, int, Never]:
+    """A run of `_receiver` that ended, and whose record retention dropped."""
+    started = await rt.app.start(_receiver, 1)
+    assert isinstance(started, horsies.Started), started
+    cancelled = await rt.app.cancel(
+        started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
+    )
+    assert isinstance(cancelled, horsies.Applied), cancelled
+    await _idle(rt)
+    assert isinstance(await rt.clock.advance(timedelta(days=60)), horsies.Ok)
+    await _idle(rt)
+    state = await rt.app.state(started.run)
+    assert isinstance(state, horsies.NotRead) and isinstance(state.reason, horsies.RunDroppedByRetention), state
+    return started.run
+
+
+async def _graph_run(rt: horsies.TestRuntime) -> horsies.WorkflowRunId:
+    started = await rt.app.start(_graph, 1)
+    assert isinstance(started, horsies.Started), started
+    return started.run.id
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its_answer_names_the_drop(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        run = await _dropped_run(rt)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                held = await rt.app.transaction(connection).signal(run, _Go(tag='late'))
+        assert isinstance(held, horsies.SignalHeld), held
+        await _idle(rt)
+        answer = await rt.app.call_answer(held.call)
+    assert isinstance(answer, horsies.NotSignaled), answer
+    assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answer_names_the_drop(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        run = await _dropped_run(rt)
+        sender = await rt.app.start(_signals_in_step, run.id.to_text())
+        assert isinstance(sender, horsies.Started), sender
+        await _idle(rt)
+        end = await rt.app.wait(sender.run, max_wait=timedelta(seconds=5))
+        assert isinstance(end, horsies.Completed), end
+        parsed = horsies.DeferredCall.parse(end.value)
+        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.DeferredSignal), end
+        await _idle(rt)
+        answer = await rt.app.call_answer(parsed.value)
+    assert isinstance(answer, horsies.NotSignaled), answer
+    assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph_that_the_run_is_of(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        ref = horsies.DurableRunRef.of_id(await _graph_run(rt))
+        ended = await rt.app.request_end(ref, window=DAY, reason='stop')
+        moved = await rt.app.move_to_version(ref, version=2, reason='next')
+    assert isinstance(ended, horsies.NotApplied) and isinstance(ended.reason, horsies.RunOfAnotherDefinition), ended
+    assert ended.reason.found == THE_GRAPH, ended
+    assert isinstance(moved, horsies.NotApplied) and isinstance(moved.reason, horsies.RunOfAnotherDefinition), moved
+    assert moved.reason.found == THE_GRAPH, moved
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_gets_the_graph_that_the_run_is_of(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        graph = await _graph_run(rt)
+        asker = await rt.app.start(_asker, graph.to_text())
+        assert isinstance(asker, horsies.Started), asker
+        await _idle(rt)
+        end = await rt.app.wait(asker.run, max_wait=timedelta(seconds=5))
+    assert isinstance(end, horsies.Completed), end
+    assert end.value == [GRAPH_NAME, GRAPH_NAME], end
+
+
+async def _reads_of_either_form(
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, token: horsies.ChangeToken
+) -> dict[str, object]:
+    """What each read and each wait that takes a run of either form answers."""
+    now = timedelta(0)
+    return {
+        'state': await app.state(run),
+        'input': await app.input(run),
+        'published': await app.published(run, STATUS),
+        'end_hooks': await app.end_hooks(run),
+        'history': await app.history(run, page_size=10),
+        'wait': await app.wait(run, max_wait=now),
+        'wait_change': await app.wait_change(run, max_wait=now),
+        'wait_change after a token': await app.wait_change(run, after=token, max_wait=now),
+        'wait_published': await app.wait_published(run, STATUS, max_wait=now),
+        'wait_published after a token': await app.wait_published(run, STATUS, after=token, max_wait=now),
+    }
+
+
+async def _each_read_of_a_durable_ref(
+    app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, token: horsies.ChangeToken
+) -> dict[str, object]:
+    return {
+        **await _reads_of_either_form(app, run, token),
+        'steps': await app.steps(run, page_size=10),
+        'step': await app.step(run, 1, _echo),
+        'end_hooks of a step': await app.end_hooks(run, step=1),
+    }
+
+
+async def _each_read_of_a_graph_ref(
+    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], token: horsies.ChangeToken
+) -> dict[str, object]:
+    return {
+        **await _reads_of_either_form(app, run, token),
+        'steps': await app.steps(run, page_size=10),
+        'step': await app.step(run, 'node', _echo),
+        'end_hooks of a node': await app.end_hooks(run, step='node'),
+    }
+
+
+async def _state_token(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.ChangeToken:
+    seen = await app.wait_change(run, max_wait=timedelta(0))
+    assert isinstance(seen, horsies.Seen), seen
+    return seen.token
+
+
+def _definition_found(outcome: object) -> str | None:
+    """The definition that a refused read found; `None` for each other answer."""
+    match outcome:
+        case horsies.NotRead(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return found.name
+        case _:
+            return None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        receiver = await rt.app.start(_receiver, 1)
+        graph = await rt.app.start(_graph, 1)
+        assert isinstance(receiver, horsies.Started) and isinstance(graph, horsies.Started), (receiver, graph)
+        await _idle(rt)
+        receiver_id, graph_id = receiver.run.id, graph.run.id
+        of_receiver = await _state_token(rt.app, receiver.run)
+        of_graph = await _state_token(rt.app, graph.run)
+        graph_ref, durable_ref = horsies.GraphRunRef.of_id, horsies.DurableRunRef.of_id
+        receiver_as_graph = await _each_read_of_a_graph_ref(rt.app, graph_ref(receiver_id), of_receiver)
+        graph_as_durable = await _each_read_of_a_durable_ref(rt.app, durable_ref(graph_id), of_graph)
+        receiver_by_id = await _each_read_of_a_durable_ref(rt.app, durable_ref(receiver_id), of_receiver)
+        graph_by_id = await _each_read_of_a_graph_ref(rt.app, graph_ref(graph_id), of_graph)
+    for reads, found in [
+        (receiver_as_graph, RECEIVER_NAME),
+        (graph_as_durable, GRAPH_NAME),
+        (receiver_by_id, None),
+        (graph_by_id, None),
+    ]:
+        assert len(reads) == 13
+        for call, outcome in reads.items():
+            assert _definition_found(outcome) == found, f'{call}: {outcome}'
+
+
+async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, horsies.WorkflowRunId]:
+    """A run of `_echo` and a run of `_receiver` that were cancelled, so a rerun takes them."""
+    sent = await rt.app.send(_echo, 1)
+    started = await rt.app.start(_receiver, 1)
+    assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
+    for cancelled in (
+        await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='not needed'),
+        await rt.app.cancel(
+            started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
+        ),
+    ):
+        assert isinstance(cancelled, horsies.Applied), cancelled
+    await _idle(rt)
+    return sent.run.id, started.run.id
+
+
+def _source_found(outcome: object) -> str | None:
+    """The definition that a refused rerun found; `None` for each other answer."""
+    match outcome:
+        case horsies.NotRerun(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return found.name
+        case _:
+            return None
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_the_run(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        task_run, workflow_run = await _cancelled_runs(rt)
+        task, workflow = _other_task.ref(task_run), _asker.ref(workflow_run)
+        key = horsies.Once('again', keep=DAY)
+        of_task: list[object] = [
+            await rt.app.rerun(task, reason='again'),
+            await rt.app.rerun_keyed(task, reason='again', key=key),
+        ]
+        of_workflow: list[object] = [
+            await rt.app.rerun(workflow, reason='again'),
+            await rt.app.rerun_keyed(workflow, reason='again', key=key),
+        ]
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                transaction = rt.app.transaction(connection)
+                of_task.append(await transaction.rerun(task, reason='again'))
+                of_workflow.append(await transaction.rerun(workflow, reason='again'))
+        same_task = await rt.app.rerun(_echo.ref(task_run), reason='again')
+        same_workflow = await rt.app.rerun(_receiver.ref(workflow_run), reason='again')
+    for outcomes, found in [(of_task, ECHO_NAME), (of_workflow, RECEIVER_NAME)]:
+        for outcome in outcomes:
+            assert _source_found(outcome) == found, outcome
+    assert isinstance(same_task, horsies.Rerun), same_task
+    assert isinstance(same_workflow, horsies.Rerun), same_workflow

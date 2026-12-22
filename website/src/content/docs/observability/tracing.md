@@ -75,4 +75,4 @@ One span carries at most 128 events. When a run has more signal events than this
 
 ## Clients
 
-The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A carrier above 4,096 bytes is refused as an invalid call.
+The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A carrier above 4,096 bytes is refused as an invalid call. A propagator that raises stops no call: the call goes on with no trace. The Python client logs the error with the logger `horsies`, and the TypeScript client gives a process warning of the type `HorsiesWarning`, at the first failure and then once for each 1,000 failures.

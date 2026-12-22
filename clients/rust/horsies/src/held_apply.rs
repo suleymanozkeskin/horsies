@@ -955,6 +955,65 @@ mod tests {
         );
     }
 
+    fn subject() -> ReasonSubject {
+        ReasonSubject {
+            call: CallName::CallAnswer,
+            target: None,
+        }
+    }
+
+    /// The answer of a held rerun, and of a held send, for a refusal that the relay stored; the text of the defect
+    /// when the client gives no answer.
+    async fn answered_with(refusal: AnyRefusal, verb: &'static str) -> String {
+        let answered = tokio::spawn(async move {
+            let template = a_template();
+            let decode = Decode {
+                template: Some(&template),
+                definition: &a_definition(),
+                pre_assigned: &[run_id(5)],
+            };
+            let refused = AppliedOrRefused::Refused(refusal);
+            match verb {
+                "rerun" => {
+                    let answer = decode.rerun(refused).await;
+                    format!("{answer:?}")
+                }
+                _ => {
+                    let answer = decode.send(refused).await;
+                    format!("{answer:?}")
+                }
+            }
+        });
+        match answered.await {
+            Ok(answer) => answer,
+            Err(ended) => crate::panics::payload_text(ended.into_panic().as_ref()),
+        }
+    }
+
+    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held rerun do not list it.
+    #[tokio::test]
+    #[should_panic(expected = "the core answered RUN_NOT_FOUND_MAY_STILL_COMMIT")]
+    async fn a_held_rerun_of_a_run_that_may_still_commit_is_not_rerun() {
+        let refusal = AnyRefusal::RunNotFoundMayStillCommit(crate::RunNotFoundMayStillCommit {
+            subject: subject(),
+            detail: "the source run is not there yet".to_owned(),
+        });
+        let answer = answered_with(refusal, "rerun").await;
+        assert!(answer.starts_with("NotRerun("), "{answer}");
+    }
+
+    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held send do not list it.
+    #[tokio::test]
+    #[should_panic(expected = "the core answered VALUE_ERASED")]
+    async fn a_held_send_whose_input_was_erased_is_not_sent() {
+        let refusal = AnyRefusal::ValueErased(crate::ValueErased {
+            subject: subject(),
+            detail: "the key of the values is deleted".to_owned(),
+        });
+        let answer = answered_with(refusal, "send").await;
+        assert!(answer.starts_with("NotSent("), "{answer}");
+    }
+
     #[tokio::test]
     async fn a_task_run_read_back_with_no_template_has_the_recorded_task_name() {
         let made =

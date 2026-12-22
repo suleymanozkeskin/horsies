@@ -45,6 +45,8 @@ mod hosted_step_tests;
 #[cfg(test)]
 mod inline_attempt_work_tests;
 pub mod inline_step;
+#[cfg(test)]
+mod inline_step_app_tests;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
@@ -91,6 +93,9 @@ mod step_run_lock_tests;
 mod step_run_read_tests;
 #[cfg(test)]
 mod step_set_tests;
+pub(crate) mod step_without_body;
+#[cfg(test)]
+mod step_without_body_tests;
 mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]
@@ -140,7 +145,7 @@ pub use inline_step::{
     InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport,
 };
-pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
+pub use invalid_call::{CodedArgument, InvalidDurableCall, RefusalEffect, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub(crate) use origin::{OriginFacts, RunLineage};

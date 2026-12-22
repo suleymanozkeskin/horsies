@@ -7,11 +7,13 @@
 use std::time::Duration;
 
 use horsies::{
-    BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerConnection, CallerTransaction,
-    DatabaseStepSpec, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec,
-    Execution, NoError, Retry, RunStop, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WaitAnswer, WorkflowContext, blocking,
+    BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerConnection, CallerStatementCause,
+    CallerTransaction, DatabaseStepSpec, DatabaseStepTask, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepError, Task,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason, WaitAnswer,
+    WorkflowContext, blocking,
 };
+use serde::{Deserialize, Serialize};
 
 /// The start that committed; any other outcome fails the test with its facts.
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
@@ -200,6 +202,70 @@ impl DurableFunction for BlockingFlow {
     }
 }
 
+/// What the step saw after its refused call.
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+enum GoesOnErr {
+    #[horsies(code = "STEP_GAVE_UP")]
+    GaveUp { seen: Vec<String> },
+}
+
+/// A step whose call the client refuses (a priority of 0) and that goes on: it tries one more statement and one more
+/// call, and then declares an error.
+struct GoesOn;
+
+impl DatabaseStepTask for GoesOn {
+    const NAME: &'static str = "step_goes_on";
+    type Input = String;
+    type Output = String;
+    type Error = GoesOnErr;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
+    }
+    async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, GoesOnErr> {
+        let refused = tx.send(Echo::call(input).priority(0)).await;
+        assert!(
+            matches!(refused, Err(TransactionSendReason::InvalidCall(_))),
+            "{refused:?}"
+        );
+        let statement = match tx.connection().execute("SELECT 1", &[]).await {
+            Ok(count) => format!("ran:{count}"),
+            Err(error) => error.sqlstate,
+        };
+        let call = match tx.send(Echo::call("later".to_owned())).await {
+            Err(TransactionSendReason::CallerTransactionFailed(failed)) => {
+                match CallerStatementCause::from(failed.cause) {
+                    CallerStatementCause::TransactionAlreadyAborted => "already aborted".to_owned(),
+                    other => format!("{other:?}"),
+                }
+            }
+            other => format!("{other:?}"),
+        };
+        Err(GoesOnErr::GaveUp {
+            seen: vec![statement, call],
+        })
+    }
+}
+
+struct GoesOnFlow;
+
+#[horsies::workflow]
+impl DurableFunction for GoesOnFlow {
+    const NAME: &'static str = "step_goes_on_flow";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = Vec<String>;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, input: String) -> Result<Vec<String>, RunStop<NoError>> {
+        match ctx.run_database_step(GoesOn::call(input)).await {
+            Err(StepError::Failed(GoesOnErr::GaveUp { seen })) => Ok(seen),
+            other => Ok(vec![format!("{other:?}")]),
+        }
+    }
+}
+
 fn defs() -> Definitions {
     Definitions::new()
         .task::<Echo>()
@@ -207,6 +273,8 @@ fn defs() -> Definitions {
         .durable_function::<Flow>()
         .blocking_database_step_task::<BlockingLedger>()
         .durable_function::<BlockingFlow>()
+        .database_step_task::<GoesOn>()
+        .durable_function::<GoesOnFlow>()
 }
 
 /// Starts `call`, runs the engine until idle and answers the output of the run.
@@ -284,4 +352,33 @@ async fn a_blocking_step_body_runs_statements_and_sends_in_its_transaction() {
     )
     .await;
     assert_eq!(output.expect("scope"), "[[Some(\"42\")]]");
+}
+
+/// The body knows why its transaction can only roll back, so the error that it declares stays the end of the step: a
+/// statement that the core did not send any more does not replace it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_goes_on_after_a_call_that_the_client_refused_ends_with_its_declared_error() {
+    let database = ScratchDatabase::create("step_goes_on");
+    let seen: Result<Vec<String>, TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let started = started(
+                runtime.app().start(GoesOnFlow::call("x".to_owned())).await,
+                "start",
+            );
+            runtime.run_until_idle(200).await.expect("run");
+            match runtime
+                .app()
+                .wait(&started.run, Duration::from_secs(5))
+                .await
+                .expect("flow completes")
+            {
+                WaitAnswer::Completed(seen) => Ok(seen),
+                WaitAnswer::StillOpen(open) => panic!("the flow is still open: {open:?}"),
+            }
+        },
+    )
+    .await;
+    assert_eq!(seen.expect("scope"), ["25P02", "already aborted"]);
 }

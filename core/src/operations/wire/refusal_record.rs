@@ -39,7 +39,6 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::KeyConflict { .. } => "KeyConflict",
         RefusalKind::RunOfAnotherDefinition { .. } => "RunOfAnotherDefinition",
         RefusalKind::TaskRunIsStepOfWorkflowRun { .. } => "TaskRunIsStepOfWorkflowRun",
-        RefusalKind::GraphRunRefusesEndRequest => "GraphRunRefusesEndRequest",
         RefusalKind::SignalDedupKeyConflict { .. } => "SignalDedupKeyConflict",
         RefusalKind::ScheduleNameTaken => "ScheduleNameTaken",
         RefusalKind::RunNotFound => "RunNotFound",
@@ -68,7 +67,6 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::WaitTargetRunsInsideWakeUp => "WaitTargetRunsInsideWakeUp",
         RefusalKind::CommandOnOwnRun => "CommandOnOwnRun",
         RefusalKind::NewSegmentWithOpenSteps { .. } => "NewSegmentWithOpenSteps",
-        RefusalKind::VersionMoveOfGraphRun => "VersionMoveOfGraphRun",
         RefusalKind::VersionMoveChangesRunLimit => "VersionMoveChangesRunLimit",
         RefusalKind::VersionMoveDropsBufferedSignal { .. } => "VersionMoveDropsBufferedSignal",
         RefusalKind::FireTimeTakenByAnotherRun { .. } => "FireTimeTakenByAnotherRun",
@@ -180,7 +178,6 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         RefusalKind::Transient(_)
         | RefusalKind::Deploy(_)
         | RefusalKind::InvalidCall { .. }
-        | RefusalKind::GraphRunRefusesEndRequest
         | RefusalKind::ScheduleNameTaken
         | RefusalKind::RunNotFound
         | RefusalKind::RunDroppedByRetention
@@ -196,7 +193,6 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         | RefusalKind::TokenOfAnotherRun
         | RefusalKind::WaitTargetRunsInsideWakeUp
         | RefusalKind::CommandOnOwnRun
-        | RefusalKind::VersionMoveOfGraphRun
         | RefusalKind::VersionMoveChangesRunLimit
         | RefusalKind::FeedPositionAheadOfReader
         | RefusalKind::ScheduleOwnedByCode

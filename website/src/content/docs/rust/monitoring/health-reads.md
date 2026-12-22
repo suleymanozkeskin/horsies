@@ -65,7 +65,8 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
   ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects.
   It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or
-  `ReplayIncomplete`. Run it before a deploy.
+  `ReplayIncomplete`. Run it before a deploy. The replay runs no step. A run whose next inline or database step has
+  no body in this build is a problem too.
 
 ## Install at Startup
 

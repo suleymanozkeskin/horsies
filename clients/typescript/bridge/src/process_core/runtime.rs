@@ -285,7 +285,7 @@ fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
 }
 
 /// The state of the core in this process. Starts nothing.
-#[cfg(any(test, feature = "test-probes"))]
+#[cfg(test)]
 pub fn core_status() -> CoreStatus {
     match CORE.get() {
         None => match PANIC_BEFORE_START.get() {

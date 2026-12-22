@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 35] = [
+pub const RULES: [Rule; 36] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -268,6 +268,13 @@ pub const RULES: [Rule; 35] = [
         Replace("give the members a required literal field with different values, or make their required fields differ"),
         NoFloorList,
         Clients::All,
+    ),
+    rule(
+        "UNION_MEMBERS_SHARE_JSON_FORM",
+        "A union has two members with one JSON form: a value of one member reads back as another value, because the wire does not say which member wrote it.",
+        Replace("keep one of the two members, or wrap each member in a record of its own with a required literal field"),
+        NoFloorList,
+        Clients::Only(&[Language::Python]),
     ),
     rule(
         "WAIT_TARGETS_NOT_DECLARED",

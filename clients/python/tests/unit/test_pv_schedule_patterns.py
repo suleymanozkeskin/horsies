@@ -34,6 +34,20 @@ def _refused(pattern: horsies.SchedulePattern) -> str:
     return result.error.detail
 
 
+@pytest.mark.parametrize('limit', [-1, 0, 10_001, 2**32, 2**70])
+def test_a_limit_out_of_its_range_is_refused_and_names_the_limit(limit: int) -> None:
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, limit)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'), result.error
+
+
+def test_a_refusal_of_the_window_names_its_end_and_a_refusal_of_the_pattern_names_the_pattern() -> None:
+    window = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
+    pattern = horsies.SchedulePattern.cron('no cron').fire_times(UTC, START, END, 8)
+    assert isinstance(window, horsies.Err) and isinstance(pattern, horsies.Err), (window, pattern)
+    assert (window.error.field, pattern.error.field) == ('end', 'pattern')
+
+
 def test_a_window_that_ends_before_it_starts_is_refused_with_its_own_code_and_not_a_duration_code() -> None:
     result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
     assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result

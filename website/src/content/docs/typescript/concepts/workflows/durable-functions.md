@@ -132,7 +132,7 @@ export const checkoutBody = implement(checkout, async (ctx, input): Promise<Chec
 });
 ```
 
-`app.ts` builds the app. It exports `definitions` and `app`, the two names that `horsies check` and `horsies worker` load:
+`app.ts` builds the app and exports it as `app`, the name that `horsies check` and `horsies worker` load:
 
 ```ts title="app.ts"
 import { Definitions, Duration, Horsies } from "horsies";
@@ -271,7 +271,9 @@ Replay needs a body that makes the same calls in the same order, given the same 
 - reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.newId()`, and puts every other effect in a task. `await ctx.record(schema, compute)` runs a pure function once and records its value.
 - starts no concurrency of its own: no `Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`, timer (`setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`) and no `new Worker()`. Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 - does not catch the suspend of a `ctx` call and go on. A `try` around a `ctx` call that swallows the suspend quarantines the run with `DURABLE_SUSPEND_SWALLOWED`: the state of the run is `QUARANTINED` and the quarantine reason names the code.
+- does not catch the error of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type, and a value that the value codec does not encode, quarantine the run with `RECORD_UNREADABLE`. A step input above the stored value limit quarantines it with `WORKFLOW_CODE_RAISED`. A `catch` around the `ctx` call does not change that, and each later `ctx` call throws the same error.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+- makes one `ctx` call at a time. A call with no `await` runs until it ends. A call that comes while another one runs is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the refusal. To run steps beside each other, start each one with `await ctx.startStep(...)` and wait with `ctx.waitAll`.
 
 `Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE` and `DURABLE_BODY_CONCURRENCY_PRIMITIVE`. The compute of `ctx.record` is scanned too: a call on the context or on horsies gives `RECORD_FUNCTION_CALLS_HORSIES`, and file, network or database work gives `RECORD_FUNCTION_DOES_IO`. A body whose source is not available gives `BODY_SOURCE_NOT_AVAILABLE`, and a body over a bound of the scan gives `BODY_SCAN_BOUND_REACHED`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
@@ -283,12 +285,12 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 |------|--------------|
 | `ctx.runStep(task, input)` | Sends a task run as a step and waits for its end. The answer is `COMPLETED` with a `value`, a declared error of the task as itself, or `NOT_COMPLETED` with a `reason`. |
 | `ctx.startStep(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `waitFirst`, `waitAll` or `stopSteps`. |
-| `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancelGrace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. |
+| `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancelGrace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task. Its body writes your tables in the transaction that records the step. The `retry` of the task applies. The transaction locks the run until the step ends: a signal, a cancel and a pause of the run wait for it. A call that waited for 30 s (the default of `acquireTimeout`) is refused with `DATABASE_STATEMENT_TIMED_OUT`, and nothing was written. Keep the step short. |
 | `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. |
-| `ctx.publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. |
+| `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`). |
 | `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |

@@ -1,12 +1,11 @@
 //! `CoreAttempt`: N-API wrapper around `horsies_core::client::AttemptHandle`
 //! plus attempt facts and live stop-request state.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
-    RunStopRequest, TaskAttempt, TestRunPlace,
+    run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
+    EndPathLatch, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
+    TestRunPlace,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::RunId;
@@ -21,26 +20,6 @@ use crate::call::operation::spawn_operation;
 use crate::call::thrown::Envelope;
 use crate::values::boundary::bigint_of_i64;
 use crate::wire::{wire_call_of, NativeWireReply};
-
-/// Shared stop-request observation captured from `run_stop_request()` when a
-/// task's `RunCancelSignal` fires.
-#[derive(Clone, Default)]
-pub struct StopSlot {
-    observed: Arc<Mutex<Option<(CancelCause, i64)>>>,
-}
-
-impl StopSlot {
-    pub fn record(&self, cause: CancelCause, requested_at_us: i64) {
-        let mut guard = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some((cause, requested_at_us));
-        }
-    }
-
-    pub fn get(&self) -> Option<(CancelCause, i64)> {
-        *self.observed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
 
 #[napi(object)]
 pub struct NativeStopRequested {
@@ -78,23 +57,50 @@ struct AttemptMeta {
     root_origin_json: Option<String>,
 }
 
+/// The number of the fencing token `token`. A token that does not fit is a defect: it is never cut or replaced.
+fn fencing_token_number(token: FencingToken) -> i64 {
+    match i64::try_from(token.value()) {
+        Ok(number) => number,
+        Err(err) => panic!(
+            "client defect: the attempt meta fencing token {} does not fit i64: {err}",
+            token.value()
+        ),
+    }
+}
+
+/// What came first for an attempt whose body returned.
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndPathAnswer {
+    /// The return. The timeout of the attempt no longer applies.
+    Entered,
+    /// A stop of the attempt: its timeout, a cancel, or a lost claim. The
+    /// core drops what the body returned.
+    AlreadyStopped,
+}
+
 /// Attempt handle passed to a TypeScript task body or TestRuntime stand-in.
 #[napi]
 pub struct CoreAttempt {
     handle: AttemptHandle,
     meta: AttemptMeta,
+    /// The cancel signal of the run. None for the stand-in of a queued task:
+    /// a test runtime stops no queued attempt.
     cancel_signal: Option<RunCancelSignal>,
-    stop_slot: StopSlot,
+    /// The latch of the end path of the run; none for a stand-in of the test
+    /// runtime.
+    end_path: Option<EndPathLatch>,
 }
 
 impl CoreAttempt {
-    /// Build from live child host scope (`run_task_attempt` + `run_cancel_signal`).
+    /// Build from live child host scope (`run_task_attempt`,
+    /// `run_cancel_signal` and `end_path_latch`).
     pub fn from_scope(
         handle: AttemptHandle,
         task_name: String,
         scope: Option<TaskAttempt>,
         cancel_signal: Option<RunCancelSignal>,
-        stop_slot: StopSlot,
+        end_path: Option<EndPathLatch>,
     ) -> Self {
         let meta = match scope {
             Some(facts) => {
@@ -125,7 +131,7 @@ impl CoreAttempt {
                         0 => None,
                         class => Some(class),
                     },
-                    fencing_token: Some(i64::try_from(facts.fencing_token().value()).unwrap_or(0)),
+                    fencing_token: Some(fencing_token_number(facts.fencing_token())),
                     origin_json: Some(attempt_origin_json(facts.origin())),
                     root_origin_json: Some(root_origin_json(facts.root_origin())),
                 }
@@ -136,11 +142,14 @@ impl CoreAttempt {
             handle,
             meta,
             cancel_signal,
-            stop_slot,
+            end_path,
         }
     }
 
-    /// Build from a `TestRuntime` stand-in's `AttemptView`.
+    /// Build from a `TestRuntime` stand-in's `AttemptView`. Call it where the
+    /// core calls the stand-in: a stand-in that runs as an inline step is there
+    /// in the run of its step, and the attempt takes the cancel signal of that
+    /// run.
     pub fn from_test_view(view: &AttemptView, handle: AttemptHandle) -> Self {
         let meta = AttemptMeta {
             task_run_id: view.task_run_id.to_string(),
@@ -151,15 +160,15 @@ impl CoreAttempt {
             workflow_run_id: view.workflow_run_id.map(|id| id.to_string()),
             worker_id: None,
             retention_class_id: Some(view.retention_class_id),
-            fencing_token: Some(i64::from(view.attempt)),
+            fencing_token: Some(fencing_token_number(view.fencing_token())),
             origin_json: Some(attempt_origin_json(&view.origin)),
             root_origin_json: Some(root_origin_json(&view.root_origin)),
         };
         Self {
             handle,
             meta,
-            cancel_signal: None,
-            stop_slot: StopSlot::default(),
+            cancel_signal: run_cancel_signal().ok(),
+            end_path: None,
         }
     }
 }
@@ -232,25 +241,35 @@ impl CoreAttempt {
     #[napi(ts_return_type = "NativeEnvelope<NativeStopRequested | null>")]
     pub fn stop_request(&self) -> Envelope<Option<NativeStopRequested>> {
         sync_call("CoreAttempt.stop_request", || {
-            let slot = self.stop_slot.get();
-            let request = run_stop_request();
-            let signal_request =
-                self.cancel_signal
-                    .as_ref()
-                    .and_then(|signal| match signal.stop_request() {
-                        RunStopRequest::Requested {
-                            cause,
-                            requested_at,
-                        } => Some((cause, requested_at.timestamp_micros())),
-                        RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
-                    });
-            match stop_request_of(slot, signal_request, &request) {
+            let request = match &self.cancel_signal {
+                Some(signal) => signal.stop_request(),
+                None => run_stop_request(),
+            };
+            match stop_request_of(&request) {
                 Some((cause, requested_at_us)) => Envelope::Value(Some(NativeStopRequested {
                     cause: Some(cause.to_owned()),
                     requested_at_us: Some(bigint_of_i64(requested_at_us)),
                 })),
                 None => Envelope::Value(None),
             }
+        })
+    }
+
+    /// The body returned a value or an error: ask the core what came first,
+    /// the return or a stop of the attempt. The return fixes the end of the
+    /// attempt, so call this before the encode of the result: the timeout
+    /// does not count the encode, and nothing is encoded after a stop.
+    ///
+    /// The stand-in of a queued task has no run: nothing stops it before its
+    /// return. A stand-in that runs as an inline step gets `ENTERED` after a
+    /// stop too, and the core drops what it returned.
+    #[napi(ts_return_type = "NativeEnvelope<EndPathAnswer>")]
+    pub fn enter_end_path(&self) -> Envelope<EndPathAnswer> {
+        sync_call("CoreAttempt.enter_end_path", || {
+            Envelope::Value(match self.end_path.as_ref().map(EndPathLatch::enter) {
+                Some(EndPathEntry::Latched) | None => EndPathAnswer::Entered,
+                Some(EndPathEntry::AlreadyStopped { cause: _ }) => EndPathAnswer::AlreadyStopped,
+            })
         })
     }
 
@@ -275,23 +294,17 @@ impl CoreAttempt {
     }
 }
 
-/// The stop request of an attempt as its parts: its cause name and time, when a stop was requested. The recorded
-/// slot comes first, then the fired cancel signal, then the run stop request; none is invented when none names
-/// one. Pure.
-fn stop_request_of(
-    slot: Option<(CancelCause, i64)>,
-    signal: Option<(CancelCause, i64)>,
-    request: &RunStopRequest,
-) -> Option<(&'static str, i64)> {
-    let requested = match request {
+/// The stop request of an attempt as its parts: its cause name and time, when a stop was requested. The core decides
+/// which stop holds: a cancel or a deadline that comes after a worker drain replaces the drain, so the bridge reads
+/// the request at each call and keeps none of its own. Pure.
+fn stop_request_of(request: &RunStopRequest) -> Option<(&'static str, i64)> {
+    match request {
         RunStopRequest::Requested {
             cause,
             requested_at,
-        } => Some((*cause, requested_at.timestamp_micros())),
+        } => Some((cancel_cause_name(*cause), requested_at.timestamp_micros())),
         RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
-    };
-    let (cause, requested_at) = slot.or(signal).or(requested)?;
-    Some((cancel_cause_name(cause), requested_at))
+    }
 }
 
 /// The name of a stop cause, one per cause (the names of the Python bridge): the package maps
@@ -376,47 +389,18 @@ mod tests {
     }
 
     #[test]
-    fn a_fired_cancel_signal_gives_its_cause_and_time() {
-        assert_eq!(
-            stop_request_of(
-                None,
-                Some((CancelCause::Operator, 123)),
-                &RunStopRequest::NotRequested
-            ),
-            Some(("OPERATOR", 123))
-        );
-    }
-
-    #[test]
     fn a_run_stop_request_gives_its_cause_and_time() {
         let request = RunStopRequest::Requested {
             cause: CancelCause::Operator,
             requested_at: chrono::Utc.timestamp_micros(456).single().expect("a time"),
         };
-        assert_eq!(
-            stop_request_of(None, None, &request),
-            Some(("OPERATOR", 456))
-        );
-    }
-
-    #[test]
-    fn a_stop_slot_keeps_its_recorded_cause_and_time() {
-        assert_eq!(
-            stop_request_of(
-                Some((CancelCause::Deadline, 789)),
-                Some((CancelCause::Operator, 123)),
-                &RunStopRequest::NotRequested
-            ),
-            Some(("DEADLINE", 789))
-        );
+        assert_eq!(stop_request_of(&request), Some(("OPERATOR", 456)));
     }
 
     #[test]
     fn an_attempt_with_no_stop_has_no_stop_request() {
-        assert_eq!(
-            stop_request_of(None, None, &RunStopRequest::NotRequested),
-            None
-        );
+        assert_eq!(stop_request_of(&RunStopRequest::NotRequested), None);
+        assert_eq!(stop_request_of(&RunStopRequest::NotInARun), None);
     }
 
     #[test]

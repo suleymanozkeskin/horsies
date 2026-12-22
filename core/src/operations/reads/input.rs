@@ -18,7 +18,8 @@ use crate::operations::reads::context::{codec_of, read_failure, until_closed, Re
 use crate::operations::reads::convert::{plain_of, task_absent_failure, workflow_absent_failure};
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
-    check_task_definition, check_workflow_definition, ExpectedDefinition,
+    check_task_definition, check_workflow_definition, ExpectedDefinition, ExpectedForm,
+    ExpectedWorkflow,
 };
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -37,6 +38,7 @@ pub struct ReadTaskInput {
 pub struct ReadWorkflowInput {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
 }
 
 /// The refusals of an input read: the read refusals, and an erased value.
@@ -67,7 +69,11 @@ async fn read_task_input(on: &Connected, op: ReadTaskInput) -> Result<PlainValue
 async fn read_workflow_input(on: &Connected, op: ReadWorkflowInput) -> Result<PlainValue, Failure> {
     let call = CallName::Input;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    check_workflow_definition(&ctx, call, op.run, expected).await?;
     let read = read_workflow_run_input(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;

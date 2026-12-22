@@ -45,12 +45,21 @@ export type JsonParse =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly message: string };
 
-/** The keys of an object in the order of its text (`KEY_ORDER`), or in the order of `Object.keys`. */
+/** The keys of an object: first the keys of its text that it still has, in the order of the text (`KEY_ORDER`), then the
+ * keys that came after the read. An object with no carried order gives the order of `Object.keys`. */
 export function keysInTextOrder(object: object): readonly string[] {
   // SAFETY: the symbol is set only by `defineKeyOrder`, with an array of keys.
   const carried = (object as { readonly [KEY_ORDER]?: readonly string[] })[KEY_ORDER];
+  const present = Object.keys(object);
 
-  return carried ?? Object.keys(object);
+  if (carried === undefined) {
+    return present;
+  }
+
+  const inText = new Set(carried);
+  const inObject = new Set(present);
+
+  return [...carried.filter((key) => inObject.has(key)), ...present.filter((key) => !inText.has(key))];
 }
 
 /** Whether `Object.keys` lists this key before the keys that are no array index. */
@@ -91,16 +100,14 @@ type ReadFrame =
 const NUMBER_TEXT = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy;
 const SPACE = new Set([" ", "\t", "\n", "\r"]);
 
-const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-};
+/** The letters that a one-letter escape names (`\n`, `\"`). */
+const SIMPLE_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+
+/** The first character code that is no control character. */
+const FIRST_PRINTABLE = 0x20;
 
 function isHighSurrogate(unit: number): boolean {
   return unit >= 0xd800 && unit <= 0xdbff;
@@ -181,19 +188,18 @@ class Reader {
     return Number.parseInt(digits, 16);
   }
 
-  escape(): string {
+  /** Moves past the escape after a backslash. A bad escape and a lone surrogate are refused. */
+  skipEscape(): void {
     const letter = this.peek();
 
     this.position += 1;
 
     if (letter !== "u") {
-      const simple = SIMPLE_ESCAPES[letter];
-
-      if (simple === undefined) {
+      if (!SIMPLE_ESCAPES.has(letter)) {
         throw new JsonRefused(`a bad escape at character ${this.position - 1}`);
       }
 
-      return simple;
+      return;
     }
 
     const unit = this.hex4();
@@ -203,7 +209,7 @@ class Reader {
     }
 
     if (!isHighSurrogate(unit)) {
-      return String.fromCharCode(unit);
+      return;
     }
 
     if (!this.text.startsWith("\\u", this.position)) {
@@ -211,46 +217,46 @@ class Reader {
     }
 
     this.position += 2;
-    const low = this.hex4();
 
-    if (!isLowSurrogate(low)) {
+    if (!isLowSurrogate(this.hex4())) {
       throw new JsonRefused("JSON string holds a lone surrogate");
     }
-
-    return String.fromCharCode(unit, low);
   }
 
-  string(): string {
+  /** Moves past a string, from its first quote past its last one, and refuses what strict JSON does not take. */
+  skipString(): void {
     this.position += 1;
-    let out = "";
 
-    for (;;) {
-      if (this.position >= this.text.length) {
-        throw new JsonRefused("a string with no end");
-      }
-
-      const letter = this.text.charAt(this.position);
+    while (this.position < this.text.length) {
       const code = this.text.charCodeAt(this.position);
 
-      if (letter === '"') {
-        this.position += 1;
-
-        return out;
-      }
-
-      if (code < 0x20) {
+      if (code < FIRST_PRINTABLE) {
         throw new JsonRefused(`a control character in a string at character ${this.position}`);
       }
 
-      if (letter === "\\") {
-        this.position += 1;
-        out += this.escape();
-        continue;
+      this.position += 1;
+
+      if (code === QUOTE) {
+        return;
       }
 
-      out += letter;
-      this.position += 1;
+      if (code === BACKSLASH) {
+        this.skipEscape();
+      }
     }
+
+    throw new JsonRefused("a string with no end");
+  }
+
+  /** The string at the position. `JSON.parse` gives its characters in one step: a text of some megabytes that is put
+   * together from single characters takes many times its size, and a slice keeps the whole document in memory. */
+  string(): string {
+    const start = this.position;
+
+    this.skipString();
+
+    // SAFETY: the characters from `start` are one string that `skipString` found strict, so they parse as a string.
+    return JSON.parse(this.text.slice(start, this.position)) as string;
   }
 }
 

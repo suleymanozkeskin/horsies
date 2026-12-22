@@ -105,10 +105,7 @@ fn client_from_with_exit(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
-            BTreeMap::new(),
-        )
-        .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
@@ -128,7 +125,12 @@ fn client_from_with_exit(
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, CheckedWorker::Worker(Box::new(manifest))),
+        ClientConfig::of_checked(
+            data,
+            connect,
+            crate::core::config::app_databases::AppDatabases::none().manifest(),
+            CheckedWorker::Worker(Box::new(manifest)),
+        ),
         definitions,
         app_code(),
     ))
@@ -252,11 +254,11 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the worker started");
     assert_eq!(ended.cause, WorkerStopCause::StopSignal);
     assert!(ended.stopped_at <= chrono::Utc::now());
-    let after_serve = client.notice_handlers_of_serve();
-    assert!(
-        matches!(&after_serve, EventHandlers::Handlers { handlers } if handlers.handlers().len() == 1),
-        "a second serve gets the handler too: {after_serve:?}"
-    );
+    let refused = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+        client.register_notice_handler(|_set| Ok(()))
+    }))
+    .await;
+    assert!(refused.is_err(), "serve ended the registration");
     database.drop().await;
 }
 

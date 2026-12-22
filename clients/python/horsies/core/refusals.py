@@ -139,7 +139,8 @@ class UnmappedReasonWire:
 type RepairedWrite = (
     Sent | BatchSent | Started | BatchStarted | Signaled | SignaledOpenRun | StartedWithSignal | Rerun
 )
-type LostDecoder = Callable[[object, bool], RepairedWrite]
+type LostDecoder = Callable[[object], RepairedWrite]
+"""Reads the repaired answer of a repeat into the outcome of the lost write."""
 
 type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | CallAgainWire | UnmappedReasonWire
 
@@ -179,11 +180,9 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
 
 _UNMAPPED_REASON_CLASSES: Final[frozenset[str]] = frozenset(
     {
-        'GraphRunRefusesEndRequest',
         'AttemptLostClaim',
         'OutputAfterLimit',
         'InlineStepHasNoOutput',
-        'VersionMoveOfGraphRun',
         'SignalAlreadyReplied',
     }
 )

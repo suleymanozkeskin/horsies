@@ -27,7 +27,7 @@ use crate::operations::reads::convert::{
     codec_failure, page_failure, plain_of, plain_of_published, task_absent_failure,
     workflow_absent_failure,
 };
-use crate::operations::reads::target::ExpectedDefinition;
+use crate::operations::reads::target::{ExpectedDefinition, ExpectedForm, ExpectedWorkflow};
 use crate::operations::CallName;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, RefusalKind, RegisteredName,
@@ -442,6 +442,37 @@ fn the_expected_definition_passes_its_own_name_and_refuses_another() {
     assert!(ExpectedDefinition::Any
         .check(NameKind::Workflow, "any")
         .is_ok());
+}
+
+#[test]
+fn an_expected_workflow_takes_a_run_of_its_form_and_refuses_the_other_form_with_the_name_found() {
+    use crate::broker::registries::WorkflowForm::{DurableFunction, Graph};
+    let cases = [
+        (ExpectedForm::Any, Graph, true),
+        (ExpectedForm::Any, DurableFunction, true),
+        (ExpectedForm::Graph, Graph, true),
+        (ExpectedForm::DurableFunction, DurableFunction, true),
+        (ExpectedForm::Graph, DurableFunction, false),
+        (ExpectedForm::DurableFunction, Graph, false),
+    ];
+    for (form, found_form, taken) in cases {
+        let expected = ExpectedWorkflow {
+            definition: &ExpectedDefinition::Any,
+            form,
+        };
+        match expected.check("orders.ship", found_form) {
+            Ok(()) => assert!(taken, "{form:?} took {found_form:?}"),
+            Err(Failure::Refused {
+                kind: RefusalKind::RunOfAnotherDefinition { found },
+                ..
+            }) => {
+                assert!(!taken, "{form:?} refused {found_form:?}");
+                assert_eq!(found.kind, NameKind::Workflow);
+                assert_eq!(found.name.as_str(), "orders.ship");
+            }
+            Err(other) => panic!("expected RunOfAnotherDefinition, got {other:?}"),
+        }
+    }
 }
 
 #[test]

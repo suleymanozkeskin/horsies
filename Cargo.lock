@@ -902,6 +902,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "toml",
  "tracing",
  "uuid",
 ]

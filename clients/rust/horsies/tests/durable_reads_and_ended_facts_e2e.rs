@@ -1,16 +1,17 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of the durable reads of another run: `WorkflowContext::state`,
-//! `ChangeOf::state`, `ChangeOf::state_after` and the ended facts (`ended_at`, cancel cause, deadline cause) of
-//! `ChangeOf::end`.
+//! `ChangeOf::state`, `ChangeOf::state_after`, `ChangeOf::published` and the ended facts (`ended_at`, cancel cause,
+//! deadline cause) of `ChangeOf::end`.
 //!
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
+//! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
     ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError,
-    RunEndAnswer, RunStop, RunningSteps, StepError, TestRuntime, TestRuntimeReason, TestSettings,
-    WaitAnswer, WorkflowContext, WorkflowRunId,
+    PublishedValue, PublishedWaitAnswer, RunEndAnswer, RunStop, RunningSteps, StepError,
+    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
+use horsies_test_support::database::TestDatabase;
 
 /// The start that committed; any other outcome fails the test with its facts.
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
@@ -23,50 +24,7 @@ fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const DAY: Duration = Duration::from_secs(86_400);
-
-/// A scratch database of one test; dropped when it goes out of scope.
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
 
 struct Sleeper;
 
@@ -145,18 +103,70 @@ fn ended_at_of(reason: &horsies::DurableRunEndReason) -> bool {
     }
 }
 
+const STAGE: PublishedValue<String> = PublishedValue::new("reads_stage");
+
+/// Publishes three stages, then sleeps.
+struct Publisher;
+
+#[horsies::workflow]
+impl DurableFunction for Publisher {
+    const NAME: &'static str = "reads_publisher";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY).publish(STAGE)
+    }
+    async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
+        ctx.publish(STAGE, "first".to_owned()).await;
+        ctx.publish(STAGE, "second".to_owned()).await;
+        ctx.publish(STAGE, "third".to_owned()).await;
+        ctx.sleep(Duration::from_secs(3_600)).await;
+        Ok(input)
+    }
+}
+
+/// Waits, with no token, for the stage of the run that its input names. Its output is what the wait saw, as text.
+struct StageWatcher;
+
+#[horsies::workflow]
+impl DurableFunction for StageWatcher {
+    const NAME: &'static str = "reads_stage_watcher";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY).waits_on(Publisher::definition())
+    }
+    async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
+        let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
+        let target = Publisher::ref_of(id);
+        match ctx
+            .wait_first((ChangeOf::published(&target, STAGE),), DAY)
+            .await
+        {
+            FirstOf1::First(Ok(seen)) => Ok(format!("{} skipped={}", seen.value, seen.skipped)),
+            other => Ok(format!("the wait gave {other:?}")),
+        }
+    }
+}
+
 fn definitions() -> Definitions {
     Definitions::new()
         .durable_function::<Sleeper>()
         .durable_function::<Watcher>()
+        .durable_function::<Publisher>()
+        .durable_function::<StageWatcher>()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_reads_the_state_and_the_cancelled_end_of_another_run() {
-    let database = ScratchDatabase::create("reads_cancel");
+    let database = TestDatabase::create().await;
     let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let target = started(app.start(Sleeper::call(1)).await, "start the sleeper");
@@ -213,10 +223,10 @@ async fn a_durable_function_reads_the_state_and_the_cancelled_end_of_another_run
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_reads_the_deadline_end_of_another_run() {
-    let database = ScratchDatabase::create("reads_deadline");
+    let database = TestDatabase::create().await;
     let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let target = started(
@@ -260,4 +270,49 @@ async fn a_durable_function_reads_the_deadline_end_of_another_run() {
         "{summary}"
     );
     assert!(summary.contains("ended_at_after_epoch=true"), "{summary}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_with_no_token_for_a_published_value_counts_no_skipped_change() {
+    let database = TestDatabase::create().await;
+    let answer: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let app = runtime.app();
+            let target = started(app.start(Publisher::call(1)).await, "start the publisher");
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle after three stages");
+            let watcher = started(
+                app.start(StageWatcher::call(target.run.id().to_string()))
+                    .await,
+                "start the watcher",
+            );
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle after the wait");
+
+            let in_a_client = match app
+                .wait_published(&target.run, STAGE, Duration::from_secs(5))
+                .await
+            {
+                Ok(PublishedWaitAnswer::Seen(seen)) => {
+                    format!("{} skipped={}", seen.value, seen.skipped)
+                }
+                other => panic!("the client saw no stage: {other:?}"),
+            };
+            let in_a_body = match app.wait(&watcher.run, Duration::from_secs(5)).await {
+                Ok(WaitAnswer::Completed(seen)) => seen,
+                other => panic!("the watcher did not complete: {other:?}"),
+            };
+            assert_eq!(in_a_client, "third skipped=0");
+            assert_eq!(in_a_body, in_a_client);
+            Ok(())
+        },
+    )
+    .await;
+    answer.expect("scope");
 }

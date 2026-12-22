@@ -62,6 +62,7 @@ fn facts() -> PoolFacts {
             1_048_576,
         )
         .unwrap(),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(

@@ -1,6 +1,7 @@
 // The host problems of a client: the typed subject and the closed code of the check contract, and the wire object that
 // the core reads (`code`, typed `subject`, `detail`). The core gives each code its severity.
 
+import { siteDto, type SourceSite } from "../engine/caller_site.ts";
 import type { BodyFinding, BodyScanOutcome, SourcePosition } from "./body_scan.ts";
 
 /** What a problem is about (the typed subject of the core contract). */
@@ -45,38 +46,47 @@ export type ClientCheckCode =
   | "TEXT_NOT_UTF8"
   | "WAIT_TARGETS_NOT_DECLARED";
 
-/** The wire object of a host problem. */
+/** The wire object of a host problem. `site`: `null` when the client has no place for it. */
 export interface HostProblemDto {
   readonly code: ClientCheckCode;
   readonly subject: CheckSubject;
   readonly detail: string;
+  readonly site: ReturnType<typeof siteDto>;
 }
 
-/** A problem of a body scan with its typed subject. */
+/** A problem that the client finds, with its typed subject and the place in the source of the program that the author has
+ * to look at: the definition, the `implement` call of the body, the call that made a graph node, or the line that threw. */
 export interface BodyCheckProblem {
   readonly code: ClientCheckCode;
   readonly subject: CheckSubject;
   readonly detail: string;
+  readonly site: SourceSite | undefined;
 }
 
-function positionText(position: SourcePosition): string {
-  return position.kind === "AT" ? `line ${position.line}, column ${position.column}` : "position not known";
+/** The text of a position inside the text of a body. A runtime can give a body another text than its file, so the place
+ * of the problem is the `implement` call, and the detail says where in the body it is. Both numbers count from 1. */
+export function positionInBody(position: SourcePosition): string {
+  return position.kind === "AT" ? `line ${position.line}, column ${position.column + 1} of the body` : "a position that is not known";
 }
 
 function findingDetail(finding: BodyFinding): string {
-  return `${finding.construct} at ${positionText(finding.position)}`;
+  return `${finding.construct} at ${positionInBody(finding.position)}`;
 }
 
 /**
- * The problems of one scan of the body of `subject`. A scanned body gives one problem per finding. An unreadable body
- * gives one problem that names the cause. Pure.
+ * The problems of one scan of the body of `subject`, whose `implement` call is at `site`. A scanned body gives one problem
+ * per finding. An unreadable body gives one problem that names the cause. Pure.
  */
-export function problemsOfScan(outcome: BodyScanOutcome, subject: CheckSubject): readonly BodyCheckProblem[] {
+export function problemsOfScan(
+  outcome: BodyScanOutcome,
+  subject: CheckSubject,
+  site: SourceSite | undefined,
+): readonly BodyCheckProblem[] {
   switch (outcome.kind) {
     case "SCANNED":
-      return outcome.findings.map((finding) => ({ code: finding.code, subject, detail: findingDetail(finding) }));
+      return outcome.findings.map((finding) => ({ code: finding.code, subject, detail: findingDetail(finding), site }));
     case "UNREADABLE":
-      return [{ code: outcome.reason.code, subject, detail: outcome.reason.detail }];
+      return [{ code: outcome.reason.code, subject, detail: outcome.reason.detail, site }];
     default: {
       const unreachable: never = outcome;
 
@@ -87,5 +97,10 @@ export function problemsOfScan(outcome: BodyScanOutcome, subject: CheckSubject):
 
 /** The wire objects of `problems`. Pure. */
 export function toHostProblemDtos(problems: readonly BodyCheckProblem[]): readonly HostProblemDto[] {
-  return problems.map((problem) => ({ code: problem.code, subject: problem.subject, detail: problem.detail }));
+  return problems.map((problem) => ({
+    code: problem.code,
+    subject: problem.subject,
+    detail: problem.detail,
+    site: siteDto(problem.site),
+  }));
 }

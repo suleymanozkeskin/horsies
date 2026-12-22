@@ -139,6 +139,55 @@ uses = [
 ]
 
 [[bound]]
+name = "TYPE_ALIAS_LAYERS_MAXIMUM"
+value = 100
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The aliases, new types and annotations around one declared type that the Python codec reads, and the wrappers (`Option`, a struct with one unnamed member) around an input type that the Rust check reads. A program writes a few. The bound ends the read of an alias, or of a struct, that holds only itself; a larger value only makes that read longer."
+reason_source = "clients/python/horsies/core/codec.py and clients/rust/horsies/src/input_shape.rs (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "_ALIAS_LAYERS_MAXIMUM", expr = "100" },
+  { language = "rust", file = "clients/rust/horsies/src/input_shape.rs", name = "WRAPPER_LAYERS_MAXIMUM", expr = "100" },
+]
+
+[[bound]]
+name = "DECLARED_TYPE_LEVELS_MAXIMUM"
+value = 400
+unit = "levels"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The levels of one type expression of a Python program: two for each level that a value can nest (`USER_VALUE_NESTING_MAXIMUM`), one for a container or a record and one for a union around it. No value reaches a deeper level of its type. A type that holds itself with larger type arguments in each step reaches the bound: it is refused with its name, and the check ends."
+reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "TYPE_LEVELS_MAXIMUM", expr = "2 * MAX_ENCODE_DEPTH" },
+]
+
+[[bound]]
+name = "DECLARED_TYPE_PARTS_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The parts of one type expression of a Python program with its type arguments in place. A program writes a few, and a few hundred in a large union. A type that doubles its type arguments in each step reaches this bound long before `DECLARED_TYPE_LEVELS_MAXIMUM`. It does not count the classes of a program or their fields: each one is an expression of its own."
+reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "TYPE_PARTS_MAXIMUM", expr = "10_000" },
+]
+
+[[bound]]
+name = "RECORD_READERS_KEPT_MAXIMUM"
+value = 1024
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The record classes of a Python program whose reader is kept. A program declares far fewer. A program that makes classes in a function keeps at most this number of them alive; a class that is not kept is read again with the same result, only slower."
+reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "_RECORD_READERS_KEPT", expr = "1_024" },
+]
+
+[[bound]]
 name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES"
 value = 1048576
 unit = "bytes"
@@ -262,15 +311,15 @@ uses = [
 ]
 
 [[bound]]
-name = "SEAT_STOP_CELL_BYTES"
-value = 144
+name = "SEAT_STOP_TEXT_MAXIMUM_BYTES"
+value = 128
 unit = "bytes"
 kind = "RESOURCE"
 status = "reasoned"
-reason = "The shared stop cell of a TypeScript thread seat holds a 16-byte header (the Int32 state, the Int32 text length, the Float64 requested time) and 128 bytes of cause text. Every stop cause name (DEADLINE, OPERATOR, CLAIM_LOST, WAKE_UP_TIME_LIMIT, WORKER_DRAINING) fits; a longer text is refused with a named defect before the cell changes, so no text is ever cut."
-reason_source = "clients/typescript/horsies/src/engine/seat_protocol.ts `STOP_CELL_BYTES` and the stop cell writer that refuses a text above `STOP_CELL_CAUSE_MAX_BYTES`"
+reason = "The most bytes of one text in the shared stop cell of a TypeScript thread seat: the name of a stop cause, or the text of a failed read of the stop request. The cell is shared memory that is made before the stop is known, so its size is fixed. Every name of a stop cause fits (the longest, STOPPED_BY_WORKFLOW_CODE, has 24 bytes); a longer text is refused with a named defect before the cell changes, so no text is ever cut."
+reason_source = "clients/typescript/horsies/src/engine/seat_protocol.ts `STOP_TEXT_MAX_BYTES` and `writeStop`, which refuses a longer text; the names are `cancel_cause_name` in clients/typescript/bridge/src/attempt.rs"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/engine/seat_protocol.ts", name = "STOP_CELL_BYTES", expr = "144" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/seat_protocol.ts", name = "STOP_TEXT_MAX_BYTES", expr = "128" },
 ]
 
 [[bound]]
@@ -286,14 +335,27 @@ uses = [
 ]
 
 [[bound]]
-name = "CHILD_FLUSH_BOUND"
+name = "COMMAND_OWN_END_GRACE"
+value = 500
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How long the process of `horsies check` of the TypeScript client stays, after its report, for what the module of the user left open. The check runs no work of the module. A process with nothing open ends at once and never waits for it. A process whose module holds an open handle (a timer, a client that connects at import) exits at this time with the same exit code, so a build waits this long in each such check. A cleanup at `beforeExit` has `OPEN_WORK_LIMIT` in its place. Chosen, no constraint."
+reason_source = "clients/typescript/horsies/src/engine/process_end.ts `CHECK_OPEN_WORK_LIMIT_MS` and `endProcess`"
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/process_end.ts", name = "CHECK_OPEN_WORK_LIMIT_MS", expr = "500" },
+]
+
+[[bound]]
+name = "OPEN_WORK_LIMIT"
 value = 5000
 unit = "milliseconds"
-kind = "TIMING"
-status = "open"
-question = "The longest the TypeScript child host waits for its pending log lines and events to flush before it exits. At the bound the unflushed lines are lost. The core waits 5 s for a killed child (`CHILD_KILL_WAIT`), so the two may share a reason; none is written."
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How long a worker process of the TypeScript client and each of its children stay, after their own work ended, for what the module of the user left open: a write that is under way, or a handle that nobody closes. A process with nothing open never waits for it. In a worker process a cleanup of the module has the shutdown wait limit in its place, so the value cuts no cleanup there. A child has the value for a cleanup too: its worker waits 10 s for its exit, so the bridge takes no more than 8 s (`MAX_CHILD_EXIT_FLUSH_BOUND`). Below that the value is chosen: a longer time only delays the end of a process with an open handle, a shorter time cuts work that no cleanup announced."
+reason_source = "clients/typescript/horsies/src/engine/process_end.ts and clients/typescript/bridge/src/child/exit.rs"
 uses = [
-  { language = "typescript", file = "clients/typescript/horsies/src/engine/child_host.ts", name = "DEFAULT_FLUSH_BOUND_MS", expr = "5_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/process_end.ts", name = "OPEN_WORK_LIMIT_MS", expr = "5_000" },
 ]
 
 [[bound]]
@@ -377,15 +439,28 @@ uses = [
 ]
 
 [[bound]]
-name = "HOST_WORK_STOP_QUEUE_MAXIMUM"
-value = 1024
+name = "PROPAGATOR_FAILURES_PER_REPORT"
+value = 1000
 unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "The queue bound of the JavaScript stop calls of the TypeScript bridge. A full queue drops that round's stop call; the next cancel round asks again, so the value changes only how soon a stop reaches JavaScript; chosen, no constraint, change freely."
+reason = "One report of a failing trace propagator stands for this many failures, so that a program that sends often does not fill its log. The value changes only how often the report repeats, not what a send does; chosen, no constraint, change freely."
+reason_source = "clients/python/horsies/core/telemetry.py `_PROPAGATOR_FAILURES_PER_REPORT`"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/telemetry.py", name = "_PROPAGATOR_FAILURES_PER_REPORT", expr = "1_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/trace_context.ts", name = "PROPAGATOR_FAILURES_PER_REPORT", expr = "1_000" },
+]
+
+[[bound]]
+name = "HOST_WORK_STOP_QUEUE_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The queue bound of the JavaScript stop calls of the TypeScript bridge: a place for every piece of work that one run may hold (`MAX_RUN_WORK` of the core). A run asks its work to stop in few rounds, so a piece whose call finds no place in any of them would never be stopped."
 reason_source = "clients/typescript/bridge/src/run_work.rs `STOP_QUEUE_BOUND` (the queue of `JsHostWorkStop`; each cancel round asks each live piece again)"
 uses = [
-  { language = "core", file = "clients/typescript/bridge/src/run_work.rs", name = "STOP_QUEUE_BOUND", expr = "1024" },
+  { language = "core", file = "clients/typescript/bridge/src/run_work.rs", name = "STOP_QUEUE_BOUND", expr = "MAX_RUN_WORK" },
 ]
 
 [[bound]]
@@ -398,6 +473,17 @@ question = "The most thrown JavaScript values that the native callback layer kee
 uses = [
   { language = "typescript", file = "clients/typescript/horsies/src/native/call/callback.ts", name = "MAX_KEPT_THROWN", expr = "65_536" },
   { language = "core", file = "clients/python/bridge/src/bridge/completion_queue.rs", name = "MAX_CALLS_IN_FLIGHT", expr = "65_536" },
+]
+
+[[bound]]
+name = "TYPE_TEXT_DEPTH_MAXIMUM"
+value = 12
+unit = "depth"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "How many levels of a nested schema the TypeScript client writes in the text of a declared type (the subject of an unreadable record). A deeper level is written as `...`. No value is read or checked with this text. No reason for 12 is written."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "TYPE_TEXT_DEPTH_MAXIMUM", expr = "12" },
 ]
 
 [[bound]]
@@ -705,6 +791,20 @@ reason = "The highest workflow version: the stored version is a signed 16-bit nu
 reason_source = "core/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
 uses = [
   { language = "core", file = "core/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_VERSION", expr = "32_767" },
+]
+
+[[bound]]
+name = "BLUEPRINT_QUORUM_MAXIMUM"
+value = 65535
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest quorum of a join that the graph blueprint holds: `min_met` is an unsigned 16-bit number. A client writes a larger quorum as this one, and the check refuses it as `QUORUM_ABOVE_DEPENDENCY_COUNT`: no join has as many members."
+reason_source = "core/src/workflow_engine/graph_blueprint_data.rs `JoinData::QuorumOf` (`min_met: u16`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
 ]
 
 [[bound]]
@@ -798,6 +898,19 @@ uses = [
 ]
 
 [[bound]]
+name = "BRIDGE_COUNT_MAXIMUM"
+value = 4294967295
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest count that the bridge of a client reads: an unsigned number of 32 bits. The addon of the TypeScript client would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, and the bridge of the Python client would raise, so each package refuses such a count before the call. The core judges every smaller bound."
+reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number); `req_u32` and `opt_u32` in clients/python/bridge/src/parse_config.rs"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "WIRE_COUNT_MAXIMUM", expr = "4_294_967_295" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/bridge.ts", name = "LARGEST_BRIDGE_COUNT", expr = "4_294_967_295" },
+]
+
+[[bound]]
 name = "WIRE_DURATION_MICROSECONDS_MINIMUM"
 value = "-9223372036854775808"
 unit = "microseconds"
@@ -819,6 +932,30 @@ reason = "The longest duration on the wire: a duration is a signed 64-bit count 
 reason_source = "the docstring of `_WIRE_MICROSECONDS_MAXIMUM` in clients/python/horsies/core/wire_sends.py"
 uses = [
   { language = "python", file = "clients/python/horsies/core/wire_sends.py", name = "_WIRE_MICROSECONDS_MAXIMUM", expr = "2**63 - 1" },
+]
+
+[[bound]]
+name = "LENGTH_MICROSECONDS_MAXIMUM"
+value = 9007199254740991
+unit = "microseconds"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest length of time in a call of a durable body (285 years): the wire carries it as a JSON integer. A wait and a sleep have no maximum, so a longer one crosses as this one; a longer window of a key is refused."
+reason_source = "`JSON_INTEGER_MAXIMUM` in core/src/operations/wire/shape.rs"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/durable.py", name = "LENGTH_MICROSECONDS_MAXIMUM", expr = "2**53 - 1" },
+]
+
+[[bound]]
+name = "TEST_RUNTIME_CRASH_LIMIT_ON_THE_BRIDGE_MAXIMUM"
+value = 4294967295
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest crash limit of a test runtime that the extension module takes: it reads an unsigned 32-bit number. The core refuses each limit above its own maximum."
+reason_source = "the docstring of `_LARGEST_BRIDGE_COUNT` in clients/python/horsies/_testing.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/_testing.py", name = "_LARGEST_BRIDGE_COUNT", expr = "2**32 - 1" },
 ]
 
 [[bound]]
@@ -878,7 +1015,7 @@ uses = [
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_sites.py"
-scopes = ["caller_site"]
+scopes = ["_instruction_site"]
 values = [2]
 reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
 
@@ -955,21 +1092,14 @@ reason = "A SQLSTATE is five characters."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["_decode_dict", "_decode_tuple", "_try_decode_hook_input", "_walk_wire_type", "extract_callable_types"]
+scopes = ["_mapping_reader", "_tuple_reader", "_hook_input_reader", "extract_callable_types"]
 values = [2, 3]
 reason = "The count of the type arguments of a generic type that the decoder reads (a mapping has 2, a hook input has 3), and the count of its tuple parts."
 
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["_decode_bytes_value"]
-values = [255]
-reason = "The largest value of one byte."
-
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/codec.py"
-scopes = ["to_json_native", "_reason_extra_data_text", "encode_failed_outcome_error_data", "_decode_returned_outcome_envelope"]
+scopes = ["to_json_native", "_epoch_micros", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 
@@ -1007,13 +1137,6 @@ file = "clients/python/horsies/core/client_checks/bounds.py"
 scopes = ["_MICROSECONDS_PER_SECOND"]
 values = [1000000]
 reason = "Unit factor: microseconds per second."
-
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/declared_members.py"
-scopes = ["_walk", "_walk_tuple"]
-values = [2]
-reason = "The arity of a generic with two type arguments (`dict[K, V]`, `tuple[T, ...]`)."
 
 [[structural]]
 language = "python"
@@ -1106,8 +1229,22 @@ reason = "The exit code 2 of the command line: refused."
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/tools/bin.ts"
+scopes = ["LIMITS_OF_COMMAND"]
+values = [2]
+reason = "The arguments of a program start at position 2 of `process.argv`: the first one is the command."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/app.ts"
+scopes = ["createHostCallbacks"]
+values = [2, 3]
+reason = "The owner key of a durable step outcome holds 3 parts (definition name, version, task name); the task name is at position 2."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/engine/caller_tx.ts"
-scopes = ["convertNativeCallerParam", "encodeStepParam", "decodeStepCell", "parseTimestampMicros"]
+scopes = ["encodeStepParam", "decodeStepCell", "parseTimestampMicros"]
 values = ["1000n"]
 reason = "Unit factor: microseconds per millisecond."
 
@@ -1131,20 +1268,6 @@ file = "clients/typescript/horsies/src/engine/child_host.ts"
 scopes = ["extractWorkerPidFromArgv"]
 values = [10]
 reason = "The radix of a decimal pid text."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/context.ts"
-scopes = ["unwrapOrErased"]
-values = [2]
-reason = "A position in a type-level tuple (`Parameters<...>[2]`), the role parameter."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/context.ts"
-scopes = ["parseChangeTokenSeq"]
-values = [10]
-reason = "The radix of a decimal sequence text."
 
 [[structural]]
 language = "typescript"
@@ -1267,6 +1390,13 @@ reason = "Unit factors as bigints: microseconds per second, per day and per mill
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/engine/value_kinds.ts"
+scopes = ["BASE64_GROUP_LETTERS"]
+values = [4]
+reason = "Base64 text (RFC 4648 section 4): a group of 3 bytes is 4 letters, and the padding fills the last group, so the length of padded text is a multiple of 4."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/engine/producer_metrics.ts"
 scopes = ["recordTaskSend", "recordWorkflowStart"]
 values = [1000]
@@ -1282,9 +1412,16 @@ reason = "UTF-16 surrogate ranges: a high surrogate is U+D800 to U+DBFF, a low s
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/json_text.ts"
-scopes = ["Reader.hex4", "Reader.escape", "Reader.string"]
-values = [2, 4, 16, 32]
-reason = "JSON text (RFC 8259): a `\\u` escape is 2 characters and 4 hex digits (base 16); a character below U+0020 (32) is a control character that a string cannot hold unescaped."
+scopes = ["Reader.hex4", "Reader.skipEscape"]
+values = [2, 4, 16]
+reason = "JSON text (RFC 8259 section 7): a `\\u` escape is 2 characters and 4 hex digits (base 16)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
+scopes = ["QUOTE", "BACKSLASH", "FIRST_PRINTABLE"]
+values = [32, 34, 92]
+reason = "The character codes that the grammar of a JSON string names (RFC 8259 section 7): the quotation mark U+0022 (34) ends the string, the reverse solidus U+005C (92) starts an escape, and a character below U+0020 (32) is a control character that a string cannot hold unescaped."
 
 [[structural]]
 language = "typescript"
@@ -1302,6 +1439,13 @@ reason = "The process exit codes of the worker command, one number per code of t
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/engine/child_boot_failure.ts"
+scopes = ["STDERR_DESCRIPTOR"]
+values = [2]
+reason = "The file descriptor of the standard error stream (POSIX)."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/engine/child_process_state.ts"
 scopes = ["MARKER_ARGUMENT_COUNT", "childMarkerAtEnd"]
 values = [2]
@@ -1313,13 +1457,6 @@ file = "clients/typescript/horsies/src/engine/definitions.ts"
 scopes = ["fractionalIsoSeconds"]
 values = [6, 1000000]
 reason = "Unit factor: microseconds per second; the fraction of a second has 6 digits (microseconds)."
-
-[[structural]]
-language = "typescript"
-file = "clients/typescript/horsies/src/engine/send_option_checks.ts"
-scopes = ["firstSendOptionRefusal"]
-values = [1000]
-reason = "Unit factor: microseconds per millisecond."
 
 [[structural]]
 language = "typescript"
@@ -1352,9 +1489,23 @@ reason = "The 8-4-4-4-12 layout of the text of a UUID (RFC 9562 section 4): the 
 [[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/seat_protocol.ts"
-scopes = ["STOP_CELL_LENGTH_OFFSET_BYTES", "STOP_CELL_TIME_OFFSET_BYTES", "STOP_CELL_CAUSE_OFFSET_BYTES"]
-values = [4, 8, 16]
-reason = "The byte offsets of the shared stop cell: the Int32 state at 0, the Int32 text length at 4, the Float64 requested time at 8 (a Float64 view needs 8-byte alignment), the text from 16."
+scopes = ["STOP_CELL_ENTRIES"]
+values = [2]
+reason = "The entries of the shared stop cell: the stop in force, and the place where the next stop is written before the state word names it. A reader gets one of the two stops and never a mix."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/seat_protocol.ts"
+scopes = ["STOP_CELL_TIMES_OFFSET_BYTES"]
+values = [8]
+reason = "The layout of the shared stop cell: the Int32 state word is at byte 0, and the requested times begin at byte 8, because a BigInt64 view needs 8-byte alignment. The texts follow the times."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/seat_protocol.ts"
+scopes = ["STOP_WORD_STATE_MASK", "STOP_WORD_ENTRY_SHIFT", "STOP_WORD_LENGTH_SHIFT"]
+values = [2, 3]
+reason = "The bits of the state word of the shared stop cell: the state in the bits 0 and 1 (mask 0b11), the entry in force in bit 2, and the bytes of its text from bit 3."
 
 [[structural]]
 language = "typescript"

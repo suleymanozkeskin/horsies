@@ -168,11 +168,7 @@ async fn run_with(
         StatementLog::Off,
         &begun,
         &options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
@@ -413,9 +409,9 @@ impl ReplyKinds {
     }
 }
 
-/// A body whose calls give each reply kind: an answer, two failures (a count
-/// under and over the bound of `stop_steps`), a defect (a call while another
-/// runs), a suspend and a stop.
+/// A body whose calls give the reply kinds that a wake-up can go through: an
+/// answer, two failures (a count under and over the bound of `stop_steps`), a
+/// suspend and a stop.
 fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
     move |ctx: DurableContextHandle| -> DurableBodyFuture {
         let kinds = Arc::clone(&kinds);
@@ -432,13 +428,6 @@ fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
             });
             let many = json!({"call": "stop_steps", "handles": vec![handle; 1_001]});
             kinds.note(heard(ctx.dispatch_wire_bytes(plain_call(&many)).await));
-            let new_id = plain_call(&json!({"call": "new_id"}));
-            let (first, second) = tokio::join!(
-                ctx.dispatch_wire_bytes(now()),
-                ctx.dispatch_wire_bytes(new_id)
-            );
-            kinds.note(heard(first));
-            kinds.note(heard(second));
             let run_echo = {
                 let mut bytes = CallBytes::new();
                 let input = bytes.slot(b"1");
@@ -461,9 +450,9 @@ fn unanswered(heard: &Heard) -> &Value {
     }
 }
 
-/// Each reply kind crosses the wire: an answer, a failure with its class and
-/// the engine's own text (the same check as the typed method, under and over
-/// the bound), a defect with its cause code, a suspend, and a stop.
+/// The reply kinds of a wake-up cross the wire: an answer, a failure with its
+/// class and the engine's own text (the same check as the typed method, under
+/// and over the bound), a suspend, and a stop.
 #[tokio::test]
 async fn each_reply_kind_crosses_the_wire_with_its_record() {
     let fx = DurableFixture::new().await;
@@ -472,7 +461,7 @@ async fn each_reply_kind_crosses_the_wire_with_its_record() {
     let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
     let report = run_with(&fx, &code, &reply_kinds_body(Arc::clone(&kinds))).await;
     let seen = kinds.heard.lock().expect("lock").clone();
-    assert_eq!(seen.len(), 7, "{seen:?}");
+    assert_eq!(seen.len(), 5, "{seen:?}");
     assert!(
         matches!(&seen[0], Heard::Answer(Value::Number(_))),
         "{seen:?}"
@@ -487,9 +476,49 @@ async fn each_reply_kind_crosses_the_wire_with_its_record() {
             "{detail}"
         );
     }
+    assert_eq!(unanswered(&seen[3])["reply"], "suspended");
+    assert_eq!(unanswered(&seen[4])["reply"], "stopped");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::DurableSuspendSwallowed,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
+/// A call that comes while another call runs crosses the wire as a defect with
+/// its cause code, and the call that runs answers. The run quarantines, also
+/// when the body handles the defect and returns a value.
+#[tokio::test]
+async fn a_call_while_another_runs_crosses_the_wire_as_a_defect_and_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let kinds = Arc::new(ReplyKinds::default());
+    let body = {
+        let kinds = Arc::clone(&kinds);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let kinds = Arc::clone(&kinds);
+            Box::pin(async move {
+                let (first, second) = tokio::join!(
+                    ctx.dispatch_wire_bytes(plain_call(&json!({"call": "now"}))),
+                    ctx.dispatch_wire_bytes(plain_call(&json!({"call": "new_id"})))
+                );
+                kinds.note(heard(first));
+                kinds.note(heard(second));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with(&fx, &code, &body).await;
+    let pair = kinds.heard.lock().expect("lock").clone();
     let defect_code = DefectCauseCode::DurableContextCallWhileAnotherRuns.wire_value();
-    let pair = [&seen[3], &seen[4]];
-    let defects: Vec<&&Heard> = pair
+    let defects: Vec<&Heard> = pair
         .iter()
         .filter(|heard| matches!(heard, Heard::Unanswered(record) if record["cause_code"] == defect_code))
         .collect();
@@ -500,13 +529,11 @@ async fn each_reply_kind_crosses_the_wire_with_its_record() {
     );
     assert_eq!(unanswered(defects[0])["reply"], "defect");
     assert!(pair.iter().any(|heard| matches!(heard, Heard::Answer(_))));
-    assert_eq!(unanswered(&seen[5])["reply"], "suspended");
-    assert_eq!(unanswered(&seen[6])["reply"], "stopped");
     assert!(
         matches!(
             report.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: QuarantineReason::DurableSuspendSwallowed,
+                reason: QuarantineReason::WorkflowCodeRaised,
                 ..
             }
         ),
@@ -832,9 +859,55 @@ fn carry_of(answer: &Value) -> Vec<u8> {
     serde_json::from_value(answer["carry"]["bytes"].clone()).expect("the carry bytes")
 }
 
+/// A synchronous read while a call runs gives the latch failure on the wire, as
+/// the typed read gives it. The run quarantines, also when the body handles the
+/// failure and returns a value.
+#[tokio::test]
+async fn a_synchronous_read_while_a_call_runs_gives_the_latch_failure_on_the_wire() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let reads = Arc::new(SyncReads::default());
+    let body = {
+        let reads = Arc::clone(&reads);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let reads = Arc::clone(&reads);
+            Box::pin(async move {
+                let now = plain_call(&json!({"call": "now"}));
+                let (_now, during) = tokio::join!(ctx.dispatch_wire_bytes(now), async {
+                    ctx.segment_steps_left_wire()
+                });
+                reads.heard.lock().expect("lock").push(heard(during));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with(&fx, &code, &body).await;
+    let heard = reads.heard.lock().expect("lock").clone();
+    let during = unanswered(&heard[0]);
+    assert_eq!(
+        (during["reply"].clone(), during["error"]["class"].clone()),
+        (json!("failed"), json!("quarantine"))
+    );
+    assert_eq!(
+        during["error"]["reason"],
+        QuarantineReason::WorkflowCodeRaised.as_str()
+    );
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
 /// The synchronous reads cross the wire with no call of the set: the steps
-/// left, a read while a call runs (the latch failure, as the typed read gives
-/// it), and `new_segment`, whose answer is the body result that the host
+/// left, and `new_segment`, whose answer is the body result that the host
 /// returns.
 #[tokio::test]
 async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wake_up() {
@@ -848,11 +921,6 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
             Box::pin(async move {
                 let note = |reply: WireReply| reads.heard.lock().expect("lock").push(heard(reply));
                 note(ctx.segment_steps_left_wire());
-                let now = plain_call(&json!({"call": "now"}));
-                let (_now, during) = tokio::join!(ctx.dispatch_wire_bytes(now), async {
-                    ctx.segment_steps_left_wire()
-                });
-                note(during);
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
                 let reply = ctx.new_segment_wire(&bytes.call(&json!({
@@ -881,17 +949,8 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
         panic!("the steps left answer, got {:?}", heard[0]);
     };
     assert!(left.as_u64().expect("a count") > 0);
-    let during = unanswered(&heard[1]);
-    assert_eq!(
-        (during["reply"].clone(), during["error"]["class"].clone()),
-        (json!("failed"), json!("quarantine"))
-    );
-    assert_eq!(
-        during["error"]["reason"],
-        QuarantineReason::WorkflowCodeRaised.as_str()
-    );
-    let Heard::Answer(result) = &heard[2] else {
-        panic!("new_segment answers, got {:?}", heard[2]);
+    let Heard::Answer(result) = &heard[1] else {
+        panic!("new_segment answers, got {:?}", heard[1]);
     };
     assert_eq!(result["kind"], "new_segment");
     assert_eq!(carry_of(result), b"{\"n\":2}".to_vec());
@@ -973,11 +1032,7 @@ async fn run_with_options(
         StatementLog::Off,
         &begun,
         options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)

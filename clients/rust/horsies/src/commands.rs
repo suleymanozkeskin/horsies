@@ -274,20 +274,18 @@ pub(crate) async fn limit_list_runs(
         .read::<LimitRunsArgs>(call)
         .map_err(reason_of_invalid::<LimitRunsReadReason>)?;
     match shared.link.run::<ListLimitRuns>(request).await {
-        Ok(page) => {
-            let mut items = Vec::with_capacity(page.runs.len());
-            for limited in &page.runs {
-                items.push(crate::surfaces::run_summary_of(shared, &limited.summary).await);
-            }
-            Ok(RunPage {
-                items,
-                next_page: page
-                    .next
-                    .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
-                position: FeedPosition::of_core(page.position),
-                scan_limit_reached: false,
-            })
-        }
+        Ok(page) => Ok(RunPage {
+            items: page
+                .runs
+                .iter()
+                .map(|limited| crate::surfaces::run_summary_of(&limited.summary))
+                .collect(),
+            next_page: page
+                .next
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+            position: FeedPosition::of_core(page.position),
+            scan_limit_reached: false,
+        }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }

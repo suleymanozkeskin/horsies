@@ -22,6 +22,7 @@ DECODER_MODULES: tuple[str, ...] = (
     'core/codec.py',
     'core/durable.py',
     'core/events_conv.py',
+    'core/held_calls.py',
     'core/lost_calls.py',
     'core/outcome_map.py',
     'core/refusals.py',
@@ -39,7 +40,7 @@ _REFLECTION = (
 
 ALLOWED: dict[Key, str] = {
     ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
-    ('core/codec.py', 'decode_parsed', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
+    ('core/codec.py', '_type_arguments', SiteKind.GET_DEFAULT, "getattr(cls, '__parameters__', ())"): _REFLECTION,
     ('core/codec.py', '_convert_compound_to_json', SiteKind.GET_DEFAULT, "getattr(value, '__dict__', {})"): _REFLECTION,
     ('core/codec.py', '_convert_compound_to_json', SiteKind.OR_LITERAL, "cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}"): (
         'A pydantic model that allows no extra members has `model_extra` `None`: the empty mapping is the true value, a '
@@ -49,8 +50,7 @@ ALLOWED: dict[Key, str] = {
         'A pydantic problem of the model itself has an empty location; `<root>` is the name of that place in the text of '
         'the problem, not a fact of the core.'
     ),
-    ('core/codec.py', '_safe_type_hints', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
-    ('core/codec.py', '_walk_wire_type', SiteKind.GET_DEFAULT, "getattr(origin, '__parameters__', ())"): _REFLECTION,
+    ('core/codec.py', '_types_of_fields', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,
     ('core/codec.py', 'extract_callable_types', SiteKind.GET_DEFAULT, "getattr(fn, '__annotations__', {})"): _REFLECTION,
     ('core/codec.py', 'extract_signal_reply_type', SiteKind.GET_DEFAULT, "getattr(sig_cls, '__orig_bases__', ())"): _REFLECTION,
     ('core/codec.py', '_decode_hook_end_value', SiteKind.IF_EXPRESSION, "cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}"): (
@@ -60,10 +60,6 @@ ALLOWED: dict[Key, str] = {
     ('core/codec.py', '_decode_hook_end_value', SiteKind.IF_EXPRESSION, "cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}"): (
         'The hook input of a step end holds `end_cause` for the end kinds that have a cause and `outcome` for the others; '
         'each branch reads only the member of its kind.'
-    ),
-    ('core/outcome_map.py', 'failed_write', SiteKind.IF_EXPRESSION, 'refs_of(lost.new_runs) if refs_of is not None else ()'): (
-        'A lost write that names runs and has no `refs_of` is a defect (the line before). With no runs named, the empty '
-        'tuple is the true value.'
     ),
 }
 

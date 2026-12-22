@@ -402,6 +402,7 @@ mod refused_value_tests {
         CallUnread::Value(ValueRefused {
             code: InvalidCallCode::CountOutOfRange,
             field,
+            item: None,
             detail: "args.until: 0 is outside 1..=9".to_owned(),
         })
     }

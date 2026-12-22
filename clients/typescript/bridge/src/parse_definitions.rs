@@ -426,6 +426,15 @@ pub struct BodyScanDto {
     pub observed_calls: Vec<WaitTargetDto>,
     pub sent_calls: Vec<WaitTargetDto>,
     pub inline_step_tasks: Vec<String>,
+    /// The site of each entry of `step_calls`; absent: none is captured.
+    #[serde(default)]
+    pub step_call_sites: Option<Vec<Option<SiteDto>>>,
+    #[serde(default)]
+    pub observed_call_sites: Option<Vec<Option<SiteDto>>>,
+    #[serde(default)]
+    pub sent_call_sites: Option<Vec<Option<SiteDto>>>,
+    #[serde(default)]
+    pub inline_step_sites: Option<Vec<Option<SiteDto>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -433,7 +442,9 @@ pub struct BodyScanDto {
 pub struct BlueprintDto {
     pub workflow_name: String,
     pub version: WideNumber,
-    /// UTF-8 JSON text of the check input.
+    /// The check input in the stored form of a value with no value codec: the
+    /// header byte `0x00`, then its JSON text. The core compares it with the
+    /// static input of a node, which has the same form, and reads nothing in it.
     pub check_input_utf8: String,
     pub blueprint_json: String,
     #[serde(default)]
@@ -498,6 +509,9 @@ pub struct HostProblemDto {
     pub code: String,
     pub subject: CheckSubjectDto,
     pub detail: String,
+    /// Where the problem is in the source of the app; absent: not captured.
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 /// Parse a `DefinitionsBundleDto` JSON string into core structures.
@@ -1035,29 +1049,36 @@ fn convert_body_scan(dto: BodyScanDto) -> Result<DurableBodyScan, String> {
         "BLOCKING" => BodyKind::Blocking,
         other => return Err(format!("unknown body_kind {other:?}")),
     };
-    let scanned = |target: WaitTarget| ScannedCall::new(target, DefinitionSite::NotCaptured);
+    let inline_tasks = dto
+        .inline_step_tasks
+        .into_iter()
+        .map(WaitTarget::Task)
+        .collect();
     Ok(DurableBodyScan {
         workflow_name: dto.workflow_name,
         version: dto.version.declared(),
         body_kind,
-        step_calls: convert_wait_targets(dto.step_calls)
-            .into_iter()
-            .map(scanned)
-            .collect(),
-        observed_calls: convert_wait_targets(dto.observed_calls)
-            .into_iter()
-            .map(scanned)
-            .collect(),
-        sent_calls: convert_wait_targets(dto.sent_calls)
-            .into_iter()
-            .map(scanned)
-            .collect(),
-        inline_step_tasks: dto
-            .inline_step_tasks
-            .into_iter()
-            .map(|name| scanned(WaitTarget::Task(name)))
-            .collect(),
+        step_calls: calls_at_sites(convert_wait_targets(dto.step_calls), dto.step_call_sites)?,
+        observed_calls: calls_at_sites(
+            convert_wait_targets(dto.observed_calls),
+            dto.observed_call_sites,
+        )?,
+        sent_calls: calls_at_sites(convert_wait_targets(dto.sent_calls), dto.sent_call_sites)?,
+        inline_step_tasks: calls_at_sites(inline_tasks, dto.inline_step_sites)?,
     })
+}
+
+/// Each target with its site from the aligned list `sites`.
+fn calls_at_sites(
+    targets: Vec<WaitTarget>,
+    sites: Option<Vec<Option<SiteDto>>>,
+) -> Result<Vec<ScannedCall>, String> {
+    let sites = convert_sites(sites, targets.len())?;
+    Ok(targets
+        .into_iter()
+        .zip(sites)
+        .map(|(target, site)| ScannedCall::new(target, site))
+        .collect())
 }
 
 fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
@@ -1109,7 +1130,13 @@ fn convert_host_problem(
         CheckSubjectDto::AppModule { name } => CheckSubject::AppModule { name },
         CheckSubjectDto::Program => CheckSubject::Program,
     };
-    Ok(ClientCheckProblem::new(code, subject, &dto.detail))
+    let site = convert_site(dto.site)?;
+    Ok(ClientCheckProblem::located(
+        code,
+        subject,
+        &dto.detail,
+        site.location(),
+    ))
 }
 
 #[cfg(test)]

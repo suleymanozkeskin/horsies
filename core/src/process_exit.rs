@@ -5,14 +5,16 @@
 //!
 //! - [`ProcessExit::Standard`]: `std::process::exit`. The exit handlers of
 //!   the process run: the C `atexit` handlers and the flush of Rust's
-//!   standard output. A Rust binary and the Python bridge.
+//!   standard output. A Rust binary.
 //! - [`ProcessExit::Immediate`]: the drain of [`ExitDrain`], bounded by
 //!   [`EXIT_DRAIN_BOUND`], then `libc::_exit`. No exit handler runs. A host
 //!   whose runtime runs code on its main thread while a core thread ends the
 //!   process: the exit handlers of such a runtime can crash while that code
 //!   runs, and the process then ends by a signal in place of its code
 //!   (Python's child ends with `os._exit` after a flush of its output for
-//!   the same reason).
+//!   the same reason). The Python and the TypeScript worker use it with a
+//!   host drain: the record that names the cause of the exit reaches the log
+//!   first.
 //! - [`exit_after_within`]: an exit that must come within a short time
 //!   whatever the host's streams do (the run lease of a child): the last
 //!   words of the process, bounded, then `libc::_exit`, with no drain and no

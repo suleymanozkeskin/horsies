@@ -262,6 +262,9 @@ pub enum ContractDefect {
     /// A call of `attempt.app` was made on an attempt that no client serves (a
     /// worker that tests start without a client).
     AttemptServesNoApp,
+    /// The build of a call of an attempt read the checked inputs of a client:
+    /// an attempt has the facts of its app only.
+    ClientInputsReadInAttempt,
     /// A call that runs an operation value in this process was made on an
     /// attempt whose calls travel to the worker parent.
     RelayedAttemptRanHere,

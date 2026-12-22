@@ -58,6 +58,15 @@ pub(super) struct InlineAttempt {
     pub phase: InlinePhase,
 }
 
+/// What an inline step task run shows, after a look that found no end of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineLook {
+    /// An attempt runs, or waits for its retry. The run has no end.
+    Attempt(InlineAttempt),
+    /// The run ended after that look: its end row is there now, and stays.
+    Ended,
+}
+
 impl InlineAttempt {
     /// The live facts of the attempt, for a run that was due at `run_due_at`
     /// and has the deadline `deadline`. An inline run holds no run limit.
@@ -181,14 +190,14 @@ fn contract(task_run_id: Uuid, reason: &str) -> TaskReadError {
     .into()
 }
 
-/// Reads the live attempt of the inline step task run `task_run_id`, the work
-/// of `owner`, in `tx`. The caller read no queue row and no end row of the run
-/// before. Reads only.
+/// Looks for the live attempt of the inline step task run `task_run_id`, the
+/// work of `owner`, in `tx`. The caller read no queue row and no end row of the
+/// run before. Reads only.
 ///
-/// Errors: `HistoryReadContract` when the run has no live attempt. In a
-/// `REPEATABLE READ` transaction this is a defect of the stored data. In a
-/// `READ COMMITTED` one the run can also have ended, or been deleted by the
-/// purge, since the caller's reads.
+/// Errors: `HistoryReadContract` when the run has neither a live attempt nor an
+/// end. In a `REPEATABLE READ` transaction this is a defect of the stored data.
+/// In a `READ COMMITTED` one the purge can also have deleted the run since the
+/// reads of the caller.
 pub(super) async fn read_inline_attempt_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -197,7 +206,7 @@ pub(super) async fn read_inline_attempt_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<InlineAttempt, TaskReadError> {
+) -> Result<InlineLook, TaskReadError> {
     let step_leaf = |table: &str| retention_leaf_name(table, owner.workflow_run_id, class_id, meta);
     let run_leaf = |table: &str| retention_leaf_name(table, task_run_id, class_id, meta);
     let leaves = InlineAttemptLeaves {
@@ -240,13 +249,13 @@ pub(super) async fn read_inline_attempt_in(
     }
 }
 
-/// The inline attempt of the row `row` of [`inline_attempt_sql`]. Pure.
+/// What the row `row` of [`inline_attempt_sql`] shows. Pure.
 ///
 /// Errors: as [`read_inline_attempt_in`].
-fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineAttempt, TaskReadError> {
+fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, TaskReadError> {
     let ended: bool = decode_col(row, INLINE_ATTEMPT_STATEMENT, "ended")?;
     if ended {
-        return Err(contract(task_run_id, "it ended after that read"));
+        return Ok(InlineLook::Ended);
     }
     let last_attempt: Option<i16> =
         decode_col(row, INLINE_ATTEMPT_STATEMENT, "last_superseded_attempt")?;
@@ -272,7 +281,7 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineAttempt, Task
             };
             let worker_id: Option<i32> =
                 decode_col(row, INLINE_ATTEMPT_STATEMENT, "wake_up_worker_id")?;
-            Ok(InlineAttempt {
+            Ok(InlineLook::Attempt(InlineAttempt {
                 attempt,
                 phase: InlinePhase::Running {
                     claimed_at,
@@ -280,13 +289,13 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineAttempt, Task
                     claim_generation: generation,
                     worker_id,
                 },
-            })
+            }))
         }
         None => match retry_due_at {
-            Some(due_at) => Ok(InlineAttempt {
+            Some(due_at) => Ok(InlineLook::Attempt(InlineAttempt {
                 attempt,
                 phase: InlinePhase::WaitingForRetry { due_at },
-            }),
+            })),
             None => Err(contract(
                 task_run_id,
                 "its step holds no live attempt and no attempt that waits for a retry",

@@ -22,7 +22,9 @@ use crate::operations::reads::context::{
 };
 use crate::operations::reads::convert::workflow_absent_failure;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
-use crate::operations::reads::target::{check_workflow_definition, ExpectedDefinition};
+use crate::operations::reads::target::{
+    check_workflow_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+};
 use crate::operations::wire::families::reads::StepAddress;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -37,6 +39,7 @@ use crate::workflow_engine::hooks::read::{read_end_hooks, EndHooksRead, EndHooks
 pub struct ReadRunEndHooks {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
 }
 
 /// `step_end_hooks`: the hooks of one step of a run.
@@ -44,6 +47,7 @@ pub struct ReadRunEndHooks {
 pub struct ReadStepEndHooks {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub step: StepAddress,
 }
 
@@ -92,11 +96,15 @@ async fn read_hooks(
     on: &Connected,
     call: CallName,
     run: WorkflowRunId,
-    expected: ExpectedDefinition,
+    (expected, form): (ExpectedDefinition, ExpectedForm),
     subject: EndHooksSubject,
 ) -> Result<EndHooksAnswer, Failure> {
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, run, &expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &expected,
+        form,
+    };
+    check_workflow_definition(&ctx, call, run, expected).await?;
     let located = locate_workflow_run(ctx.pool(), ctx.log(), run.uuid())
         .await
         .map_err(|error| read_failure(call, error))?;
@@ -143,7 +151,7 @@ impl CoreOperation for ReadRunEndHooks {
                 on,
                 Self::CALL,
                 self.run,
-                self.expected,
+                (self.expected, self.form),
                 EndHooksSubject::Run,
             ),
         ))
@@ -173,7 +181,7 @@ impl CoreOperation for ReadStepEndHooks {
                 on,
                 Self::CALL,
                 self.run,
-                self.expected,
+                (self.expected, self.form),
                 EndHooksSubject::Step(self.step.into()),
             ),
         ))

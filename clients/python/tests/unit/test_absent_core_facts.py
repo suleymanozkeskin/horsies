@@ -55,7 +55,6 @@ from horsies.core.caller_tx import (
 )
 from horsies.core.compile import _compile_code_schedule  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 from horsies.core.durable import (
-    _change_token_position,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _declared_signal_name,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _published_value_name,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     workflow_hook_version,
@@ -205,6 +204,14 @@ def test_an_attempt_failed_with_a_declared_error_and_erased_data_keeps_the_erase
     assert end.error.data == ErrorDataErased()
 
 
+def test_an_attempt_stopped_at_a_stop_request_without_its_cancel_cause_is_a_defect() -> None:
+    """The attempts read names the cancel cause of a stopped attempt, so the client never makes one up."""
+    cause = wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest()
+    item = cast('Any', SimpleNamespace(cause=cause, error_data=None, ended_by='WORKER'))  # SAFETY: a `SimpleNamespace` with the members that `_decode_attempt_end` reads stands in for one attempt row of the core
+    with pytest.raises(HorsiesDefect, match='never as a stop request'):
+        _decode_attempt_end(item, _ENDED_AT)
+
+
 def test_a_failure_with_no_message_has_no_detail() -> None:
     decoded = codec.decode_error_outcome(BuiltInCode.UNHANDLED_EXCEPTION.value, None, None, {}, ended_at=_ENDED_AT)
     assert isinstance(decoded, Ok)
@@ -313,13 +320,6 @@ def test_a_reason_with_no_label_is_a_defect_not_the_invalid_call_label() -> None
     with pytest.raises(HorsiesDefect) as raised:
         _result_label(NotSent(reason=cast('Any', _FakeReason())))  # SAFETY: the reason is typed `Any` so that one `NotSent` takes the reason classes of any call, or a class that is no reason; `_result_label` reads the class of the reason
     assert '_FakeReason' in raised.value.cause
-
-
-def test_a_change_token_position_that_is_no_whole_number_is_a_defect() -> None:
-    assert _change_token_position('12') == 12
-    with pytest.raises(HorsiesDefect) as raised:
-        _change_token_position('twelve')
-    assert 'twelve' in raised.value.cause
 
 
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:

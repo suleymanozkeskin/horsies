@@ -58,6 +58,20 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("python-typing", names)
         self.assertNotIn("fallback", names)
 
+    def test_a_change_of_a_place_that_holds_a_seat_selects_the_suite_of_each_client(self) -> None:
+        suites = {"body-ends-python", "body-ends-typescript", "body-ends-rust"}
+        for path in (
+            "core/src/worker/executor/child_host/run_work.rs",
+            "core/src/worker/executor/slots/shared_slot.rs",
+            "core/src/workflow_engine/durable/inline_step.rs",
+            "core/src/host/context_handle.rs",
+            "core/tests/fixtures/body_ends/cases.toml",
+        ):
+            self.assertLessEqual(suites, set(self.names(self.select(path))), path)
+        self.assertIn("body-ends-python", self.names(self.select("clients/python/bridge/src/run_tasks.rs")))
+        self.assertIn("body-ends-typescript", self.names(self.select("clients/typescript/bridge/src/run_work.rs")))
+        self.assertNotIn("body-ends-rust", self.names(self.select("core/src/workflow_engine/start.rs")))
+
     def test_spec_change_selects_spec_rules(self) -> None:
         selection = self.select("spec/model/catalog.toml")
         names = self.names(selection)
@@ -65,6 +79,26 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("fallback", names)
         command = next(group.command for group in selection.groups if group.name == "spec-rules")
         self.assertIn("spec/tools/test_check_parity_rules.py", command)
+
+    def test_a_change_of_a_generator_input_selects_the_check_of_the_generated_rust_client_files(self) -> None:
+        paths = (
+            "clients/rust/scripts/gen_mirror.py",
+            "clients/rust/horsies/src/client.rs",
+            "clients/rust/horsies/src/refusal_map.rs",
+            "clients/rust/horsies/src/blocking_forms.rs",
+            "core/src/catalog/closed_codes.rs",
+            "core/src/check/problem_code.rs",
+            "core/src/operations/call_name.rs",
+            "core/src/refusal/code.rs",
+            "spec/model/catalog.toml",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                selection = self.select(path)
+                self.assertIn("rust-client-generated", self.names(selection))
+                command = next(group.command for group in selection.groups if group.name == "rust-client-generated")
+                for script in ("gen_code_sets.py", "gen_mirror.py", "gen_blocking.py"):
+                    self.assertIn(f"scripts/{script} --check", command)
 
     def test_docs_only_change_selects_docs_python_and_no_code_group(self) -> None:
         selection = self.select("website/src/content/docs/concepts/architecture.md")

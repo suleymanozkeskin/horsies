@@ -1,0 +1,219 @@
+"""What `check` reads in the types of a definition: the reply of a signal, a model whose fields have aliases, the key field
+of a run limit, and the input of a task that an end hook of a graph node starts. The scan of the types needs no core."""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, NamedTuple, TypedDict
+
+import pytest
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+
+import horsies
+from horsies import AllOf, EndHook, Execution, GraphBuilder, GraphEnd, StepEndHookInput
+from horsies.core.client_checks import run_client_checks
+from horsies.core.codec import decode_bytes, encode_value
+
+SECOND = timedelta(seconds=1)
+LIMIT = horsies.RunLimit('types_and_keys', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+
+
+def _host_problems(definitions: horsies.Definitions) -> list[tuple[str, str]]:
+    """The code and the detail of each problem that the client itself finds."""
+    return [(str(problem['code']), problem['detail']) for problem in run_client_checks(definitions).host_problems]
+
+
+# SAFETY: `input_type` is any type expression that a task can declare: the test declares one task for each.
+def _task_with_input(input_type: Any, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.Task[Any, int, Any]:
+    async def body(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
+        _ = (attempt, value)
+        return horsies.Ok(1)
+
+    body.__annotations__['value'] = input_type
+    return horsies.task('typed_task', execution=Execution.SHARED, timeout=SECOND, run_limit=run_limit)(body)
+
+
+# --- the reply of a signal
+
+
+class Approval(NamedTuple):
+    by: str
+
+
+@horsies.signal('asks_for_approval', buffer_limit=1)
+@dataclass(frozen=True)
+class AsksForApproval(horsies.Signal[Approval]):
+    order: str
+
+
+@horsies.signal('asks_for_a_text', buffer_limit=1)
+@dataclass(frozen=True)
+class AsksForAText(horsies.Signal[str]):
+    order: str
+
+
+def _flow_with(signal: type[horsies.AnySignal]) -> horsies.DurableFunction[int, int, Any]:
+    @horsies.durable_function('replies', version=1, execution=Execution.SHARED, deadline=None, signals=(signal,))
+    async def replies(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+        _ = ctx
+        return horsies.Ok(value)
+
+    return replies
+
+
+def test_a_reply_type_with_no_wire_form_is_type_cannot_cross_wire() -> None:
+    ((code, detail),) = _host_problems(horsies.Definitions(workflows=(_flow_with(AsksForApproval),)))
+    assert code == 'TYPE_CANNOT_CROSS_WIRE'
+    assert 'signal:AsksForApproval.reply' in detail and 'Approval' in detail
+
+
+def test_a_reply_type_with_a_wire_form_is_no_problem() -> None:
+    assert _host_problems(horsies.Definitions(workflows=(_flow_with(AsksForAText),))) == []
+
+
+# --- a model whose fields have aliases
+
+
+class ReadByAlias(BaseModel):
+    order_id: str = Field(alias='orderId')
+
+
+class ReadByAliasWithDefault(BaseModel):
+    order_id: str = Field(default='none', validation_alias=AliasChoices('orderId', 'order'))
+
+
+class ReadByName(BaseModel):
+    model_config = ConfigDict(validate_by_name=True)
+
+    order_id: str = Field(alias='orderId')
+
+
+class ReadByNameAsAChoice(BaseModel):
+    order_id: str = Field(validation_alias=AliasChoices('order_id', 'orderId'))
+
+
+@pytest.mark.parametrize('model', [ReadByAlias, ReadByAliasWithDefault])
+def test_a_model_that_reads_a_field_by_its_alias_only_is_type_cannot_cross_wire(model: type[BaseModel]) -> None:
+    encoded = encode_value(model.model_validate({'orderId': 'o-1'}))
+    assert isinstance(encoded, horsies.Ok) and encoded.value == b'{"order_id":"o-1"}'
+    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(_task_with_input(model),)))
+    assert code == 'TYPE_CANNOT_CROSS_WIRE'
+    assert '`order_id`' in detail and 'validate_by_name' in detail
+
+
+@pytest.mark.parametrize('model', [ReadByName, ReadByNameAsAChoice])
+def test_a_model_that_reads_a_field_by_its_name_too_comes_back_and_is_no_problem(model: type[BaseModel]) -> None:
+    value = model.model_validate({'orderId': 'o-1'})
+    encoded = encode_value(value)
+    assert isinstance(encoded, horsies.Ok)
+    assert decode_bytes(encoded.value, model) == horsies.Ok(value)
+    assert _host_problems(horsies.Definitions(tasks=(_task_with_input(model),))) == []
+
+
+# --- the key field of a run limit
+
+
+class ModelInput(BaseModel):
+    tenant: str
+
+
+class DictInput(TypedDict):
+    tenant: str
+
+
+@dataclass(frozen=True)
+class ClassInput:
+    tenant: str
+
+
+@dataclass(frozen=True)
+class OtherInput:
+    customer: str
+
+
+class Colour(enum.Enum):
+    RED = 'RED'
+
+
+# SAFETY: the key function takes the input of each case, of any type.
+def _key_of(value: Any) -> str:
+    return str(value)
+
+
+@pytest.mark.parametrize('input_type', [ModelInput, DictInput, ClassInput, ClassInput | ModelInput])
+def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> None:
+    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
+    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+
+
+@pytest.mark.parametrize(
+    'input_type', [ModelInput, DictInput, ClassInput, ClassInput | ModelInput, str, int, Colour, list[ClassInput]]
+)
+def test_a_key_field_that_the_input_does_not_have_is_run_limit_key_of_another_input(input_type: object) -> None:
+    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='account'))
+    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
+    assert '`account`' in detail
+
+
+def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_problem() -> None:
+    task = _task_with_input(ClassInput | OtherInput, LIMIT.per_key(_key_of, field='tenant'))
+    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
+    assert 'customer' in detail
+
+
+@pytest.mark.parametrize('input_type', [dict[str, str], Mapping[str, int], Any, object])
+def test_the_key_field_of_an_input_with_no_closed_list_of_fields_is_not_judged(input_type: object) -> None:
+    task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
+    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+
+
+# --- the end hooks of a graph node
+
+
+@horsies.task('takes_a_number', execution=Execution.SHARED, timeout=SECOND)
+async def takes_a_number(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.task('takes_the_end_of_a_step', execution=Execution.SHARED, timeout=SECOND)
+async def takes_the_end_of_a_step(attempt: horsies.AsyncAttempt, value: StepEndHookInput[int, int, Any]) -> horsies.TaskResult[None]:
+    _ = (attempt, value)
+    return horsies.Ok(None)
+
+
+@horsies.graph('leaf', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1,))
+def leaf(g: GraphBuilder, value: int) -> GraphEnd[int]:
+    only = g.task('only', takes_a_number, value)
+    return g.end(output=only, completes_when=AllOf(only))
+
+
+def _graph_with(node: str, hook: horsies.Task[Any, Any, Any]) -> horsies.Graph[int, int]:
+    @horsies.graph('hooks_of_nodes', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1, 2))
+    def hooks_of_nodes(g: GraphBuilder, value: int) -> GraphEnd[int]:
+        hooks = (EndHook.task(hook),)
+        only = g.task('step', takes_a_number, value, end_hooks=hooks) if node == 'step' else g.child('child', leaf, value, end_hooks=hooks)
+        return g.end(output=only, completes_when=AllOf(only))
+
+    return hooks_of_nodes
+
+
+def _definitions_with(node: str, hook: horsies.Task[Any, Any, Any]) -> horsies.Definitions:
+    return horsies.Definitions(tasks=(takes_a_number, takes_the_end_of_a_step), workflows=(leaf, _graph_with(node, hook)))
+
+
+@pytest.mark.parametrize('node', ['step', 'child'])
+def test_a_node_hook_on_a_task_with_another_input_is_end_hook_input_type_mismatch(node: str) -> None:
+    ((code, detail),) = _host_problems(_definitions_with(node, takes_a_number))
+    assert code == 'END_HOOK_INPUT_TYPE_MISMATCH'
+    assert f"'{node}'" in detail and "'takes_a_number'" in detail and 'StepEndHookInput' in detail
+
+
+@pytest.mark.parametrize('node', ['step', 'child'])
+def test_a_node_hook_on_a_task_that_takes_the_end_of_a_step_is_no_problem(node: str) -> None:
+    assert _host_problems(_definitions_with(node, takes_the_end_of_a_step)) == []
