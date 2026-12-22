@@ -985,7 +985,10 @@ impl PoolBoard {
     /// its next child). The slot of an on-demand child has no other child of its
     /// class: any child that serves runs the same code, so it stands for one of
     /// its class, and a boot of the on-demand child that failed for the moment
-    /// does not stop a worker with healthy children.
+    /// does not stop a worker with healthy children. A closed child of the slot
+    /// itself that still drains is a child of its class that serves: a boot that
+    /// failed for the moment does not stop a worker of one slot whose closed
+    /// children do healthy work.
     pub fn pool_at_failure(&self, index: usize) -> PoolAtFailure {
         let slots = self.lock();
         let class = slots.slots[index].class;
@@ -1007,14 +1010,20 @@ impl PoolBoard {
                 SlotPhase::Serving { .. } | SlotPhase::Closing { .. }
             ) || !slot.draining.is_empty()
         };
+        // The closed children of this slot serve too: their runs go on beside
+        // the boot of the next child.
+        let own_child_drains = !slots.slots[index].draining.is_empty();
         PoolAtFailure {
             first_generation_in: slots.first_generation == FirstGeneration::In,
-            another_child_serves: others().any(serves),
-            another_child_of_its_class_serves: others()
-                .filter(|slot| slot.class == class || is_on_demand)
-                .any(serves),
-            every_other_slot_down: others()
-                .all(|slot| matches!(slot.phase, SlotPhase::Down(_) | SlotPhase::NoChildNeeded)),
+            another_child_serves: own_child_drains || others().any(serves),
+            another_child_of_its_class_serves: own_child_drains
+                || others()
+                    .filter(|slot| slot.class == class || is_on_demand)
+                    .any(serves),
+            every_other_slot_down: !own_child_drains
+                && others().all(|slot| {
+                    matches!(slot.phase, SlotPhase::Down(_) | SlotPhase::NoChildNeeded)
+                }),
         }
     }
 

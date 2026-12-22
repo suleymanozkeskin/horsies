@@ -1117,8 +1117,8 @@ impl WorkerChildren {
 
     /// The children or seats of each kind that take a task at once (Python
     /// `Worker._free_children`): the isolated children that wait for a task
-    /// and the free seats of the open shared children, less the tasks that
-    /// wait for one. A kind with no pool has 0. Each pool is read under its
+    /// and the free seats of the open shared children, less the runs of the
+    /// closed shared children and the tasks that wait for one. A kind with no pool has 0. Each pool is read under its
     /// own lock. A worker with an on-demand child gives the isolated place and
     /// the shared seats that its seat leaves ([`OnDemandSeat::capacity`]).
     pub fn free_capacity(&self) -> FreeCapacity {

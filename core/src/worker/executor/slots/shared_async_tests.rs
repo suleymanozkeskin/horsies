@@ -1146,9 +1146,9 @@ async fn the_backstop_of_an_ended_run_kills_nothing() {
 /// makes its child drain, and the child goes on in its own task with its
 /// two runs while the slot boots a replacement. The board keeps the drained
 /// child as the slot's draining child and the phase of the slot serves the
-/// replacement; the claim counts the seats of both, and only the free seats
-/// of the replacement are free. A task submitted then runs on the
-/// replacement while the drained child holds its runs. Once the neighbour
+/// replacement. The two runs of the drained child keep the two seats of the
+/// pool, so the claim finds no free seat. A task submitted all the same runs on
+/// the replacement while the drained child holds its runs. Once the neighbour
 /// ends, only the stuck run is left, the child is killed, and the stuck run
 /// ends with seat end 14; the slot's phase still serves the replacement,
 /// and no third child boots.
@@ -1199,7 +1199,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
                     stuck: 1,
                     ..
                 } if pid == first_child
-            ) && pool.free_seats() == 2
+            ) && serving_pid(&board, 0).is_some()
         },
     )
     .await;
@@ -1219,6 +1219,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     assert_ne!(replacement, first_child);
     assert_eq!(shared_capacity(&pool.service()), 4);
     assert_eq!(pool.taken().taken, 2);
+    assert_eq!(pool.free_seats(), 0, "the drained child holds both seats");
 
     assert_eq!(
         answer_of(submit_shared(&pool, &next, long_work())).await,
@@ -1241,6 +1242,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     .await;
     assert_eq!(served_by(&board), Some(replacement));
     assert_eq!(pool.taken().taken, 0);
+    assert_eq!(pool.free_seats(), 2);
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
 }

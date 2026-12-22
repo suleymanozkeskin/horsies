@@ -266,14 +266,39 @@ impl Placer {
     }
 
     /// The seats that take a task at once: the free seats of the open
-    /// children, less the tasks that wait for a seat.
+    /// children, less the tasks that wait for a seat. A run that a closed or a
+    /// killed child can still execute keeps its seat, so the pool never executes
+    /// more runs at once than its slots have seats.
     fn free_seats(&self, seats: NonZeroUsize) -> usize {
-        self.open_free_seats(seats).saturating_sub(self.queue.len())
+        self.places(seats).saturating_sub(self.queue.len())
     }
 
-    /// The tasks that wait with no free seat of an open child for them.
+    /// The tasks that wait with no free seat for them.
     fn waiting_past_free(&self, seats: NonZeroUsize) -> usize {
-        self.queue.len().saturating_sub(self.open_free_seats(seats))
+        self.queue.len().saturating_sub(self.places(seats))
+    }
+
+    /// The free seats of the open children, and at most the seats of the pool
+    /// that no run of any child holds.
+    fn places(&self, seats: NonZeroUsize) -> usize {
+        let held: usize = self.held().map(SeatOccupants::seats).sum();
+        let of_the_pool = seats.get().saturating_mul(self.loads.len());
+        self.open_free_seats(seats)
+            .min(of_the_pool.saturating_sub(held))
+    }
+
+    /// The occupants of every child: the open, closing and draining children,
+    /// and the children whose exit is not seen yet.
+    fn held(&self) -> impl Iterator<Item = &SeatOccupants> {
+        self.loads
+            .iter()
+            .map(|load| &load.occupants)
+            .chain(
+                self.draining
+                    .iter()
+                    .flat_map(|slot| slot.iter().map(|draining| &draining.occupants)),
+            )
+            .chain(self.lingering.values())
     }
 
     /// The free seats of the open children.
@@ -291,21 +316,12 @@ impl Placer {
     /// tasks that wait for a seat.
     #[cfg(test)]
     fn taken(&self) -> PoolTaken {
-        let held = || {
-            self.loads
-                .iter()
-                .map(|load| &load.occupants)
-                .chain(
-                    self.draining
-                        .iter()
-                        .flat_map(|slot| slot.iter().map(|draining| &draining.occupants)),
-                )
-                .chain(self.lingering.values())
-        };
-        let taken = held()
+        let taken = self
+            .held()
             .map(SeatOccupants::seats)
             .fold(self.queue.len(), usize::saturating_add);
-        let live_task_ids = held()
+        let live_task_ids = self
+            .held()
             .flat_map(|occupants| occupants.task_ids.iter())
             .copied()
             .collect();
@@ -777,7 +793,8 @@ impl SharedPool {
     }
 
     /// The seats that take a task at once: the free seats of the open
-    /// children, less the tasks that wait for a seat. 0 once the pools stop
+    /// children, less the runs of the closed and the killed children and the
+    /// tasks that wait for a seat. 0 once the pools stop
     /// or failed (Python `SlotPool.free_shared_async_seats`,
     /// `free_shared_thread_seats`).
     pub fn free_seats(&self) -> u32 {

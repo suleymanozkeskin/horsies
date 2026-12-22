@@ -10,6 +10,7 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
+use super::board::ChildDrain;
 use super::scripted::{drop_bytes, take_init, ScriptCount, Shown};
 use super::*;
 use crate::worker::cancel_router::LiveDispatches;
@@ -102,6 +103,27 @@ fn the_restart_rules_see_the_class_of_the_serving_child() {
     assert!(an_isolated_child_serves.another_child_serves);
     assert!(an_isolated_child_serves.another_child_of_its_class_serves);
     assert!(!board.pool_at_failure(2).another_child_of_its_class_serves);
+}
+
+/// The one slot of a worker boots a replacement beside its closed child, whose
+/// runs go on: that child serves, so a boot that failed for the moment does not
+/// count to the failure of the pools.
+#[test]
+fn a_closed_child_of_the_slot_that_drains_is_a_child_that_serves() {
+    let board = PoolBoard::new(layout(0, 1, 0));
+    let pid = ProcessId::new(10).unwrap();
+    board.set(0, SlotPhase::Serving { pid, runs: 1 });
+    board.hand_off_to_drain(0, pid, 1, ChildDrain::NoDrainClock);
+    let drains = board.pool_at_failure(0);
+    assert!(drains.first_generation_in);
+    assert!(drains.another_child_serves);
+    assert!(drains.another_child_of_its_class_serves);
+    assert!(!drains.every_other_slot_down);
+
+    board.end_drain(0, pid);
+    let alone = board.pool_at_failure(0);
+    assert!(!alone.another_child_serves);
+    assert!(alone.every_other_slot_down);
 }
 
 /// The slot of the on-demand child is the last one and declares nothing: the
