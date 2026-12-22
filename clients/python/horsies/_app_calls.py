@@ -2032,10 +2032,12 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+                worker as a stop signal does, waits for its end, and then raises the cancel."""
         from horsies._app import decode_serve_outcome
         from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
+        from horsies.core.worker.serve_end import end_of_the_worker
 
         with the_one_serve_of_this_process():
             refused = await enter_serve_async(self, has_worker=self._worker is not None)
@@ -2052,7 +2054,7 @@ class AsyncHorsies(AsyncNoWaitApp):
                 except (NotImplementedError, ValueError, RuntimeError):
                     pass
             try:
-                raw = await self._core.serve_async(stop_signal)
+                raw = await end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
             finally:
                 for sig in installed:
                     try:

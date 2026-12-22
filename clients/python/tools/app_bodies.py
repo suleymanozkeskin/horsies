@@ -811,6 +811,7 @@ APP_BODIES[(_H, 'serve')] = '''\
 from horsies._app import decode_serve_outcome
 from horsies._outcomes import Err as _Err
 from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
+from horsies.core.worker.serve_end import end_of_the_worker
 
 with the_one_serve_of_this_process():
     refused = await enter_serve_async(self, has_worker=self._worker is not None)
@@ -827,7 +828,7 @@ with the_one_serve_of_this_process():
         except (NotImplementedError, ValueError, RuntimeError):
             pass
     try:
-        raw = await self._core.serve_async(stop_signal)
+        raw = await end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
     finally:
         for sig in installed:
             try:
