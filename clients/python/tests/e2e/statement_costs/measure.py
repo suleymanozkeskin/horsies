@@ -177,6 +177,8 @@ class Measure:
         for group, proxy in self.proxies.items():
             seen = proxy.recording
             broken = [process for at, process in seen.broken if began <= at < ended]
+            unknown = [one for one in seen.transactions if one.process == 'unknown' and began <= one.ended_at < ended]
+            assert unknown == [], f'{group}: {len(unknown)} transactions of {name} have no known process'
             assert may_break or broken == [], f'{group}: connections broke during {name}, so its counts are not complete: {broken}'
             report[group] = summary([one for one in seen.transactions if began <= one.ended_at < ended])
             report[group]['notices'] = dict(

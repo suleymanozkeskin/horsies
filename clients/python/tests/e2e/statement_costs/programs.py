@@ -21,6 +21,9 @@ DEADLINE: Final = timedelta(minutes=30)
 BODY_TIMEOUT: Final = timedelta(seconds=30)
 SIGNAL_WINDOW: Final = timedelta(minutes=10)
 SEATS: Final = 8
+STEP_SPACING_SECONDS: Final = 1.3
+"""Above the longest time between two looks of the feed sequencer (1 s), and no multiple of it: the looks do not keep
+time with the steps."""
 STOPPED_STEP_SECONDS: Final = 20.0
 """Far above the time to a stop: a stopped step never ends by itself."""
 SEGMENT_STEPS: Final = 10_000
@@ -137,6 +140,17 @@ async def records(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wo
 
 
 @horsies.durable_function(
+    'cost_spaced_steps', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
+async def spaced_steps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    """Ends `count` inline steps in its child process, each after a body of `STEP_SPACING_SECONDS`."""
+    for _ in range(value.count):
+        assert isinstance(await ctx.run_inline_step(slow, STEP_SPACING_SECONDS), horsies.Completed)
+    return horsies.Ok(value.count)
+
+
+@horsies.durable_function(
     'cost_sends', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
     max_steps_per_segment=SEGMENT_STEPS,
 )
@@ -235,7 +249,7 @@ def wide(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
 
 TASKS: Final = (echo, one_statement, slow)
 WORKFLOWS: Final = (
-    nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, sends, fan_out, children,
+    nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, spaced_steps, sends, fan_out, children,
     sleeps, signals, chain, wide, stops, first_waits,
 )
 DEFINITIONS: Final = horsies.Definitions(tasks=TASKS, workflows=WORKFLOWS)
