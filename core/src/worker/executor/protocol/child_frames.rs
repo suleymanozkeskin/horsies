@@ -758,6 +758,7 @@ enum ChildWire<'a> {
         call_id: u64,
         dispatch: Option<u64>,
         task_id: Uuid,
+        claim_generation: Option<i64>,
         call_meta_bytes: u64,
     },
 }
@@ -1185,6 +1186,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
                 call_id: call.call_id.get(),
                 dispatch: call.occupant.dispatch().map(DispatchNumber::get),
                 task_id: call.occupant.task_id(),
+                claim_generation: call.occupant.claim_generation(),
                 call_meta_bytes: call.meta_len() as u64,
             },
             call.body(),

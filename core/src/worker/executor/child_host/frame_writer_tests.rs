@@ -1,7 +1,8 @@
 //! The frame writer of a child: the two lanes, the progress slot, the order
-//! rule and the bound. No test starts a writer thread: [`FrameWriter::without_thread`]
-//! keeps the frames in the lanes, and the test takes them in the order that
-//! the writer thread writes them.
+//! rule and the bound. The tests of the order start no writer thread:
+//! [`FrameWriter::without_thread`] keeps the frames in the lanes, and the test
+//! takes them in the order that the writer thread writes them. The end of the
+//! process at a panic of the writer thread is shown in a probe process.
 
 use std::io::Read;
 use std::os::unix::net::UnixStream;
@@ -12,11 +13,11 @@ use uuid::Uuid;
 use super::frame_writer::ProgressSet;
 use super::link::FrameWriter;
 use crate::events::AttemptStart;
-use crate::process_exit::ProcessExit;
+use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::protocol::{
     encode_child_frame, BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber,
     EndProgressFrame, EndWork, LoopBlockedFrame, LoopCulprit, NoLeftWork, ResultEnvelopeText,
-    ResultFrame, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame,
+    ResultFrame, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame, CORE_STOPPED_EXIT_CODE,
 };
 
 /// The bound of the lanes in the tests of the bound.
@@ -30,6 +31,14 @@ const SEATS_BOUND: usize = 4 * (SEATS as usize) + 2;
 const SETS_PER_SEAT: u64 = 200;
 /// The longest a test waits for a send that must finish.
 const SEND_WAIT: Duration = Duration::from_secs(20);
+/// The variable that makes a process of the test binary the probe
+/// ([`frame_writer_probe`]).
+const PROBE_ENV: &str = "HORSIES_TEST_FRAME_WRITER_PROBE";
+const PROBE_TEST: &str = "worker::executor::child_host::frame_writer_tests::frame_writer_probe";
+/// The longest life of the probe, and its exit code when its writer thread did
+/// not end it.
+const PROBE_WAIT: Duration = Duration::from_secs(20);
+const PROBE_LIVED_EXIT_CODE: i32 = 3;
 
 fn run(number: u64) -> RunRef {
     RunRef {
@@ -440,4 +449,37 @@ fn the_writer_thread_writes_the_bytes_that_the_encoder_gives() {
             .unwrap_or_else(|error| panic!("{body_bytes} body bytes: {error}"));
         assert!(written == expected, "{body_bytes} body bytes differ");
     }
+}
+
+/// The probe process: a child whose writer thread panics at its first frame.
+/// In a run of the test suite it returns at once.
+#[test]
+fn frame_writer_probe() {
+    if std::env::var_os(PROBE_ENV).is_none() {
+        return;
+    }
+    let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
+    let writer = FrameWriter::start_writing(SMALL_BOUND, exit, |_frame| {
+        panic!("the frame does not encode")
+    })
+    .expect("the writer thread starts");
+    writer.send_blocking(child_wide_frame());
+    std::thread::sleep(PROBE_WAIT);
+    std::process::exit(PROBE_LIVED_EXIT_CODE);
+}
+
+/// A child with no writer thread can send nothing: the results of its runs and
+/// of their neighbours are lost, and the parent sees a child that lives. So a
+/// panic of that thread ends the process.
+#[test]
+fn a_child_whose_writer_thread_panics_ends_with_the_core_stopped_code() {
+    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
+        .env(PROBE_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the probe process runs");
+    assert_eq!(status.code(), Some(CORE_STOPPED_EXIT_CODE));
 }

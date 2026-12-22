@@ -28,12 +28,13 @@
 //!   a transient database failure). One commit per wake-up
 //!   ([`LastTransaction`]).
 //! - The report: `wake_up_ended` after a committed end, `wake_up_stuck`
-//!   when the body did not stop within its cancel grace after the time limit,
-//!   and `wake_up_end_not_written` when the host's commit failed: the worker
-//!   then writes the end it names. A panic of the engine outside the body
-//!   (a defect of the core; the body's own panic is caught in the engine)
-//!   sends no report: the child ends itself, and the worker settles the
-//!   wake-up by the exit of the child, with its exit facts.
+//!   when the body did not stop within its cancel grace after the time limit
+//!   (its work can still run, so the wake-up counts for the run lease until the
+//!   process ends), and `wake_up_end_not_written` when the host's commit
+//!   failed: the worker then writes the end it names. A panic of the engine
+//!   outside the body (a defect of the core; the body's own panic is caught in
+//!   the engine) sends no report: the child ends itself, and the worker settles
+//!   the wake-up by the exit of the child, with its exit facts.
 //! - The frames that the parent sends while a wake-up runs: `cancel_wake_up`
 //!   and the linger frames of this wake-up go to its host; the same frames of
 //!   another wake-up are ignored (that wake-up ended); any other frame is
@@ -72,7 +73,7 @@ use crate::host::DurableBody;
 use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -287,8 +288,13 @@ pub(super) enum WakeUpServed {
 
 /// How a wake-up on a seat ended for the child.
 pub(super) enum TurnEnd {
-    /// The frame that reports the end to the worker.
+    /// The frame that reports the end to the worker. Nothing of the wake-up
+    /// runs any more.
     Report(ChildFrame),
+    /// The body did not stop within its cancel grace. Its work can still run,
+    /// so the wake-up keeps its seat and counts for the run lease until the
+    /// process ends: the worker kills the child.
+    Stuck(WakeUpStuckFrame),
     /// The engine panicked outside the body: the child ends itself, and
     /// the worker settles the wake-up by the exit of the child.
     EnginePanicked(WakeUpEnginePanic),
@@ -306,8 +312,9 @@ pub(super) async fn serve_isolated_wake_up(
         WakeUpDatabase::NoDatabase => return WakeUpServed::NoDatabase,
         WakeUpDatabase::Open(core) => Arc::clone(core),
     };
-    // The wake-up counts for the run lease until its end frame is queued.
-    let _held = context.held_runs.hold_one();
+    // The wake-up counts for the run lease until its end frame is queued, and
+    // until the process ends when its body did not stop.
+    let held = context.held_runs.hold_one();
     let key = WakeUpKey::of(&frame);
     let (signals, mut control) = mpsc::channel(WAKE_UP_CONTROL_SIGNALS);
     let turn = run_wake_up_turn(
@@ -331,14 +338,17 @@ pub(super) async fn serve_isolated_wake_up(
             },
         }
     };
-    match end {
-        TurnEnd::Report(frame) => {
-            core.send_notices(&context.writer).await;
-            context.writer.send(frame).await;
-            next
+    let frame = match end {
+        TurnEnd::Report(frame) => frame,
+        TurnEnd::Stuck(stuck) => {
+            held.keep_until_the_process_ends();
+            ChildFrame::WakeUpStuck(stuck)
         }
-        TurnEnd::EnginePanicked(panic) => WakeUpServed::EnginePanicked(panic),
-    }
+        TurnEnd::EnginePanicked(panic) => return WakeUpServed::EnginePanicked(panic),
+    };
+    core.send_notices(&context.writer).await;
+    context.writer.send(frame).await;
+    next
 }
 
 /// The seat that runs a wake-up.
@@ -493,8 +503,8 @@ pub(super) fn give_signal(
     }
 }
 
-/// Runs one wake-up on `seat` and gives its end: the frame of its end, or
-/// the panic of its engine.
+/// Runs one wake-up on `seat` and gives its end: the frame of its end, the
+/// report of a body that did not stop, or the panic of its engine.
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
     hosting: &BodyHosting,
@@ -532,7 +542,7 @@ pub(super) async fn run_wake_up_turn(
             frame.rss = read_rss();
             TurnEnd::Report(ChildFrame::WakeUpEnded(frame))
         }
-        Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Report(ChildFrame::WakeUpStuck(frame)),
+        Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Stuck(frame),
         Ok(WakeUpTurnOutcome::EnginePanicked(panic)) => {
             tracing::error!(
                 workflow_run_id = %panic.workflow_run_id,

@@ -226,6 +226,52 @@ async fn a_call_of_a_run_that_is_not_admitted_runs_nothing_and_gets_a_parent_def
     );
 }
 
+/// The isolated run of the task `task` under the claim `claim_generation`.
+fn isolated_occupant(task: u128, claim_generation: i64) -> AttemptOccupant {
+    AttemptOccupant::Isolated {
+        task_id: Uuid::from_u128(task),
+        claim_generation,
+    }
+}
+
+/// An isolated child runs the attempts of one task run after each other. A call
+/// that the first one left behind in the process comes while the second one
+/// runs: it runs nothing under the fence of the second one, and it takes none of
+/// its places.
+#[tokio::test]
+async fn a_call_that_an_earlier_attempt_left_behind_does_not_run_as_the_attempt_of_the_child() {
+    let runner = GatedRunner::closed();
+    let Setup {
+        relay,
+        admissions,
+        line,
+    } = setup(Arc::clone(&runner));
+    let ended = admissions.admit(isolated_occupant(7, 11), attempt(7));
+    drop(ended);
+    let _next = admissions.admit(isolated_occupant(7, 12), attempt(7));
+
+    assert_eq!(
+        relay.accept(call_frame(1, isolated_occupant(7, 11))),
+        Accepted::NotAdmitted
+    );
+    until_written(&line, 1).await;
+    assert_eq!(
+        line.written()[0].clone().into_reply(),
+        AttemptReply::ParentDefect
+    );
+    assert_eq!(runner.started.load(Ordering::SeqCst), 0);
+    for number in 0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64 {
+        assert_eq!(
+            relay.accept(call_frame(2 + number, isolated_occupant(7, 12))),
+            Accepted::Started,
+            "the attempt that runs has all its places"
+        );
+    }
+    runner
+        .gate
+        .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT);
+}
+
 #[tokio::test]
 async fn a_child_that_makes_no_relayed_call_and_makes_one_breaks_the_protocol() {
     let admissions = Admissions::default();

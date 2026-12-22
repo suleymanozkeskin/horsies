@@ -7,7 +7,7 @@
 //! task for the call and goes back to the socket. The frames about runs and
 //! the calls of the bodies never wait for each other.
 //!
-//! Four guards hold:
+//! Five guards hold:
 //! 1. Order: the child writes every control frame before a call frame (its
 //!    frame writer), so a control frame waits behind at most one call frame.
 //! 2. Calls in flight: a seat occupant has at most
@@ -20,11 +20,17 @@
 //! 4. Orphans: the parent runs each call to its end. A reply for a child that
 //!    exited, or for a run that ended, is dropped and logged. A write call
 //!    commits or not as one transaction.
+//! 5. The socket: a reply waits for the writers before it, and it is written
+//!    or its child ends. A child that does not take the frame within the write
+//!    bound is killed ([`ReplyNotSent::Stalled`]).
 //!
 //! The fence of a call is the parent's: the slot admits each run it sends
 //! ([`Admissions::admit`]) with the facts of its claim, and the admission ends
 //! with the run. A call of a run that is not admitted gets the reply
-//! `parent_defect` and nothing runs.
+//! `parent_defect` and nothing runs. That holds for a call that an earlier
+//! attempt of the same task run left behind in the child: an occupant names one
+//! claim ([`AttemptOccupant`]), so the call does not find the admission of the
+//! attempt that runs there.
 
 #![deny(
     clippy::too_many_lines,
@@ -239,8 +245,8 @@ pub(super) enum Accepted {
 
 /// How a reply that the parent computed is delivered.
 pub(super) trait ReplyLine: Clone + Send + Sync + 'static {
-    /// Writes `reply` for the call `call_id` to the child. `Err`: the child is
-    /// gone or took no frame within the write bound.
+    /// Writes `frame` to the child. `Err`: the child is gone, or it did not
+    /// take the frame and was killed for it.
     fn send(
         &self,
         frame: crate::worker::executor::protocol::AttemptReplyFrame,
@@ -252,8 +258,11 @@ pub(super) trait ReplyLine: Clone + Send + Sync + 'static {
 pub(super) enum ReplyNotSent {
     /// The channel of the child is closed.
     ChannelGone,
-    /// The write failed or timed out: the child is dying.
+    /// The write failed: the child closed its socket.
     WriteFailed(String),
+    /// The child did not take the frame within the write bound. A part of the
+    /// frame can be on its socket, so the line killed the child.
+    Stalled,
 }
 
 /// The relay of one channel.

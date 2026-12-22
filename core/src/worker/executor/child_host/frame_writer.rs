@@ -35,19 +35,28 @@
 //! hold `bound` frames; a progress entry never waits. The relay lane has a
 //! bound of its own (the same number), so a relay frame never takes room that a
 //! control frame needs.
+//!
+//! A child without its writer thread would live on, and no result and no report
+//! of its runs would reach the parent. So the thread ends the process: with the
+//! parent-gone code when a write fails, and with the core-stopped code when the
+//! thread panics.
 
+use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
+use crate::caught_future::Panicked;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, PARENT_GONE_EXIT_CODE,
+    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE,
 };
 
 const WRITER_THREAD_NAME: &str = "horsies-child-writer";
@@ -492,10 +501,45 @@ impl Drop for WriterEndedGuard {
     }
 }
 
+/// The body of the writer thread: writes with `write` what the lanes of
+/// `shared` give, until every sender is gone. A failed write ends the process
+/// through `exit`.
+fn write_frames(
+    shared: &Shared,
+    exit: &ProcessExit,
+    mut write: impl FnMut(&ChildFrame) -> io::Result<()>,
+) {
+    while let Some(next) = shared.wait_for_next() {
+        match next {
+            Next::Frame(frame) => {
+                if write(&frame).is_err() {
+                    exit.end(PARENT_GONE_EXIT_CODE);
+                }
+            }
+            Next::Flush(written) => {
+                // The flush caller may have stopped waiting.
+                let _answered = written.send(());
+            }
+        }
+    }
+}
+
+/// Ends the process of a child whose writer thread panicked with `payload`.
+/// The writer is a part of the core of the child.
+fn end_after_panic(payload: &(dyn Any + Send), exit: &ProcessExit) -> ! {
+    let Panicked(cause) = Panicked::of_payload(payload);
+    tracing::error!(
+        exit_code = CORE_STOPPED_EXIT_CODE,
+        "the frame writer of this child panicked ({cause}): the child can send nothing, so it \
+         ends itself with exit code {CORE_STOPPED_EXIT_CODE}",
+    );
+    exit.end(CORE_STOPPED_EXIT_CODE)
+}
+
 /// The sender of child frames. One writer thread writes them in the order
 /// of the module docs; a failed write means the parent is gone, and the
 /// process ends through the writer's [`ProcessExit`] with the parent-gone
-/// code.
+/// code. A panic of that thread ends the process with the core-stopped code.
 #[derive(Clone)]
 pub(super) struct FrameWriter {
     shared: Arc<Shared>,
@@ -504,9 +548,18 @@ pub(super) struct FrameWriter {
 }
 
 impl FrameWriter {
-    /// Start the writer thread. `bound` is the most frames that the two
-    /// lanes hold together; it is at least 1.
+    /// Start the writer thread on `socket`. `bound` is the most frames that the
+    /// two lanes hold together; it is at least 1.
     pub(super) fn start(socket: UnixStream, bound: usize, exit: ProcessExit) -> io::Result<Self> {
+        Self::start_writing(bound, exit, move |frame| write_frame(&socket, frame))
+    }
+
+    /// [`Self::start`] for a thread that writes each frame with `write`.
+    pub(super) fn start_writing(
+        bound: usize,
+        exit: ProcessExit,
+        write: impl FnMut(&ChildFrame) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
         let writer = Self::build(bound);
         let shared = Arc::clone(&writer.shared);
         thread::Builder::new()
@@ -515,18 +568,10 @@ impl FrameWriter {
                 let _ended = WriterEndedGuard {
                     shared: Arc::clone(&shared),
                 };
-                while let Some(next) = shared.wait_for_next() {
-                    match next {
-                        Next::Frame(frame) => {
-                            if write_frame(&socket, &frame).is_err() {
-                                exit.end(PARENT_GONE_EXIT_CODE);
-                            }
-                        }
-                        Next::Flush(written) => {
-                            // The flush caller may have stopped waiting.
-                            let _answered = written.send(());
-                        }
-                    }
+                let written =
+                    catch_unwind(AssertUnwindSafe(|| write_frames(&shared, &exit, write)));
+                if let Err(payload) = written {
+                    end_after_panic(payload.as_ref(), &exit);
                 }
             })?;
         Ok(writer)

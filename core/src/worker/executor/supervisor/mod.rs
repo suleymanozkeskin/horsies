@@ -32,6 +32,8 @@ mod relay_load_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]
+mod reply_line_tests;
+#[cfg(test)]
 mod tests;
 
 pub use boot::{

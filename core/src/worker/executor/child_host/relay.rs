@@ -1,6 +1,7 @@
 //! The child side of the attempt relay: the calls of a task body leave the
 //! child in `attempt_call` frames, and the replies of the worker parent come
-//! back to the call that waits.
+//! back to the call that waits. A call that does not fit one frame is not sent:
+//! its body gets the refusal of the call ([`RelayOutcome::DoesNotFitAFrame`]).
 //!
 //! A task child opens no database connection. Each run gets one
 //! [`AttemptHandle`] whose transport is the link of its occupant
@@ -32,8 +33,8 @@ use crate::operations::wire::read::{ShapeCause, ShapeRefused};
 use crate::operations::wire::run::raise_shape;
 use crate::operations::wire::WireCall;
 use crate::worker::executor::protocol::{
-    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
-    ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
+    CallNotFramed, ChildFrame, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALL_BODY_MAXIMUM,
 };
 
 /// What the control thread does with an `attempt_reply` frame.
@@ -67,6 +68,8 @@ struct RelayState {
 
 struct RelayShared {
     writer: FrameWriter,
+    /// The most bytes of the metadata and the values of one call together.
+    call_bound: usize,
     state: Mutex<RelayState>,
 }
 
@@ -87,9 +90,16 @@ pub(super) struct ChildRelay {
 impl ChildRelay {
     /// The relay of a child that sends its call frames through `writer`.
     pub(super) fn new(writer: FrameWriter) -> Self {
+        Self::with_call_bound(writer, ATTEMPT_CALL_BODY_MAXIMUM)
+    }
+
+    /// [`Self::new`] for calls of at most `call_bound` bytes: a test needs no
+    /// call of a gigabyte.
+    pub(super) fn with_call_bound(writer: FrameWriter, call_bound: usize) -> Self {
         Self {
             shared: Arc::new(RelayShared {
                 writer,
+                call_bound,
                 state: Mutex::new(RelayState {
                     pending: HashMap::new(),
                     next: AttemptCallId::FIRST,
@@ -187,7 +197,8 @@ struct OccupantCalls {
 }
 
 impl OccupantCalls {
-    /// One call: waits for its place, sends its frame, waits for its reply.
+    /// One call: waits for its place, sends its frame, waits for its reply. A
+    /// call that does not fit a frame sends nothing.
     async fn call_inner(&self, call: WireCall) -> RelayOutcome {
         let Ok(_place) = Arc::clone(&self.in_flight).acquire_owned().await else {
             return RelayOutcome::LinkEnded;
@@ -195,9 +206,13 @@ impl OccupantCalls {
         let Some((id, receiver, _entry)) = self.relay.register() else {
             return RelayOutcome::LinkEnded;
         };
-        let frame = match AttemptCallFrame::new(id, self.occupant, &call) {
+        let bound = self.relay.shared.call_bound;
+        let frame = match AttemptCallFrame::within(id, self.occupant, &call, bound) {
             Ok(frame) => frame,
-            Err(refused) => raise_shape(
+            Err(CallNotFramed::BodyOverBound { .. }) => {
+                return RelayOutcome::DoesNotFitAFrame(call);
+            }
+            Err(CallNotFramed::Metadata(refused)) => raise_shape(
                 None,
                 &ShapeRefused {
                     path: format!("meta ({refused})"),

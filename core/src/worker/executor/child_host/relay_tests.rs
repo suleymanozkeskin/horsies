@@ -22,12 +22,18 @@ use uuid::Uuid;
 use super::link::{FrameWriter, QueuedFrames};
 use super::relay::ChildRelay;
 use crate::broker::client_family::ClientFamily;
+use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::AttemptHandle;
 use crate::operations::attempts::{
     AttemptRun, OutputChunk, OutputSeq, RetentionClassId, WriteOutput,
+    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
+use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::refusal::{ContractDefect, DefectCause, HorsiesDefect, TaskRunId};
+use crate::operations::CallName;
+use crate::refusal::{
+    CallField, ContractDefect, DefectCause, HorsiesDefect, Refusal, RefusalKind, TaskRunId,
+};
 use crate::worker::executor::protocol::{
     AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
     ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
@@ -38,6 +44,7 @@ const WAIT: Duration = Duration::from_secs(10);
 fn occupant() -> AttemptOccupant {
     AttemptOccupant::Isolated {
         task_id: Uuid::from_u128(1),
+        claim_generation: 1,
     }
 }
 
@@ -179,6 +186,7 @@ async fn the_places_of_one_occupant_are_not_the_places_of_another() {
     let first = relay.attempt_of(occupant());
     let second = relay.attempt_of(AttemptOccupant::Isolated {
         task_id: Uuid::from_u128(2),
+        claim_generation: 1,
     });
     let mut tasks = Vec::new();
     for index in 0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT + 1 {
@@ -551,4 +559,88 @@ async fn a_state_read_on_a_relayed_attempt_reads_the_public_state_that_the_paren
         tokio::time::timeout(WAIT, call).await.unwrap().unwrap(),
         Ok(state)
     );
+}
+
+/// The most bytes of one call on the relay of the tests of large calls: the
+/// bound of the protocol is a gigabyte.
+const SMALL_CALL_BOUND: usize = 1_024;
+
+/// The refusal that the body gets for `call`, which must not leave the child.
+async fn refused_in_the_child(
+    handle: &AttemptHandle,
+    queued: &mut QueuedFrames,
+    call: WireCall,
+) -> Refusal {
+    let reply = tokio::select! {
+        reply = handle.run_wire(call, ClientFamily::Rust) => reply,
+        frame = queued.take() => panic!("the call left the child: {frame:?}"),
+    };
+    let WireReply::Refused { meta } = reply else {
+        panic!("the call is refused, got {reply:?}");
+    };
+    let record = serde_json::from_slice(&meta).expect("the record is JSON");
+    read_refusal(&record).expect("the record is a refusal")
+}
+
+/// A batch whose values do not fit a frame gets the refusal of a batch that is
+/// too large, as from the parent. Its place is free again for the next call.
+#[tokio::test]
+async fn a_batch_that_does_not_fit_a_frame_is_refused_in_the_child_as_too_large() {
+    let (writer, mut queued) = FrameWriter::without_thread(64);
+    let relay = ChildRelay::with_call_bound(writer, SMALL_CALL_BOUND);
+    let handle = relay.attempt_of(occupant());
+    let batch = WireCall {
+        meta: br#"{"op":"send_task_batch","args":{}}"#.to_vec(),
+        values: vec![b'1'; SMALL_CALL_BOUND],
+    };
+    for _ in 0..=ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT {
+        let refusal = refused_in_the_child(&handle, &mut queued, batch.clone()).await;
+        assert_eq!(
+            refusal.kind,
+            RefusalKind::Deploy(DeployCode::BatchTooLarge),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.subject.call, CallName::SendBatch);
+    }
+    assert_eq!(relay.waiting(), 0);
+
+    let next = spawn_call(&handle, "after");
+    let (id, _meta) = next_call(&mut queued).await;
+    relay.deliver(reply_to(id, answered("after")));
+    assert_eq!(
+        tokio::time::timeout(WAIT, next).await.unwrap().unwrap(),
+        answered("after")
+    );
+}
+
+/// A call with one value gets the refusal of the reader of its request, which
+/// names the argument, as from the parent.
+#[tokio::test]
+async fn a_value_that_does_not_fit_a_frame_is_refused_in_the_child_with_its_argument() {
+    let (writer, mut queued) = FrameWriter::without_thread(64);
+    let relay = ChildRelay::with_call_bound(writer, SMALL_CALL_BOUND);
+    let handle = relay.attempt_of(occupant());
+    let chunk = vec![b'c'; OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM + 1];
+    let meta = serde_json::json!({
+        "op": "write_output",
+        "args": {
+            "run": {"id": Uuid::from_u128(1).to_string(), "retention_class": 1},
+            "seq": 1,
+            "chunk": {"offset": 0, "length": chunk.len()},
+        },
+    });
+    let call = WireCall {
+        meta: meta.to_string().into_bytes(),
+        values: chunk,
+    };
+    let refusal = refused_in_the_child(&handle, &mut queued, call).await;
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::ByteSizeOutOfRange,
+            field: CallField::Chunk,
+        },
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.subject.call, CallName::WriteOutput);
 }

@@ -55,7 +55,10 @@ use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::NoWaitOperation;
 use crate::refusal::{Refusal, SubjectTarget};
-use crate::worker::executor::protocol::{ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES};
+use crate::values::STORED_VALUE_MAXIMUM;
+use crate::worker::executor::protocol::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES,
+};
 
 impl WireOperation for WriteOutput {
     const NAME: &'static str = "write_output";
@@ -151,6 +154,36 @@ pub async fn run_attempt_wire(
         None => run_app_operation(op, args, area, handle).await,
     };
     reply_of(result, family)
+}
+
+const _: () = assert!(
+    ATTEMPT_CALL_META_MAXIMUM + STORED_VALUE_MAXIMUM < ATTEMPT_CALL_BODY_MAXIMUM,
+    "a call that does not fit a frame has more value bytes than a cluster stores in one value"
+);
+
+/// The refusal of the attempt call `call`, which does not fit a relay frame
+/// ([`ATTEMPT_CALL_BODY_MAXIMUM`]), in the argument texts of the client family
+/// `family`. The worker parent cannot get such a call, so the process of the
+/// body answers it, with the refusal of the parent for values that are too
+/// large. Reads no database.
+///
+/// A metadata that is no call of an attempt raises the defect
+/// `CallShapeRefused`, as in [`run_attempt_wire`].
+pub(crate) fn refuse_large_call(call: &WireCall, family: ClientFamily) -> WireReply {
+    let meta = parse_meta(&call.meta, ATTEMPT_CALL_META_MAXIMUM);
+    let (op, args) = meta.op_and_args();
+    let refusal = match (Name::of_text(op), client_operation_of(op)) {
+        (Some(name), _) => refuse_large_values(name, args, &call.values),
+        (None, Some(operation)) => operation.refuse_large_values(args, &call.values),
+        (None, None) => raise_shape(
+            None,
+            &ShapeRefused {
+                path: "meta.op".to_owned(),
+                cause: ShapeCause::VariantUnknown,
+            },
+        ),
+    };
+    reply_of(Err(refusal), family)
 }
 
 /// Runs the operation of the wire name `op` that `attempt.app` offers (a send,

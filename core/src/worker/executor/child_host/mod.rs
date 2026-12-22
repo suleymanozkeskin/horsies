@@ -116,6 +116,8 @@ mod stop_return_tests;
 #[cfg(test)]
 mod stored_form_vector_tests;
 #[cfg(test)]
+mod stuck_hold_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod unfit_body_tests;

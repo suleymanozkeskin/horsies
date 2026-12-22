@@ -57,6 +57,7 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
     RefusalKind, SubjectTarget, WirePath,
 };
+use crate::values::STORED_VALUE_MAXIMUM;
 
 /// Who makes a wire call, and so how it connects, builds and runs.
 #[derive(Clone, Copy)]
@@ -238,6 +239,44 @@ pub(crate) fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
     WireAnswer {
         json,
         values: out.into_values(),
+    }
+}
+
+/// The refusal of a call of the operation `O` with the request `args`, whose
+/// values `values` are together above [`STORED_VALUE_MAXIMUM`], the largest
+/// limit of a stored value that a cluster sets: the refusal that a run of the
+/// call ends with. Nothing runs, and no value is copied.
+///
+/// - A batch is refused with `BATCH_TOO_LARGE`; its values are not read.
+/// - Another call has a value above that maximum, and the reader of its request
+///   refuses it with its argument. A call that the reader takes holds a batch
+///   (a repeated one), and gets the refusal of a batch.
+///
+/// A shape failure raises the defect.
+pub(crate) fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8]) -> Refusal {
+    let is_batch = O::CALL == CallName::SendBatch || O::CALL == CallName::StartBatch;
+    let target = SubjectTarget::NoTarget;
+    let area = ValueArea::new(values);
+    let read = match is_batch {
+        true => Ok(()),
+        false => {
+            read_request::<O::Request>(O::CALL, target.clone(), args, area, O::REFUSALS).map(drop)
+        }
+    };
+    match read {
+        Err(refusal) => refusal,
+        Ok(()) => {
+            let detail = format!(
+                "the values of the batch are {} bytes together; no cluster stores more than \
+                 {STORED_VALUE_MAXIMUM} bytes of them",
+                values.len()
+            );
+            let failure = Failure::refused(
+                RefusalKind::Deploy(crate::catalog::DeployCode::BatchTooLarge),
+                &detail,
+            );
+            refusal_at_prepare(O::CALL, target, failure, O::REFUSALS)
+        }
     }
 }
 

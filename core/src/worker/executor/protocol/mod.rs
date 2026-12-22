@@ -14,7 +14,23 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 21 ([`PROTOCOL_VERSION`]) keeps the framing of version 20.
+//! Version 22 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 21, and adds:
+//!
+//! - The child frame `attempt_call` carries `claim_generation`: the claim
+//!   generation of the run of an isolated child, and `null` for a run of a
+//!   shared child, which its `dispatch` names. One isolated child can run two
+//!   attempts of one task run after each other, so the parent does not take a
+//!   call that the first one left behind for a call of the second. A frame that
+//!   names both numbers, or none of them, is malformed.
+//! - A `boot_failed` frame can carry the cause `start_hook_failed`: a start
+//!   hook of the child returned an error, panicked or ran past its bound, and
+//!   `detail` is its cause. The child writes its last log lines after the
+//!   frame and ends itself with the exit code of a failed start hook.
+//!
+//! A peer of version 21 is refused at boot.
+//!
+//! Version 21 ([`PROTOCOL_VERSION`] before version 22) keeps the framing of version 20.
 //! `IsolatedWork::Run` carries `cancel_grace_micros`, so an isolated child
 //! waits the task's declared cancel grace (or `DEFAULT_CANCEL_GRACE_MICROS`
 //! when none is declared) for left work before cancelling it, matching shared
@@ -243,8 +259,8 @@ mod tests;
 
 pub use attempt_frames::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    CallMetaRefused, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
-    ATTEMPT_CALL_META_MAXIMUM,
+    CallMetaRefused, CallNotFramed, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER, ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
 };
 pub use bounds::{
     AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
@@ -314,4 +330,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;

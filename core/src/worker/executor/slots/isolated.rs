@@ -1089,6 +1089,7 @@ async fn run_one(
         RunFenceFacts {
             occupant: AttemptOccupant::Isolated {
                 task_id: frame.task_id,
+                claim_generation: frame.claim_generation,
             },
             claim_generation: frame.claim_generation,
             worker_id: frame.worker_id,

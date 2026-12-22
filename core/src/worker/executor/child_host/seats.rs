@@ -376,7 +376,8 @@ fn after_isolated_run(after: RunAfter, next: AfterIsolatedRun) -> AfterIsolatedR
 /// a `cancel_run` for its task fires the run's cancel signal with the
 /// operator cause; a `cancel_run` for another task is ignored (that run
 /// ended); any other frame is held until the run ends, and no later frame
-/// is read during the run.
+/// is read during the run. The run counts for the run lease until it returned,
+/// and until the process ends when work of it did not stop.
 async fn serve_isolated_run(
     context: &HostContext,
     run: RunFrame,
@@ -384,13 +385,12 @@ async fn serve_isolated_run(
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
     let scope = RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
-    // The run counts for the run lease until it returned.
-    let _held = context.held_runs.hold_one();
+    let held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
     tokio::pin!(ran);
-    loop {
+    let (after, next) = loop {
         tokio::select! {
-            after = &mut ran => return after_isolated_run(after, AfterIsolatedRun::ReadOn),
+            after = &mut ran => break (after, AfterIsolatedRun::ReadOn),
 
             frame = frames.recv() => match frame {
                 Some(ParentFrame::CancelRun {
@@ -410,16 +410,18 @@ async fn serve_isolated_run(
                     );
                 }
                 Some(other) => {
-                    let after = ran.as_mut().await;
-                    return after_isolated_run(after, AfterIsolatedRun::Held(Box::new(other)));
+                    let next = AfterIsolatedRun::Held(Box::new(other));
+                    break (ran.as_mut().await, next);
                 }
-                None => {
-                    let after = ran.as_mut().await;
-                    return after_isolated_run(after, AfterIsolatedRun::ParentGone);
-                }
+                None => break (ran.as_mut().await, AfterIsolatedRun::ParentGone),
             },
         }
+    };
+    match scope.alive() {
+        Alive::Nothing => drop(held),
+        Alive::Work { .. } => held.keep_until_the_process_ends(),
     }
+    after_isolated_run(after, next)
 }
 
 /// Whether the host core is checked after the body returns.
@@ -477,7 +479,7 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
-        claim_generation: _,
+        claim_generation,
         begun_at,
         retention_class_id,
         tree_root: _,
@@ -558,9 +560,10 @@ pub(super) async fn run_isolated(
                         },
                     );
                     let mut reports = IsolatedReports::to(&context.writer, facts.task_id, scope);
-                    let calls = context
-                        .relay
-                        .attempt_of(AttemptOccupant::Isolated { task_id });
+                    let calls = context.relay.attempt_of(AttemptOccupant::Isolated {
+                        task_id,
+                        claim_generation,
+                    });
                     let result = isolated_body(
                         scope,
                         &facts.task_name,

@@ -615,10 +615,82 @@ pub(super) fn frame_that_fits(frame: AttemptReplyFrame, bound: ReplyBound) -> Pa
 }
 
 /// The line on which the relay of a channel writes its replies: the writer of
-/// the child's socket, held weakly, so a reply never keeps the socket open.
+/// the child's socket, held weakly, so a reply never keeps the socket open, and
+/// the kill of a child that does not take a reply.
 #[derive(Clone)]
 pub(super) struct WriterLine {
-    writer: std::sync::Weak<tokio::sync::Mutex<OwnedWriteHalf>>,
+    writer: Weak<tokio::sync::Mutex<OwnedWriteHalf>>,
+    child: ChildId,
+    pid: ProcessId,
+    spawner: SpawnerHandle,
+}
+
+impl WriterLine {
+    /// The line on `writer` to the child `child` of `spawner`, whose process is
+    /// `pid`.
+    pub(super) fn new(
+        writer: &SharedWriter,
+        child: ChildId,
+        pid: ProcessId,
+        spawner: SpawnerHandle,
+    ) -> Self {
+        Self {
+            writer: Arc::downgrade(writer),
+            child,
+            pid,
+            spawner,
+        }
+    }
+
+    /// Writes `frame`, once the writers that asked for the socket before it
+    /// wrote their frames. The write is bounded by `write_bound`; the wait for
+    /// the socket is not, because a reply that is not written leaves its call
+    /// in the child without an end. The wait ends: each writer holds the socket
+    /// for one frame of bounded time, and a write that stalls kills the child,
+    /// after which every write fails at once.
+    ///
+    /// A child that does not take the frame in time is killed: a part of the
+    /// frame can be on its socket.
+    pub(super) async fn write_reply(
+        &self,
+        frame: AttemptReplyFrame,
+        write_bound: Duration,
+    ) -> Result<(), ReplyNotSent> {
+        let Some(writer) = self.writer.upgrade() else {
+            return Err(ReplyNotSent::ChannelGone);
+        };
+        let chosen = frame_that_fits(frame, ReplyBound::PROTOCOL);
+        let encoded = encode_parent_frame(&chosen)
+            .map_err(|error| ReplyNotSent::WriteFailed(error.to_string()))?;
+        let mut held = writer.lock().await;
+        match tokio::time::timeout(write_bound, write_frame(&mut held, &encoded)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(ReplyNotSent::WriteFailed(error.to_string())),
+            Err(_elapsed) => {
+                self.kill_stalled_child();
+                Err(ReplyNotSent::Stalled)
+            }
+        }
+    }
+
+    /// Kills the child, which did not take a reply within the write bound. The
+    /// slot reads the loss as a death of the child, as for a run frame that it
+    /// does not take.
+    fn kill_stalled_child(&self) {
+        tracing::error!(
+            pid = self.pid.get(),
+            "a child did not take the reply of a relayed call in time; killing it",
+        );
+        match self.spawner.request_kill(self.child) {
+            // The answer only feeds a log; the slot sees the loss.
+            Ok(_answer) => {}
+            Err(refused) => tracing::error!(
+                pid = self.pid.get(),
+                refused = ?refused,
+                "cannot kill a child that did not take the reply of a relayed call",
+            ),
+        }
+    }
 }
 
 impl ReplyLine for WriterLine {
@@ -627,25 +699,7 @@ impl ReplyLine for WriterLine {
         frame: AttemptReplyFrame,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ReplyNotSent>> + Send + '_>>
     {
-        Box::pin(async move {
-            let Some(writer) = self.writer.upgrade() else {
-                return Err(ReplyNotSent::ChannelGone);
-            };
-            let chosen = frame_that_fits(frame, ReplyBound::PROTOCOL);
-            let encoded = encode_parent_frame(&chosen)
-                .map_err(|error| ReplyNotSent::WriteFailed(error.to_string()))?;
-            let written = async {
-                let mut writer = writer.lock().await;
-                write_frame(&mut writer, &encoded).await
-            };
-            match tokio::time::timeout(FRAME_WRITE_BOUND, written).await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(ReplyNotSent::WriteFailed(error.to_string())),
-                Err(_elapsed) => Err(ReplyNotSent::WriteFailed(
-                    "the child took no frame within the write bound".to_owned(),
-                )),
-            }
-        })
+        Box::pin(self.write_reply(frame, FRAME_WRITE_BOUND))
     }
 }
 
@@ -883,14 +937,8 @@ impl ChildChannel {
         });
         let writer = Arc::new(tokio::sync::Mutex::new(writer));
         let admissions = Admissions::default();
-        let relay = ChannelRelay::new(
-            attempts,
-            admissions.clone(),
-            WriterLine {
-                writer: Arc::downgrade(&writer),
-            },
-            spawned.pid.get(),
-        );
+        let line = WriterLine::new(&writer, spawned.id, spawned.pid, spawner.clone());
+        let relay = ChannelRelay::new(attempts, admissions.clone(), line, spawned.pid.get());
         let reader_task = tokio::spawn(read_frames(
             read_half,
             Arc::clone(&shared),
