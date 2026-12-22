@@ -746,7 +746,7 @@ pub struct MaxOpenChanged {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeApplied {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
@@ -1033,7 +1033,7 @@ pub struct ScheduleCreated {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeCreated {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
@@ -1054,7 +1054,7 @@ pub enum ScheduleCreateOutcome {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeFired {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was

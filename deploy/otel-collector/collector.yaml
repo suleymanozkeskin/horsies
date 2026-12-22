@@ -8,7 +8,7 @@
 # Scrape jobs:
 # - horsies-worker: the endpoint of each worker process, on `localhost` at the
 #   metrics port of the Telemetry setting of its Worker. Scrape it from the
-#   host of the worker.
+#   host of the worker, or from a Collector in the worker container or pod.
 # - horsies-fleet: the `/metrics` route of the web handler, which serves the fleet gauges.
 #   Run one fleet collector per database. Two of them give two copies of each
 #   fleet series, with different `service.instance.id` values.
@@ -38,14 +38,17 @@ receivers:
             - targets:
                 - 127.0.0.1:9465
 
-  # Kubernetes pods. To use it, put `prometheus/kubernetes` in place of
-  # `prometheus` in `service.pipelines.metrics.receivers`.
-  # - A worker pod has the label `app.kubernetes.io/component: horsies-worker`;
-  #   a fleet collector pod has `app.kubernetes.io/component: horsies-metrics`.
-  # - The container port of the endpoint has the name `metrics`.
-  # - The horsies-worker job scrapes the pod IP. A worker binds its endpoint
-  #   on `localhost`, so this job does not reach it: scrape a worker pod with
-  #   the static receiver in a Collector inside the pod.
+  # Kubernetes pods: the fleet collector pods. To use this receiver, put
+  # `prometheus/kubernetes` in place of `prometheus` in
+  # `service.pipelines.metrics.receivers`.
+  # - A fleet collector pod has the label
+  #   `app.kubernetes.io/component: horsies-metrics`.
+  # - The container port of the `/metrics` route has the name `metrics`.
+  # - A worker binds its metrics endpoint on `localhost`, so this receiver
+  #   cannot scrape worker pods by their pod IP. Put a Collector in the worker
+  #   pod (a sidecar or a collector container of the same pod) with the
+  #   static receiver of this file and the target `localhost:<metrics port>`,
+  #   as `Observability Deployment` states.
   # - The Collector runs in the cluster, and its service account may get,
   #   list and watch pods.
   # The receiver sets `k8s.namespace.name`, `k8s.pod.name` and the other
@@ -56,16 +59,6 @@ receivers:
         scrape_interval: 15s
         scrape_timeout: 10s
       scrape_configs:
-        - job_name: horsies-worker
-          kubernetes_sd_configs:
-            - role: pod
-              selectors:
-                - role: pod
-                  label: app.kubernetes.io/component=horsies-worker
-          relabel_configs:
-            - source_labels: [__meta_kubernetes_pod_container_port_name]
-              regex: metrics
-              action: keep
         - job_name: horsies-fleet
           kubernetes_sd_configs:
             - role: pod

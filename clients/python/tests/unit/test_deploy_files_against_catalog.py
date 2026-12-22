@@ -258,3 +258,9 @@ def test_the_check_refuses_a_legend_and_an_annotation_that_name_a_label_that_the
 def test_the_labels_of_by_and_without_clauses_are_the_grouping_labels_of_a_query() -> None:
     query = 'sum by (a, b) (x) / max without (c) (y) + sum by (d) (z)'
     assert grouping_labels_in(query) == ['a', 'b', 'c', 'd']
+
+
+def test_the_otel_collector_kubernetes_receiver_has_no_worker_scrape_job() -> None:
+    collector = yaml.safe_load((DEPLOY_ROOT / 'otel-collector' / 'collector.yaml').read_text())
+    receiver = collector['receivers']['prometheus/kubernetes']['config']
+    assert [job['job_name'] for job in receiver['scrape_configs']] == ['horsies-fleet']

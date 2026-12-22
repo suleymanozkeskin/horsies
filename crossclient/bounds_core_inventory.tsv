@@ -381,8 +381,8 @@ core/src/core/length.rs	9	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	12	MAX_TASK_ATTEMPTS	i16	32_767	no
 core/src/core/lifecycle/attempt.rs	15	MAX_SUSPECT_COUNT	u8	2	no
 core/src/core/task/crash_rule.rs	25	MAX_ATTEMPTS	u32	MAX_RETRIES + 1	no
-core/src/core/task/error.rs	731	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
-core/src/core/task/error.rs	735	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
+core/src/core/task/error.rs	733	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
+core/src/core/task/error.rs	737	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
 core/src/core/task/exception_text.rs	20	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024	no
 core/src/core/task/exception_text.rs	24	MAX_TRACEBACK_BYTES	usize	64 * 1024	no
 core/src/core/task/execution.rs	13	MIN_CANCEL_GRACE_MICROS	i64	1	no
@@ -611,10 +611,10 @@ core/src/web/feed_stream.rs	55	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
 core/src/web/feed_stream.rs	58	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
 core/src/web/handler.rs	36	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
 core/src/web/handler.rs	43	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
-core/src/web/time_text.rs	17	MICROSECONDS_PER_SECOND	i32	1_000_000	no
+core/src/web/time_text.rs	64	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	14	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
-core/src/web/view.rs	544	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
-core/src/web/view.rs	545	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
+core/src/web/view.rs	554	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
+core/src/web/view.rs	555	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/worker/connection_fit/app_database_relays.rs	30	RELAY_LISTEN_CONNECTIONS	u32	1	no
 core/src/worker/executor/child_host/deadline_hold.rs	15	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/handler_host.rs	59	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
@@ -815,8 +815,8 @@ core/src/worker_manifest.rs	62	WORKER_MANIFEST_VERSION	u32	1	no
 core/src/worker_manifest.rs	65	MIN_DRAIN_TIMEOUT_MICROS	u64	1	no
 core/src/worker_manifest.rs	68	MAX_DRAIN_TIMEOUT_MICROS	u64	MAX_DRAIN_TIMEOUT.as_micros() as u64	no
 core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
-core/src/worker_manifest.rs	678	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
-core/src/worker_manifest.rs	974	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	36	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/durable/database_step.rs	1097	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	52	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
@@ -958,11 +958,8 @@ clients/typescript/bridge/src/logging/bridge.rs	49	HIGH_RECORD_RETRY_PAUSE	Durat
 clients/typescript/bridge/src/logging/bridge.rs	57	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
 clients/typescript/bridge/src/logging/bridge.rs	62	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
 clients/typescript/bridge/src/logging/bridge.rs	65	MAX_RECORD_FIELDS	usize	32	no
-clients/typescript/bridge/src/logging/format.rs	41	DELETE	char	'\u{7f}'	no
-clients/typescript/bridge/src/logging/format.rs	44	TEXT_LOGS_CODE	u8	0	no
-clients/typescript/bridge/src/logging/format.rs	47	JSON_LOGS_CODE	u8	1	no
-clients/typescript/bridge/src/logging/format.rs	198	PYTHON_EXPONENT_FORM_LOW	i32	-4	no
-clients/typescript/bridge/src/logging/format.rs	199	PYTHON_EXPONENT_FORM_HIGH	i32	16	no
+clients/typescript/bridge/src/logging/format.rs	39	TEXT_LOGS_CODE	u8	0	no
+clients/typescript/bridge/src/logging/format.rs	42	JSON_LOGS_CODE	u8	1	no
 clients/typescript/bridge/src/logging/forwarder.rs	33	FORWARD_BATCH	usize	256	no
 clients/typescript/bridge/src/logging/js_sink.rs	44	SINK_QUEUE_BOUND	usize	1	no
 clients/typescript/bridge/src/logging/js_sink.rs	47	QUEUE_FULL_ATTEMPTS	u32	100	no

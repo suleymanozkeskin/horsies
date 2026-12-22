@@ -30,7 +30,7 @@ export const WORKFLOW_STARTED_NAME = "horsies.workflow.started";
 
 export const WORKFLOW_STARTED_UNIT = "1";
 
-export const WORKFLOW_STARTED_DESCRIPTION = "Starts of workflow runs from this producer, by workflow and result.";
+export const WORKFLOW_STARTED_DESCRIPTION = "Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.";
 
 export const WORKFLOW_START_DURATION_NAME = "horsies.workflow.start.duration";
 

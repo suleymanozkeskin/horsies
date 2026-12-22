@@ -53,6 +53,91 @@ use uuid::Uuid;
 
 use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
+/// The logger names of the records: the names of the Python and TypeScript
+/// clients, `horsies.<component>`. Pure and total: a target that is one of
+/// the names goes to it; a module path or named target of the core goes
+/// through the routes; another target is no record of this process.
+const LOGGER_NAMES: [&str; 19] = [
+    "horsies.app",
+    "horsies.bridge",
+    "horsies.broker",
+    "horsies.cli",
+    "horsies.codec",
+    "horsies.core",
+    "horsies.db",
+    "horsies.lifecycle",
+    "horsies.listener",
+    "horsies.monitoring",
+    "horsies.scheduler",
+    "horsies.scheduler.state",
+    "horsies.sql",
+    "horsies.telemetry",
+    "horsies.web",
+    "horsies.worker",
+    "horsies.workflow.engine",
+    "horsies.workflow.handle",
+    "horsies.workflow.recovery",
+];
+
+/// Target prefixes and their logger names. A prefix matches a target that
+/// equals it or continues with `::`. The first match wins.
+const TARGET_ROUTES: [(&str, &str); 20] = [
+    ("horsies_core::broker::process_listener", "horsies.listener"),
+    ("horsies_core::broker::listener", "horsies.listener"),
+    ("horsies_core::broker", "horsies.broker"),
+    ("horsies_core::core::lifecycle", "horsies.lifecycle"),
+    ("horsies_core::core::codec", "horsies.codec"),
+    ("horsies_core::core::config", "horsies.app"),
+    ("horsies_core::monitoring", "horsies.monitoring"),
+    ("horsies_core::web", "horsies.web"),
+    (
+        "horsies_core::worker::scheduler::state",
+        "horsies.scheduler.state",
+    ),
+    ("horsies_core::worker::scheduler", "horsies.scheduler"),
+    ("horsies_core::worker::cli", "horsies.cli"),
+    ("horsies_core::worker", "horsies.worker"),
+    (
+        "horsies_core::workflow_engine::recovery",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::recovery_limit",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::phase2_recovery",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::query",
+        "horsies.workflow.handle",
+    ),
+    ("horsies_core::workflow_engine", "horsies.workflow.engine"),
+    ("horsies::claim", "horsies.worker"),
+    ("horsies.listener", "horsies.listener"),
+    ("horsies_core", "horsies.core"),
+];
+
+/// The logger name of an event target: a `horsies.*` name, or `None` for a
+/// target of another crate. Pure.
+pub fn logger_name(target: &str) -> Option<&'static str> {
+    if let Some(name) = LOGGER_NAMES.into_iter().find(|name| *name == target) {
+        return Some(name);
+    }
+    TARGET_ROUTES
+        .iter()
+        .find(|(prefix, _)| prefix_matches(prefix, target))
+        .map(|(_, name)| *name)
+}
+
+fn prefix_matches(prefix: &str, target: &str) -> bool {
+    match target.strip_prefix(prefix) {
+        Some(rest) => rest.is_empty() || rest.starts_with("::"),
+        None => false,
+    }
+}
+
 /// The format of the log lines of a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
@@ -539,7 +624,9 @@ pub fn record_of_event(event: &Event<'_>) -> LogRecord {
     LogRecord {
         at: Utc::now(),
         level: LogLevel::of(metadata.level()),
-        logger: metadata.target().to_owned(),
+        logger: logger_name(metadata.target())
+            .map(str::to_owned)
+            .unwrap_or_else(|| metadata.target().to_owned()),
         message: fields.message.clone(),
         correlation: fields.correlation(),
     }
@@ -588,7 +675,7 @@ pub fn install_global_stderr(format: LogFormat) -> bool {
 
 impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= self.max_level
+        *metadata.level() <= self.max_level && logger_name(metadata.target()).is_some()
     }
 
     fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {

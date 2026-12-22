@@ -45,3 +45,9 @@ def test_the_packaged_skill_names_no_call_that_the_specification_does_not_have()
     removed = ('@app.task', 'TaskError', 'TaskOutcome')
     text = '\n'.join(path.read_text() for path in SKILL.glob('*.md'))
     assert [name for name in removed if name in text] == []
+
+
+def test_the_contributor_documentation_standard_is_not_package_data() -> None:
+    packaged = sorted(path.name for path in (PYTHON_ROOT / 'horsies').rglob('DOCUMENTATION_STANDARD.md'))
+    assert packaged == []
+    assert (PYTHON_ROOT.parents[1] / 'DOCUMENTATION_STANDARD.md').is_file()

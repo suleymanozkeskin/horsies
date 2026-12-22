@@ -151,7 +151,6 @@ horsies worker app.ts
 | 4 | The worker could not reach the database. |
 | 5 | The worker stopped itself because its liveness check failed. |
 | 6 | Importing the module raised. |
-| 7 | No command gives this code. A running worker that the stored schema stops exits 3. |
 | 64 | The command line is wrong. |
 
 A refusal of a worker is written to stderr with its code:

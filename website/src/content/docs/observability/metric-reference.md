@@ -28,7 +28,7 @@ This page lists the 65 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 271 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 270 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -392,7 +392,7 @@ Fire times of schedules that the scheduler of this worker refused, by schedule a
 | Label and attribute | Values |
 | ------------------- | ------ |
 | `schedule` / `horsies.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
-| `cause` / `horsies.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_HELD_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE` |
+| `cause` / `horsies.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE` |
 
 ### horsies.relay.commands
 
@@ -815,7 +815,7 @@ Time of one send from this producer.
 
 ### horsies.workflow.started
 
-Starts of workflow runs from this producer, by workflow and result.
+Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.
 
 | Item | Value |
 | ---- | ----- |

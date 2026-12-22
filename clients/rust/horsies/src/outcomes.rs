@@ -954,7 +954,7 @@ pub struct MaxOpenChanged {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeApplied {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
@@ -1283,7 +1283,7 @@ pub struct ScheduleCreated {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeCreated {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
@@ -1304,7 +1304,7 @@ pub enum ScheduleCreateOutcome {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeFired {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was
@@ -1791,5 +1791,31 @@ mod replay_found_problems_tests {
             }
             _ => panic!("ReplayFoundProblems lost its report"),
         }
+    }
+}
+
+#[cfg(test)]
+mod calling_again_tests {
+    use super::*;
+
+    fn applied_reason(m: &MaybeApplied) -> &LostReply<RepairByCallingAgain> {
+        &m.reason
+    }
+
+    fn created_reason(m: &MaybeCreated) -> &LostReply<RepairByCallingAgain> {
+        &m.reason
+    }
+
+    fn fired_reason(m: &MaybeFired) -> &LostReply<RepairByCallingAgain> {
+        &m.reason
+    }
+
+    #[test]
+    fn the_calling_again_outcomes_carry_the_calling_again_repair() {
+        let _probes = (
+            applied_reason as fn(&MaybeApplied) -> &LostReply<RepairByCallingAgain>,
+            created_reason as fn(&MaybeCreated) -> &LostReply<RepairByCallingAgain>,
+            fired_reason as fn(&MaybeFired) -> &LostReply<RepairByCallingAgain>,
+        );
     }
 }

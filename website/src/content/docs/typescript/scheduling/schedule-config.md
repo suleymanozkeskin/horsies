@@ -374,7 +374,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 
 - `fireTime` must be a fire time of the pattern in the time zone of the schedule. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
-- A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`, and `TRANSIENT_ERROR` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
 - A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it.
 

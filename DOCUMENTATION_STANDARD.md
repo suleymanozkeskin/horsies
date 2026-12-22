@@ -203,16 +203,16 @@ Document behavior and contracts, not internal mechanics (unless it's in `/intern
 ## Directory Structure
 
 ```text
-docs/
-├── index.md              # Entry point
-├── getting-started.md    # Quickstart (welcoming, not documentation)
-├── concepts/             # Mental models, architecture
-├── tasks/                # Task-related docs
-├── workers/              # Worker-related docs
-├── configuration/        # Config options
-├── scheduling/           # Scheduler docs
-├── internals/            # Implementation details (for contributors)
-└── DOCUMENTATION_STANDARD.md  # This file
+website/src/content/docs/   # The site pages
+├── concepts/               # Mental models, architecture
+├── tasks/                  # Task-related docs
+├── workers/                # Worker-related docs
+├── configuration/          # Config options
+├── scheduling/             # Scheduler docs
+├── internals/              # Implementation details (for contributors)
+├── rust/                   # The Rust API pages
+└── typescript/             # The TypeScript API pages
+DOCUMENTATION_STANDARD.md   # This file, for contributors
 ```
 
 ---

@@ -255,18 +255,6 @@ pub mod t18 {
     }
 }
 
-#[cfg(feature = "t19_error_code_equals_outcome_kind")]
-pub mod t19 {
-    use horsies::HorsiesError;
-    use serde::{Deserialize, Serialize};
-    /// A declared error code may not equal an outcome kind or a reason of horsies (derive error).
-    #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
-    pub enum Mailer {
-        #[horsies(code = "NOT_SENT")]
-        NotSent,
-    }
-}
-
 #[cfg(feature = "t20_node_id_on_durable_function_run")]
 pub mod t20 {
     use crate::fixtures::*;

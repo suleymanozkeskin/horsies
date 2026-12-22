@@ -31,7 +31,7 @@ Set the metrics port in the `Telemetry` of the app that the worker serves. `app.
 - The port is 1 to 65535. `None` is the default: the worker serves no endpoint.
 - The worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint is not reachable from another host.
 - `localhost` can resolve to more than one address. The worker takes the first address that binds. Where `localhost` lists `::1` first, the worker binds `::1`, and it binds `127.0.0.1` when the bind of `::1` fails.
-- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO. The logger is `horsies.worker` in Python, and `horsies_core::worker::metrics_endpoint::serve` in TypeScript and Rust.
+- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO. The logger is `horsies.worker` in every client.
 - Each worker process has its own endpoint. Two workers on one host need two ports.
 - A scraper on the same host uses `localhost:9464` as its target. See [Deployment](/horsies/observability/deployment/).
 

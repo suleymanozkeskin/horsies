@@ -10,8 +10,55 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Serialize, Serializer};
+use uuid::Uuid;
 
 use crate::core::python_text::pydantic_json_utc;
+
+/// The API text form of a task run id (`tr_...`), as a JSON string.
+pub(crate) fn task_run<S: Serializer>(id: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&task_run_text(*id).map_err(serde::ser::Error::custom)?)
+}
+
+/// The API text form of an optional task run id: `null` or `tr_...`.
+pub(crate) fn optional_task_run<S: Serializer>(
+    id: &Option<Uuid>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match id {
+        Some(id) => {
+            serializer.serialize_some(&task_run_text(*id).map_err(serde::ser::Error::custom)?)
+        }
+        None => serializer.serialize_none(),
+    }
+}
+
+/// The API text form of a workflow run id (`wr_...`), as a JSON string.
+pub(crate) fn workflow_run<S: Serializer>(id: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&workflow_run_text(*id).map_err(serde::ser::Error::custom)?)
+}
+
+/// The API text form of an optional workflow run id: `null` or `wr_...`.
+pub(crate) fn optional_workflow_run<S: Serializer>(
+    id: &Option<Uuid>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match id {
+        Some(id) => {
+            serializer.serialize_some(&workflow_run_text(*id).map_err(serde::ser::Error::custom)?)
+        }
+        None => serializer.serialize_none(),
+    }
+}
+
+/// The API text form of a task run id. Reads no state. Pure.
+pub(crate) fn task_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
+    crate::text_forms::TaskRunIdText(id).to_text()
+}
+
+/// The API text form of a workflow run id. Reads no state. Pure.
+pub(crate) fn workflow_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
+    crate::text_forms::WorkflowRunIdText(id).to_text()
+}
 
 /// Microseconds in one second.
 const MICROSECONDS_PER_SECOND: i32 = 1_000_000;

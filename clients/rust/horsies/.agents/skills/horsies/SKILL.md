@@ -132,7 +132,7 @@ fn main() -> ExitCode {
 | `--help` | The usage, exit 0. Any other command line gives the usage and exit 64. |
 
 Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
-6 `ModuleImportFailed` (no Rust command gives it), 7 `SelfStoppedBySchema` (no command gives it: a running worker that the stored schema stops exits 3), 64 `UsageInvalid`.
+6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
 Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem, 64 usage. `check --live` adds 3 when a transient fault stopped the live check, and 2 when the deployment refused it. A CI gate must fail on every code except 0.
 
 Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.

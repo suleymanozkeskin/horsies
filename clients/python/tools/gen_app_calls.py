@@ -32,6 +32,7 @@ ASYNC_TO_BLOCKING_NAMES = {
 
 def to_blocking(text: str) -> str:
     """The blocking form of async source: one transform, never edited by hand."""
+    text = text.replace('await _run_send(', '_run_send_sync(').replace('await _run_start(', '_run_start_sync(')
     text = text.replace('await _run(', '_run_sync(').replace('await self._tx_run(', 'self._tx_run_sync(')
     text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
     text = text.replace('await self._run_caller_wire(', 'self._run_caller_wire(')

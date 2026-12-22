@@ -7,7 +7,6 @@
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
-import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
@@ -409,10 +408,6 @@ export function defineError<const C extends string, D>(
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefinition {
-  if (isReservedKind(code)) {
-    throw new HorsiesDefect("defineError", `the code ${code} is an outcome kind or a reason kind of horsies, so a switch on kind would merge the two`);
-  }
-
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const fn = ((payload?: unknown) => {
     if (payload !== undefined && payload !== null && typeof payload === "object") {

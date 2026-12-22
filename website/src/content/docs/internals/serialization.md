@@ -211,7 +211,7 @@ ORDER BY n.name;
 | Input of a task run | `horsies_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
 | Value of a completed task run that no workflow step owns | `horsies_task_run_ends.result` | Header, then the JSON of the value |
 | Outcome of a task run | `horsies_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
-| Error code | `horsies_task_run_ends.error_code_id` | A row of `horsies_error_codes`. The code is 1 to 64 bytes of `A-Z`, `0-9` and `_` |
+| Error code | `horsies_task_run_ends.error_code_id` | A row of `horsies_error_codes`. The code starts with `A-Z`, then uses 0 to 63 bytes of `A-Z`, `0-9` and `_` |
 | Error message | `horsies_task_run_ends.error_message` | Text. It is NULL for a declared error |
 | Data of a declared error | `horsies_task_run_ends.error_data` | Header, then the JSON of the data of the error |
 | Value of a succeeded workflow step | `horsies_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |

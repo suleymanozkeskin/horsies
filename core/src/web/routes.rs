@@ -524,8 +524,9 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::ClusterSettingsNotRegistered
         | ScheduleError::ValueOverRegisteredLimit { .. }
         | ScheduleError::NotAFireTimeOfPattern { .. }
-        | ScheduleError::FireTimeHeldByAnotherRun { .. }
+        | ScheduleError::FireTimeTakenByAnotherRun { .. }
         | ScheduleError::IdRangeClosed { .. }
+        | ScheduleError::IdRangeNotOpen { .. }
         | ScheduleError::RunLimitFull { .. }
         | ScheduleError::QueueNotServedForTaskMode { .. }
         | ScheduleError::InvalidInput { .. }

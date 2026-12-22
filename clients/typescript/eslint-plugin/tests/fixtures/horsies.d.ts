@@ -1538,7 +1538,6 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `7` `SELF_STOPPED_BY_SCHEMA`: worker stopped itself because the database schema is newer than this build.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
@@ -1548,7 +1547,6 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "SELF_STOPPED_BY_SCHEMA"
   | "USAGE_INVALID";
 
 // =====================================================================================================================
@@ -3305,21 +3303,13 @@ export interface ErrorDefinition<C extends string, D = void> extends AnyErrorDef
 }
 /** A declared error value: its code is its `kind`, and its data fields sit beside it. */
 export type DeclaredError<C extends string, D = Record<never, never>> = { readonly kind: C } & Readonly<D>;
-/** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
- * would merge the two. The decided rule names the outcome kinds; the reason kinds join them, because
- * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
-type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunEndReason["kind"];
-/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`).
- * They are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
- * them either. */
+/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
-type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
-/** Declares an error with no data: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The type refuses a code that is a
- * kind of horsies; `horsies check` refuses a repeated code and a built-in code name. */
-export declare function defineError<const C extends string>(code: DeclarableCode<C>): ErrorDefinition<C, void>;
+/** Declares an error with no data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name. */
+export declare function defineError<const C extends string>(code: C): ErrorDefinition<C, void>;
 /** Declares an error with typed data: its code and its data schema (no field named `kind`). */
 export declare function defineError<const C extends string, D>(
-  code: DeclarableCode<C>,
+  code: C,
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 
@@ -5588,8 +5578,7 @@ export declare const TestRuntime: {
   ): Promise<Ok<TestRuntime> | Err<InvalidConfig | TestCreateFaults>>;
 };
 
-/** Every outcome kind of horsies. A declared error code cannot be one of them (nor a reason kind, nor a
- * `ReturnValueKind`), because a switch on `kind` would merge the two. */
+/** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"

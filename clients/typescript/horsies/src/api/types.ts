@@ -618,6 +618,9 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
  * key of the call: `"SAME_CALL_AGAIN"` with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` with
  * none. A command, a schedule create and a schedule fire have no key. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
+/** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and `app.repeat`
+ * does not take the `MAYBE_…`. Its retry is `"ONLY_AS_REPEAT"`. */
+export type LostReplyCallingAgain = LostReply<"ONLY_AS_REPEAT">;
 /** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
@@ -1667,8 +1670,6 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `7` `SELF_STOPPED_BY_SCHEMA`: no command gives it. A running worker that the stored schema stops exits `3`
- *   (`DEPLOYMENT_PROBLEM`), as a start refusal does.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
@@ -1678,7 +1679,6 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "SELF_STOPPED_BY_SCHEMA"
   | "USAGE_INVALID";
 
 // =====================================================================================================================
@@ -2280,7 +2280,7 @@ export interface NotApplied<Why extends Reason = NotAppliedReason> extends Outco
  * `APPLIED` again for a schedule change, which writes the same values); after a first command that wrote nothing it
  * applies now. */
 export interface MaybeApplied extends Outcome<"MAYBE_APPLIED"> {
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  readonly reason: LostReplyCallingAgain;
 }
 /** (`requestEnd`) The end request is recorded; a run still open at `windowEndsAt` ends cancelled
  * (`END_WINDOW_PASSED`). */
@@ -2324,7 +2324,7 @@ export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends O
  * is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
  * same), and `CREATED` when it did not. */
 export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  readonly reason: LostReplyCallingAgain;
 }
 /** The fire time made a run. `run` is the typed ref of the schedule's target; `skippedBefore`: fire times skipped
  * before it (beyond the catch-up). */
@@ -2347,7 +2347,7 @@ export interface NotFired<Why extends Reason = ScheduleFireReason> extends Outco
  * the first fire committed, and `FIRED` when it did not. After a change of the input or the target of the schedule, a
  * fired time answers `NOT_FIRED` (`FIRE_TIME_TAKEN_BY_ANOTHER_RUN`) with that run. */
 export interface MaybeFired extends Outcome<"MAYBE_FIRED"> {
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  readonly reason: LostReplyCallingAgain;
 }
 
 // ── the feed ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -3449,15 +3449,8 @@ export interface ErrorDefinition<C extends string, D = void> extends AnyErrorDef
 }
 /** A declared error value: its code is its `kind`, and its data fields sit beside it. */
 export type DeclaredError<C extends string, D = Record<never, never>> = { readonly kind: C } & Readonly<D>;
-/** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
- * would merge the two. The decided rule names the outcome kinds; the reason kinds join them, because
- * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
-export type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunEndReason["kind"];
-/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`).
- * They are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
- * them either. */
+/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
-export type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
 
 /** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
  * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
@@ -5686,8 +5679,7 @@ export type TestRuntimeApi = {
 };
 
 
-/** Every outcome kind of horsies. A declared error code cannot be one of them (nor a reason kind, nor a
- * `ReturnValueKind`), because a switch on `kind` would merge the two. */
+/** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"
@@ -8200,11 +8192,10 @@ export type QueueApi = {
   (name: string, options: { readonly priority: number; readonly cap?: Cap | undefined }): Queue;
 };
 export type defineErrorApi = {
-  /** Declares an error with no data: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The type refuses a code that is a
- * kind of horsies; `horsies check` refuses a repeated code and a built-in code name. */
-  <const C extends string>(code: DeclarableCode<C>): ErrorDefinition<C, void>;
+  /** Declares an error with no data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name. */
+  <const C extends string>(code: C): ErrorDefinition<C, void>;
   /** Declares an error with typed data: its code and its data schema (no field named `kind`). */
-  <const C extends string, D>(code: DeclarableCode<C>, data: Schema<D>): ErrorDefinition<C, D>;
+  <const C extends string, D>(code: C, data: Schema<D>): ErrorDefinition<C, D>;
 };
 export type definePublishedValueApi = {
   <V>(declaration: {

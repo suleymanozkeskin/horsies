@@ -64,7 +64,7 @@ from ._reasons import (
     CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
-    LostReplyCallAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
+    LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
     QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason,
     RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode,
@@ -77,8 +77,8 @@ from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
     FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
-    RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunId, TaskRunStateCode,
-    WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
+    RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
+    WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
 
 # --- A call that can only work or fail
@@ -503,7 +503,7 @@ class MaybeApplied:
     now."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 @final
 class EndRequestRecorded:
@@ -563,7 +563,7 @@ class MaybeCreated:
     same), and `Created` when it did not."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 @final
 class Fired:
@@ -602,7 +602,7 @@ class MaybeFired:
     a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 # --- The event feed
 

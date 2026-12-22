@@ -61,10 +61,6 @@ use crate::worker::held_ends::EndSubject;
 /// or reaper declared this worker dead).
 pub const SELF_STOPPED_BY_LIVENESS_EXIT_CODE: i32 = 5;
 
-/// Public worker exit code of a worker that stopped because the schema of
-/// its database serves only newer builds (`SELF_STOPPED_BY_SCHEMA`).
-pub const SCHEMA_STOPPED_EXIT_CODE: i32 = 7;
-
 /// Default polling interval of the monotonic liveness watchdog thread (100 ms).
 pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 

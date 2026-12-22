@@ -79,7 +79,7 @@ A database needs no preparation, and its other tables stay untouched: the schema
 
 Supported PostgreSQL: 16 to 18. A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
 
-A worker whose build is older than the schema refuses to start with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. The command `horsies worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`). A running worker that stops itself because the stored schema serves only newer builds exits with the code 7 (`SELF_STOPPED_BY_SCHEMA`).
+A worker whose build is older than the schema refuses to start with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. The command `horsies worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`). A running worker that the stored schema stops because it serves only newer builds exits with the code 3 (`DEPLOYMENT_PROBLEM`).
 
 ## Next Steps
 

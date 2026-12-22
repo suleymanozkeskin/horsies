@@ -162,12 +162,12 @@ deployment.
   app has no worker configuration, 3 incompatible schema, registration or
   permissions, 4 database unreachable at startup, 5 the worker stopped itself
   before its lease expired (`SELF_STOPPED_BY_LIVENESS`), 6 a module failed to
-  import, 7 `SELF_STOPPED_BY_SCHEMA`, and 64 a wrong command line. No
-  command gives 7: a worker that the stored schema stops because it serves
-  only newer builds exits 3, at start and while it runs. Migration: a supervisor that restarts on every
-  non-zero code should treat 1, 2, 3, 6, 7 and 64 as "do not restart until
-  the configuration, the code, the schema or the build changes". A restart can
-  help after exit 4 and exit 5.
+  import, and 64 a wrong command line. A newer schema that refuses a start or
+  stops a running worker exits 3 (`DEPLOYMENT_PROBLEM`), at start and while it
+  runs. Migration: a supervisor that restarts on every non-zero code should
+  treat 1, 2, 3, 6 and 64 as "do not restart until the configuration, the
+  code, the schema or the build changes". A restart can help after exit 4 and
+  exit 5.
 - **Exit codes of `horsies check`.** Every client exits by the closed
   `CheckExitCode` of the core: 0 clean, 1 findings only, 2 problems, 3
   transient failure, 5 the app import raised, and 64 usage. Migration:
@@ -606,7 +606,7 @@ deployment.
   TypeScript `WORKER_WITHOUT_SNAPSHOT`, Rust `WorkerEntry::WithoutSnapshot`)
   until the pass ends. A send or start during that window is refused with
   `ID_RANGE_NOT_OPEN` (a transient error with retry `LATER`) and a schedule
-  fire by hand with `ID_RANGE_CLOSED`; repeat after `FUTURE_ID_RANGES` passes.
+  fire by hand with `ID_RANGE_NOT_OPEN`; repeat after `FUTURE_ID_RANGES` passes.
   Before any worker registers a retention class, `FUTURE_ID_RANGES` passes
   with zero classes ahead and a send is refused with
   `RETENTION_CLASS_NOT_REGISTERED`.

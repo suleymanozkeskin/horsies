@@ -242,14 +242,14 @@ def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
     if isinstance(cast('object', task), DatabaseStepTask):
         return '(unknown)'
     # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
-    return task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
+    return task._execution.queue.name
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
     if not items:
         return _queue_name_for_task(task, None)
     # SAFETY: `_queue` holds the optional queue override of a send item.
-    names = {_queue_name_for_task(task, item._queue) for item in items}  # pyright: ignore[reportPrivateUsage]
+    names = {_queue_name_for_task(task, item._queue) for item in items}
     return next(iter(names)) if len(names) == 1 else '(unknown)'
 
 

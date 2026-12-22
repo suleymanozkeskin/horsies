@@ -8,7 +8,7 @@ tags: [observability, logging, python logging, correlation]
 
 # Logs
 
-The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. The field has the same effect in the Python, TypeScript and Rust clients, with one difference in the keys of a `JSON` line (see [The Lines of the Worker](#the-lines-of-the-worker)).
+The core writes its log records as `tracing` events. The `logs` field of `Telemetry` sets the format of the lines: `LogFormat.TEXT` (default) or `LogFormat.JSON`. The field has the same effect in the Python, TypeScript and Rust clients.
 
 | Client | Form |
 |--------|------|
@@ -22,13 +22,13 @@ The worker writes one line to stderr for each core record of the level INFO or a
 
 A `TEXT` line is the time, the level, the logger, the message, and then ` name=value` for each correlation field that the record sets. The time is RFC 3339 with microseconds.
 
-A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message`, `process`, the correlation keys of [The Fields of a Record](#the-fields-of-a-record), and `exc`. A correlation key that the record does not set is `null`. `exc` is `null` when the record carries no exception text. These are the keys of the Python and Rust workers. A TypeScript `JSON` line has the context keys `task_id`, `task_name`, `attempt`, `trace_id` and `span_id` instead of the correlation keys, and the core never sets `task_id`, so the line holds no run id and no worker id.
+A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message`, `process`, the correlation keys of [The Fields of a Record](#the-fields-of-a-record), and `exc`. A correlation key that the record does not set is `null`. `exc` is `null` when the record carries no exception text.
 
 ```text
-{"ts":"2026-12-18T15:25:56.765123+00:00","level":"INFO","logger":"horsies_core::worker::metrics_endpoint::serve","message":"serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz","process":54475,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}
+{"ts":"2026-12-18T15:25:56.765123+00:00","level":"INFO","logger":"horsies.worker","message":"serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz","process":54475,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}
 ```
 
-The `logger` of a Rust worker line is the module path of the record, as in the line above. The Python and TypeScript workers write the names of [The Loggers](#the-loggers).
+The `logger` of a line is one of the names of [The Loggers](#the-loggers).
 
 In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `horsies.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 

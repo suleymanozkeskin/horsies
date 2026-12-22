@@ -26,7 +26,7 @@ use crate::broker::schedules::{
     sync_code_schedules, CodeScheduleInput, FiredRun, ScheduleError, ScheduleFiresPageRequest,
     ScheduleFiringState, ScheduleOwner, ScheduleTarget,
 };
-use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::operations::{CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess};
 use crate::refusal::{
@@ -442,7 +442,7 @@ fn the_refusals_that_a_fire_meets_but_a_database_state_does_not_reach_cheaply_ha
     };
     assert!(matches!(
         kind_of(
-            ScheduleError::FireTimeHeldByAnotherRun {
+            ScheduleError::FireTimeTakenByAnotherRun {
                 name: name_text.clone(),
                 fire_time,
                 existing_run: existing
@@ -460,6 +460,16 @@ fn the_refusals_that_a_fire_meets_but_a_database_state_does_not_reach_cheaply_ha
             .failure(&site())
         ),
         RefusalKind::IdRangeClosed
+    );
+    assert_eq!(
+        kind_of(
+            ScheduleError::IdRangeNotOpen {
+                name: name_text.clone(),
+                fire_time
+            }
+            .failure(&site())
+        ),
+        RefusalKind::Transient(TransientCode::IdRangeNotOpen)
     );
     let RefusalKind::RunLimitFull { limit, max_open } = kind_of(
         ScheduleError::RunLimitFull {
@@ -495,6 +505,7 @@ fn the_refusals_of_the_schedule_operations_are_the_expected_sets() {
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::FireTimeTakenByAnotherRun));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::RunLimitFull));
     assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeClosed));
+    assert!(FireSchedule::REFUSALS.contains(&RefusalCode::IdRangeNotOpen));
     assert!(!ReadScheduleState::REFUSALS.contains(&RefusalCode::OutcomeUnknown));
     assert!(ListScheduleFires::REFUSALS.contains(&RefusalCode::ScheduleWasRemoved));
 }

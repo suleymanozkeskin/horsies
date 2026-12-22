@@ -258,7 +258,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for too long. |
 
-`FUTURE_ID_RANGES` is the readiness check for sends. A send or start during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
+`FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.
 
 ## `app.ops.replayTest({ maxRuns })`
 
