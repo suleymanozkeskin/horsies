@@ -84,6 +84,7 @@ class SelectionTests(unittest.TestCase):
         paths = (
             "clients/rust/scripts/gen_mirror.py",
             "clients/rust/horsies/src/client.rs",
+            "clients/rust/horsies/src/refusal_map.rs",
             "clients/rust/horsies/src/blocking_forms.rs",
             "core/src/catalog/closed_codes.rs",
             "core/src/check/problem_code.rs",
