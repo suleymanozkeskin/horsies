@@ -84,6 +84,8 @@ use super::statement::{
     CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
+#[cfg(test)]
+use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::core::width::usize_of_u32;
@@ -1072,6 +1074,12 @@ impl CorePool {
             statements_sent: Arc::clone(&self.statements_sent),
             #[cfg(test)]
             step_gate_backend: super::step_gate::GateBackend::NotRead,
+            #[cfg(test)]
+            last_statement: super::statement_sites::FIRST_OF_CHECKOUT,
+            #[cfg(test)]
+            after_reply: super::statement_sites::AfterReply::Give,
+            #[cfg(test)]
+            in_transaction: false,
             retention_classes: Arc::clone(&self.retention_classes),
             _permit: permit,
         };
@@ -1278,6 +1286,15 @@ pub struct PooledConnection {
     /// ([`super::step_gate`]); tests only.
     #[cfg(test)]
     step_gate_backend: super::step_gate::GateBackend,
+    /// The statement that this checkout ran last, and what the watch of its
+    /// database does with the answer of the running one
+    /// ([`super::statement_sites`]); tests only.
+    #[cfg(test)]
+    last_statement: &'static str,
+    #[cfg(test)]
+    after_reply: super::statement_sites::AfterReply,
+    #[cfg(test)]
+    in_transaction: bool,
     retention_classes: Arc<RetentionClassCache>,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
@@ -1299,7 +1316,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1317,7 +1334,11 @@ impl PooledConnection {
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs one statement and reads the count of affected rows, within
@@ -1332,7 +1353,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1342,7 +1363,11 @@ impl PooledConnection {
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// The driver client, for the statement-pooling check and the listener's
@@ -1433,6 +1458,109 @@ impl PooledConnection {
         wait_at_step_gate(statement, backend_pid).await;
     }
 
+    /// Tests only: the gate of the explorer ([`super::step_gate`]), then the
+    /// site of `statement` ([`super::statement_sites`]): a watch of this
+    /// database can hold the run here, lose the connection, or make the server
+    /// refuse the statement.
+    ///
+    /// Errors, as the watch says: `NotSent` with a closed connection, or
+    /// `StatementRefused`.
+    #[cfg(test)]
+    async fn before_statement(&mut self, statement: &'static str) -> Result<(), StatementFailure> {
+        use super::statement_sites::{reach, BeforeSend, Reached, SiteEffect};
+        self.wait_at_step_gate(statement).await;
+        let effect = match statement {
+            BEGIN_STATEMENT_NAME => {
+                self.in_transaction = true;
+                SiteEffect::Bracket
+            }
+            COMMIT_STATEMENT_NAME => {
+                self.in_transaction = false;
+                SiteEffect::Committed
+            }
+            ROLLBACK_STATEMENT_NAME => {
+                self.in_transaction = false;
+                SiteEffect::Bracket
+            }
+            _ if self.in_transaction => SiteEffect::Open,
+            _ => SiteEffect::Committed,
+        };
+        let reached = Reached {
+            statement,
+            after: self.last_statement,
+            effect,
+        };
+        let steps = reach(self.connect.first_attempt().get_dbname(), reached);
+        self.last_statement = statement;
+        self.after_reply = steps.after;
+        match steps.before {
+            BeforeSend::Send => Ok(()),
+            BeforeSend::HoldThenSend(hold) => {
+                Box::pin(tokio::time::sleep(hold)).await;
+                Ok(())
+            }
+            BeforeSend::LoseConnection => {
+                self.discard();
+                Err(StatementFailure::NotSent {
+                    statement,
+                    cause: NotSentCause::ConnectionClosed,
+                })
+            }
+            BeforeSend::Refuse => Err(self.refused_in_its_place(statement).await),
+        }
+    }
+
+    /// Tests only: the refusal of `statement` by the server. A block that raises
+    /// runs in its place ([`super::statement_sites::REFUSAL_SQL`]), so an open
+    /// transaction is aborted as by the statement itself, and a refused `COMMIT`
+    /// ends its transaction.
+    #[cfg(test)]
+    async fn refused_in_its_place(&mut self, statement: &'static str) -> StatementFailure {
+        let client = &self.pooled().client;
+        let refused = run_command(client, super::statement_sites::REFUSAL_SQL).await;
+        if statement == COMMIT_STATEMENT_NAME {
+            run_command(client, "ROLLBACK")
+                .await
+                .expect("the server ends the refused transaction");
+        }
+        match refused {
+            Err(attempt) => self.classify(statement, attempt, CancelContext::NotCancelled),
+            Ok(()) => panic!("the block that raises ran in the place of `{statement}`"),
+        }
+    }
+
+    /// Tests only: [`Self::settle`], then the answer as the watch of this
+    /// database says ([`super::statement_sites`]): at once, after a hold, or
+    /// as a lost reply of a statement that the server ran.
+    #[cfg(test)]
+    async fn settle_at_its_site<T>(
+        &mut self,
+        statement: &'static str,
+        outcome: BoundedOutcome<T>,
+    ) -> Result<T, StatementFailure> {
+        use super::statement_sites::AfterReply;
+        let answer = self.settle(statement, outcome);
+        match std::mem::replace(&mut self.after_reply, AfterReply::Give) {
+            AfterReply::Give => answer,
+            AfterReply::HoldThenGive(hold) => {
+                Box::pin(tokio::time::sleep(hold)).await;
+                answer
+            }
+            AfterReply::LoseReply => {
+                let _run = answer?;
+                self.discard();
+                Err(StatementFailure::OutcomeUnknown {
+                    statement,
+                    cause: UnknownOutcomeCause::NoReplyWithinBound {
+                        bound: Duration::ZERO,
+                        grace: CANCEL_GRACE,
+                        cancel: super::CancelRequestOutcome::Sent,
+                    },
+                })
+            }
+        }
+    }
+
     /// Prepares the connection for one run: it is discarded unless the run
     /// settles ([`Self::settle`]), and its notice slot is empty, so a mark
     /// read after the reply belongs to this run.
@@ -1474,12 +1602,16 @@ impl PooledConnection {
         let name = command.name();
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let outcome =
             run_bounded(run_command(&self.pooled().client, command.sql()), bounding).await;
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs a script (simple query protocol, no parameters) with the same
@@ -1493,11 +1625,15 @@ impl PooledConnection {
         let name = script.name();
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let outcome = run_bounded(run_command(&self.pooled().client, script.sql()), bounding).await;
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs one schema change inside the open transaction of this connection
@@ -1533,7 +1669,7 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         self.start_run();
         let mut cancel = CancelOnDrop {
             arm: CancelArm::Armed {
@@ -1544,7 +1680,11 @@ impl PooledConnection {
         let outcome =
             run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
         cancel.disarm();
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Where a cancel request of a statement on this connection goes: a new
@@ -1571,7 +1711,7 @@ impl PooledConnection {
     ) -> Result<CountedRows, StatementFailure> {
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1590,7 +1730,11 @@ impl PooledConnection {
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs a statement as [`PooledConnection::query_unnamed`] and keeps the
@@ -1634,7 +1778,7 @@ impl PooledConnection {
     ) -> Result<u64, StatementFailure> {
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
@@ -1644,7 +1788,11 @@ impl PooledConnection {
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs one partition DDL statement (simple query protocol, no
@@ -1665,12 +1813,16 @@ impl PooledConnection {
         let name = ddl.name();
         self.ensure_usable(name)?;
         #[cfg(test)]
-        self.wait_at_step_gate(name).await;
+        self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
         let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
-        self.settle(name, outcome)
+        #[cfg(not(test))]
+        let answer = self.settle(name, outcome);
+        #[cfg(test)]
+        let answer = self.settle_at_its_site(name, outcome).await;
+        answer
     }
 
     /// Runs one long maintenance statement (simple query protocol, no

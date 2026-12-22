@@ -57,6 +57,7 @@ pub(super) mod relay_bodies;
 pub(super) mod segment_bodies;
 pub(super) mod step_bodies;
 pub(super) mod timer_bodies;
+pub(super) mod walk_bodies;
 
 /// The exact name of the test that serves as the core test child.
 const CHILD_TEST: &str =
@@ -209,6 +210,7 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     };
     record_pid(&arguments);
     fail_boot_when_flagged(&arguments);
+    let _sites = crate::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
@@ -219,15 +221,20 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     std::process::exit(exit.exit_code());
 }
 
-/// Records the pid of this child in the directory that its arguments name.
-fn record_pid(arguments: &[OsString]) {
+/// The directory that the arguments of a core test child name.
+fn pid_directory_of(arguments: &[OsString]) -> PathBuf {
     let Some(at) = arguments
         .iter()
         .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
     else {
         panic!("a core test child is started with its pid directory");
     };
-    let directory = PathBuf::from(&arguments[at + 1]);
+    PathBuf::from(&arguments[at + 1])
+}
+
+/// Records the pid of this child in the directory that its arguments name.
+fn record_pid(arguments: &[OsString]) {
+    let directory = pid_directory_of(arguments);
     let file = directory.join(format!("{}.pid", std::process::id()));
     std::fs::write(file, b"").expect("the child records its pid");
 }
@@ -235,13 +242,7 @@ fn record_pid(arguments: &[OsString]) {
 /// Ends this child before its ready frame when its pid directory holds the
 /// boot failure flag, which it removes first ([`fail_the_next_boot`]).
 fn fail_boot_when_flagged(arguments: &[OsString]) {
-    let Some(at) = arguments
-        .iter()
-        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
-    else {
-        panic!("a core test child is started with its pid directory");
-    };
-    let flag = PathBuf::from(&arguments[at + 1]).join(BOOT_FAILURE_FLAG);
+    let flag = pid_directory_of(arguments).join(BOOT_FAILURE_FLAG);
     if std::fs::remove_file(flag).is_ok() {
         std::process::exit(BOOT_FAILURE_EXIT_CODE);
     }
@@ -297,6 +298,7 @@ fn test_app() -> ChildApp {
     let mut database_steps = BTreeMap::new();
     step_bodies::register(&mut database_steps, &mut workflows);
     parity_app::register(&mut registry, &mut database_steps, &mut workflows);
+    walk_bodies::register(&mut workflows);
     let code = AppCode::new(AppCodeParts {
         tasks: registry,
         database_steps,

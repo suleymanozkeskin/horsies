@@ -54,6 +54,8 @@ mod server_writes;
 mod session_lock;
 mod statement;
 #[cfg(test)]
+pub(crate) mod statement_sites;
+#[cfg(test)]
 pub(crate) mod step_gate;
 mod tls;
 mod transaction;

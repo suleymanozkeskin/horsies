@@ -137,6 +137,8 @@ mod serve_tests;
 mod services;
 #[cfg(test)]
 mod settle_call_site_tests;
+#[cfg(test)]
+mod site_walk;
 mod snapshots;
 #[cfg(test)]
 mod step_pool_tests;
