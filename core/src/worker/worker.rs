@@ -473,10 +473,12 @@ pub enum WorkerCoordinatorError {
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
+mod isolated_routes;
 mod unsettled_attempts;
 mod wake_up_ends;
 
 pub use attempt_confirmations::{AttemptConfirmationBegin, ConfirmationBeginError};
+pub(crate) use isolated_routes::WaitingIsolatedRoute;
 pub use wake_up_ends::KeptWakeUpBegin;
 
 /// Records that errors after committed wake-up claims, begins or end

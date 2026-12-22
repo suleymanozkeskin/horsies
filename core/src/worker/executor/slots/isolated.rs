@@ -88,8 +88,9 @@ use super::dispatch::{
     RetryPlacement, SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
 use super::isolated_wake_up::serve_wake_up;
+use super::on_demand::SlotWithoutChild;
 use super::pool::{
-    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, MemoryLimit, PoolShared,
+    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, MemoryLimit, PoolShared,
     QueuedOccupant, QueuedRun, SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
@@ -506,6 +507,10 @@ impl CancelBound {
 pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
     let mut defects = SlotDefects::default();
     loop {
+        match wait_until_a_child_is_needed(&shared, index).await {
+            ChildNeed::Needed => {}
+            ChildNeed::PoolEnded => return,
+        }
         let mut child = GenerationChild::NotBooted;
         let served =
             CatchPanic::new(boot_and_serve(&shared, index, &mut defects, &mut child)).await;
@@ -538,6 +543,58 @@ pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
                 shared.board.set(index, SlotPhase::Booting);
             }
         }
+    }
+}
+
+/// Whether a slot is to boot a child.
+enum ChildNeed {
+    Needed,
+    /// The pools stop or failed.
+    PoolEnded,
+}
+
+/// Returns when slot `index` is to boot a child: at once for a slot that
+/// always has one; for the slot of the on-demand child, while work waits for
+/// it ([`OnDemandSeat`](super::on_demand::OnDemandSeat)).
+async fn wait_until_a_child_is_needed(shared: &PoolShared, index: usize) -> ChildNeed {
+    let seat = match &shared.child_start {
+        ChildStart::AtOnce => return ChildNeed::Needed,
+        ChildStart::OnDemand(seat) => seat,
+    };
+    loop {
+        if shared.board.not_serving() {
+            return ChildNeed::PoolEnded;
+        }
+        match seat.slot_without_child(shared.waiting()) {
+            SlotWithoutChild::BootsAChild => {
+                shared.board.set(index, SlotPhase::Booting);
+                return ChildNeed::Needed;
+            }
+            SlotWithoutChild::StaysEmpty => shared.board.set(index, SlotPhase::NoChildNeeded),
+        }
+        tokio::select! {
+            () = seat.changed() => {}
+            () = shared.queued.notified() => {}
+            () = shared.board.stop.cancelled() => {}
+            () = shared.board.failed.cancelled() => {}
+        }
+    }
+}
+
+/// Whether the idle child of the slot ends because no work waits for it.
+fn no_work_waits(start: &ChildStart) -> bool {
+    match start {
+        ChildStart::AtOnce => false,
+        ChildStart::OnDemand(seat) => seat.idle_child_ends(),
+    }
+}
+
+/// Waits for a change of the demand for the child of the slot; a slot that
+/// always has a child waits for ever.
+async fn demand_changed(start: &ChildStart) {
+    match start {
+        ChildStart::AtOnce => std::future::pending().await,
+        ChildStart::OnDemand(seat) => seat.changed().await,
     }
 }
 
@@ -594,6 +651,9 @@ enum IdleEnd {
     /// A waiting task needs a fresh child, no slot boots one for it yet,
     /// and this child ran a task: the slot retires it and boots a fresh one.
     FreshChildAsked,
+    /// No work waits for the on-demand child: the slot has no child until work
+    /// waits again.
+    NoWorkWaits,
 }
 
 /// What the wait for work gave.
@@ -848,7 +908,10 @@ async fn leave_slot(mut channel: ChildChannel, leaves: ChildLeaves) -> ChildLeav
                 }
                 (IdleEnd::ChildEnded, true)
                 | (
-                    IdleEnd::PoolNotServing | IdleEnd::ExitWatchClosed | IdleEnd::FreshChildAsked,
+                    IdleEnd::PoolNotServing
+                    | IdleEnd::ExitWatchClosed
+                    | IdleEnd::FreshChildAsked
+                    | IdleEnd::NoWorkWaits,
                     _,
                 ) => exited,
             };
@@ -883,6 +946,7 @@ fn idle_leave(idle: IdleEnd, exited: bool, exit: ChildExit) -> ChildLeave {
         (IdleEnd::PoolNotServing, _, _) => ChildLeave::AtPoolStop,
         (IdleEnd::ExitWatchClosed, _, _) => ChildLeave::For(ReplaceReason::SpawnerStopped),
         (IdleEnd::FreshChildAsked, _, _) => ChildLeave::For(ReplaceReason::FreshChild),
+        (IdleEnd::NoWorkWaits, _, _) => ChildLeave::NoWorkWaits,
         (IdleEnd::ChildEnded, EndWithoutTask::CoreStopped, _) => {
             ChildLeave::For(ReplaceReason::CoreStopped)
         }
@@ -949,6 +1013,9 @@ async fn next_run(
         match idle.take(history) {
             Taken::Run(run, busy) => return NextRun::Run(run, busy),
             Taken::NeedsFreshChild => return NextRun::NoRun(IdleEnd::FreshChildAsked),
+            Taken::Nothing if no_work_waits(&shared.child_start) => {
+                return NextRun::NoRun(IdleEnd::NoWorkWaits);
+            }
             Taken::Nothing => {}
         }
         match notice {
@@ -960,6 +1027,7 @@ async fn next_run(
         }
         tokio::select! {
             () = shared.queued.notified() => {}
+            () = demand_changed(&shared.child_start) => {}
             () = shared.board.stop.cancelled() => {}
             () = shared.board.failed.cancelled() => {}
             changed = exit.changed() => {

@@ -104,6 +104,27 @@ fn the_restart_rules_see_the_class_of_the_serving_child() {
     assert!(!board.pool_at_failure(2).another_child_of_its_class_serves);
 }
 
+/// The slot of the on-demand child is the last one and declares nothing: the
+/// first generation comes without it, a shared slot does not count it as up,
+/// and a boot of its child reads a serving shared child as one of its class.
+#[test]
+fn the_restart_rules_and_the_first_generation_pass_over_an_empty_on_demand_slot() {
+    let board = PoolBoard::new(layout(0, 1, 1)).with_on_demand_slot();
+    let pid = ProcessId::new(10).unwrap();
+    assert_eq!(board.slots_of(ExecutionMode::Isolated), 2..3);
+    assert_eq!(board.slot_count(), 2);
+    assert_eq!(board.phase(2), SlotPhase::NoChildNeeded);
+
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
+    assert!(!board.pool_at_failure(1).first_generation_in);
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
+
+    let on_demand_fails = board.pool_at_failure(2);
+    assert!(on_demand_fails.first_generation_in);
+    assert!(on_demand_fails.another_child_of_its_class_serves);
+    assert!(!board.pool_at_failure(1).another_child_of_its_class_serves);
+}
+
 #[test]
 fn the_first_failure_fails_every_pool_and_wins() {
     let board = PoolBoard::new(layout(1, 1, 1));

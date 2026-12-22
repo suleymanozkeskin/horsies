@@ -4695,8 +4695,8 @@ export interface WorkflowPolicy {
  * - `maxDrainTime`: required max time a draining child process waits for stuck seats before force-killing them; work
  *   killed with a drained child process ends `NEIGHBOUR_STUCK`. If a shared child process dies without a known culprit,
  *   each attempt that was running in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs
- *   again only if its retry policy lists that code; the retry runs alone in an isolated child process, so a worker
- *   with `isolated` processes must serve its queue.
+ *   again only if its retry policy lists that code; the retry runs alone in an isolated child process. A worker with
+ *   no `isolated` processes starts one for it, in the place of one shared seat.
  * - `databaseStepConnections`: pooled horsies connections per child for database steps (default 0: runs no database step).
  * - `recycleAfterCount`, `recycleAboveMemoryBytes`: recycle a child process after that many attempts or above that
  *   resident memory (absent: never recycled for that reason). */

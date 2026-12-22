@@ -112,6 +112,7 @@ mod metrics_scrape;
 #[cfg(test)]
 mod notice_tests;
 mod notices;
+mod on_demand;
 #[cfg(test)]
 mod ops_drain_tests;
 #[cfg(test)]

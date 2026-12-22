@@ -178,7 +178,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 - `databaseStepConnections` gives each child that many pooled connections for database steps. The default is 0: the child runs no database step.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
-The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group.
+The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group. A worker with no isolated group can start one isolated child for work that must run alone (the retry of an attempt, or the next wake-up of a workflow run, that killed its child process). That child takes the place of one shared seat.
 
 ## `workflows`
 

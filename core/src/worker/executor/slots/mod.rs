@@ -8,6 +8,8 @@
 //! - [`board`]: every slot of the worker, of every kind: the one view of
 //!   the restart rules, the pool failure and the stop.
 //! - [`pool`] and [`isolated`]: the isolated children and their slots.
+//! - [`on_demand`]: the seat of the isolated child that a worker with shared
+//!   children only starts while work waits for one.
 //! - [`shared`] and the shared slot task: the shared children of one kind,
 //!   with the child of a slot that drains beside its replacement.
 //! - `in_process`: the slots of a test runtime, whose children live in its
@@ -36,6 +38,7 @@ pub mod dispatch;
 pub(crate) mod in_process;
 pub mod isolated;
 mod isolated_wake_up;
+pub mod on_demand;
 pub mod outcome;
 pub mod pool;
 pub mod reception_hold;

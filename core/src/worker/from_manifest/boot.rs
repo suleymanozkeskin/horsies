@@ -72,8 +72,8 @@ use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
 use crate::worker::children::{
-    child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
-    ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
+    child_layout, claim_budget, claim_plan_of, finalize_queue_bound, pending_task_limit,
+    plan_placement, ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
 };
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
@@ -364,7 +364,9 @@ fn error_codes_of(definitions: &AppDefinitions) -> Vec<String> {
 /// The capabilities of a worker of `selected`: the stored code of each
 /// execution mode of its child processes, one byte each, in the order
 /// isolated, shared async, shared thread. Its task names and workflow
-/// versions are registered in their own rows. Pure.
+/// versions are registered in their own rows. The isolated child that a worker
+/// with shared children only starts on demand is no capability: the reads of the
+/// coverage report the work that waits for it. Pure.
 pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     let layout = child_layout(&selected.profile);
     [
@@ -430,9 +432,7 @@ pub(super) fn claim_setup_of(
     plan: &BootPlan,
     definitions: &AppDefinitions,
 ) -> ClaimSetup {
-    let layout = child_layout(&plan.selected.profile);
-    let claim_plan =
-        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread);
+    let claim_plan = claim_plan_of(&plan.selected.profile);
     let served_classes = claim_plan.served_classes();
     let priorities: HashMap<String, i16> = plan
         .served

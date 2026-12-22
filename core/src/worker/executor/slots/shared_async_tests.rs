@@ -102,7 +102,8 @@ fn child_by_task(dir: &TestDir) -> HashMap<Uuid, String> {
 fn served_by(board: &PoolBoard) -> Option<ProcessId> {
     match board.phase(0) {
         SlotPhase::Serving { pid, runs: _ } => Some(pid),
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring
         | SlotPhase::Down(_) => None,

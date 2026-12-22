@@ -120,8 +120,8 @@ class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
     in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
-    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
-    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
+    lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
+    for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
     def __init__(
         self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,

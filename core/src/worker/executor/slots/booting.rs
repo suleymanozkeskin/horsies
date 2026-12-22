@@ -134,7 +134,8 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                             back_in_service_line(index, &down),
                         );
                     }
-                    SlotPhase::Booting
+                    SlotPhase::NoChildNeeded
+                    | SlotPhase::Booting
                     | SlotPhase::Serving { .. }
                     | SlotPhase::Closing { .. }
                     | SlotPhase::Retiring => {}
@@ -173,7 +174,8 @@ enum AfterFailedBoot {
 fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
     match phase {
         SlotPhase::Down(down) => down.failed_boots.get(),
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => 0,
@@ -285,7 +287,8 @@ fn record_slot_down(
 ) {
     let down_since = match phase {
         SlotPhase::Down(state) => state.down_since,
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => Utc::now(),

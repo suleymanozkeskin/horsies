@@ -9,8 +9,8 @@
 //! on the declared one when the run is about to end.
 //!
 //! The code-16 record stays the run's last record, so any worker that claims
-//! the run next starts it alone in a fresh isolated child. A setup with no
-//! isolated capacity leaves the run waiting on its `ISOLATED` route:
+//! the run next starts it alone in a fresh isolated child, which a worker with
+//! shared children only starts on demand:
 //! isolation is never traded for progress.
 
 #![deny(
