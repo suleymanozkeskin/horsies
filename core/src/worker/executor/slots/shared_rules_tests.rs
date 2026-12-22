@@ -298,7 +298,7 @@ fn a_thread_run_is_out_of_time_once_its_deadline_is_reported() {
 }
 
 #[test]
-fn a_blocked_loop_names_its_holder_while_the_run_is_in_flight() {
+fn a_blocked_loop_names_its_holder_also_when_the_run_ended_before_the_report() {
     let now = Instant::now();
     let runs = runs_with(2, vec![seat(1, async_work(), now)]);
     let frame = |culprit| LoopBlockedFrame {
@@ -318,7 +318,7 @@ fn a_blocked_loop_names_its_holder_while_the_run_is_in_flight() {
     );
     for (culprit, holder) in [
         (LoopCulprit::Run(run_ref(1)), LoopHolder::Run(run_ref(1))),
-        (LoopCulprit::Run(run_ref(5)), LoopHolder::Unknown),
+        (LoopCulprit::Run(run_ref(5)), LoopHolder::Run(run_ref(5))),
         (LoopCulprit::Unknown, LoopHolder::Unknown),
     ] {
         assert_eq!(

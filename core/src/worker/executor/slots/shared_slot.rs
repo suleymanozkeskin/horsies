@@ -1494,7 +1494,6 @@ async fn on_frame(
         }
         ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
         ChildFrame::LoopBlocked(report) => {
-            let report = generation.wake_ups.held_culprit(report);
             let blocked = generation
                 .runs
                 .blocked_loop(report)

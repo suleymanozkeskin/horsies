@@ -30,10 +30,10 @@ use crate::worker::executor::protocol::{BlockedWhere, RunRef};
 /// What held a blocked event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopHolder {
-    /// This run, still in flight, held it.
+    /// This run held it. It can have ended before the report was read.
     Run(RunRef),
-    /// The body of the wake-up of this workflow run, still in flight, held
-    /// it.
+    /// The body of the wake-up of this workflow run held it. The wake-up can
+    /// have ended before the report was read.
     WakeUp { workflow_run_id: Uuid },
     /// Code of no run in flight held it.
     Unknown,

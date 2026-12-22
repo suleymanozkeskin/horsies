@@ -800,18 +800,17 @@ impl<P> SeatRuns<P> {
     }
 
     /// The blocked loop that `frame` reports (Python
-    /// `_kill_for_blocked_loop`). The holder is named when its run is still
-    /// in flight; a report that names a run in flight with another task is
-    /// out of turn. A wake-up culprit is named as it is: the caller checks
-    /// it against the held wake-ups (`SeatWakeUps::held_culprit`). Pure.
+    /// `_kill_for_blocked_loop`). The holder is the one that the child names,
+    /// also when its run or its wake-up ended before the report was read: its
+    /// neighbours are the neighbours of a known culprit. A report that names a
+    /// run in flight with another task is out of turn. Pure.
     pub fn blocked_loop(&self, frame: LoopBlockedFrame) -> Result<BlockedLoop, FrameOutOfTurn> {
         let holder = match frame.culprit {
             LoopCulprit::Run(run) => match self.runs.get(&run.dispatch) {
-                None => LoopHolder::Unknown,
                 Some(seat) if seat.run.task_id != run.task_id => {
                     return Err(out_of_turn(run, OutOfTurn::AnotherTask))
                 }
-                Some(_) => LoopHolder::Run(run),
+                Some(_) | None => LoopHolder::Run(run),
             },
             LoopCulprit::WakeUp {
                 workflow_run_id, ..
