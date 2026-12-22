@@ -14,6 +14,7 @@ import urllib.request
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -23,6 +24,7 @@ from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
 from tests.e2e.test_task_processes_live import _end, _until
+from tests.integration.test_pt_web_shell import _asgi_get
 
 ENDPOINT_MAX_CONNECTIONS = 16
 """The number of connections that the metrics endpoint serves at once (`core/src/telemetry/endpoint.rs`)."""
@@ -34,7 +36,7 @@ STOP_BOUND_S = 25.0
 """A worker with `shutdown_wait_limit` 10 s and a hung or absent collector ends within this time."""
 
 
-def _free_port() -> int:
+def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         return int(probe.getsockname()[1])
@@ -73,7 +75,7 @@ class HttpNotReached:
     cause: str
 
 
-def _http_get(port: int, path: str) -> HttpAnswered | HttpNotReached:
+def http_get(port: int, path: str) -> HttpAnswered | HttpNotReached:
     """One GET of `http://localhost:<port><path>` with a timeout of 5 s. It does not raise for a failed connection."""
     try:
         with urllib.request.urlopen(f'http://localhost:{port}{path}', timeout=5) as answer:
@@ -87,6 +89,21 @@ async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
     # guarantee: L16
     assert isinstance(health, horsies.Found), health
     return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
+
+
+async def _until_task_state[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], code: horsies.TaskRunStateCode, *, seconds: float
+) -> None:
+    deadline = time.monotonic() + seconds
+    last: object = None
+    while time.monotonic() < deadline:
+        found = await app.state(run)
+        assert isinstance(found, horsies.Found), found
+        last = found.value.state
+        if isinstance(last, horsies.TaskRunOpen) and last.code is code:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f'the run is not {code} within {seconds}s: {last}')
 
 
 async def _facts_until(
@@ -157,8 +174,58 @@ async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts
             _ = await _sent(app, apps.shared_sleep, 55.0)
             # The worker writes its snapshot about every 30 s, so the running task shows up in a later snapshot.
             facts = await _facts_until(app, lambda f: f.attempts_running == 1 and f.seats_busy == 1, seconds=75)
+            fleet_status, _, fleet_body = await _asgi_get(app.ops.web_ui(allow_commands=False), '/metrics')
     assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
     assert facts.seats_total == 9 and facts.seats_down == 0, facts
+    # Each child process by its mode: the running task is on one of the two shared children, and no run is stuck.
+    shared = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.SHARED_ASYNC]
+    isolated = [child for child in facts.child_processes if child.mode is horsies.ExecutionKind.ISOLATED]
+    # guarantee: O6
+    assert sorted(child.occupants for child in shared) == [0, 1], f'occupants of the serving shared children: {facts.child_processes}'
+    # guarantee: O6
+    assert [child.occupants for child in isolated] == [0], facts.child_processes
+    for child in facts.child_processes:
+        # guarantee: O6
+        assert (child.state, child.stuck, child.drain) == ('SERVING', 0, horsies.NoDrainClock()), child
+    assert fleet_status == 200, (fleet_status, fleet_body[:500])
+    in_use = sorted(line for line in fleet_body.decode().splitlines() if line.startswith('horsies_fleet_seats_in_use{'))
+    # The fleet gauge counts the seats from the occupants of the snapshots: one busy shared async seat.
+    # guarantee: O6
+    assert in_use == [
+        'horsies_fleet_seats_in_use{execution="ISOLATED"} 0',
+        'horsies_fleet_seats_in_use{execution="SHARED_ASYNC"} 1',
+        'horsies_fleet_seats_in_use{execution="SHARED_THREAD"} 0',
+    ], f'fleet seats in use: {in_use}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_snapshot_of_a_worker_shows_a_draining_child_with_its_stuck_run_and_its_drain_clock(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('ig_thread_drain_app'), db_url):
+        async with _producer(apps.DRAIN_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            # Both sleeps pass the drain limit, so both runs are on the child for the whole drain.
+            seconds = apps.DRAIN_LIMIT.total_seconds() + 30
+            neighbour = await _sent(app, apps.thread_neighbour, seconds)
+            await _until_task_state(app, neighbour, horsies.TaskRunStateCode.RUNNING, seconds=30)
+            _ = await _sent(app, apps.thread_past_its_timeout, seconds)
+            facts = await _facts_until(
+                app,
+                lambda f: any(child.state == 'DRAINING' and child.occupants == 2 for child in f.child_processes),
+                seconds=apps.DRAIN_LIMIT.total_seconds(),
+            )
+    draining = [child for child in facts.child_processes if child.state == 'DRAINING']
+    # guarantee: O6
+    assert len(draining) == 1 and draining[0].mode is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
+    # guarantee: O6
+    assert (draining[0].occupants, draining[0].stuck) == (2, 1), draining[0]
+    clock = draining[0].drain
+    # guarantee: O6
+    assert isinstance(clock, horsies.DrainClockRunning), draining[0]
+    # guarantee: O6
+    assert abs((clock.deadline - clock.started_at) - apps.DRAIN_LIMIT) < timedelta(seconds=1), clock
 
 
 @pytest.mark.e2e
@@ -195,6 +262,53 @@ async def _until_no_worker_serves_isolated(app: horsies.AsyncHorsies, *, seconds
             return
         await asyncio.sleep(0.5)
     raise AssertionError('a worker with an isolated child stayed live')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_snapshot_of_a_worker_counts_the_attempt_that_it_claimed_and_did_not_begin(
+    db_url: str, tmp_path: Path
+) -> None:
+    # One child and one claim-ahead place: the first run takes the child, the second is claimed and waits for it.
+    async with _running_worker(_locator('ig_short_lease_prefetch_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            # 55 s: under the 60 s timeout of the task, and above the about 30 s between two worker snapshots.
+            held = apps.Slow(str(tmp_path / 'held'), 55.0)
+            _ = await _sent(app, apps.slow, held)
+            waiting = await _sent(app, apps.slow, apps.Slow(str(tmp_path / 'waiting'), 0.1))
+
+            # The precondition: the second run is claimed and not begun, so it waits in the claim-ahead place.
+            await _until_task_state(app, waiting, horsies.TaskRunStateCode.CLAIMED, seconds=15)
+            facts = await _facts_until(app, lambda f: f.attempts_running == 1, seconds=50)
+    # guarantee: O6
+    assert facts.attempts_claimed == 1, facts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_and_in_the_health_checks(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('ig_one_child_app'), db_url):  # registers every task, then stops
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+    async with _running_worker(_locator('ig_without_quick_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            run = await _sent(app, apps.isolated_quick, 1)
+            # The next snapshot after the release holds the name: a snapshot is written about every 30 s.
+            facts = await _facts_until(app, lambda f: f.tasks_without_body_count > 0, seconds=75)
+            health = await app.ops.health()
+            state = await app.state(run)
+    # guarantee: O6
+    assert facts.tasks_without_body == ('ig_isolated_quick',) and facts.tasks_without_body_count == 1, facts
+    assert isinstance(health, horsies.Found), health
+    missing = [check for check in health.value.checks if check.name is horsies.HealthCheckName.TASK_BODY_MISSING]
+    # guarantee: O6
+    assert [check.status for check in missing] == [horsies.HealthCheckStatus.FAILING], health.value.checks
+    assert 'ig_isolated_quick' in missing[0].detail, missing
+    # The run is released, not failed: it waits for a worker that has the body.
+    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
 
 
 # --- the metrics endpoint
@@ -251,7 +365,7 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
                     holder.close()
                 second = await _end(app, await _sent(app, apps.isolated_quick, 2))
                 serving = await _facts_until(app, lambda f: f.telemetry_state == 'SERVING', seconds=60)
-                answer = await asyncio.to_thread(_http_get, port, '/metrics')
+                answer = await asyncio.to_thread(http_get, port, '/metrics')
     finally:
         for holder in holders:
             holder.close()
@@ -265,7 +379,7 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
 async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_and_every_bound_holds(
     db_url: str,
 ) -> None:
-    port = _free_port()
+    port = free_port()
     async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)}):
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
@@ -289,7 +403,7 @@ async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_an
             finally:
                 for connection in held:
                     connection.close()
-            answer = await asyncio.to_thread(_http_get, port, '/metrics')
+            answer = await asyncio.to_thread(http_get, port, '/metrics')
             after = await _end(app, await _sent(app, apps.isolated_quick, 2))
     assert isinstance(over_closed, ClosedByTheServer), ('a connection over the bound was not closed at once', over_closed)
     assert during == horsies.Completed(2) and after == horsies.Completed(3)
@@ -358,7 +472,7 @@ def _collector_that_never_answers() -> Generator[tuple[int, list[socket.socket]]
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collector_is_absent(db_url: str) -> None:
-    endpoint = f'http://127.0.0.1:{_free_port()}/v1/traces'
+    endpoint = f'http://127.0.0.1:{free_port()}/v1/traces'
     async with _running_worker(
         _locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}
     ) as worker:
