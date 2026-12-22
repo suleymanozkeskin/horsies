@@ -86,14 +86,14 @@ impl Reader<'_> {
 
     fn fields(&mut self, owner: &str, fields: &syn::Fields, all_public: bool) {
         for field in fields {
-            if let Some(name) = &field.ident {
-                if all_public || is_public(&field.vis) {
-                    self.put(
-                        format!("{owner}.{name}"),
-                        &field.attrs,
-                        name.span().start().line,
-                    );
-                }
+            if let Some(name) = &field.ident
+                && (all_public || is_public(&field.vis))
+            {
+                self.put(
+                    format!("{owner}.{name}"),
+                    &field.attrs,
+                    name.span().start().line,
+                );
             }
         }
     }
@@ -113,10 +113,9 @@ impl Reader<'_> {
                         matches!(inner.next(), Some(TokenTree::Ident(name)) if name == "doc");
                     if let (true, Some(TokenTree::Punct(_)), Some(TokenTree::Literal(value))) =
                         (is_doc, inner.next(), inner.next())
+                        && let Ok(text) = syn::parse_str::<syn::LitStr>(&value.to_string())
                     {
-                        if let Ok(text) = syn::parse_str::<syn::LitStr>(&value.to_string()) {
-                            pending.push(text.value());
-                        }
+                        pending.push(text.value());
                     }
                 }
                 TokenTree::Ident(name) => {
@@ -272,15 +271,15 @@ fn read_crate(source: &Path, replaced: Option<(&str, &str, &str)>) -> Crate {
         }
         let mut text = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        if let Some((name, find, replacement)) = replaced {
-            if name == file {
-                assert_eq!(
-                    text.matches(find).count(),
-                    1,
-                    "the planted text stands one time: {find}"
-                );
-                text = text.replace(find, replacement);
-            }
+        if let Some((name, find, replacement)) = replaced
+            && name == file
+        {
+            assert_eq!(
+                text.matches(find).count(),
+                1,
+                "the planted text stands one time: {find}"
+            );
+            text = text.replace(find, replacement);
         }
         let tree = syn::parse_file(&text)
             .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
