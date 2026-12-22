@@ -461,7 +461,9 @@ targets = ["broker::partition_maintenance::"]
 
 [groups.core-broker]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker:: -- --test-threads 4"
-timeout_seconds = 420
+# The longest green run took 379 s on 16 cores that other builds used too.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 780
 runner = "cargo"
 targets = ["broker::"]
 
@@ -535,7 +537,9 @@ targets = ["worker::executor::"]
 
 [groups.core-worker-serve]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::from_manifest:: -- --test-threads 4"
-timeout_seconds = 420
+# 173 tests: 287 s on 16 cores that other builds used too.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 600
 runner = "cargo"
 targets = ["worker::from_manifest::"]
 
@@ -579,7 +583,9 @@ targets = ["worker::"]
 
 [groups.core-workflow-engine]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib workflow_engine:: -- --test-threads 4"
-timeout_seconds = 420
+# 762 tests: 416 s beside two other parts of the library on 16 cores; 654 of 756 took 420 s in a check.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 960
 runner = "cargo"
 targets = ["workflow_engine::"]
 
@@ -736,7 +742,9 @@ targets = ["clients/typescript/tests/e2e/generated/test_generated.test.ts", "cli
 
 [groups.rust-client-lib]
 command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 1"
-timeout_seconds = 240
+# The longest green run took 239 s on 16 cores that other builds used too.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 480
 runner = "cargo"
 targets = ["horsies"]
 
