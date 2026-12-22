@@ -246,7 +246,7 @@ second basket: END_REQUEST_ACCEPTED_BY_CODE
 - `name` is the stored name of the signal.
 - `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A workflow holds one limit per signal name: two limits for one name in one workflow are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
 - `Signal[R]` names the reply type `R`. `Signal` alone takes no reply.
-- A definition lists the signals that it receives: `signals=(AddItem,)`. A signal that a run does not declare is refused with `SIGNAL_NOT_DECLARED`.
+- A definition lists the signals that it receives: `signals=(AddItem,)`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
 A graph takes only signals with no reply.
 

@@ -551,7 +551,8 @@ pub enum SignalRefusal {
     /// The run is a run of another workflow than the caller's ref names; `found` is the
     /// workflow that the run has.
     RunOfAnotherDefinition { found: RegisteredName },
-    /// The run's workflow declares no signal of this name.
+    /// The version of the run declares no signal of this name, and the version
+    /// that a pending move names declares none.
     NotDeclared,
     /// The signals of this name that the matching leaves without a wait would pass the buffer limit.
     BufferFull { buffer_limit: u32 },

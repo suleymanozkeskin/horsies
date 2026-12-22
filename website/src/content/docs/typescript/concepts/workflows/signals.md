@@ -181,7 +181,7 @@ second basket: CANCELLED END_REQUEST_ACCEPTED_BY_CODE
 - `payload` is the schema of the payload.
 - `reply` is the schema of the reply. A signal with no `reply` takes no reply. The type refuses `ctx.reply` for it.
 - `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). One definition set holds one limit per signal name.
-- A definition lists the signals that it receives: `signals: [addItem]`. A signal that a run does not declare is refused with `SIGNAL_NOT_DECLARED`.
+- A definition lists the signals that it receives: `signals: [addItem]`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
 A graph takes only signals with no reply.
 

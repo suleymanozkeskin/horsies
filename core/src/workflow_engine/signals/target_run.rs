@@ -287,6 +287,8 @@ pub(crate) struct TargetRunFacts {
     pub form: WorkflowForm,
     pub workflow_id: i32,
     pub workflow_name: String,
+    /// The version that the run runs.
+    pub workflow_version_id: i32,
     /// The version whose route wakes the run: the pending version of a move, else the current one.
     pub wake_version_id: i32,
     pub root_workflow_run_id: Uuid,
@@ -321,6 +323,7 @@ pub(crate) async fn read_target_run_facts_in(
     };
     let sql = format!(
         "SELECT w.state, w.form, wv.workflow_id, wf.name AS workflow_name, \
+                w.workflow_version_id, \
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
                 w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, \
@@ -368,6 +371,7 @@ pub(crate) fn decode_target_run_facts(
         },
         workflow_id: row_value(row, "workflow_id")?,
         workflow_name: row_value(row, "workflow_name")?,
+        workflow_version_id: row_value(row, "workflow_version_id")?,
         wake_version_id: row_value(row, "wake_version_id")?,
         root_workflow_run_id: row_value(row, "root_workflow_run_id")?,
         placement: WakeUpPlacement::from_db_code(row_value(row, "wake_up_placement")?)?,

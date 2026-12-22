@@ -44,8 +44,8 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
-    prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendAnswer,
-    SignalSendRequest, SignalSender,
+    prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal,
+    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
@@ -644,7 +644,12 @@ async fn signals_fixture() -> GraphTestHarness {
     GraphTestHarness::new(cfg).await
 }
 
-async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
+/// Sends the signal `name` with no key to `run`.
+async fn try_signal(
+    h: &GraphTestHarness,
+    run: Uuid,
+    name: &str,
+) -> Result<SignalSendAnswer, SignalSendError> {
     let request = SignalSendRequest {
         target: at(h, run),
         expected_workflow_name: Some("dur.sg".to_owned()),
@@ -655,7 +660,11 @@ async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
         request_id: mint_workflow_id().expect("request id"),
     };
     let prepared = prepare_signal(request, SignalSender::Caller).expect("a valid signal");
-    let answer = send_signal(&h.pool, StatementLog::Off, None, None, &prepared)
+    send_signal(&h.pool, StatementLog::Off, None, None, &prepared).await
+}
+
+async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
+    let answer = try_signal(h, run, name)
         .await
         .expect("the signal is accepted");
     assert!(
@@ -668,6 +677,29 @@ async fn buffer_signal(h: &GraphTestHarness, run: Uuid, name: &str) {
         ),
         "no wait is open: {answer:?}"
     );
+}
+
+/// Version 2 has no wait for `reject`, which the versions 1 and 3 declare. A run
+/// on version 2 refuses it, and accepts it when it moves to version 3.
+#[tokio::test]
+async fn a_signal_that_only_another_version_declares_is_refused() {
+    let h = signals_fixture().await;
+    let run = h.start_graph("dur.sg", 2, b"{}").await;
+    let refused = try_signal(&h, run, "reject").await;
+    assert!(
+        matches!(
+            refused,
+            Err(SignalSendError::Refused(SignalRefusal::NotDeclared))
+        ),
+        "{refused:?}"
+    );
+    buffer_signal(&h, run, "approve").await;
+    assert!(matches!(
+        move_to(&h, run, 3).await,
+        Ok(CommandAnswer::VersionMoveRecorded { version: 3, .. })
+    ));
+    buffer_signal(&h, run, "reject").await;
+    h.teardown().await;
 }
 
 #[tokio::test]
