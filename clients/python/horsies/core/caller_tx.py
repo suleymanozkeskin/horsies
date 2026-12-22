@@ -652,19 +652,65 @@ def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]
             )
 
 
-class AsyncStepConnection:
-    """Async `AsyncDbConnection` adapter backed by `CoreStepTx` for `DatabaseStepTask` bodies."""
+@final
+class StepWork:
+    """The statements and the calls that an `async def` body of a database step gives to the core.
 
-    __slots__ = ('_tx',)
+    Each one that the body started is a part of the step, also when the body did not await it or was cancelled in it: the
+    core ends the step when the body ends, so `end` waits for them before that. One that starts after `end` is refused.
+    """
+
+    __slots__ = ('_open', '_running', '_tx')
+    _open: bool
+    _running: set[asyncio.Future[Any]]
     _tx: _core.CoreStepTx
 
     def __init__(self, tx: _core.CoreStepTx) -> None:
+        self._open = True
+        self._running = set()
         self._tx = tx
+
+    async def execute_statement(self, query: str, params: list[tuple[str, object]]) -> _BridgeDict:
+        """Runs one statement in the transaction of the step. The outcome after the end of the body is a refusal with the
+        code `NO_OPEN_STEP`, as the core gives it."""
+        if not self._open:
+            return {'kind': 'REFUSED', 'refusal': 'NO_OPEN_STEP', 'message': 'no database step is open with this transaction'}
+        return await self._run(self._tx.execute_statement_async(query, params))
+
+    async def run_caller_wire(self, meta: bytes, values: bytes) -> _WireReply:
+        """Runs one call of the transaction object in the transaction of the step. A call after the end of the body is a
+        defect, as it is in the core."""
+        if not self._open:
+            raise HorsiesDefect('DatabaseStepTask.tx', 'no open database step transaction')
+        return await self._run(self._tx.run_caller_wire_async(meta, values))
+
+    async def end(self) -> None:
+        """Waits for the work that the body started. The time limit of the step bounds each statement, and so this wait."""
+        # A coroutine that the body gave to a task starts in the next turn of the loop.
+        await asyncio.sleep(0)
+        self._open = False
+        while self._running:
+            await asyncio.wait(self._running)
+
+    async def _run[T](self, work: asyncio.Future[T]) -> T:
+        self._running.add(work)
+        work.add_done_callback(self._running.discard)
+        # A cancel of the task that waits here does not end the work: the core runs it to its end.
+        return await asyncio.shield(work)
+
+
+class AsyncStepConnection:
+    """Async `AsyncDbConnection` adapter backed by the `StepWork` of a `DatabaseStepTask` body."""
+
+    __slots__ = ('_work',)
+    _work: StepWork
+
+    def __init__(self, work: StepWork) -> None:
+        self._work = work
 
     async def execute(self, query: str, params: Sequence[object], /) -> list[tuple[object, ...]]:
         encoded = [_encode_step_param(p) for p in params]
-        outcome = await self._tx.execute_statement_async(query, encoded)
-        return _unwrap_step_outcome(outcome)
+        return _unwrap_step_outcome(await self._work.execute_statement(query, encoded))
 
 
 class BlockingStepConnection:

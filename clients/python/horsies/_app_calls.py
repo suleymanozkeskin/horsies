@@ -74,7 +74,7 @@ from horsies._runs import (
     WorkflowRunId,
     CreatedByNoRun,
 )
-from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task
+from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
@@ -688,7 +688,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         connection: C,
         *,
         database: str | None = None,
-        step_tx: _core.CoreStepTx | None = None,
+        step_tx: StepWork | None = None,
     ) -> None:
         self._core = core_client
         self._conn = connection
@@ -697,7 +697,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         self._step_tx = step_tx
 
     @staticmethod
-    def _for_database_step(conn: AsyncStepConnection, step_tx: _core.CoreStepTx) -> AsyncCallerTransaction[Any]:
+    def _for_database_step(conn: AsyncStepConnection, step_tx: StepWork) -> AsyncCallerTransaction[Any]:
         return AsyncCallerTransaction(None, conn, database=None, step_tx=step_tx)
 
     def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
@@ -709,7 +709,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
 
     async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
         if self._step_tx is not None:
-            return await self._step_tx.run_caller_wire_async(meta, values)
+            return await self._step_tx.run_caller_wire(meta, values)
         core = self._core
         if core is None:
             raise HorsiesDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
