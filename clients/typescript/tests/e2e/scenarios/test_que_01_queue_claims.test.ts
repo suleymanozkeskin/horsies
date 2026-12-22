@@ -219,7 +219,6 @@ describe("QUE-01 queue claims of retries, child death and stale release", () => 
         w1.stopSignal("SIGSTOP");
         const w2 = workers.start("queue_claim_one_seat:shared_async", { name: "w2" });
         const w2Id = await helpersH.liveWorkerId(app, w2.pid);
-        const w2Pids = workerTreePids(w2);
         const quickEnd = await helpers.waitForEnd(app, quick.run, { bound: harness.RECOVERY_BOUND });
 
         assert.deepEqual(quickEnd, { kind: "COMPLETED", value: { key: "t" } }, JSON.stringify(quickEnd));
@@ -240,7 +239,8 @@ describe("QUE-01 queue claims of retries, child death and stale release", () => 
         const quickStarts = await ledger.bodyStarts(url, "quick");
 
         assert.equal(quickStarts.length, 1, JSON.stringify(quickStarts));
-        assert.ok(quickStarts[0] !== undefined && w2Pids.has(quickStarts[0].pid), JSON.stringify(quickStarts));
+        // Read now: the child process that ran the body can start after the worker is live.
+        assert.ok(quickStarts[0] !== undefined && workerTreePids(w2).has(quickStarts[0].pid), JSON.stringify(quickStarts));
         process.kill(holdStarts[0]?.pid ?? -1, "SIGKILL");
         const stateBefore = await app.state(quick.run);
         const attemptsBefore = await invariants.attempts(app, quick.run);
