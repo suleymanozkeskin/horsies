@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -18,10 +19,17 @@ from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_until,
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.programs.capture import (
     EVERY_ATTEMPT_START_BY,
+    CAPPED_ATTEMPTS,
+    CAPPED_JITTER_ATTEMPTS,
+    CAPPED_MAX_DELAY,
     FIRST_ATTEMPT_START_BY,
     HOLD_GATE,
+    JITTER_PERCENT,
+    JITTER_RETRY_BASE,
     PROGRESS,
+    RETRY_ATTEMPTS,
     RETRY_BASE,
+    STREAM_GATE,
     CaptureIn,
     CardDeclined,
     Captured,
@@ -225,6 +233,114 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
         inv.check_body_starts(scenario.url, starts)
         inv.check_tokens_grow(scenario.url, 'capture')
         await check_attempts_match_ledger(app, scenario.url, {('capture', case): run for case, run in runs.items()})
+        await inv.check_no_stuck_run(app)
+
+
+def retry_delays(url: str) -> list[tuple[float, ...]]:
+    """For each task run with a superseded attempt: the stored seconds from the end of each such attempt to the time
+    that its retry became claimable, in attempt order."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8'
+            ' FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt'
+        ).fetchall()
+    delays: dict[str, list[float]] = {}
+    for task_run_id, seconds in rows:
+        delays.setdefault(task_run_id, []).append(seconds)
+    return [tuple(run) for run in delays.values()]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_and_a_recorded_attempt_does_not_change(
+    scenario: Scenario,
+) -> None:
+    prog = program(Mode.SHARED_ASYNC)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.capture:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await serving_worker_id(app, worker.pid)
+
+        async def send(task: horsies.Task[CaptureIn, Captured, Any], ref: str) -> horsies.AnyTaskRunRef:
+            sent = await when_range_open(lambda: app.send(task, CaptureIn(ref=ref, case='exhausts')))
+            assert isinstance(sent, horsies.Sent), sent
+            return sent.run
+
+        capped = await send(prog.capture_capped, 'capped')
+        jittered = [await send(prog.capture_jitter, f'jitter-{n}') for n in range(6)]
+
+        async def two_ended() -> inv.AttemptTuple | None:
+            facts = await inv.attempts(app, capped)
+            ended = tuple(a for a in facts if isinstance(a, horsies.AttemptEnded))
+            return ended[:2] if len(ended) >= 2 else None
+
+        first_two = await wait_until(two_ended, bound=STEP_BOUND, what='two ended attempts of the capped run')
+        capped_jittered = [await send(prog.capture_capped_jitter, f'capped-jitter-{n}') for n in range(6)]
+        for run in (capped, *jittered, *capped_jittered):
+            end = await app.wait(run, max_wait=STEP_BOUND * 2)
+            assert isinstance(end, GatewayBusy), end
+        final = await inv.attempts(app, capped)
+        assert len(final) == CAPPED_ATTEMPTS, final
+        # The later attempts and the end of the run left the two recorded attempts as they were.
+        # guarantee: R3
+        assert final[:2] == first_two, (first_two, final[:2])
+
+        delays = retry_delays(scenario.url)
+        capped_delays = [run for run in delays if len(run) == CAPPED_ATTEMPTS - 1]
+        jitter_delays = [run for run in delays if len(run) == RETRY_ATTEMPTS - 1]
+        capped_jitter_delays = [run for run in delays if len(run) == CAPPED_JITTER_ATTEMPTS - 1]
+        assert len(capped_delays) == 1 and len(jitter_delays) == len(jittered), delays
+        assert len(capped_jitter_delays) == len(capped_jittered), delays
+        maximum = CAPPED_MAX_DELAY.total_seconds()
+        base = RETRY_BASE.total_seconds()
+        # guarantee: R4
+        assert capped_delays[0] == tuple(min(base * 2**n, maximum) for n in range(CAPPED_ATTEMPTS - 1)), capped_delays
+        share = JITTER_PERCENT / 100
+        ratios = [
+            seconds / (JITTER_RETRY_BASE.total_seconds() * 2**n)
+            for run in jitter_delays
+            for n, seconds in enumerate(run)
+        ]
+        # guarantee: R4
+        assert all(1 - share <= ratio <= 1 + share for ratio in ratios), ratios
+        # 18 uniform draws over a band of width 1.0 lie within 0.1 of each other with a chance below 1 in 10**15.
+        # guarantee: R4
+        assert max(ratios) - min(ratios) > 0.1, ratios
+        # The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
+        # maximum: each delay lies in the band around the maximum.
+        at_maximum = [seconds for run in capped_jitter_delays for seconds in run[1:]]
+        # guarantee: R4
+        assert all((1 - share) * maximum <= seconds <= (1 + share) * maximum for seconds in at_maximum), at_maximum
+        # A jitter applied before the maximum would leave no delay above it. Each of the 24 draws is above it with
+        # chance 1/2, so all 24 stay below it with a chance of 1 in 16 million.
+        # guarantee: R4
+        assert max(at_maximum) > maximum, at_maximum
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_tsk_01_an_output_chunk_can_be_read_while_its_attempt_still_runs(scenario: Scenario, mode: Mode) -> None:
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.capture:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await serving_worker_id(app, worker.pid)
+        sent = await when_range_open(lambda: app.send(prog.stream, HoldIn(ref='stream')))
+        assert isinstance(sent, horsies.Sent), sent
+
+        async def standing() -> bool | None:
+            return True if ledger.body_starts(scenario.url, 'stream') else None
+
+        await wait_until(standing, bound=STEP_BOUND, what='the stream body at its gate after chunk 1')
+        read = await app.wait_output(sent.run, max_wait=STEP_BOUND)
+        # guarantee: E19p
+        assert isinstance(read, horsies.OutputRead) and [c.data for c in read.chunks] == [chunk_text(1, 1)], read
+        state = await app.state(sent.run)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+        ledger.open_gate(scenario.url, STREAM_GATE)
+        assert await app.wait(sent.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='stream'))
+        rest = await app.wait_output(sent.run, after=horsies.OutputPosition(attempt=1, number=1), max_wait=STEP_BOUND)
+        assert isinstance(rest, horsies.OutputRead) and [c.data for c in rest.chunks] == [chunk_text(1, 2)], rest
         await inv.check_no_stuck_run(app)
 
 

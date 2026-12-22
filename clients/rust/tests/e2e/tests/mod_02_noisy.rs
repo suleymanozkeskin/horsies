@@ -3,18 +3,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{AttemptEnd, AttemptEnded, BuiltInCode, RunEndKind, TaskRunStatus, WakeUpEndCode};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
+use horsies::{
+    AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, ChildProcessState, Client, DrainClock,
+    DrainClockRunning, RunEndKind, TaskRunStatus, WaitAnswer, WakeUpEndCode, WorkerEntry,
+    WorkerStateCode,
+};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
 use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
+use horsies_e2e::liveness::BEAT_INTERVAL;
 use horsies_e2e::mix;
 use horsies_e2e::mod_helpers::{
-    check_fresh_completed, end_code, ended_attempt, fresh_producer, is_clean_wake_up_end,
-    send_task, starts_of, wait_completed, wake_up_ends,
+    attempts_of_run, check_fresh_completed, end_code, ended_attempt, fresh_producer,
+    is_clean_wake_up_end, send_task, starts_of, wait_completed, wake_up_ends,
 };
 use horsies_e2e::programs::noisy::{
-    self as program, HOLD_GATE, Held, Hold, InlineLost, InlineOutcome, Spoil, Spoiled, Watched,
+    self as program, HOLD_GATE, Held, Hold, InlineLost, InlineOutcome, LONG_DRAIN_VARIABLE,
+    SNAPSHOT_SEEN_DRAIN, Spoil, Spoiled, THREAD_CULPRIT_TIMEOUT, Watched,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -244,3 +250,141 @@ scenario_per_mode!(
         SharedThread => mod_02_shared_thread,
     ]
 );
+
+/// The drain clock of the child process `pid`, once a live worker reports it DRAINING (it takes no new work) with
+/// occupants.
+async fn drain_clock(app: &Client, pid: u32) -> Option<DrainClockRunning> {
+    let health = match app.ops().health().await {
+        Ok(health) => health,
+        Err(reason) => panic!("health: {reason}"),
+    };
+    health
+        .workers
+        .iter()
+        .filter_map(|entry| match entry {
+            WorkerEntry::Reported(facts) if facts.state == WorkerStateCode::Live => Some(facts),
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+        .flat_map(|facts| &facts.child_processes)
+        .filter(|child| {
+            child.pid == pid && child.state == ChildProcessState::Draining && child.occupants > 0
+        })
+        .find_map(|child| match &child.drain {
+            DrainClock::DrainClockRunning(clock) => Some(clock.clone()),
+            DrainClock::NoDrainClock => None,
+        })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbours_end_at_the_drain_bound()
+ {
+    let mode = Mode::SharedThread;
+    let mut scenario = Scenario::start(WORKER, "mod02drain")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Noisy, mode),
+            "w1",
+            &[(LONG_DRAIN_VARIABLE, "1")],
+        )
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, worker_pid).await;
+    let key = || Hold {
+        key: KEY.to_owned(),
+    };
+    let root = mix::start_run(&app, || program::watch_call(mode, key())).await;
+    let _starts = mix::wait_body_starts(&url, "step", KEY, 1).await;
+    let _starts = mix::wait_body_starts(&url, "inline", KEY, 1).await;
+    let step_id = mix::task_step_run_id(&app, &root, HELD_STEP_NUMBER).await;
+    let step_run = program::held_step_ref(step_id);
+    let culprit = send_task(&app, || {
+        program::culprit_call(
+            mode,
+            Spoil {
+                key: KEY.to_owned(),
+            },
+        )
+    })
+    .await;
+    let _starts = mix::wait_body_starts(&url, "culprit", KEY, 1).await;
+    let stuck_pid = starts_of(&url, "culprit", KEY).await[0].pid;
+
+    let clock = wait_until(
+        async || drain_clock(&app, stuck_pid).await,
+        mix::LOOP_BLOCK_BOUND,
+        "the child of the stuck thread reads DRAINING",
+    )
+    .await;
+    let quick = send_task(&app, || program::quick_call(mode, key())).await;
+    let quick_end = app.wait(&quick, mix::LOOP_BLOCK_BOUND).await;
+    assert!(
+        matches!(&quick_end, Ok(WaitAnswer::Completed(held)) if held.key == KEY),
+        "{quick_end:?}"
+    );
+    let quick_starts = starts_of(&url, "quick", KEY).await;
+    // guarantee: X6
+    assert!(
+        quick_starts.len() == 1 && quick_starts[0].pid != stuck_pid,
+        "new task on the draining child: stuck child {stuck_pid}: {quick_starts:?}"
+    );
+    let quick_attempts = attempts_of_run(&app, &quick).await;
+    assert!(
+        quick_attempts.len() == 1 && matches!(&quick_attempts[0].end, AttemptEnd::Completed { .. }),
+        "{quick_attempts:?}"
+    );
+
+    // The neighbour stands at its gate, so only the kill at the drain bound can end its first attempt.
+    let max_drain_time = SNAPSHOT_SEEN_DRAIN.max_drain_time;
+    // Five drain bounds: a worker that keeps the child too long fails at the drain assertion, not at this wait.
+    let step_first = wait_until(
+        async || match invariants::attempts(&app, &step_run).await.first() {
+            Some(AttemptFacts::Ended(ended)) => Some(ended.clone()),
+            Some(AttemptFacts::Open(_) | AttemptFacts::ReleasedAtDrain(_)) | None => None,
+        },
+        5 * max_drain_time,
+        "the neighbour ended",
+    )
+    .await;
+    // Read the first attempt only: the retry of the culprit may still run.
+    let culprit_attempts = invariants::attempts(&app, &culprit).await;
+    let culprit_first = ended_attempt(&culprit_attempts[0], "the first culprit attempt");
+    let began_at = culprit_first.began_at.expect("the culprit body started");
+    // A thread is stuck when it did not stop after its timeout and its cancel grace: the clock starts then.
+    let timed_out_at =
+        began_at + chrono::Duration::from_std(THREAD_CULPRIT_TIMEOUT).expect("a chrono timeout");
+    assert!(
+        clock.started_at >= timed_out_at,
+        "{clock:?} {culprit_first:?}"
+    );
+    let drained_for = invariants::attempt_end_time(&step_first.end) - clock.started_at;
+    // The worker sees the drain bound at a beat, so one beat lies between the bound and the end.
+    // guarantee: X5
+    // guarantee: X6
+    assert!(
+        drained_for.to_std().is_ok_and(|drained| {
+            (max_drain_time - BEAT_INTERVAL..=max_drain_time + BEAT_INTERVAL).contains(&drained)
+        }),
+        "drain bound of the stuck child: drained for {drained_for}: {culprit_first:?} {step_first:?}"
+    );
+    let _starts = mix::wait_body_starts(&url, "step", KEY, 2).await;
+    ledger::open_gate(&url, HOLD_GATE)
+        .await
+        .expect("the hold gate opens");
+    let culprit_end = wait_completed(&app, &culprit, mix::LOOP_BLOCK_BOUND).await;
+    assert_eq!(
+        culprit_end,
+        Spoiled {
+            key: KEY.to_owned()
+        }
+    );
+    let _end = wait_completed(&app, &root, mix::LOOP_BLOCK_BOUND).await;
+    invariants::check_no_stuck_run(&app).await;
+
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
