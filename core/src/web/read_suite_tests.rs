@@ -495,6 +495,9 @@ async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field()
             .expect("the API text"),
         "{text}"
     );
+    let standing = &text["entries"][0]["standing"];
+    assert_eq!(standing["kind"], "holds_place", "{text}");
+    assert!(standing["taken_at"].is_string(), "{text}");
     assert_eq!(int_status, StatusCode::OK, "{int}");
     assert_eq!(
         int["entries"][0]["run"]["run_id"],

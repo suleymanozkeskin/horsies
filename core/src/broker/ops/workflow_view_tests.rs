@@ -30,6 +30,7 @@ use crate::workflow_engine::signals::{SignalDelivery, SignalMatchKey, SignalSend
 const HOUR: Duration = Duration::from_secs(3_600);
 
 const BOUNDS: WorkflowViewBounds = WorkflowViewBounds {
+    steps_after: 0,
     newest_rows: 10,
     published_value_bytes: 1_024,
 };
@@ -123,6 +124,45 @@ async fn order_after(h: &GraphTestHarness, rounds: usize) -> Uuid {
         turn(h).await;
     }
     run
+}
+
+/// The first segment of a run: it publishes twice and goes on in a new one.
+async fn two_stages_and_a_new_segment(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, crate::workflow_engine::durable::DurableBodyError> {
+    for stage in ["\"packed\"", "\"sent\""] {
+        let _published = ctx.publish("stage", stage.as_bytes()).await?;
+    }
+    ctx.new_segment(b"{}".to_vec(), None)
+}
+
+fn first_segment(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(two_stages_and_a_new_segment(ctx))
+}
+
+/// The steps of an ended segment stay in the record, and the positions go on.
+/// The view holds the steps after the position that the caller gives.
+#[tokio::test]
+async fn the_view_holds_the_steps_after_the_ended_segments() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.order", 1, b"{}").await;
+    let seam = h.durable_turn_of("dur.order", first_segment).await;
+    assert!(
+        matches!(seam.outcome, DurableTurnOutcome::NewSegment { .. }),
+        "{:?}",
+        seam.outcome
+    );
+    turn(&h).await;
+    let positions =
+        |view: WorkflowView| -> Vec<i32> { view.steps.iter().map(|step| step.step_seq).collect() };
+    let current = WorkflowViewBounds {
+        steps_after: 2,
+        ..BOUNDS
+    };
+
+    assert_eq!(positions(view_with(&h, run, BOUNDS).await), [1, 2, 3, 4]);
+    assert_eq!(positions(view_with(&h, run, current).await), [3, 4]);
+    h.teardown().await;
 }
 
 fn kinds_and_states(steps: &[StepFacts]) -> Vec<(i32, WorkflowStepKind, WorkflowStepState)> {

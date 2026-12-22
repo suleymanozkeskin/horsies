@@ -208,6 +208,7 @@ async fn the_detail_shows_what_a_run_waits_for_received_published_and_starts_at_
         [json!(["approval", "DELIVERED", 2]), note]
     );
     assert!(!waiting.to_string().contains("secret payload"));
+    assert_eq!(waiting["steps_truncated"], false);
     assert_eq!(
         members(
             &waiting["published_values"],
@@ -224,6 +225,18 @@ async fn the_detail_shows_what_a_run_waits_for_received_published_and_starts_at_
         members(&waiting["end_hooks"], &hook),
         [json!([1, "TASK_RUN", "t.a", {"kind": "starts_at_the_end"}])]
     );
+    assert_eq!(waiting["run"]["started_by"], json!({"kind": "APP"}));
+    let hook_run = get(
+        &handler,
+        &format!("/api/tasks/{}", hook_task_run(&h, run).await),
+    )
+    .await
+    .1;
+    let subject = workflow_run_text(run).expect("the text of a workflow run id");
+    assert_eq!(
+        hook_run["run"]["started_by"],
+        json!({"kind": "WORKFLOW_RUN", "run_id": subject, "step_seq": null})
+    );
     assert_eq!(ended["open_waits"], json!([]));
     assert_eq!(
         members(&ended["end_hooks"], &hook),
@@ -234,6 +247,36 @@ async fn the_detail_shows_what_a_run_waits_for_received_published_and_starts_at_
             {"kind": "started", "run_id": hook_task_run(&h, run).await}
         ])]
     );
+    h.teardown().await;
+}
+
+/// Publishes once and goes on in a new segment.
+fn ends_its_segment(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _published = ctx.publish("stage", b"1").await?;
+        ctx.new_segment(b"{}".to_vec(), None)
+    })
+}
+
+/// A run that loops for months records steps in every segment. Its detail
+/// holds the steps of the current one.
+#[tokio::test]
+async fn the_detail_holds_the_steps_of_the_current_segment_and_says_that_older_ones_exist() {
+    let h = claim_harness().await;
+    let run = h.start_graph("dur.claim", 1, b"{}").await;
+    let handler = handler_on(h.db.url());
+    let positions = |detail: &Value| members(&detail["steps"], &["step_seq"]);
+
+    let _first_turn = h.durable_turn_of("dur.claim", ends_its_segment).await;
+    let at_the_seam = detail_of(&handler, run).await;
+    let _second_turn = h.durable_turn_of("dur.claim", claim_body).await;
+    let in_the_second = detail_of(&handler, run).await;
+
+    assert_eq!(at_the_seam["run"]["segment"], 2, "{at_the_seam}");
+    assert_eq!(positions(&at_the_seam), Vec::<Value>::new());
+    assert_eq!(at_the_seam["steps_truncated"], true);
+    assert_eq!(positions(&in_the_second), [json!([2]), json!([3])]);
+    assert_eq!(in_the_second["steps_truncated"], true);
     h.teardown().await;
 }
 

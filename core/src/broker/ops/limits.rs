@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::list_runs::summary::{decode_summary, RunSummary};
@@ -43,13 +44,14 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
                   FROM horsies.horsies_feed_counter), \
           members AS ( \
             SELECT p.holder_id AS run_id, p.holder_kind AS kind, 1::smallint AS role, \
-                   p.key_digest, p.place::bigint AS ord \
+                   p.key_digest, p.place::bigint AS ord, p.taken_from \
             FROM horsies.horsies_run_limit_places p \
             WHERE p.run_limit_id = (SELECT run_limit_id FROM lim) AND p.holder_id IS NOT NULL \
               AND ($2::uuid IS NULL OR p.key_digest = $2) \
               AND ($3::smallint IS NULL OR $3 = 1) \
             UNION ALL \
-            SELECT w.subject_id, w.subject_kind, 2::smallint, w.key_digest, w.arrival_seq \
+            SELECT w.subject_id, w.subject_kind, 2::smallint, w.key_digest, w.arrival_seq, \
+                   NULL::timestamptz \
             FROM horsies.horsies_run_limit_waiters w \
             WHERE w.run_limit_id = (SELECT run_limit_id FROM lim) \
               AND ($2::uuid IS NULL OR w.key_digest = $2) \
@@ -70,7 +72,7 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
                    wf.form AS form, w.pause_reason AS pause_reason, \
                    w.quarantine_reason AS q_reason, w.quarantine_event_seq AS q_event_seq, \
                    w.quarantined_at AS q_at, w.quarantine_detail AS q_detail, \
-                   d.key_digest AS key_digest \
+                   d.key_digest AS key_digest, d.taken_from AS taken_from \
             FROM d \
             LEFT JOIN horsies.horsies_task_runs t ON d.kind = 1 AND t.id = d.run_id \
             LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
@@ -162,13 +164,33 @@ pub enum LimitStanding {
     WaitsForPlace { arrival_seq: i64 },
 }
 
+/// How a listed run stands at its key, with the time of its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberStanding {
+    /// The run holds place number `place` since `taken_at`: the time from
+    /// which it may run.
+    HoldsPlace { place: i64, taken_at: DateTime<Utc> },
+    /// The run waits at arrival number `arrival_seq`.
+    WaitsForPlace { arrival_seq: i64 },
+}
+
+impl MemberStanding {
+    /// The standing that the client API gives: it has no time. Pure.
+    pub const fn without_time(self) -> LimitStanding {
+        match self {
+            Self::HoldsPlace { place, taken_at: _ } => LimitStanding::HoldsPlace { place },
+            Self::WaitsForPlace { arrival_seq } => LimitStanding::WaitsForPlace { arrival_seq },
+        }
+    }
+}
+
 /// A listed holder or waiter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitedRun {
     pub summary: RunSummary,
     /// The digest of the limit key that the run holds or waits at.
     pub key_digest: Uuid,
-    pub standing: LimitStanding,
+    pub standing: MemberStanding,
 }
 
 /// Where the next page starts.
@@ -507,10 +529,12 @@ async fn read_page(
         };
         let phase: i16 = column(row, statement, "phase")?;
         let ord: i64 = column(row, statement, "key_xact")?;
-        let standing = limit_standing_of(phase, ord).map_err(|reason| RowDecodeError::Shape {
-            statement: statement.name(),
-            reason,
-        })?;
+        let taken_at: Option<DateTime<Utc>> = column(row, statement, "taken_from")?;
+        let standing =
+            member_standing_of(phase, ord, taken_at).map_err(|reason| RowDecodeError::Shape {
+                statement: statement.name(),
+                reason,
+            })?;
         runs.push(LimitedRun {
             summary,
             key_digest: column(row, statement, "key_digest")?,
@@ -531,14 +555,23 @@ async fn read_page(
 }
 
 /// The standing of a limit member from its stored `role` (1 holds a place, 2
-/// waits for one) and its order number `ord`. Pure.
+/// waits for one), its order number `ord` and the time of its place. Pure.
 ///
-/// Errors: the text of the shape error for a role that is neither.
-pub(super) fn limit_standing_of(role: i16, ord: i64) -> Result<LimitStanding, String> {
-    match role {
-        1 => Ok(LimitStanding::HoldsPlace { place: ord }),
-        2 => Ok(LimitStanding::WaitsForPlace { arrival_seq: ord }),
-        other => Err(format!(
+/// Errors: the text of the shape error for a role that is neither, and for a
+/// holder with no time.
+pub(super) fn member_standing_of(
+    role: i16,
+    ord: i64,
+    taken_at: Option<DateTime<Utc>>,
+) -> Result<MemberStanding, String> {
+    match (role, taken_at) {
+        (1, Some(taken_at)) => Ok(MemberStanding::HoldsPlace {
+            place: ord,
+            taken_at,
+        }),
+        (1, None) => Err(format!("the holder of place {ord} has no time of its place")),
+        (2, _) => Ok(MemberStanding::WaitsForPlace { arrival_seq: ord }),
+        (other, _) => Err(format!(
             "a limit member has the role {other}, which is not 1 (holds a place) or 2 (waits for one)"
         )),
     }
@@ -546,8 +579,8 @@ pub(super) fn limit_standing_of(role: i16, ord: i64) -> Result<LimitStanding, St
 
 fn cursor_after(last: &LimitedRun) -> LimitRunsCursor {
     let (role, ord) = match last.standing {
-        LimitStanding::HoldsPlace { place } => (1, place),
-        LimitStanding::WaitsForPlace { arrival_seq } => (2, arrival_seq),
+        MemberStanding::HoldsPlace { place, .. } => (1, place),
+        MemberStanding::WaitsForPlace { arrival_seq } => (2, arrival_seq),
     };
     LimitRunsCursor {
         role,
