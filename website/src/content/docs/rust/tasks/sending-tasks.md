@@ -151,6 +151,8 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 }
 ```
 
+While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
+
 `maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`.
 
 The library does not resend a send on its own after a `MaybeSent`. A retry policy of the task applies to attempts of the task body, not to the send.

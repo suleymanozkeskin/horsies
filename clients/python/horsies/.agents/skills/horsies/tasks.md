@@ -327,6 +327,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
             return f'not sent: {other}'
 ```
 
+- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 - `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`.
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).

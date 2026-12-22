@@ -302,6 +302,7 @@ impl ClientCore {
         let result = match connect_within_bound(
             || self.connected(O::CALL, &subject, O::REFUSALS, wait),
             &subject,
+            &op.earlier_call(),
             &within,
         )
         .await

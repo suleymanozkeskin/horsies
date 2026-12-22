@@ -38,6 +38,7 @@ use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::repair::beside_earlier_call;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
@@ -335,9 +336,11 @@ async fn build_operation<O: WireOperation>(
     wait: ConnectWait,
 ) -> Result<O, Refusal> {
     let target = O::target_of(&request);
+    let earlier = O::earlier_call_of(&request);
     let connected = host
         .connected(O::CALL, target.clone(), O::REFUSALS, form, wait)
-        .await?;
+        .await
+        .map_err(|refusal| beside_earlier_call(refusal, &earlier))?;
     let context = host.build_context(&connected);
     O::build(request, &context)
         .await

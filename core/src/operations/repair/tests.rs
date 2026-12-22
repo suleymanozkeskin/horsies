@@ -1,7 +1,8 @@
 //! Tests of the retry and the repair inside one call of the app: the judgement
 //! of one try, each path of the loop on scripted operations (a transient
-//! fault, a lost reply, a first call that did not commit, the bound passed for
-//! a call with a repeat, a call with the same call again and a read), and the
+//! fault, a lost reply, a database that refuses the next try, a first call
+//! that did not commit, the bound passed for a call with a repeat, a call with
+//! the same call again and a read, and a call that names a lost call), and the
 //! three write paths on a real send.
 
 #![deny(
@@ -25,7 +26,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
 use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::WorkflowForm;
-use crate::catalog::TransientCode;
+use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{
     AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
     TestFaultHooks,
@@ -99,6 +100,21 @@ fn lost_reply() -> Failure {
     )
 }
 
+/// The refusal of a database that takes no write now.
+fn read_only() -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::DatabaseReadOnly),
+        "scripted read-only database",
+    )
+}
+
+/// The answer of a call that may have written.
+fn outcome_unknown() -> RefusalKind {
+    RefusalKind::OutcomeUnknown {
+        lost_call: record(),
+    }
+}
+
 /// A bound of `bound` and the counts that its call writes.
 struct Bounded {
     bound: GiveUpAfter,
@@ -163,6 +179,25 @@ fn a_transient_fault_runs_the_same_copy_again_and_keeps_the_reach() {
             (ran, reach, RepairEvent::TransientRetried)
         );
     }
+}
+
+#[test]
+fn a_database_that_refuses_a_try_ends_the_call_only_when_no_earlier_try_may_have_written() {
+    let again = again_of(judged(
+        read_only(),
+        CallCopy::Repeat,
+        WriteReach::MayHaveWritten,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::Repeat,
+            WriteReach::MayHaveWritten,
+            RepairEvent::TransientRetried
+        )
+    );
+    let first = judged(read_only(), CallCopy::First, WriteReach::NothingWritten);
+    assert!(matches!(first, Judged::Finished(_)), "{first:?}");
 }
 
 #[test]
@@ -295,6 +330,7 @@ struct Sequence {
     replies: Arc<Mutex<VecDeque<Reply>>>,
     copies: Arc<Mutex<Vec<CallCopy>>>,
     repair: LostReplyRepair,
+    earlier: EarlierCall,
 }
 
 impl Sequence {
@@ -303,6 +339,7 @@ impl Sequence {
             replies: Arc::new(Mutex::new(replies.into())),
             copies: Arc::new(Mutex::new(Vec::new())),
             repair,
+            earlier: EarlierCall::NoneNamed,
         }
     }
 
@@ -328,9 +365,11 @@ impl CoreOperation for Sequence {
     const CALL: CallName = CallName::Send;
     const REFUSALS: &'static [RefusalCode] = &[
         RefusalCode::DatabaseConnectionLost,
+        RefusalCode::DatabaseReadOnly,
         RefusalCode::OutcomeUnknown,
         RefusalCode::OutcomeUnknownCallAgain,
         RefusalCode::KeyConflict,
+        RefusalCode::RepeatRefusedFirstCallNotCommitted,
     ];
     type Answer = u32;
 
@@ -340,6 +379,10 @@ impl CoreOperation for Sequence {
 
     fn lost_reply(&self) -> LostReplyRepair {
         self.repair.clone()
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        self.earlier.clone()
     }
 
     fn apply<'a>(self, _on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u32> {
@@ -369,6 +412,14 @@ async fn run(op: Sequence, within: &CallBound<'_>) -> Result<u32, Refusal> {
 
 fn creating(replies: Vec<Reply>) -> Sequence {
     Sequence::new(LostReplyRepair::Repeat(record()), replies)
+}
+
+/// A call that repeats the lost call of [`record`].
+fn repeating(replies: Vec<Reply>) -> Sequence {
+    Sequence {
+        earlier: EarlierCall::LostItsReply(record()),
+        ..creating(replies)
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -440,6 +491,86 @@ async fn the_bound_passed_after_a_lost_reply_of_an_unkeyed_call_answers_its_text
     );
     assert_eq!(refusal.kind.retry(), RetryCondition::OnlyAsRepeat);
     assert_eq!(within.counts.snapshot().gave_up_outcome_unknown, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_only_database_after_a_lost_reply_answers_that_the_outcome_is_unknown_with_the_fault(
+) {
+    let op = creating(vec![Reply::Fail(lost_reply()), Reply::Fail(read_only())]);
+    let within = bound(200);
+    let refusal = run(op.clone(), &within.call())
+        .await
+        .expect_err("the bound passes");
+    assert_eq!(refusal.kind, outcome_unknown());
+    assert_eq!(
+        refusal.detail.as_str(),
+        "scripted lost reply; the last try met DATABASE_READ_ONLY: scripted read-only database"
+    );
+    assert!(op.copies().len() > 2, "the bound allowed another repeat");
+    assert_eq!(within.counts.snapshot().gave_up_outcome_unknown, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_database_that_takes_writes_again_inside_the_bound_answers_the_repeat() {
+    let op = creating(vec![
+        Reply::Fail(lost_reply()),
+        Reply::Fail(read_only()),
+        Reply::Answer(8),
+    ]);
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(8));
+    assert_eq!(
+        op.copies(),
+        vec![CallCopy::First, CallCopy::Repeat, CallCopy::Repeat]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_only_database_at_the_first_try_is_answered_after_one_try() {
+    let op = creating(vec![Reply::Fail(read_only())]);
+    let within = bound(5_000);
+    let refusal = run(op.clone(), &within.call()).await.expect_err("refused");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Deploy(DeployCode::DatabaseReadOnly)
+    );
+    assert_eq!(op.copies(), vec![CallCopy::First]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_meets_only_database_faults_answers_that_its_lost_call_is_unknown() {
+    for fault in [transient(), read_only()] {
+        let within = bound(200);
+        let refusal = run(repeating(vec![Reply::Fail(fault)]), &within.call())
+            .await
+            .expect_err("the bound passes");
+        assert_eq!(refusal.kind, outcome_unknown());
+        let counts = within.counts.snapshot();
+        assert_eq!(
+            (
+                counts.gave_up_outcome_unknown,
+                counts.gave_up_nothing_written
+            ),
+            (1, 0)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_looked_for_its_lost_call_answers_what_it_found() {
+    for found in [
+        RefusalKind::KeyConflict { existing: run_id() },
+        RefusalKind::RepeatRefusedFirstCallNotCommitted,
+    ] {
+        let op = repeating(vec![
+            Reply::Fail(transient()),
+            Reply::Fail(Failure::refused(found.clone(), "looked for the lost call")),
+        ]);
+        let within = bound(5_000);
+        let refusal = run(op.clone(), &within.call()).await.expect_err("refused");
+        assert_eq!(refusal.kind, found);
+        assert_eq!(op.copies().len(), 2);
+    }
 }
 
 #[tokio::test(start_paused = true)]

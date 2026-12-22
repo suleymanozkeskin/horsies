@@ -6,8 +6,9 @@
 //! answers the first copy when the first call committed, and applies the exact
 //! request now when it did not. A signal has no id window that closes (its row
 //! lives in the receiving run's leaf), so no repeat of a signal answers that
-//! the first call did not commit or that it is unknowable: a run that retention
-//! dropped is the refusal `RunDroppedByRetention` of the send.
+//! the first call did not commit. Retention drops the row with the run: the
+//! probe then ends with `RunDroppedByRetention`, which says nothing about the
+//! first call.
 
 #![deny(
     clippy::too_many_lines,

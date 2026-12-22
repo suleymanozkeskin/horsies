@@ -6,6 +6,9 @@
 //! call:
 //!
 //! - retries a transient fault (it took no effect), as the same copy;
+//! - retries a refusal of the database itself (read-only, a missing right) as
+//!   the same copy too, when an earlier try may have written: the refusal says
+//!   nothing about that try;
 //! - repeats a write whose reply was lost, as the repeat copy of the same
 //!   operation (same run id): the repeat finds the first call, or applies the
 //!   same request now; a call whose key repairs it runs the copy that its
@@ -15,7 +18,13 @@
 //!
 //! After the bound a call that no try can have written answers its last
 //! transient fault; a call that a try may have written answers
-//! `OutcomeUnknown` with its text for a later `app.repeat`.
+//! `OutcomeUnknown` with its text for a later `app.repeat`. A call whose
+//! request names a lost call ([`CoreOperation::earlier_call`]) starts as a
+//! call that a try may have written: a fault that stops it before it looks for
+//! the lost call answers `OutcomeUnknown` with the same text
+//! ([`beside_earlier_call`]). A refusal that comes after the look (a full run
+//! limit, a missing registration) proves that the lost call wrote nothing, so
+//! it is the answer.
 //! `OutcomeUnknowable` comes only from a repeat and ends the call at once. A
 //! call that has no such refusal answers the `OutcomeUnknown` of its lost try,
 //! and a later `app.repeat` of the text answers `OutcomeUnknowable`.
@@ -46,26 +55,33 @@ use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
 
-use crate::catalog::{RetryCondition, TransientCode};
+use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
+use crate::operations::caller::failure::horsies_database_fault;
 use crate::operations::dispatch::{
     apply_losing_armed_reply, first_copy_of_a_clock_behind, settle, Applied,
 };
+use crate::operations::operation::EarlierCall;
 use crate::operations::{CallCopy, CallMode, CoreOperation};
-use crate::refusal::{Failure, Refusal, RefusalCode, RefusalKind, RefusalSubject};
+use crate::refusal::{Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.
 const FIRST_CALL_NOT_COMMITTED_DETAIL: &str =
     "the first call did not commit and the id range of its run is not open";
 
+/// The detail of the answer of a call that did not settle the lost call that
+/// its request names.
+const EARLIER_CALL_LOST_DETAIL: &str = "the reply of the first call was lost";
+
 /// Whether a try of the call may have committed a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteReach {
     /// No try can have written: every fault so far took no effect.
     NothingWritten,
-    /// A try lost its reply, and no repeat has settled it yet.
+    /// A try lost its reply, or the request names a lost call, and no repeat
+    /// has settled it yet.
     MayHaveWritten,
 }
 
@@ -74,6 +90,9 @@ pub(crate) enum WriteReach {
 enum FailureClass {
     /// A transient fault: it took no effect.
     Transient,
+    /// A refusal of the database itself that only a change of the deployment
+    /// clears. It took no effect, and it says nothing about an earlier try.
+    DatabaseRefused,
     /// A write whose reply was lost: a repeat repairs it.
     LostReply,
     /// A call whose lost reply the same call repairs.
@@ -103,8 +122,11 @@ fn class_of_kind(kind: &RefusalKind) -> FailureClass {
                 false => FailureClass::Final,
             }
         }
+        RetryCondition::AfterDeploymentChange => match horsies_database_fault(kind) {
+            Some(_fault) => FailureClass::DatabaseRefused,
+            None => FailureClass::Final,
+        },
         RetryCondition::AfterCallChange
-        | RetryCondition::AfterDeploymentChange
         | RetryCondition::AfterTargetStateChange
         | RetryCondition::ReconcileByIds
         | RetryCondition::AfterCallerTransactionRestart => FailureClass::Final,
@@ -155,40 +177,132 @@ pub(crate) fn judge<A>(
             held,
         })
     };
-    match (class_of(&failure), ran) {
-        (FailureClass::Transient, _) => again(ran, reach, RepairEvent::TransientRetried, failure),
-        (FailureClass::LostReply, _) => again(
+    match (class_of(&failure), ran, reach) {
+        (FailureClass::Transient, _, _)
+        | (FailureClass::DatabaseRefused, _, WriteReach::MayHaveWritten) => {
+            again(ran, reach, RepairEvent::TransientRetried, failure)
+        }
+        (FailureClass::LostReply, _, _) => again(
             CallCopy::Repeat,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyRepeated,
             failure,
         ),
-        (FailureClass::LostReplyCallAgain, _) => again(
+        (FailureClass::LostReplyCallAgain, _, _) => again(
             called_again,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyCalledAgain,
             failure,
         ),
-        (FailureClass::FirstCallNotCommitted, CallCopy::Repeat) => again(
+        (FailureClass::FirstCallNotCommitted, CallCopy::Repeat, _) => again(
             CallCopy::First,
             WriteReach::NothingWritten,
             RepairEvent::FirstCallNotCommittedCalledAgain,
             failure,
         ),
-        (FailureClass::FirstCallNotCommitted, CallCopy::First) | (FailureClass::Final, _) => {
-            Judged::Finished(Applied::Failed(failure))
-        }
+        (FailureClass::FirstCallNotCommitted, CallCopy::First, _)
+        | (FailureClass::DatabaseRefused, _, WriteReach::NothingWritten)
+        | (FailureClass::Final, _, _) => Judged::Finished(Applied::Failed(failure)),
+    }
+}
+
+/// The detail `lost` of a lost reply, with the fault that stopped the last try
+/// after it. Pure.
+fn detail_with_fault(
+    lost: &str,
+    fault: &RefusalKind,
+    fault_detail: &RefusalDetail,
+) -> RefusalDetail {
+    RefusalDetail::new(&format!(
+        "{lost}; the last try met {}: {}",
+        fault.code().wire_value(),
+        fault_detail.as_str()
+    ))
+}
+
+/// The failure `lost` of a call that may have written, with the database fault
+/// of its last try in the detail. A last try that ended in another way adds
+/// nothing. Pure.
+fn with_last_fault(lost: Failure, last: &Failure) -> Failure {
+    match (lost, class_of(last), last) {
+        (
+            Failure::Refused {
+                kind,
+                detail,
+                target,
+            },
+            FailureClass::Transient | FailureClass::DatabaseRefused,
+            Failure::Refused {
+                kind: fault,
+                detail: fault_detail,
+                ..
+            },
+        ) => Failure::Refused {
+            detail: detail_with_fault(detail.as_str(), fault, fault_detail),
+            kind,
+            target,
+        },
+        (lost, _, _) => lost,
+    }
+}
+
+/// The refusal `refusal` of a call whose request names the earlier call
+/// `earlier`. A fault of the database stopped the call before it could look
+/// for a lost call, so it says nothing about that call: the answer is
+/// `OutcomeUnknown` with the text of the lost call, and the fault is in its
+/// detail. Every other refusal is unchanged. Pure.
+pub(crate) fn beside_earlier_call(refusal: Refusal, earlier: &EarlierCall) -> Refusal {
+    match (earlier, class_of_kind(&refusal.kind)) {
+        (
+            EarlierCall::LostItsReply(lost_call),
+            FailureClass::Transient | FailureClass::DatabaseRefused,
+        ) => Refusal {
+            kind: RefusalKind::OutcomeUnknown {
+                lost_call: lost_call.clone(),
+            },
+            detail: detail_with_fault(EARLIER_CALL_LOST_DETAIL, &refusal.kind, &refusal.detail),
+            subject: refusal.subject,
+        },
+        (
+            EarlierCall::LostItsReply(_),
+            FailureClass::LostReply
+            | FailureClass::LostReplyCallAgain
+            | FailureClass::FirstCallNotCommitted
+            | FailureClass::Final,
+        )
+        | (EarlierCall::NoneNamed, _) => refusal,
+    }
+}
+
+/// What is known before the first try of a call: whether a write may have
+/// happened, and the failure that a call with an unsettled lost call answers.
+/// Pure.
+fn before_the_first_try(earlier: EarlierCall) -> (WriteReach, Option<Failure>) {
+    match earlier {
+        EarlierCall::NoneNamed => (WriteReach::NothingWritten, None),
+        EarlierCall::LostItsReply(lost_call) => (
+            WriteReach::MayHaveWritten,
+            Some(Failure::refused(
+                RefusalKind::OutcomeUnknown { lost_call },
+                EARLIER_CALL_LOST_DETAIL,
+            )),
+        ),
     }
 }
 
 /// The failure that a call answers when the bound passed while `again` was
 /// next, and the event that records it. `lost` is the failure of the first
 /// try that lost its reply, with the text for a repeat and the retry value of
-/// its key; the call answers it when a write may have committed. Pure.
+/// its key; the call answers it when a write may have committed, with the
+/// fault that stopped the last try in its detail. Pure.
 fn given_up(again: Again, lost: Option<Failure>) -> (Failure, RepairEvent) {
     match (again.reach, lost) {
-        (WriteReach::MayHaveWritten, Some(lost)) => (lost, RepairEvent::GaveUpOutcomeUnknown),
-        // `MayHaveWritten` is set by a lost reply, which the call keeps.
+        (WriteReach::MayHaveWritten, Some(lost)) => (
+            with_last_fault(lost, &again.held),
+            RepairEvent::GaveUpOutcomeUnknown,
+        ),
+        // `MayHaveWritten` is set by a lost reply or by a lost call that the
+        // request names, and the call keeps the failure of both.
         (WriteReach::MayHaveWritten, None) | (WriteReach::NothingWritten, _) => (
             nothing_written_failure(again),
             RepairEvent::GaveUpNothingWritten,
@@ -269,9 +383,9 @@ fn record_step(counts: &RepairCounts, event: RepairEvent, subject: &RefusalSubje
 ///
 /// Steps: apply; judge the try; when the call may run again and time is
 /// left, count and log the step, pause with jitter and run the next copy
-/// (the same copy for a transient fault, the repeat copy for a lost reply,
-/// the first copy again when a repeat proved that the first call did not
-/// commit). When the bound passed, answer as the module doc says.
+/// (the same copy for a fault of the database, the repeat copy for a lost
+/// reply, the first copy again when a repeat proved that the first call did
+/// not commit). When the bound passed, answer as the module doc says.
 pub(crate) async fn apply_within_bound<O: CoreOperation>(
     on: &Connected,
     op: O,
@@ -283,9 +397,8 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
         call: O::CALL,
         target: op.target(),
     };
-    let mut lost: Option<Failure> = None;
+    let (mut reach, mut lost) = before_the_first_try(op.earlier_call());
     let mut copy = mode.copy;
-    let mut reach = WriteReach::NothingWritten;
     let mut tries: u32 = 0;
     loop {
         let run_mode = CallMode {
@@ -413,13 +526,15 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
 
 /// Connects the client for the call at `subject`, and retries a transient
 /// refusal of the connect inside the bound of the call: the refusal took no
-/// effect.
+/// effect. `earlier` is the earlier call that the request of the call names.
 ///
 /// Errors: the refusal of `connect` that a retry cannot change, or the
-/// transient refusal that the bound passed on.
+/// transient refusal that the bound passed on, as [`beside_earlier_call`]
+/// answers it.
 pub(crate) async fn connect_within_bound<C, F>(
     mut connect: C,
     subject: &RefusalSubject,
+    earlier: &EarlierCall,
     within: &CallBound<'_>,
 ) -> Result<Arc<Connected>, Refusal>
 where
@@ -439,15 +554,14 @@ where
                 sleep(jittered_pause(tries - 1, left)).await;
             }
             (RetryCondition::Later, TimeLeft::Passed) => {
-                record_step(
-                    within.counts,
-                    RepairEvent::GaveUpNothingWritten,
-                    subject,
-                    tries,
-                );
-                return Err(refusal);
+                let event = match earlier {
+                    EarlierCall::NoneNamed => RepairEvent::GaveUpNothingWritten,
+                    EarlierCall::LostItsReply(_) => RepairEvent::GaveUpOutcomeUnknown,
+                };
+                record_step(within.counts, event, subject, tries);
+                return Err(beside_earlier_call(refusal, earlier));
             }
-            (_, _) => return Err(refusal),
+            (_, _) => return Err(beside_earlier_call(refusal, earlier)),
         }
     }
 }

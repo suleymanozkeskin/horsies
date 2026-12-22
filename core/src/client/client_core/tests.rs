@@ -1394,6 +1394,36 @@ fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> Cli
     ))
 }
 
+/// The typed form of a repeat: no connect of the call reaches the server, so
+/// the call learns nothing about the lost call.
+#[tokio::test]
+async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_lost_call_is_unknown(
+) {
+    use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+    use crate::operations::repeat::Repeat;
+    use crate::operations::sends::task_send::SendTask;
+    let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
+    let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let repeat = Repeat::of_text(lost.text().as_str()).expect("the text of the lost call");
+    let client = client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(400_000));
+    let refused = client
+        .run(repeat, CallForm::Async)
+        .await
+        .expect_err("no server answers");
+    assert_eq!(
+        refused.kind,
+        RefusalKind::OutcomeUnknown { lost_call: lost },
+        "{}",
+        refused.detail.as_str()
+    );
+    let counts = client.repair_counts();
+    assert!(counts.transient_retried >= 1, "{counts:?}");
+    assert_eq!(counts.gave_up_outcome_unknown, 1, "{counts:?}");
+}
+
 #[tokio::test]
 async fn a_call_with_its_own_give_up_after_shorter_than_the_app_bound_gives_up_at_its_own() {
     let client =
