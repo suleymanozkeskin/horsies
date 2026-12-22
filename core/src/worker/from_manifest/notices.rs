@@ -95,8 +95,8 @@ pub(super) struct WorkerNotices {
 }
 
 /// The claim routes of `setup` whose doorbells the worker hears, with what
-/// the ring of each tells: each task route, with the budget that claims
-/// it, and each wake-up route that its children serve. Pure.
+/// the ring of each tells: each task route and each wake-up route, with the
+/// budget that claims it. Pure.
 pub(super) fn served_route_demands(setup: &ClaimSetup) -> BTreeMap<i32, RingDemand> {
     let task_routes =
         setup
@@ -108,9 +108,12 @@ pub(super) fn served_route_demands(setup: &ClaimSetup) -> BTreeMap<i32, RingDema
                 }
                 ClaimRoute::NotServed => None,
             });
-    let wake_up_routes = served_wake_up_route_ids(setup)
-        .into_iter()
-        .map(|route_id| (route_id, RingDemand::NoAttempt));
+    let wake_up_routes = setup.wake_up.routes.iter().filter_map(|route| {
+        match setup.plan.route(route.execution_mode) {
+            ClaimRoute::ServedBy(budget) => Some((route.route_id, RingDemand::WakeUpOf(budget))),
+            ClaimRoute::NotServed => None,
+        }
+    });
     task_routes.chain(wake_up_routes).collect()
 }
 
