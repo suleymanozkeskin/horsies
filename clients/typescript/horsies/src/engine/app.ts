@@ -423,7 +423,9 @@ function currentProcessCommand(): ProcessCommand {
   const launcherPath = fileURLToPath(new URL(`./child_launcher${launcherExtension}`, import.meta.url));
 
   return {
-    launcher: isBun ? { flag: "--preload", file: launcherPath } : { flag: "--import", file: pathToFileURL(launcherPath).href },
+    launcher: isBun
+      ? { flag: "--preload", file: launcherPath, path: launcherPath }
+      : { flag: "--import", file: pathToFileURL(launcherPath).href, path: launcherPath },
     execPath: process.execPath,
     execArgv: process.execArgv,
     argv: process.argv,
