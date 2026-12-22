@@ -20,6 +20,7 @@
 #         STOPS_AT_THE_REQUEST  it reads the stop request and returns within its grace;
 #         ENDS_AT_THE_CANCEL    it does not read the request and ends when its host cancels it;
 #         GOES_ON_FOR_A_TIME    it ignores the request and the cancels, and ends by itself about 3 s later;
+#                               (in Rust: the drop of its future runs a destructor that needs this time)
 #         NEVER_ENDS            it ignores them, and only the end of its process ends it;
 #         BLOCKS_ITS_LOOP       it holds the event loop of its child and gives no turn;
 #         LEAVES_WORK           it returns while a task or a timer that it started runs on for about 1 s;
@@ -77,7 +78,6 @@ does = "GOES_ON_FOR_A_TIME"
 end = "TASK_STUCK"
 then = "RETRY"
 child = "REPLACED"
-not_in = { rust = "the worker drops the future of the body at the cancel, and the body is over" }
 
 [[case]]
 id = "shared_async_task_never_ends_after_its_timeout"
@@ -87,7 +87,6 @@ does = "NEVER_ENDS"
 end = "TASK_STUCK"
 then = "RETRY"
 child = "REPLACED"
-not_in = { rust = "the worker drops the future of the body at the cancel, and the body is over" }
 
 [[case]]
 id = "shared_async_task_stops_at_the_request_of_an_operator"
@@ -106,7 +105,6 @@ does = "GOES_ON_FOR_A_TIME"
 end = "CANCELLED"
 then = "NOTHING"
 child = "REPLACED"
-not_in = { rust = "the worker drops the future of the body at the cancel, and the body is over" }
 
 [[case]]
 id = "shared_async_task_blocks_its_loop"
@@ -245,7 +243,6 @@ does = "GOES_ON_FOR_A_TIME"
 end = "TASK_TIMEOUT"
 then = "RETRY"
 child = "STAYS"
-not_in = { rust = "the worker drops the future of the body at the cancel, and the body is over" }
 
 [[case]]
 id = "blocking_inline_step_goes_on_after_its_timeout"
@@ -305,7 +302,6 @@ does = "GOES_ON_FOR_A_TIME"
 end = "SUSPENDED"
 then = "NEXT_WAKE_UP"
 child = "STAYS"
-not_in = { rust = "the engine drops the future of the body at the suspend, and the body is over" }
 
 [[case]]
 id = "blocking_durable_body_goes_on_after_a_suspend"
@@ -325,7 +321,7 @@ does = "NEVER_ENDS"
 end = "STUCK_CHILD_KILLED"
 then = "NEXT_WAKE_UP"
 child = "REPLACED"
-not_in = { rust = "the engine drops the future of the body at the suspend, and the body is over" }
+not_in = { rust = "a destructor that never ends blocks the loop of its child, and the wake-up ends BLOCKED_SHARED_EVENT_LOOP" }
 
 # The time limit of a wake-up passes while the body is in a call of its context, for example an inline step. The body takes the
 # signal of that call and goes on. It has 5 s: when it ends in that time, the wake-up ends with the limit, and the next
