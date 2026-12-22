@@ -254,13 +254,15 @@ then = "RETRY"
 child = "STAYS"
 not_in = { typescript = "an inline step has an async body" }
 
+# The step ends with its value at once, and its work runs on. The durable body suspends right after the step: the next
+# wake-up starts when that work ended.
 [[case]]
 id = "inline_step_leaves_work"
 body = "INLINE_STEP"
 stop = "NOTHING"
 does = "LEAVES_WORK"
 end = "COMPLETED"
-then = "NOTHING"
+then = "NEXT_WAKE_UP"
 child = "STAYS"
 not_in = { rust = "the client has no call that starts work of its run" }
 
