@@ -34,11 +34,11 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::limit_keys::{step_limit_key, StepLimitKey};
+use super::step_outcomes::StepOutcomes;
 use super::{
     build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
     record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, InboxRow,
-    RegistryLookup, StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
-    CALL_RUN_LIMIT_ARRIVE_LOCKED,
+    RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -573,7 +573,7 @@ async fn load_bound_signal_payloads_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     steps: &BTreeMap<i32, StepRow>,
-    outcomes: &HashMap<i32, StepOutcomeRow>,
+    outcomes: &StepOutcomes,
     rank_bound: i32,
     bindings: &[NodeInputBinding],
 ) -> Result<HashMap<i32, Vec<u8>>, BrokerError> {
@@ -590,7 +590,7 @@ async fn load_bound_signal_payloads_in(
             if step.state != 4 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
                 continue;
             }
-            if let Some(signal_seq) = outcomes.get(&step_seq).and_then(|o| o.signal_seq) {
+            if let Some(signal_seq) = outcomes.of_step(step_seq).and_then(|o| o.signal_seq) {
                 needed.push((step_seq, signal_seq));
             }
         }
@@ -720,7 +720,7 @@ async fn assemble_root_input_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     steps: &BTreeMap<i32, StepRow>,
-    outcomes: &HashMap<i32, StepOutcomeRow>,
+    outcomes: &StepOutcomes,
     rank_bound: i32,
     spec: RootInputSpec<'_>,
 ) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), RootInputRefusal>, BrokerError> {
@@ -735,6 +735,7 @@ async fn assemble_root_input_in(
         &signal_payloads,
         &cancelled_causes,
         rank_bound,
+        spec.bindings,
     );
     let upstream = match upstream {
         Ok(upstream) => upstream,
@@ -742,7 +743,7 @@ async fn assemble_root_input_in(
     };
     let static_input = steps
         .get(&spec.step_seq)
-        .and_then(|s| s.static_input.as_deref());
+        .and_then(|s| s.static_input.held(spec.step_seq));
     let encoding = StepInputEncoding {
         codec: ctx.codec,
         tree_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
@@ -769,7 +770,7 @@ async fn root_input_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     spec: RootInputSpec<'_>,
 ) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), DispatchStepResult>, BrokerError> {
     let step_seq = spec.step_seq;
@@ -992,28 +993,32 @@ fn whole_value_keyed_node(
     })
 }
 
-/// The plain value of the step `source_seq` when it succeeded before this
-/// slice or succeeds in it from `inbox`, decoded for its role. `None` while
-/// the value is not ready or does not decode (the node start answers then).
-///
-/// Errors: the broker errors of the read of a signal payload.
-async fn ready_upstream_plain_value_in(
-    tx: &mut Transaction<'_>,
-    ctx: &RootStartContext<'_>,
-    shape: &DecodedGraphShape,
+/// Whether the step `source_seq` succeeded before this slice or succeeds in it
+/// from `inbox`. Pure.
+fn succeeds_in_this_slice(
     steps: &BTreeMap<i32, StepRow>,
-    outcomes: &HashMap<i32, StepOutcomeRow>,
     inbox: &[InboxRow],
     source_seq: i32,
-    deadline: WorkDeadline,
-) -> Result<Option<Vec<u8>>, BrokerError> {
-    let succeeded_now = steps.get(&source_seq).is_some_and(|source| {
+) -> bool {
+    steps.get(&source_seq).is_some_and(|source| {
         source.state == 4
             || inbox.iter().any(|item| {
                 item.kind == 1 && item.step_seq == Some(source_seq) && item.outcome_kind == Some(1)
             })
-    });
-    let Some(outcome) = outcomes.get(&source_seq).filter(|_| succeeded_now) else {
+    })
+}
+
+/// The plain value of the succeeded step `source_seq`, decoded for its role.
+/// `None` for a value that does not decode (the node start answers then).
+///
+/// Errors: the broker errors of the read of a signal payload.
+async fn upstream_plain_value_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    outcomes: &StepOutcomes,
+    source_seq: i32,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    let Some(outcome) = outcomes.of_step(source_seq) else {
         return Ok(None);
     };
     let stored = match outcome.signal_seq {
@@ -1025,7 +1030,7 @@ async fn ready_upstream_plain_value_in(
                 ctx.begun.workflow_run_id,
                 ctx.begun.retention_class_id,
                 signal_seq,
-                deadline,
+                ctx.deadline,
             )
             .await?
         }
@@ -1035,13 +1040,13 @@ async fn ready_upstream_plain_value_in(
         return Ok(None);
     };
     let context = CodecContext::new(
-        upstream_value_role(shape, source_seq),
+        upstream_value_role(ctx.shape, source_seq),
         CodecRoot::workflow_run(ctx.root_workflow_run_id),
     );
     Ok(decode_stored_bytes(ctx.codec, &stored, &context).ok())
 }
 
-/// Fills the stored limit key of every whole-value node of `shape` whose
+/// Fills the stored limit key of every whole-value node of `nodes` whose
 /// upstream step already succeeded or succeeds in this slice from `inbox`, so
 /// the prelock takes its real key lock in ascending order and the node start
 /// uses the key of the real upstream value. A node whose key cannot be derived
@@ -1050,30 +1055,30 @@ async fn ready_upstream_plain_value_in(
 pub(super) async fn derive_whole_value_limit_keys_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
-    shape: &DecodedGraphShape,
-    reg: &RegistryLookup,
+    nodes: &[&ShapeNodeMeta],
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     inbox: &[InboxRow],
-    deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    for node in &shape.nodes {
-        let Some((source_seq, limit_name, key_field)) = whole_value_keyed_node(node, reg, steps)?
-        else {
+    let mut keyed: Vec<(i32, (i32, String, String))> = Vec::new();
+    for node in nodes {
+        if let Some(source) = whole_value_keyed_node(node, ctx.reg, steps)? {
+            if succeeds_in_this_slice(steps, inbox, source.0) {
+                keyed.push((node.step_seq, source));
+            }
+        }
+    }
+    let sources: BTreeSet<i32> = keyed.iter().map(|(_, source)| source.0).collect();
+    outcomes.read_in(tx, ctx, &sources).await?;
+    for (step_seq, (source_seq, limit_name, key_field)) in keyed {
+        let Some(plain) = upstream_plain_value_in(tx, ctx, outcomes, source_seq).await? else {
             continue;
         };
-        let Some(plain) = ready_upstream_plain_value_in(
-            tx, ctx, shape, steps, outcomes, inbox, source_seq, deadline,
-        )
-        .await?
-        else {
-            continue;
-        };
-        let Ok(key_text) = whole_value_key_text(node.step_seq, &plain, &key_field) else {
+        let Ok(key_text) = whole_value_key_text(step_seq, &plain, &key_field) else {
             continue;
         };
         let digest = input_field_limit_key_digest(&limit_name, &key_field, key_text.as_bytes());
-        if let Some(step) = steps.get_mut(&node.step_seq) {
+        if let Some(step) = steps.get_mut(&step_seq) {
             step.limit_key_digest = Some(digest);
         }
     }
@@ -1273,7 +1278,7 @@ async fn refuse_root_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     step_seq: i32,
     code: BuiltInCode,
     message: &str,
@@ -1305,7 +1310,7 @@ async fn fail_deadline_passed_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     step_seq: i32,
     message: &str,
 ) -> Result<DispatchStepResult, BrokerError> {
@@ -1384,7 +1389,7 @@ pub(super) async fn prepare_task_root_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     starts: &mut PendingRootStarts,
     step_seq: i32,
     spec: &GraphTaskNodeSpec,
@@ -1465,7 +1470,7 @@ async fn refuse_deep_child_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     step_seq: i32,
 ) -> Result<Option<DispatchStepResult>, BrokerError> {
     let child_depth = run.depth.saturating_add(1);
@@ -1555,7 +1560,7 @@ pub(super) async fn prepare_child_root_in(
     ctx: &RootStartContext<'_>,
     run: &mut WorkflowRunLeafRow,
     steps: &mut BTreeMap<i32, StepRow>,
-    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    outcomes: &mut StepOutcomes,
     starts: &mut PendingRootStarts,
     step_seq: i32,
     spec: &GraphChildNodeSpec,

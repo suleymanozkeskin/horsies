@@ -158,6 +158,7 @@ SELECT * FROM horsies.horsies_retention_classes;
 | Caller commands and operator commands | Row delete by a sweep. `horsies_sweep_marks` records how far each sweep deleted | `Cluster(repeat_records=)`, 1 day by default |
 | Refused schedule fires | Row delete by a sweep | 30 days |
 | Idempotency keys (`horsies_idempotency_keys`) of ended runs | Row delete by a sweep, after the keep window of the key and then the window of the repeat records | The keep window of the key, and `Cluster(repeat_records=)`. A key that is kept forever is not deleted |
+| Graph shapes (`horsies_graph_shapes`) | Row delete by a sweep, when no workflow run names the shape | None |
 
 Each sweep deletes the oldest rows first in bounded batches.
 

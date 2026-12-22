@@ -233,7 +233,9 @@ impl<'s> StepDefinitionColumns<'s> {
         let mut columns = Self::default();
         for step in steps.values() {
             columns.kinds.push(step.kind);
-            columns.static_inputs.push(step.static_input.as_deref());
+            columns
+                .static_inputs
+                .push(step.static_input.held(step.step_seq));
             columns
                 .signal_name_ids
                 .push(step.signal_wait.map(|wait| wait.signal_name_id));

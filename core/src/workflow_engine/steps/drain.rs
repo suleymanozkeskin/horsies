@@ -1,0 +1,414 @@
+//! The drain of a graph run in its ending: its open work ends or is let go.
+//!
+//! The parts of a drain, in their order:
+//! 1. Every step that has not started is skipped, and every open sleep and signal
+//!    wait is cancelled.
+//! 2. The task runs whose attempt has not begun are cancelled. An ending that
+//!    includes the running steps asks the running attempts to stop.
+//! 3. The child runs that the graph keeps running are released, and the others get
+//!    the cancel.
+//!
+//! A slice cancels and releases as much as it has room for ([`PhaseRoom`]), and
+//! the next slice starts at once for the rest. The run is in its ending between
+//! two slices, and a worker that takes a task run of such a run ends it without an
+//! attempt, so no body starts. The children get the cancel in the slice that
+//! leaves no part before it.
+//!
+//! The end of a step counts in no other node: every step that has not started is
+//! skipped already.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+
+use uuid::Uuid;
+
+use super::due_waits::delete_open_waits_in;
+use super::limit_prelock::LimitKey;
+use super::run_steps::{
+    StepEnd, CHILD_STEP, SIGNAL_WAIT_STEP, SLEEP_STEP, STEP_STARTED, TASK_STEP,
+};
+use super::slice::{SliceContext, SliceState};
+use super::slice_end::{end_of_drained_run_in, SliceDecision};
+use super::{
+    child_at_parent_end_of, started_child_step_without_child, DELETE_INBOX_BY_STEPS,
+    MARK_RUNNING_TASKS_STOP_REQUESTED, PEEK_OPEN_TASK_ATTEMPTS,
+};
+use crate::broker::core_rows::{column, execute_in, query_in};
+use crate::broker::error::BrokerError;
+use crate::broker::terminalization::{
+    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
+};
+use crate::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy, WorkflowEventKind};
+use crate::core::defaults::END_BATCH_MAXIMUM;
+use crate::core::value_codec::CodecRoot;
+use crate::db::Transaction;
+use crate::workflow_engine::child_cascade::ChildCommand;
+use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
+use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use crate::workflow_engine::step_events::events_leaf_of;
+use crate::workflow_engine::stop_notices::owe_stop_notices_in;
+
+/// What a part of the drain left open that the next slice ends or releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainRest {
+    Nothing,
+    /// The part had no room, or no limit key lock, for the rest.
+    OpenWork,
+}
+
+/// Drains the run, which is in its ending, and decides what comes next: the end of
+/// the run when no step is open, the next slice at once when the drain left
+/// something, and else the next item of its inbox.
+///
+/// Errors: a statement failed, or a stored fact of the run broke its contract.
+pub(super) async fn drain_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+) -> Result<SliceDecision, BrokerError> {
+    let task_policy = state.steps.run.ending_facts()?.task_policy();
+    state.steps.skip_unstarted(ctx.start.db_now);
+    Box::pin(cancel_open_waits_in(tx, ctx, state)).await?;
+    let mut room = PhaseRoom::of(ctx.start.deadline);
+    let stop = stop_open_task_runs_in(tx, ctx, state, task_policy, &mut room);
+    if Box::pin(stop).await? == DrainRest::OpenWork {
+        return Ok(SliceDecision::GoOn);
+    }
+    let release = release_children_in(tx, ctx, state, &mut room);
+    if Box::pin(release).await? == DrainRest::OpenWork {
+        return Ok(SliceDecision::GoOn);
+    }
+    send_cancel_to_children(ctx, state, task_policy)?;
+    if state.steps.run.open_steps > 0 {
+        return Ok(SliceDecision::WaitForInbox);
+    }
+    let end = Box::pin(end_of_drained_run_in(tx, ctx, state)).await?;
+    Ok(SliceDecision::End(end))
+}
+
+/// Cancels every open sleep and signal wait.
+async fn cancel_open_waits_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+) -> Result<(), BrokerError> {
+    let waiting: Vec<i32> = state
+        .steps
+        .rows
+        .values()
+        .filter(|step| {
+            step.state == STEP_STARTED && matches!(step.kind, SLEEP_STEP | SIGNAL_WAIT_STEP)
+        })
+        .map(|step| step.step_seq)
+        .collect();
+    delete_open_waits_in(tx, ctx, state, &waiting).await?;
+    for step_seq in waiting {
+        state
+            .steps
+            .end_unpropagated(step_seq, StepEnd::Cancelled, ctx.start.db_now);
+    }
+    Ok(())
+}
+
+/// An open task run whose attempt has not begun: the drain can end it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NotBegunTaskRun {
+    step_seq: i32,
+    task_run_id: Uuid,
+    /// The limit key of the task run; `None` for one with no limit.
+    pub(super) limit_key: Option<LimitKey>,
+}
+
+/// The open task runs of the run that the drain does something with.
+#[derive(Debug, Default)]
+pub(super) struct OpenTaskRuns {
+    /// In the order of the steps.
+    pub(super) not_begun: Vec<NotBegunTaskRun>,
+    /// The task runs whose attempt runs.
+    running: Vec<Uuid>,
+}
+
+/// Reads the queue entries of the open task runs. A task run that has ended has no
+/// entry: its end is an item of the inbox.
+///
+/// Errors: the statement failed, or a row does not decode.
+pub(super) async fn read_open_task_runs_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &SliceState,
+) -> Result<OpenTaskRuns, BrokerError> {
+    let steps: Vec<(i32, Uuid)> = state
+        .steps
+        .rows
+        .values()
+        .filter(|step| step.kind == TASK_STEP && step.state == STEP_STARTED)
+        .filter_map(|step| step.task_run_id.map(|task_run| (step.step_seq, task_run)))
+        .collect();
+    let mut open = OpenTaskRuns::default();
+    if steps.is_empty() {
+        return Ok(open);
+    }
+    let task_runs: Vec<Uuid> = steps.iter().map(|(_, task_run)| *task_run).collect();
+    let peek = PEEK_OPEN_TASK_ATTEMPTS.bind().value(&task_runs).finish();
+    let entries = query_in(tx, ctx.start.log, &peek, ctx.start.deadline).await?;
+    let mut found: BTreeMap<Uuid, (i16, Option<LimitKey>)> = BTreeMap::new();
+    for entry in &entries {
+        let task_run: Uuid = column(entry, &PEEK_OPEN_TASK_ATTEMPTS, "task_run_id")?;
+        let entry_state: i16 = column(entry, &PEEK_OPEN_TASK_ATTEMPTS, "state")?;
+        let limit: Option<i32> = column(entry, &PEEK_OPEN_TASK_ATTEMPTS, "run_limit_id")?;
+        let digest: Option<Uuid> = column(entry, &PEEK_OPEN_TASK_ATTEMPTS, "limit_key_digest")?;
+        let _one_entry_each = found.insert(task_run, (entry_state, limit.zip(digest)));
+    }
+    for (step_seq, task_run_id) in steps {
+        match found.get(&task_run_id) {
+            // Waiting, claimed, parked, waiting for a limit place, or due later: no
+            // attempt runs.
+            Some((1 | 2 | 4 | 6 | 7, limit_key)) => open.not_begun.push(NotBegunTaskRun {
+                step_seq,
+                task_run_id,
+                limit_key: *limit_key,
+            }),
+            Some((3, _)) => open.running.push(task_run_id),
+            // Asked to stop already, or ended.
+            Some(_) | None => {}
+        }
+    }
+    Ok(open)
+}
+
+/// Cancels the open task runs whose attempt has not begun, in the order of the
+/// steps, as far as there is `room`. A task run whose limit key the slice did not
+/// lock is for the next slice. A policy that includes the running steps asks the
+/// running attempts to stop.
+///
+/// Errors: a statement failed.
+async fn stop_open_task_runs_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    task_policy: EndingTaskPolicy,
+    room: &mut PhaseRoom,
+) -> Result<DrainRest, BrokerError> {
+    let open = Box::pin(read_open_task_runs_in(tx, ctx, state)).await?;
+    let locked: Vec<(i32, Uuid)> = open
+        .not_begun
+        .iter()
+        .filter(|task_run| state.locked_keys.holds(task_run.limit_key))
+        .map(|task_run| (task_run.step_seq, task_run.task_run_id))
+        .collect();
+    let mut to_cancel: Vec<(i32, Uuid)> = Vec::with_capacity(locked.len());
+    for batch in locked.chunks(END_BATCH_MAXIMUM) {
+        let hook_runs: usize = batch
+            .iter()
+            .map(|(step_seq, _)| state.hooks.hook_count_of(*step_seq))
+            .sum();
+        if !room.take(SlicePiece::with_statements(batch.len() + hook_runs)) {
+            break;
+        }
+        to_cancel.extend_from_slice(batch);
+    }
+    let rest = match to_cancel.len() == open.not_begun.len() {
+        true => DrainRest::Nothing,
+        false => DrainRest::OpenWork,
+    };
+    Box::pin(cancel_task_runs_in(tx, ctx, state, &to_cancel)).await?;
+    match task_policy {
+        EndingTaskPolicy::IncludeRunning => {
+            Box::pin(ask_to_stop_in(tx, ctx, state, &open.running)).await?;
+        }
+        EndingTaskPolicy::WaitingOrClaimedOnly => {}
+    }
+    Ok(rest)
+}
+
+/// The end of the task run `task_run_id` that the ending of its run cancels before
+/// its first attempt. Pure.
+fn cancelled_by_the_ending(ctx: &SliceContext<'_>, task_run_id: Uuid) -> EndTaskRunItem {
+    EndTaskRunItem {
+        task_run_id,
+        retention_class_id: ctx.start.begun.retention_class_id,
+        codec_root: Some(CodecRoot::workflow_run(ctx.start.root_workflow_run_id)),
+        ended_by: AttemptEndedBy::WorkflowRunEnding,
+        fence: None,
+        seat_end: None,
+        exit_facts: None,
+        kind: EndTaskRunKind::Cancelled {
+            error_code: CancelCause::CancelledByWorkflowEnding.as_str().to_owned(),
+            error_message: Some("workflow run ending".to_owned()),
+            error_data: None,
+        },
+        key_digest: None,
+        key_digest_known: true,
+    }
+}
+
+/// Cancels the task runs of `to_cancel` (step, task run), and ends the step of each
+/// one that the cancel ended. Such an end writes an inbox item for its run: the
+/// slice deletes these items, because it knows the ends.
+///
+/// Errors: a statement failed.
+async fn cancel_task_runs_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    to_cancel: &[(i32, Uuid)],
+) -> Result<(), BrokerError> {
+    if to_cancel.is_empty() {
+        return Ok(());
+    }
+    let (log, deadline) = (ctx.start.log, ctx.start.deadline);
+    let step_of: BTreeMap<Uuid, i32> = to_cancel
+        .iter()
+        .map(|(step_seq, task_run)| (*task_run, *step_seq))
+        .collect();
+    let items: Vec<EndTaskRunItem> = to_cancel
+        .iter()
+        .map(|(_, task_run)| cancelled_by_the_ending(ctx, *task_run))
+        .collect();
+    // One call for every entry of the slice: it locks them all before it ends the
+    // first one.
+    let options = EndBatchOptions::of_run_locked_at(ctx.start.db_now);
+    let end = end_task_runs_in_tx(tx, log, None, &items, options, deadline);
+    let ended = Box::pin(end).await?;
+    if ended.emitted_notices {
+        state.emitted_notices = true;
+    }
+    let mut cancelled: Vec<i32> = Vec::with_capacity(to_cancel.len());
+    for (task_run, outcome) in ended.results {
+        if !matches!(outcome, EndTaskRunItemOutcome::Applied { .. }) {
+            continue;
+        }
+        if let Some(step_seq) = step_of.get(&task_run) {
+            state
+                .steps
+                .end_unpropagated(*step_seq, StepEnd::Cancelled, ctx.start.db_now);
+            cancelled.push(*step_seq);
+        }
+    }
+    if !cancelled.is_empty() {
+        let delete = DELETE_INBOX_BY_STEPS
+            .bind()
+            .value(&ctx.start.begun.workflow_run_id)
+            .value(&cancelled)
+            .finish();
+        let _deleted: u64 = execute_in(tx, log, &delete, deadline).await?;
+    }
+    Ok(())
+}
+
+/// Asks the running attempts of the task runs `running` to stop, with a notice for
+/// each.
+///
+/// Errors: a statement failed.
+async fn ask_to_stop_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    running: &[Uuid],
+) -> Result<(), BrokerError> {
+    if running.is_empty() {
+        return Ok(());
+    }
+    let (log, deadline) = (ctx.start.log, ctx.start.deadline);
+    let mark = MARK_RUNNING_TASKS_STOP_REQUESTED
+        .bind()
+        .value(&running)
+        .value(&ctx.start.db_now)
+        .finish();
+    let _asked: u64 = execute_in(tx, log, &mark, deadline).await?;
+    owe_stop_notices_in(tx, log, running, deadline).await?;
+    state.emitted_notices = true;
+    Ok(())
+}
+
+/// The open child steps of the run whose graph gives their child `at_end` for the
+/// end of its parent, as (step, child run), in the order of the steps. Pure.
+///
+/// Errors: a started child step names no child run, or has no child node.
+fn open_children(
+    ctx: &SliceContext<'_>,
+    state: &SliceState,
+    at_end: ChildAtParentEnd,
+) -> Result<Vec<(i32, Uuid)>, BrokerError> {
+    let run_id = ctx.start.begun.workflow_run_id;
+    let mut children = Vec::new();
+    for step in state.steps.rows.values() {
+        if step.kind != CHILD_STEP || step.state != STEP_STARTED {
+            continue;
+        }
+        let Some(child) = step.child_workflow_run_id else {
+            return Err(started_child_step_without_child(run_id, step.step_seq));
+        };
+        if child_at_parent_end_of(ctx.start.shape, run_id, step.step_seq)? == at_end {
+            children.push((step.step_seq, child));
+        }
+    }
+    Ok(children)
+}
+
+/// Releases the child steps whose child keeps running, in the order of the steps,
+/// as far as there is `room`: the run does not wait for them.
+///
+/// Errors: a statement failed, or as [`open_children`].
+async fn release_children_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    room: &mut PhaseRoom,
+) -> Result<DrainRest, BrokerError> {
+    let begun = ctx.start.begun;
+    let events_leaf = events_leaf_of(ctx.leaves.runs);
+    for (step_seq, child) in open_children(ctx, state, ChildAtParentEnd::KeepRunning)? {
+        let hook_runs = state.hooks.hook_count_of(step_seq);
+        if !room.take(SlicePiece::with_statements(hook_runs)) {
+            return Ok(DrainRest::OpenWork);
+        }
+        state
+            .steps
+            .end_unpropagated(step_seq, StepEnd::Released, ctx.start.db_now);
+        let event = DurableWorkflowEvent {
+            at: ctx.start.db_now,
+            kind: WorkflowEventKind::ReleasedChildStep,
+            code: None,
+            step_seq: Some(step_seq),
+            data: Some(child.as_bytes()),
+            state_after: None,
+        };
+        let _event_seq = Box::pin(insert_durable_workflow_event_in(
+            tx,
+            ctx.start.log,
+            &events_leaf,
+            (begun.workflow_run_id, begun.retention_class_id),
+            &event,
+            ctx.start.deadline,
+        ))
+        .await?;
+    }
+    Ok(DrainRest::Nothing)
+}
+
+/// Sends the cancel to every open child run that ends with its parent. The delivery
+/// comes after the commit of the slice.
+///
+/// Errors: as [`open_children`].
+fn send_cancel_to_children(
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    task_policy: EndingTaskPolicy,
+) -> Result<(), BrokerError> {
+    for (_step_seq, child) in open_children(ctx, state, ChildAtParentEnd::Cancel)? {
+        state
+            .cascades
+            .send(child, ChildCommand::Cancel(task_policy));
+    }
+    Ok(())
+}

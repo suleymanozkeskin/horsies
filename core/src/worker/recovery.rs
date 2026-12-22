@@ -47,6 +47,7 @@ use crate::worker::relay::{
 };
 use crate::worker::retry::{evaluate_retry, read_stored_options, RetryDecision, RECLAIM_FLOOR};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
+use crate::workflow_engine::graph_shape_sweep::{sweep_graph_shapes, GraphShapeSweepPosition};
 
 pub mod failure_log;
 pub mod owner_gone;
@@ -518,7 +519,8 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
     }
 }
 
-/// Counts and sweep marks produced by [`sweep_operational_tables`].
+/// Counts and sweep marks of the operational sweeps of one pass:
+/// [`sweep_operational_tables`], then the sweep of the graph shapes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OperationalSweepReport {
     pub worker_states_deleted: u64,
@@ -529,6 +531,8 @@ pub struct OperationalSweepReport {
     pub operator_commands_sweep_mark: Option<DateTime<Utc>>,
     pub schedule_fire_refusals_deleted: u64,
     pub expired_keys_deleted: u64,
+    /// The graph shapes that no workflow run named.
+    pub graph_shapes_deleted: u64,
 }
 
 /// Deletes the key rows that [`SWEEP_EXPIRED_KEYS`] names in batches of `batch_size`
@@ -639,7 +643,22 @@ pub async fn sweep_operational_tables(
         operator_commands_sweep_mark,
         schedule_fire_refusals_deleted,
         expired_keys_deleted,
+        graph_shapes_deleted: 0,
     })
+}
+
+/// The operational sweeps of one pass: [`sweep_operational_tables`], then the
+/// unused ones of the next `batch_size` graph shapes from `position` on.
+async fn run_operational_sweeps(
+    pool: &CorePool,
+    log: StatementLog,
+    position: &mut GraphShapeSweepPosition,
+    batch_size: i64,
+) -> Result<OperationalSweepReport, BrokerError> {
+    let mut report = sweep_operational_tables(pool, log, batch_size).await?;
+    let shapes = usize::try_from(batch_size.max(1)).unwrap_or(usize::MAX);
+    report.graph_shapes_deleted = sweep_graph_shapes(pool, log, position, shapes).await?;
+    Ok(report)
 }
 
 /// The deleted count and the sweep mark that the command sweep `statement`
@@ -1258,8 +1277,9 @@ async fn run_closing_steps(
         run.report.partition_maintenance = run.settle(result);
     }
     if run.may_run() {
-        let result =
-            sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await;
+        let position = &mut memory.graph_shape_sweep;
+        let batch = options.operational_sweep_batch;
+        let result = run_operational_sweeps(main_pool, log, position, batch).await;
         run.report.operational_sweep = run.settle(result);
     }
     if !options.run_relay {
@@ -1301,7 +1321,8 @@ async fn run_closing_steps(
 /// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled:
 ///    coverage, close, drop and analyze, each on its own; no gate holds one
 ///    worker's pass apart from another's (each DDL unit tries its own lock)
-/// 8. Operational table retention sweeps ([`sweep_operational_tables`])
+/// 8. Operational table retention sweeps ([`sweep_operational_tables`]) and the
+///    sweep of the graph shapes that no workflow run names
 /// 9. Bounded relay of the held caller commands of the horsies database
 ///    ([`relay_same_db_commands`]) when enabled
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled

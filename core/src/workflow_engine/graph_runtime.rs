@@ -91,10 +91,13 @@ static LOCK_SHAPE_ALLOC_EXCL: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+// The digest too: the shape sweep deletes a shape that no run names, and the id of
+// the newest shape is free again then, for another graph.
 static VERIFY_GRAPH_SHAPE_EXISTS: TypedStatement = TypedStatement::new(
     "graph_shapes_verify_exists",
-    "SELECT shape_id FROM horsies.horsies_graph_shapes WHERE shape_id = $1",
-    &[ParameterType::Int4],
+    "SELECT shape_id FROM horsies.horsies_graph_shapes \
+     WHERE shape_id = $1 AND shape_digest = $2",
+    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
@@ -1252,10 +1255,17 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 .waits_for
                 .as_ref()
                 .map_or_else(HashSet::new, GraphJoinTree::leaf_step_seqs);
-            // The expansion walks every Join node below the node: only a node with bindings reads it.
-            let expanded_join_deps = match bindings.is_empty() {
-                true => HashSet::new(),
-                false => expanded_join_members(&direct_deps, &node_by_seq),
+            // One walk of the join tree answers every binding of the node; only a node with
+            // bindings needs it.
+            let tree_facts = match (&node.waits_for, bindings.is_empty()) {
+                (Some(tree), false) => Some(guarantees.facts_of(tree)),
+                (Some(_), true) | (None, _) => None,
+            };
+            // A dependency, itself or through the Join nodes that the node waits for.
+            let is_reached = |src: i32| {
+                tree_facts
+                    .as_ref()
+                    .is_some_and(|facts| guarantees.reaches(facts, src))
             };
 
             let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
@@ -1285,10 +1295,11 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     };
                     if binding.requires_succeeded() {
                         let produces = source.kind.produces_value();
-                        let is_dependency =
-                            direct_deps.contains(&src) || expanded_join_deps.contains(&src);
+                        let is_dependency = is_reached(src);
                         let guarantee = match (produces, is_dependency) {
-                            (true, true) => Some(node_guarantees_step(&mut guarantees, node, src)),
+                            (true, true) => tree_facts
+                                .as_ref()
+                                .map(|facts| guarantees.guarantee(facts, src)),
                             (false, _) | (true, false) => None,
                         };
                         let problem = match (produces, is_dependency) {
@@ -1318,9 +1329,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         problems.extend(problem);
                     } else {
                         let allowed = match binding {
-                            NodeInputBinding::JoinOutcomesOf { .. } => {
-                                direct_deps.contains(&src) || expanded_join_deps.contains(&src)
-                            }
+                            NodeInputBinding::JoinOutcomesOf { .. } => is_reached(src),
                             NodeInputBinding::NodeValue { .. }
                             | NodeInputBinding::ValuesOf { .. }
                             | NodeInputBinding::NodeOutcome { .. }
@@ -1376,7 +1385,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
                 Some(_) => {
                     if is_acyclic {
-                        let required = guarantees.tree_guarantees(&bp.end.completes_when, out_seq);
+                        let end_facts = guarantees.facts_of(&bp.end.completes_when);
+                        let required = guarantees.guarantee(&end_facts, out_seq);
                         if required == StepGuarantee::NotGuaranteed {
                             problems.push(GraphValidationProblem::OutputNodeNotRequiredByEndJoin {
                                 output_step_seq: out_seq,
@@ -1393,46 +1403,6 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     } else {
         Err(problems)
     }
-}
-
-/// Whether the `waits_for` tree of `node` guarantees that step `source` has
-/// `Succeeded`. A node with no tree guarantees nothing. Pure.
-fn node_guarantees_step(
-    guarantees: &mut StepGuarantees<'_, '_>,
-    node: &GraphNodeSpec,
-    source: i32,
-) -> StepGuarantee {
-    match &node.waits_for {
-        Some(tree) => guarantees.tree_guarantees(tree, source),
-        None => StepGuarantee::NotGuaranteed,
-    }
-}
-
-/// Expands direct `Join`-node dependencies to their underlying members (for
-/// `join_outcomes_of(...)` validation).
-fn expanded_join_members(
-    direct_deps: &HashSet<i32>,
-    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
-) -> HashSet<i32> {
-    let mut out = HashSet::new();
-    let mut stack: Vec<i32> = direct_deps.iter().copied().collect();
-    let mut seen = HashSet::new();
-    while let Some(seq) = stack.pop() {
-        if !seen.insert(seq) {
-            continue;
-        }
-        if let Some(node) = node_by_seq.get(&seq) {
-            if matches!(node.kind, GraphNodeKind::Join) {
-                if let Some(ref tree) = node.waits_for {
-                    for dep_seq in tree.leaf_step_seqs() {
-                        out.insert(dep_seq);
-                        stack.push(dep_seq);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Offline caller-side `check_inputs` validation: executes `builder`
@@ -1758,8 +1728,10 @@ pub enum ShapePersistOutcome {
 }
 
 /// Finds or inserts `encoded` in `horsies_graph_shapes`, acquires
-/// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies the
-/// row still exists, retrying up to `max_tries` times (`DEFAULT_SHAPE_TRIES`).
+/// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies that the
+/// row still holds this shape, retrying up to `max_tries` times
+/// (`DEFAULT_SHAPE_TRIES`): the shape sweep of the recovery pass can delete it
+/// before the lock.
 ///
 /// Lock order: caller has already locked the workflow run row + `1213354823`
 /// and has NOT yet acquired `1213354828` or locked any in-flight rows.
@@ -1848,7 +1820,11 @@ pub async fn persist_and_lock_graph_shape_in(
         let verified = query_in(
             tx,
             log,
-            &VERIFY_GRAPH_SHAPE_EXISTS.bind().value(&shape_id).finish(),
+            &VERIFY_GRAPH_SHAPE_EXISTS
+                .bind()
+                .value(&shape_id)
+                .value(&encoded.shape_digest)
+                .finish(),
             deadline,
         )
         .await?;

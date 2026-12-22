@@ -6,24 +6,76 @@
 //! hook index as a big-endian `i16`: the `hook` of the API's event, 1-based
 //! like its `step`. The insert writes its feed event in the same statement.
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
+use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
-use crate::workflow_engine::hooks::model::{HookIndex, HookNotStartedCause};
-use crate::workflow_engine::hooks::start::HookStartInput;
+use crate::workflow_engine::hooks::model::{HookIndex, HookNotStartedCause, HookSubject};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 
-/// Writes the event for hook `index` of `input`'s end, in the owner's leaf.
-pub(crate) async fn write_hook_not_started_in(
+/// One hook that started no run, with its cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HookNotStarted {
+    pub subject: HookSubject,
+    pub index: HookIndex,
+    pub cause: HookNotStartedCause,
+}
+
+/// The insert of one event for each element of the arrays, in their order, into
+/// `events_leaf`, with one feed group. It answers the seq of each event.
+fn not_started_events_sql(events_leaf: &str) -> String {
+    format!(
+        "WITH ev AS ( \
+             INSERT INTO horsies.{events_leaf} ( \
+                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, \
+                 operator_reason \
+             ) \
+             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, u.step_seq, $3, \
+                    u.code, $4, int2send(u.hook_index), NULL \
+             FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
+                  WITH ORDINALITY AS u(step_seq, code, hook_index, ord) \
+             ORDER BY u.ord \
+             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
+         ), feed AS ( \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
+                    count(*)::smallint, \
+                    string_agg( \
+                        horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
+                                           ev.code, ev.seq, ev.at, \
+                                           horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint), \
+                                           ev.operator_reason), \
+                        ''::bytea ORDER BY ev.seq) \
+             FROM ev \
+             HAVING count(*) > 0 \
+         ) \
+         SELECT seq FROM ev"
+    )
+}
+
+/// Writes one event for each hook of `hooks`, in their order, in the leaf of
+/// the owner run `owner`, at the time `at`. A statement writes at most
+/// [`FEED_GROUP_EVENTS_MAXIMUM`] events with one feed group. Writes nothing for
+/// no hook.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+///
+/// Panics (defects): the owner run has no leaf while the transaction writes one
+/// of its ends, or the insert answers another count of events.
+pub(crate) async fn write_hooks_not_started_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    input: &HookStartInput<'_>,
-    index: HookIndex,
-    cause: HookNotStartedCause,
+    (owner, at): (WorkflowRunLocation, DateTime<Utc>),
+    hooks: &[HookNotStarted],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let owner = input.owner.run;
+    if hooks.is_empty() {
+        return Ok(());
+    }
     let Some(leaves) = workflow_run_leaves_in(tx, log, owner, deadline).await? else {
         panic!(
             "end hook not started: workflow run {} has no leaf while this transaction writes its \
@@ -31,63 +83,48 @@ pub(crate) async fn write_hook_not_started_in(
             owner.workflow_run_id
         );
     };
-    let sql = format!(
-        "WITH ev AS ( \
-             INSERT INTO horsies.{leaf} ( \
-                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, \
-                 operator_reason \
-             ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, \
-                 int2send($7), NULL \
-             ) \
-             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
-         ), feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
-                    1::smallint, \
-                    horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
-                                       ev.code, ev.seq, ev.at, \
-                                       horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint), \
-                                       ev.operator_reason) \
-             FROM ev \
-         ) \
-         SELECT seq FROM ev",
-        leaf = leaves.events
-    );
+    let sql = not_started_events_sql(&leaves.events);
     let kind = WorkflowEventKind::EndHookNotStarted.to_db_code();
-    let code = cause.to_db_code();
-    let step_seq = input.subject.stored_step_seq();
-    let hook_index = index.get();
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        "end_hooks_insert_not_started_event",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Timestamptz,
-            ParameterType::Int4,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int2,
-        ],
-        &[
-            &owner.workflow_run_id,
-            &input.now,
-            &step_seq,
-            &kind,
-            &code,
-            &owner.retention_class_id,
-            &hook_index,
-        ],
-        deadline,
-    )
-    .await?;
-    assert!(
-        !rows.is_empty(),
-        "end hook not started: the event insert of run {} returned no row",
-        owner.workflow_run_id
-    );
+    for chunk in hooks.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        let steps: Vec<Option<i32>> = chunk
+            .iter()
+            .map(|hook| hook.subject.stored_step_seq())
+            .collect();
+        let codes: Vec<i16> = chunk.iter().map(|hook| hook.cause.to_db_code()).collect();
+        let indexes: Vec<i16> = chunk.iter().map(|hook| hook.index.get()).collect();
+        let rows = query_unnamed_in(
+            tx,
+            log,
+            "end_hooks_insert_not_started_events",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Timestamptz,
+                ParameterType::Int2,
+                ParameterType::Int2,
+                ParameterType::Int4Array,
+                ParameterType::Int2Array,
+                ParameterType::Int2Array,
+            ],
+            &[
+                &owner.workflow_run_id,
+                &at,
+                &kind,
+                &owner.retention_class_id,
+                &steps,
+                &codes,
+                &indexes,
+            ],
+            deadline,
+        )
+        .await?;
+        assert!(
+            rows.len() == chunk.len(),
+            "end hook not started: the event insert of run {} wrote {} of {} events",
+            owner.workflow_run_id,
+            rows.len(),
+            chunk.len()
+        );
+    }
     Ok(())
 }

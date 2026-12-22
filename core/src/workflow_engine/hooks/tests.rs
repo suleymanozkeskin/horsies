@@ -170,7 +170,7 @@ pub(super) fn at(h: &GraphTestHarness, run: Uuid) -> WorkflowRunLocation {
 
 /// The registered id of one hook target, through the production path of a
 /// step's end hook (registered on first use).
-async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTargetId {
+pub(super) async fn step_hook_target(h: &GraphTestHarness, spec: &HookTargetSpec) -> HookTargetId {
     let cache = HookTargetCache::new();
     let deadline = h.pool.caller_work_deadline();
     let declared = resolve_end_hook_targets(
@@ -237,7 +237,10 @@ pub(super) async fn hook_workflow_runs(
 }
 
 /// The 'end hook not started' events of `owner`: (step, code, hook index).
-async fn not_started_events(h: &GraphTestHarness, owner: Uuid) -> Vec<(Option<i32>, i16, i16)> {
+pub(super) async fn not_started_events(
+    h: &GraphTestHarness,
+    owner: Uuid,
+) -> Vec<(Option<i32>, i16, i16)> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
@@ -530,7 +533,7 @@ async fn start_once(
     report.starts
 }
 
-fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {
+pub(super) fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {
     HookOwnerRun {
         run: at(h, run),
         root_workflow_run_id: run,

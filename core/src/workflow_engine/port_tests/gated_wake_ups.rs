@@ -15,6 +15,7 @@
 use std::future::Future;
 
 use tokio::sync::mpsc;
+use tokio_postgres::Client;
 
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::SeatEndCode;
@@ -91,6 +92,83 @@ pub(super) async fn overtaken_after_commit<T>(
         }
     });
     answer
+}
+
+/// Runs `wake_up`, and `meanwhile` before its first statement `statement`. Gives
+/// the answer of the wake-up.
+pub(super) async fn overtaken_before<T>(
+    statement: &'static str,
+    wake_up: impl Future<Output = T>,
+    meanwhile: impl Future<Output = ()>,
+) -> T {
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gated = with_step_gate(StepGate::new(WAKE_UP, arrivals), wake_up);
+    let (answer, ()) = tokio::join!(gated, async {
+        let next = loop {
+            let arrival = arrived
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("the wake-up ended and sent no statement {statement}"));
+            if arrival.statement == statement {
+                break arrival;
+            }
+            release(arrival);
+        };
+        meanwhile.await;
+        release(next);
+        while let Some(arrival) = arrived.recv().await {
+            release(arrival);
+        }
+    });
+    answer
+}
+
+/// Runs `wake_up` to its end. Gives its answer and the number of its commits.
+pub(super) async fn with_commits_counted<T>(wake_up: impl Future<Output = T>) -> (T, usize) {
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gated = with_step_gate(StepGate::new(WAKE_UP, arrivals), wake_up);
+    tokio::join!(gated, async {
+        let mut commits = 0;
+        while let Some(arrival) = arrived.recv().await {
+            if arrival.statement == COMMIT_STATEMENT_NAME {
+                commits += 1;
+            }
+            release(arrival);
+        }
+        commits
+    })
+}
+
+/// Runs `wake_up` to its end. Gives its answer and the most advisory locks that one of
+/// its transactions held at its commit, as `observer` saw them.
+pub(super) async fn with_locks_counted<T>(
+    observer: &Client,
+    wake_up: impl Future<Output = T>,
+) -> (T, i64) {
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gated = with_step_gate(StepGate::new(WAKE_UP, arrivals), wake_up);
+    tokio::join!(gated, async {
+        let mut most: i64 = 0;
+        while let Some(arrival) = arrived.recv().await {
+            if arrival.statement == COMMIT_STATEMENT_NAME {
+                most = most.max(advisory_locks_of(observer, arrival.backend_pid).await);
+            }
+            release(arrival);
+        }
+        most
+    })
+}
+
+/// The advisory locks that the session of `backend_pid` holds.
+async fn advisory_locks_of(observer: &Client, backend_pid: i32) -> i64 {
+    observer
+        .query_one(
+            "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory'",
+            &[&backend_pid],
+        )
+        .await
+        .expect("read the locks of the wake-up")
+        .get(0)
 }
 
 /// Gives the claim of the lost wake-up `begun` back, as the recovery of a lost

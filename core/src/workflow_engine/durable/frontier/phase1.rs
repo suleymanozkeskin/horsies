@@ -890,6 +890,11 @@ async fn apply_step_or_child_end(
             item.seq, item.kind, cx.begun.workflow_run_id
         )));
     };
+    if state.steps[idx].state == DurableStepState::Released {
+        // The run left the child of the step running: this is the first end of the
+        // child, and no duplicate.
+        return Ok(());
+    }
     if state.steps[idx].state.is_ended() {
         return record_duplicate_inbox_item_in(
             tx,
