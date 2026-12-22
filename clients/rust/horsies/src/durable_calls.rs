@@ -13,12 +13,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    render_quarantine_detail, ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer,
-    ContextReply, DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
+    ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer, ContextReply,
+    DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
