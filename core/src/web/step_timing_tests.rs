@@ -37,7 +37,7 @@ fn starts_one_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 async fn harness() -> (GraphTestHarness, Uuid) {
     let config = HarnessConfig::default()
         .with_workflow(durable_spec("dur.timed"))
-        .with_task_options("t.a", retrying_task_options(4, &["FLAKY"]));
+        .with_task_options("t.a", retrying_task_options(4, &["TEMP_ERR"]));
     let h = GraphTestHarness::new(config).await;
     let run = h.start_graph("dur.timed", 1, b"{}").await;
     let _turn = h.durable_turn_of("dur.timed", starts_one_and_waits).await;
@@ -54,12 +54,7 @@ async fn attempt(h: &GraphTestHarness, outcome: TaskHandlerOutcome) {
 }
 
 fn flaky() -> TaskHandlerOutcome {
-    TaskHandlerOutcome::Failed {
-        code: "FLAKY".to_owned(),
-        message: None,
-        data: None,
-        retry_delay: Some(Duration::ZERO),
-    }
+    TaskHandlerOutcome::fail_retry("TEMP_ERR", "try again", Duration::ZERO)
 }
 
 fn ends(body: &Value) -> Vec<Value> {
@@ -99,11 +94,11 @@ async fn each_attempt_of_a_step_has_its_times_and_the_read_a_steady_count() {
         ]
     );
     let attempts = &ended["steps"][0]["attempts"];
-    assert_eq!(attempts[0]["end"]["error_code"], "FLAKY");
+    assert_eq!(attempts[0]["end"]["error_code"], "TEMP_ERR");
     assert_eq!(attempts[2]["end"]["outcome"], "COMPLETED");
     assert!(attempts[2]["began_at"].is_string(), "{ended}");
     assert_eq!(ended["attempts_truncated"], false);
-    assert_eq!((one_retry, two_retries), (0, 0), "the measured count");
+    assert_eq!((one_retry, two_retries), (6, 6));
     h.teardown().await;
 }
 

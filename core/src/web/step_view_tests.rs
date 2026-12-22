@@ -15,7 +15,7 @@ use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::WakeUpEndCode;
 use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
 use crate::workflow_engine::durable::{
-    DurableBodyResult, DurableChildRequest, DurableContext, DurableTaskRequest,
+    DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest, DurableTaskRequest,
 };
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
@@ -43,8 +43,8 @@ fn starts_two_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 fn publishes_and_sleeps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         let _published = ctx.publish("stage", b"1").await?;
-        let an_hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
-        let _ended = ctx.wait_first(&[], WaitUntil::Bound(an_hour)).await?;
+        ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
+            .await?;
         Ok(DurableBodyResult::Completed(b"null".to_vec()))
     })
 }
