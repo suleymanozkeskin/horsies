@@ -216,8 +216,9 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     assert len(spans) == 1, spans
     span = spans[0]
     assert span.attributes['error.type'] == 'TASK_TIMEOUT'
-    assert 'horsies.workflow.node_index' in span.attributes, span.attributes
-    assert span.attributes['horsies.workflow.root_id'] == str(started.run.id._uuid), span.attributes
+    assert span.attributes['horsies.step.seq'] == 1, span.attributes
+    assert 'horsies.workflow.node_index' not in span.attributes, span.attributes
+    assert span.attributes['horsies.workflow.root_id'] == started.run.id.to_text(), span.attributes
 
 
 @pytest.mark.e2e
@@ -392,18 +393,18 @@ def _assert_chain_spans_name_their_nodes(
     spans: dict[str, list[SpanFacts]], *, workflow_id: str, root_id: str
 ) -> None:
     """One span per node, in the three modes; each names the workflow run, its own node and the root run."""
-    node_indexes: list[int] = []
+    step_numbers: list[int] = []
     for name, found in spans.items():
         assert len(found) == 1, (name, found)
         attributes = found[0].attributes
         assert attributes['horsies.workflow.id'] == workflow_id, (name, attributes)
         assert attributes['horsies.workflow.root_id'] == root_id, (name, attributes)
         assert attributes['horsies.attempt.end'] == 'returned', (name, attributes)
-        node_index = attributes['horsies.workflow.node_index']
-        assert isinstance(node_index, int), (name, attributes)
-        node_indexes.append(node_index)
-    first, second, third = (node_indexes[position] for position in range(3))
-    assert first < second < third, node_indexes
+        step_number = attributes['horsies.step.seq']
+        assert isinstance(step_number, int), (name, attributes)
+        assert 'horsies.workflow.node_index' not in attributes, (name, attributes)
+        step_numbers.append(step_number)
+    assert step_numbers == [1, 2, 3], step_numbers
     assert [spans[name][0].attributes['horsies.execution'] for name in _CHAIN_NODES] == [
         'SHARED_THREAD',
         'ISOLATED',
@@ -429,7 +430,7 @@ async def test_each_node_of_a_graph_that_its_children_completed_has_a_span_that_
     finally:
         server.shutdown()
     assert isinstance(out, horsies.Completed), out
-    run_id = str(started.run.id._uuid)
+    run_id = started.run.id.to_text()
     _assert_chain_spans_name_their_nodes(spans, workflow_id=run_id, root_id=run_id)
 
 
@@ -451,7 +452,7 @@ async def test_each_node_of_a_graph_that_a_durable_body_ran_as_a_child_names_the
     finally:
         server.shutdown()
     assert isinstance(out, horsies.Completed), out
-    root_id = str(started.run.id._uuid)
+    root_id = started.run.id.to_text()
     workflow_ids = {found[0].attributes['horsies.workflow.id'] for found in spans.values()}
     assert len(workflow_ids) == 1, workflow_ids
     (graph_id,) = workflow_ids

@@ -104,7 +104,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
       workers.start("notifications:shared_async", { name: "w1" });
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
-        const first = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o1" }));
+        const first = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o1", holdPack: false }));
 
         // guarantee: R18p
         assert.equal(first.kind, "STARTED", JSON.stringify(first));
@@ -129,7 +129,7 @@ describe("product bugs of CTL-05 and HOK-01", () => {
           { bound: harness.STEP_BOUND, what: "o1: slow_hook holds the one place" },
         );
 
-        const second = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o2" }));
+        const second = await harness.whenRangeOpen(() => app.start(prog.orderFlow, { orderId: "o2", holdPack: false }));
 
         // guarantee: R24p
         assert.equal(second.kind, "STARTED", JSON.stringify(second));

@@ -939,8 +939,9 @@ async fn rerun_of(runtime: &TestRuntime, source: Uuid) -> Uuid {
 /// A rerun of a rerun is claimed and runs: the claim reads the first run of its
 /// chain from the row of the run, not from its direct source (which is a rerun
 /// itself). The view of each attempt names what made it: the caller for the
-/// first run, the run it reruns for a rerun; the root origin and the operation
-/// key are those of the first run of the chain.
+/// first run, the run it reruns for a rerun. A rerun starts a new tree, so its
+/// root origin is its own origin; the operation key is the one of the first run
+/// of the chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_origin() {
     use crate::core::task::lineage::{AttemptOrigin, RootOrigin};
@@ -972,37 +973,15 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
             )
         })
         .collect();
-    let task = |id: Uuid| RunId::Task(TaskRunId::new(id));
-    let rerun_of_first = AttemptOrigin::RerunOf {
-        source: task(first),
+    let rerun_of_task = |id: Uuid| AttemptOrigin::RerunOf {
+        source: RunId::Task(TaskRunId::new(id)),
     };
-    let rerun_of_second = AttemptOrigin::RerunOf {
-        source: task(second),
-    };
-    // A rerun starts a new tree, so each rerun is the root of its own tree.
-    let its_own_root = |origin: &AttemptOrigin| RootOrigin::Known(origin.clone());
-    assert_eq!(
-        origins,
-        vec![
-            (
-                first,
-                AttemptOrigin::SentByCaller,
-                its_own_root(&AttemptOrigin::SentByCaller),
-                first
-            ),
-            (
-                second,
-                rerun_of_first.clone(),
-                its_own_root(&rerun_of_first),
-                first
-            ),
-            (
-                third,
-                rerun_of_second.clone(),
-                its_own_root(&rerun_of_second),
-                first
-            ),
-        ]
-    );
+    let expected = [
+        (first, AttemptOrigin::SentByCaller),
+        (second, rerun_of_task(first)),
+        (third, rerun_of_task(second)),
+    ]
+    .map(|(run, origin)| (run, origin.clone(), RootOrigin::Known(origin), first));
+    assert_eq!(origins, expected);
     runtime.close().await.expect("close");
 }

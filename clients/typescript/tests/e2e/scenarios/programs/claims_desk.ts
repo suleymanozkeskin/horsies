@@ -10,9 +10,11 @@
 // `cooperative: false` they never look at it (the stubborn program of the bug test).
 
 import {
+  ChangeOf,
   Duration,
   defineDurableFunction,
   defineSignal,
+  defineTask,
   h,
   implement,
   ok,
@@ -21,13 +23,15 @@ import {
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
+import * as ledger from "../ledger.ts";
 import {
   executionOf,
+  factsOf,
   type Mode,
   type WorkerProfileOptions,
   scenarioDefinitions,
 } from "./common.ts";
-import { gatedTask, type Done, type Label } from "./gated.ts";
+import { gateName, gatedTask, stopRequested, type Done, type Label } from "./gated.ts";
 
 export const EVIDENCE_WINDOW = Duration.minutes(5);
 
@@ -62,6 +66,11 @@ export interface Program {
   readonly assess: TaskDefinition<Label, Done, never>;
   readonly verifyStep: TaskDefinition<Label, Done, never>;
   readonly settle: TaskDefinition<Label, Done, never>;
+  readonly idleWait: DurableFunctionDefinition<Label, Done, never>;
+  readonly watchTask: TaskDefinition<Label, Done, never>;
+  readonly watch: DurableFunctionDefinition<Label, Done, never>;
+  readonly inlineAssess: TaskDefinition<Label, Done, never>;
+  readonly inlineThenSettle: DurableFunctionDefinition<Label, Done, never>;
 }
 
 const programs = new Map<string, Program>();
@@ -79,6 +88,114 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
   const assess = gatedTask("ctl05_assess", "assess", mode, { cooperative });
   const verifyStep = gatedTask("ctl05_verify_step", "verify", mode, { cooperative });
   const settle = gatedTask("ctl05_settle", "settle", mode, { cooperative });
+  const watchTask = gatedTask("ctl05_watch_task", "watch_task", mode, { cooperative });
+
+  const inlineAssess = defineTask({
+    name: "ctl05_inline_assess",
+    input: h.object({ label: h.string() }),
+    output: h.object({ stage: h.string(), label: h.string() }),
+    // An isolated task never runs inline (check code INLINE_STEP_ISOLATION_REFUSED).
+    execution: execution === "ISOLATED" ? "SHARED_ASYNC" : execution,
+    timeout: Duration.seconds(30),
+  });
+
+  const inlineAssessBody = implement(inlineAssess, async (attempt, value) => {
+    await ledger.recordStart("inline_assess", value.label, factsOf(attempt));
+
+    const closed = await ledger.waitGateOrStop(
+      gateName("inline_assess", value.label),
+      () => cooperative && stopRequested(attempt),
+    );
+
+    if (closed !== undefined && closed.kind === "GATE_STOPPED") {
+      return ok({ stage: "inline_assess", label: value.label });
+    }
+
+    if (closed !== undefined) {
+      throw new Error(`inline_assess ${value.label}: the gate ${closed.gate} was never opened`);
+    }
+
+    await ledger.applyEffect("inline_assess", value.label, factsOf(attempt));
+
+    return ok({ stage: "inline_assess", label: value.label });
+  });
+
+  const idleWait = defineDurableFunction({
+    name: "ctl05_idle_wait",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ stage: h.string(), label: h.string() }),
+    execution,
+    deadline: null,
+    signals: [Evidence],
+  });
+
+  const idleWaitBody = implement(idleWait, async (ctx, value) => {
+    const arrived = await ctx.waitFirst([Evidence.arrival({ matchKey: value.label })], {
+      until: EVIDENCE_WINDOW,
+    });
+
+    if (arrived.kind === "FIRST") {
+      return ok({ stage: "idle", label: value.label });
+    }
+
+    throw new Error(`${value.label}: no Evidence within the bound`);
+  });
+
+  const watch = defineDurableFunction({
+    name: "ctl05_watch",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ stage: h.string(), label: h.string() }),
+    execution,
+    deadline: null,
+    waitsOn: [watchTask.definition],
+  });
+
+  const watchBody = implement(watch, async (ctx, value) => {
+    const sent = await ctx.send(watchTask.definition, value);
+
+    if (sent.kind !== "SENT") {
+      throw new Error(`${value.label}: send watch_task ${JSON.stringify(sent)}`);
+    }
+
+    const changed = await ctx.waitFirst([ChangeOf.end(sent.run)], { until: EVIDENCE_WINDOW });
+
+    if (changed.kind !== "FIRST") {
+      throw new Error(`${value.label}: watch wait ${JSON.stringify(changed)}`);
+    }
+
+    return ok({ stage: "watch_task", label: value.label });
+  });
+
+  const inlineThenSettle = defineDurableFunction({
+    name: "ctl05_inline_then_settle",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ stage: h.string(), label: h.string() }),
+    execution,
+    deadline: null,
+  });
+
+  const inlineThenSettleBody = implement(inlineThenSettle, async (ctx, value) => {
+    const first = await ctx.runInlineStep(inlineAssess, value);
+
+    if (first.kind === "NOT_COMPLETED") {
+      return first;
+    }
+
+    const settled = await ctx.runStep(settle.definition, value);
+
+    if (settled.kind === "COMPLETED") {
+      return ok(settled.value);
+    }
+
+    if (settled.kind === "NOT_COMPLETED") {
+      return settled;
+    }
+
+    throw new Error(`${value.label}: settle ended ${JSON.stringify(settled)}`);
+  });
 
   const verify = defineDurableFunction({
     name: "ctl05_verify",
@@ -155,8 +272,8 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
   });
 
   const definitions = scenarioDefinitions({
-    tasks: [assess.body, verifyStep.body, settle.body],
-    workflows: [claimBody, verifyBody],
+    tasks: [assess.body, verifyStep.body, settle.body, watchTask.body, inlineAssessBody],
+    workflows: [claimBody, verifyBody, idleWaitBody, watchBody, inlineThenSettleBody],
   });
 
   const result: Program = {
@@ -168,6 +285,11 @@ export function program(mode: Mode, options: { readonly cooperative?: boolean } 
     assess: assess.definition,
     verifyStep: verifyStep.definition,
     settle: settle.definition,
+    idleWait,
+    watchTask: watchTask.definition,
+    watch,
+    inlineAssess,
+    inlineThenSettle,
   };
 
   programs.set(cacheKey, result);

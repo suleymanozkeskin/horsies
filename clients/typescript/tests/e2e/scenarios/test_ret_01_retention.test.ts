@@ -1,8 +1,10 @@
 // Scenario RET-01: retention under a running live worker with the test clock moved past the class periods.
 //
-// A short task and workflow class drop their fact leaves and replay their key inside the keep window; a forever class
-// keeps its rows and has no range row; an open child keeps its workflow family range pinned and health reports it; a
-// reader transaction leaves the detach pending at its bound while the worker still completes a task.
+// A short task and workflow class drop their fact leaves and replay their keys inside the keep window; a forever class
+// keeps its rows and has no range row; an open child keeps its workflow family range pinned, health reports it and the
+// purge of the pinned leaf keeps the whole tree of the child; a reader transaction leaves the detach pending at its
+// bound while the worker sends, claims and ends tasks and a new reader reads. A second test reads each record inside and
+// past its class period: the default period, a longer period, forever.
 
 import assert from "node:assert/strict";
 import { test } from "bun:test";
@@ -16,10 +18,38 @@ import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import { Go, KEY_KEEP, program } from "./programs/retention.ts";
+import { Go, KEY_KEEP, program, type Program, type RetIn, type RetOut } from "./programs/retention.ts";
+import { program as periodsProgram, type PeriodIn, type PeriodOut } from "./programs/retention_periods.ts";
 
 const LOCATOR = "retention:shared_async";
+const PERIODS_LOCATOR = "retention_periods:shared_async";
 const RETENTION_CHECK_BOUND = H.Duration.seconds(90);
+
+// The default retention of the public promise (spec/model/definitions.toml, `default_retention`).
+const DEFAULT_PERIOD_DAYS = 7;
+
+// `horsies_retention_classes.kind` of a class with a period (forever is 2).
+const PERIOD_CLASS_KIND = 1;
+
+// The ranges of one pass detach and drop one after the other; this is far above the time of the few ranges of the test.
+const DROP_PASS_SETTLE_MS = 2_000;
+
+// The lock timeout of a partition detach (`DETACH_STATEMENT_TIMEOUT_MICROS` of the core).
+const DETACH_LOCK_TIMEOUT_MS = 5_000;
+
+// The time from the end of a lock wait until a poll reads it, on a loaded host.
+const DETACH_END_MARGIN_MS = 2_000;
+
+// A send, or an end write, that waits behind the detach waits for up to the 5 s lock timeout. This bound is well below
+// that, and well above a send-to-end time of a task with an empty body (below 1 s).
+const NOT_DELAYED_BOUND_MS = 2_000;
+
+// The send times after the first read of the waiting detach: all three are inside its 5 s lock timeout.
+const SEND_OFFSETS_MS = [0, 1_000, 2_000] as const;
+const READER_LOCK_TIMEOUT = "500ms";
+
+// A purge pass runs at most once in 60 s, at the end of a maintenance pass that runs every 30 s.
+const PURGE_BOUND = H.Duration.seconds(150);
 
 async function withClient<T>(url: string, body: (client: Client) => Promise<T>): Promise<T> {
   const client = new Client({ connectionString: url });
@@ -70,6 +100,24 @@ async function rangeState(url: string, rangeId: number): Promise<readonly [numbe
     const found = row.rows[0] as { readonly state: unknown; readonly purged: unknown };
 
     return [Number(found.state), Boolean(found.purged)];
+  });
+}
+
+/** The class, the period, the state and the times of a range beside the database time: what decides its drop. */
+async function rangeFacts(url: string, rangeId: number): Promise<string> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT r.retention_class_id, c.period_days, r.state, horsies.horsies_uuid_time(r.lower_id)::text AS lower_at,"
+        + " horsies.horsies_uuid_time(r.upper_id)::text AS upper_at, r.closed_at::text, r.purged_at::text,"
+        + " r.dropped_at::text, horsies.horsies_now()::text AS database_time"
+        + " FROM horsies.horsies_partition_ranges r JOIN horsies.horsies_retention_classes c USING (retention_class_id)"
+        + " WHERE r.range_id = $1",
+      [rangeId],
+    );
+
+    assert.ok(row.rows.length > 0, String(rangeId));
+
+    return `range ${String(rangeId)}: ${JSON.stringify(row.rows[0])}`;
   });
 }
 
@@ -147,6 +195,104 @@ async function foreverRangeCount(url: string, classId: number): Promise<number> 
 
     return Number((row.rows[0] as { readonly n: unknown }).n);
   });
+}
+
+/** One detach statement of a task run leaf that waits for a lock, as the server shows it. */
+interface DetachRequest {
+  readonly key: string;
+  readonly classId: number;
+}
+
+/** The detach statements of task run leaves that have a lock request in `pg_locks` that is not granted. */
+async function waitingDetaches(url: string): Promise<DetachRequest[]> {
+  return await withClient(url, async (client) => {
+    const rows = await client.query(
+      "SELECT a.pid, a.query_start::text AS started, a.query FROM pg_stat_activity a "
+        + "WHERE a.datname = current_database() AND a.query LIKE '%horsies_task_runs_c%DETACH PARTITION%' "
+        + "AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted)",
+    );
+
+    const found: DetachRequest[] = [];
+
+    for (const row of rows.rows as { readonly pid: unknown; readonly started: unknown; readonly query: unknown }[]) {
+      const parent = /horsies_task_runs_c(\d+) DETACH PARTITION/.exec(String(row.query));
+
+      if (parent !== null) {
+        found.push({ key: `${String(row.pid)} ${String(row.started)}`, classId: Number(parent[1]) });
+      }
+    }
+
+    return found;
+  });
+}
+
+async function detachWaits(url: string, request: DetachRequest): Promise<boolean> {
+  return (await waitingDetaches(url)).some((waiting) => waiting.key === request.key);
+}
+
+/** The count of task run rows as a new session reads it, or the lock refusal of the server. */
+async function readTaskRunsUnderALockTimeout(url: string): Promise<number | string> {
+  return await withClient(url, async (client) => {
+    await client.query(`SET lock_timeout = '${READER_LOCK_TIMEOUT}'`);
+
+    try {
+      const row = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+
+      return Number((row.rows[0] as { readonly n: unknown }).n);
+    } catch (refused) {
+      // 55P03 is `lock_not_available`.
+      if ((refused as { readonly code?: unknown }).code !== "55P03") {
+        throw refused;
+      }
+
+      return String(refused);
+    }
+  });
+}
+
+async function sleep(milliseconds: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/** Send the quick task `afterMs` after this call, and give the time from the send to the end of its run. */
+async function sendToEnd(
+  app: H.Horsies,
+  prog: Program,
+  label: string,
+  retention: H.Retention,
+  afterMs: number,
+): Promise<number> {
+  await sleep(afterMs);
+  const began = performance.now();
+  const sent = await app.send(prog.quickTask, { label }, { retention });
+
+  assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+  if (sent.kind !== "SENT") {
+    throw new Error(JSON.stringify(sent));
+  }
+
+  const end = await helpers.waitForEnd(app, sent.run, { bound: harness.STEP_BOUND });
+
+  assert.deepEqual(end, { kind: "COMPLETED", value: { label } satisfies RetOut }, JSON.stringify(end));
+
+  return performance.now() - began;
+}
+
+/** Open the gate of the probe body, and give the time from the gate to the end of its run. */
+async function openProbeToEnd(app: H.Horsies, url: string, probeRun: H.TaskRunRef<RetIn, RetOut, never>): Promise<number> {
+  const began = performance.now();
+
+  await ledger.openGate(url, "ret01_probe");
+  const end = await helpers.waitForEnd(app, probeRun, { bound: harness.STEP_BOUND });
+
+  assert.deepEqual(end, { kind: "COMPLETED", value: { label: "during-detach" } }, JSON.stringify(end));
+
+  return performance.now() - began;
+}
+
+async function rowGone(url: string, table: string, runUuid: string): Promise<true | undefined> {
+  return (await rowsOf(url, table, runUuid)) === 0 ? true : undefined;
 }
 
 class ReaderHold {
@@ -239,9 +385,22 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       }
 
       const parentRun = parentStarted.run;
+      const loneStarted = await harness.whenRangeOpen(() => app.start(prog.loneFlow, { label: "lone" }));
+
+      assert.equal(loneStarted.kind, "STARTED", JSON.stringify(loneStarted));
+
+      if (loneStarted.kind !== "STARTED") {
+        return;
+      }
+
+      const loneRun = loneStarted.run;
       const idle = await rt.runUntilIdle({ maxSteps: 1_000 });
 
       assert.equal(idle.kind, "OK", JSON.stringify(idle));
+      assert.deepEqual(
+        await helpers.waitForEnd(app, loneRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "lone" } },
+      );
       assert.deepEqual(
         await helpers.waitForEnd(app, keyedRun, { bound: harness.STEP_BOUND }),
         { kind: "COMPLETED", value: { label: "keyed" } },
@@ -278,6 +437,25 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
           return starts.some((start) => start.key === "during-detach") ? true : undefined;
         },
         { bound: harness.STEP_BOUND, what: "the probe task body standing at its gate" },
+      );
+
+      const taskWhen = H.Once("ret01-task-key", { keep: KEY_KEEP });
+
+      const keyedTaskSent = await harness.whenRangeOpen(() =>
+        app.sendKeyed(prog.keyedTask, { label: "keyed-task" }, { key: taskWhen })
+      );
+
+      assert.ok(keyedTaskSent.kind === "SENT" && !keyedTaskSent.alreadySent, JSON.stringify(keyedTaskSent));
+
+      if (keyedTaskSent.kind !== "SENT") {
+        return;
+      }
+
+      const keyedTaskRun = keyedTaskSent.run;
+
+      assert.deepEqual(
+        await helpers.waitForEnd(app, keyedTaskRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "keyed-task" } },
       );
 
       const heldChild = await harness.waitUntil(
@@ -324,6 +502,11 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       const [childClass, childRange] = await rangeOf(url, "horsies_workflow_runs", childUuid);
       const foreverClass = await classOf(url, "horsies_task_runs", foreverUuid);
 
+      const loneUuid = workflowRunIdToUuid(loneRun.id);
+      const keyedTaskUuid = taskRunIdToUuid(keyedTaskRun.id);
+
+      assert.deepEqual(await rangeOf(url, "horsies_task_runs", keyedTaskUuid), [taskClass, taskRange]);
+      assert.deepEqual(await rangeOf(url, "horsies_workflow_runs", loneUuid), [familyClass, familyRange]);
       // guarantee: H9
       assert.ok(childClass === familyClass && childRange === familyRange, `${String(familyRange)} ${String(childRange)}`);
       assert.deepEqual(await retentionRows(url, familyClass), [1, 1]);
@@ -370,19 +553,90 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
         const advancedMore = await rt.clock.advance(H.Duration.days(15));
 
         assert.equal(advancedMore.kind, "OK", JSON.stringify(advancedMore));
+
+        const request = await harness.waitUntil(async () => (await waitingDetaches(url))[0], {
+          bound: RETENTION_CHECK_BOUND,
+          what: "a detach of a task run leaf that waits for a lock",
+        });
+
+        const seen = performance.now();
+        const read = await readTaskRunsUnderALockTimeout(url);
+
+        // guarantee: H2
+        assert.ok(typeof read === "number", `a new reader was blocked beside the waiting detach: ${String(read)}`);
+
+        const listed = await Promise.race([
+          app.ops.listRuns(H.RunFilter.taskRuns(), { pageSize: 10 }),
+          sleep(NOT_DELAYED_BOUND_MS).then(() => undefined),
+        ]);
+
+        assert.equal(listed?.kind, "FOUND", JSON.stringify(listed));
+
+        // The sends go into the class whose leaf the detach takes out, while its lock request is in the queue.
+        const [, periodDays] = await retentionRows(url, request.classId);
+
+        assert.ok(periodDays !== null, JSON.stringify(request));
+        const detachedClass = H.Retention.days(periodDays);
+
+        assert.ok(await detachWaits(url, request), "the detach request left the queue before the sends");
+
+        const [probeTime, ...sendTimes] = await Promise.all([
+          openProbeToEnd(app, url, probeSent.run),
+          ...SEND_OFFSETS_MS.map((after, number) =>
+            sendToEnd(app, prog, `quick-${String(number)}`, detachedClass, after)
+          ),
+        ]);
+
+        // guarantee: H2
+        assert.ok(
+          Math.max(...sendTimes) < NOT_DELAYED_BOUND_MS,
+          `a send, claim or end waited on the detach: ${JSON.stringify(sendTimes)}`,
+        );
+        assert.ok(probeTime < NOT_DELAYED_BOUND_MS, `the end write of the probe waited on the detach: ${String(probeTime)}`);
+
+        const left = DETACH_LOCK_TIMEOUT_MS + DETACH_END_MARGIN_MS - (performance.now() - seen);
+
+        await harness.waitUntil(async () => ((await detachWaits(url, request)) ? undefined : true), {
+          bound: H.Duration.milliseconds(Math.max(0, Math.round(left))),
+          what: "the end of the detach wait at its lock timeout",
+        });
+        // guarantee: H2
+        assert.equal(await detachWaits(url, request), false, "the detach still waits after its lock timeout");
         await harness.waitUntil(() => stateIs(url, taskRange, 3), {
           bound: RETENTION_CHECK_BOUND,
           what: "the task range marked detaching",
         });
         // guarantee: H2
         assert.equal(await detachPending(url, taskLeaf), true, "the timed-out detach is pending");
-        await ledger.openGate(url, "ret01_probe");
-        const probeEnd = await helpers.waitForEnd(app, probeSent.run, { bound: harness.STEP_BOUND });
-
-        assert.deepEqual(probeEnd, { kind: "COMPLETED", value: { label: "during-detach" } }, JSON.stringify(probeEnd));
+        // The range waits for its detach, and its leaf still holds the row: nothing deletes rows one by one.
+        // guarantee: H1
+        assert.equal(await rowsOf(url, taskLeaf, shortUuid), 1, "the row left its leaf before the detach");
       } finally {
         await reader.release();
       }
+
+      // The purge of the pinned workflow leaf removes the ended tree without a child, row by row. The tree of the
+      // parent has an open child, so its ended root stays past its period.
+      await harness.waitUntil(() => rowGone(url, "horsies_workflow_runs", loneUuid), {
+        bound: PURGE_BOUND,
+        what: "the ended lone run purged from the pinned leaf",
+      });
+      // guarantee: H1
+      assert.equal(await rowsOf(url, "horsies_workflow_runs", loneUuid), 0, "the ended lone run is in the pinned leaf");
+      // guarantee: H9
+      assert.equal(await rowsOf(url, "horsies_workflow_runs", parentUuid), 1, "the parent of an open child was purged");
+      const parentState = await app.state(parentRun);
+
+      assert.equal(parentState.kind, "FOUND", JSON.stringify(parentState));
+
+      if (parentState.kind !== "FOUND") {
+        return;
+      }
+
+      assert.deepEqual(parentState.value.state, { kind: "ENDED", end: "COMPLETED" }, JSON.stringify(parentState));
+      const childState = await app.state(heldChild);
+
+      assert.ok(childState.kind === "FOUND" && childState.value.state.kind === "OPEN", JSON.stringify(childState));
 
       const sentGo = await app.signal(heldChild, Go, { label: "family" }, { matchKey: "family" });
 
@@ -426,6 +680,25 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
         JSON.stringify(replay),
       );
 
+      // The same for a keyed task send: the task record left history with its leaf.
+      assert.equal(await rowsOf(url, "horsies_task_runs", keyedTaskUuid), 0);
+
+      const taskReplay = await harness.whenRangeOpen(() =>
+        app.sendKeyed(prog.keyedTask, { label: "keyed-task" }, { key: taskWhen })
+      );
+
+      // guarantee: S9
+      assert.ok(
+        taskReplay.kind === "SENT"
+        && taskReplay.alreadySent
+        && invariants.isSameId(taskReplay.run.id, keyedTaskRun.id),
+        `the keyed task send did not replay: ${JSON.stringify(taskReplay)}`,
+      );
+      assert.deepEqual(
+        (await ledger.bodyStarts(url, "ret01_keyed_task")).map((start) => start.key),
+        ["keyed-task"],
+      );
+
       const exitCode = await liveWorker.terminate();
 
       assert.equal(exitCode, 0, `${String(exitCode)}: ${liveWorker.logTail()}`);
@@ -438,4 +711,176 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       await rt.close();
     }
   });
-}, 360_000);
+}, 600_000);
+
+/** Wait until the range is dropped, then let the pass that dropped it reach its other ranges. */
+async function dropPassDropped(url: string, rangeId: number, what: string): Promise<void> {
+  await harness.waitUntil(() => stateIs(url, rangeId, 4), { bound: RETENTION_CHECK_BOUND, what });
+  await sleep(DROP_PASS_SETTLE_MS);
+}
+
+test("ret_01_each_record_lives_its_class_period_after_its_range_closes_and_a_forever_record_stays", async () => {
+  await harness.withScenario("ret01_periods", async ({ url, workers }) => {
+    const prog = periodsProgram();
+    const created = await H.TestRuntime.create(prog.definitions, { url });
+
+    assert.equal(created.kind, "OK", JSON.stringify(created));
+
+    if (created.kind !== "OK") {
+      return;
+    }
+
+    const rt = created.value;
+    let worker: harness.WorkerProcess | undefined;
+
+    try {
+      const app = rt.app;
+
+      const sendTask = async (task: H.TaskDefinition<PeriodIn, PeriodOut, never>, label: string) => {
+        const sent = await harness.whenRangeOpen(() => app.send(task, { label }));
+
+        assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+        if (sent.kind !== "SENT") {
+          throw new Error(JSON.stringify(sent));
+        }
+
+        return sent.run;
+      };
+
+      const defaultRun = await sendTask(prog.defaultTask, "default");
+      const twoDayRun = await sendTask(prog.twoDayTask, "two");
+      const monthRun = await sendTask(prog.monthTask, "month");
+      const twentyFiveDayRun = await sendTask(prog.twentyFiveDayTask, "twenty-five");
+      const foreverRun = await sendTask(prog.foreverTask, "forever");
+      const started = await harness.whenRangeOpen(() => app.start(prog.monthFlow, { label: "flow" }));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      const flowRun = started.run;
+      const idle = await rt.runUntilIdle({ maxSteps: 1_000 });
+
+      assert.equal(idle.kind, "OK", JSON.stringify(idle));
+
+      for (
+        const [run, label] of [
+          [defaultRun, "default"],
+          [twoDayRun, "two"],
+          [monthRun, "month"],
+          [twentyFiveDayRun, "twenty-five"],
+          [foreverRun, "forever"],
+        ] as const
+      ) {
+        assert.deepEqual(
+          await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND }),
+          { kind: "COMPLETED", value: { label } },
+        );
+      }
+
+      assert.deepEqual(
+        await helpers.waitForEnd(app, flowRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "flow" } },
+      );
+
+      const defaultUuid = taskRunIdToUuid(defaultRun.id);
+      const monthUuid = taskRunIdToUuid(monthRun.id);
+      const foreverUuid = taskRunIdToUuid(foreverRun.id);
+      const flowUuid = workflowRunIdToUuid(flowRun.id);
+      // An unset retention takes a class with a period, not forever.
+      const defaultClass = await classOf(url, "horsies_task_runs", defaultUuid);
+
+      // guarantee: H14
+      assert.equal((await retentionRows(url, defaultClass))[0], PERIOD_CLASS_KIND, "an unset retention is not a period class");
+      const [, defaultRange] = await rangeOf(url, "horsies_task_runs", defaultUuid);
+      const [, twoDayRange] = await rangeOf(url, "horsies_task_runs", taskRunIdToUuid(twoDayRun.id));
+      const [, monthRange] = await rangeOf(url, "horsies_task_runs", monthUuid);
+      const [, twentyFiveDayRange] = await rangeOf(url, "horsies_task_runs", taskRunIdToUuid(twentyFiveDayRun.id));
+      const [, flowRange] = await rangeOf(url, "horsies_workflow_runs", flowUuid);
+
+      const liveWorker = workers.start(PERIODS_LOCATOR, { name: "w1" });
+
+      worker = liveWorker;
+      await helpersH.liveWorkerId(app, liveWorker.pid);
+
+      const advance = async (days: number) => {
+        const advanced = await rt.clock.advance(H.Duration.days(days));
+
+        assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
+      };
+
+      // Three days: every range with a period is past its upper id and closes, and each record is 3 days old. A range is
+      // dropped a period after that close. A purge may delete the rows of a closed range a period after their end, so
+      // each read of a record that stays comes at an age inside its period.
+      await advance(3);
+
+      for (const rangeId of [defaultRange, twoDayRange, monthRange, twentyFiveDayRange, flowRange]) {
+        await harness.waitUntil(() => stateIs(url, rangeId, 2), {
+          bound: RETENTION_CHECK_BOUND,
+          what: `range ${String(rangeId)} closed`,
+        });
+      }
+
+      // Age 6, 3 days after the close: the 2-day range drops. The default record is inside its 7 days.
+      await advance(3);
+      await dropPassDropped(url, twoDayRange, "the 2-day range dropped");
+      // guarantee: H1
+      assert.equal(
+        await rowsOf(url, "horsies_task_runs", defaultUuid),
+        1,
+        `the default record left inside 7 days: ${await rangeFacts(url, defaultRange)}`,
+      );
+
+      // Age 11, 8 days after the close: past the default period.
+      await advance(5);
+      await harness.waitUntil(() => stateIs(url, defaultRange, 4), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the range of the default record dropped after 7 days",
+      });
+      // guarantee: H1
+      assert.equal(
+        await rowsOf(url, "horsies_task_runs", defaultUuid),
+        0,
+        `the default record is there after 7 days: ${await rangeFacts(url, defaultRange)}`,
+      );
+      // guarantee: H14
+      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1, "the forever record left");
+
+      // Age 29, 26 days after the close: the 25-day range drops. The 30-day task and workflow records are inside theirs.
+      await advance(18);
+      await dropPassDropped(url, twentyFiveDayRange, "the 25-day range dropped");
+      // guarantee: H1
+      assert.equal(
+        await rowsOf(url, "horsies_task_runs", monthUuid),
+        1,
+        `a 30-day task record left inside 30 days: ${await rangeFacts(url, monthRange)}`,
+      );
+      assert.equal((await rangeState(url, monthRange))[0], 2, await rangeFacts(url, monthRange));
+      // guarantee: H9
+      assert.equal(
+        await rowsOf(url, "horsies_workflow_runs", flowUuid),
+        1,
+        `a 30-day workflow run left inside 30 days: ${await rangeFacts(url, flowRange)}`,
+      );
+      assert.equal((await rangeState(url, flowRange))[0], 2, await rangeFacts(url, flowRange));
+      // guarantee: H14
+      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1, "the forever record left");
+      // The record of the unset retention had the default class of 7 days.
+      assert.deepEqual(await retentionRows(url, defaultClass), [PERIOD_CLASS_KIND, DEFAULT_PERIOD_DAYS]);
+
+      const exitCode = await liveWorker.terminate();
+
+      assert.equal(exitCode, 0, `${String(exitCode)}: ${liveWorker.logTail()}`);
+      assert.deepEqual(await liveWorker.leakedChildren(), []);
+    } finally {
+      if (worker !== undefined && worker.alive()) {
+        await worker.terminate();
+      }
+
+      await rt.close();
+    }
+  });
+}, 600_000);

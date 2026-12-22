@@ -8,7 +8,9 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { ofKind, rowsOf } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import { Paid, program, type Done, type OrderRef, type Program } from "./programs/intake.ts";
 
@@ -403,4 +405,228 @@ describe("TXN-01 order intake in the application's own transaction", () => {
       });
     });
   }, 180_000);
+});
+
+/** The setting of the application's own session: its transaction may stay idle while the test calls horsies. (The
+ * scenario database ends a transaction that is idle for two seconds.) */
+const KEEP_THE_TRANSACTION_OPEN = "SET LOCAL idle_in_transaction_session_timeout = 0";
+
+/** `body` inside one application transaction on the database at `url`, committed when `body` returns. */
+async function committed<T>(app: H.Horsies, url: string, body: (tx: H.CallerTransaction<Client>) => Promise<T>): Promise<T> {
+  const connection = new Client({ connectionString: url });
+
+  await connection.connect();
+
+  try {
+    const outcome = await app.inTransaction(connection, async (tx) => {
+      await tx.connection.query(KEEP_THE_TRANSACTION_OPEN);
+
+      return await body(tx);
+    });
+
+    return ofKind(outcome, "COMMITTED", "the application transaction").value;
+  } finally {
+    await connection.end();
+  }
+}
+
+/** The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. horsies serializes
+ * the writers of one run, one key of a run limit and one root start id with such locks. */
+async function advisoryLocksNotShared(url: string, pid: number): Promise<string[]> {
+  const rows = await rowsOf<{ readonly held: string }>(
+    url,
+    "SELECT classid || ':' || objid || ' ' || mode AS held FROM pg_locks "
+      + "WHERE pid = $1 AND locktype = 'advisory' AND mode <> 'ShareLock' ORDER BY 1",
+    [pid],
+  );
+
+  return rows.map((row) => row.held);
+}
+
+/** How many workflow runs of the database no open transaction has locked: `SKIP LOCKED` passes over the others. */
+async function lockableWorkflowRuns(url: string): Promise<number> {
+  const rows = await rowsOf(url, "SELECT 1 FROM horsies.horsies_workflow_runs FOR UPDATE SKIP LOCKED");
+
+  return rows.length;
+}
+
+describe("TXN-01 the application's transaction beside no worker and beside other callers", () => {
+  // No worker process exists when the application commits, so only the application's own transaction can have made the
+  // sent run: it is readable right after the commit, while the held start of the same transaction is not applied. Before
+  // the commit neither exists. The next worker applies the start and runs both.
+  test("txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs", async () => {
+    await harness.withScenario("txn01_no_worker", async ({ url, workers }) => {
+      const prog = program();
+      const first = workers.start("intake:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, first.pid);
+
+        // The first worker opens the id range of today; a send in a caller transaction needs an open range.
+        const probe = await helpersH.startWorkflow(app, prog.invoice, { orderId: "probe" });
+        const probeEnd = await helpers.waitForEnd(app, probe, { bound: STEP_BOUND });
+
+        assert.deepEqual(probeEnd, { kind: "COMPLETED", value: { effect: "invoice", orderId: "probe" } });
+
+        // The process of the only worker ended, and none of its children is left: nothing can apply a held call.
+        first.descendants();
+        assert.equal(await first.terminate(), 0, first.logTail());
+        assert.equal(first.alive(), false);
+        assert.deepEqual(await first.leakedChildren(), []);
+
+        const order: OrderRef = { orderId: "o1" };
+
+        const { sent, held } = await committed(app, url, async (tx) => {
+          const calls = {
+            sent: ofKind(await tx.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
+            held: ofKind(await tx.start(prog.invoice, order), "START_HELD", "o1 started"),
+          };
+
+          for (const unseen of [await app.state(calls.sent.run), await app.state(calls.held.run)]) {
+            const refused = ofKind(unseen, "NOT_READ", "a run is readable before the commit");
+
+            assert.equal(refused.reason.kind, "RUN_NOT_FOUND_MAY_STILL_COMMIT", JSON.stringify(refused));
+          }
+
+          return calls;
+        });
+
+        const visible = await app.state(sent.run);
+        const pending = await app.callAnswer(held.call);
+
+        // guarantee: O22p
+        assert.equal(visible.kind, "FOUND", `the sent run is not readable at the commit: ${JSON.stringify(visible)}`);
+        const read = ofKind(visible, "FOUND", "the sent run");
+
+        assert.ok(read.value.state.kind === "OPEN" && read.value.state.code === "WAITING", JSON.stringify(read));
+        assert.equal(read.value.origin.kind, "SENT_BY_CALLER", JSON.stringify(read));
+        // guarantee: O22p
+        assert.equal(pending.kind, "CALL_NOT_YET_APPLIED", `the held start before any worker ran: ${JSON.stringify(pending)}`);
+        assert.equal((await app.state(held.run)).kind, "NOT_READ");
+
+        const second = workers.start("intake:shared_async", { name: "w2" });
+
+        await harness.liveWorkerId(app, second.pid);
+
+        const started = await answerOf(async () => await app.callAnswer(held.call), "STARTED", "o1: the held start applied");
+
+        assert.ok(sameWorkflowRunRef(started.run, held.run) && !started.alreadyStarted, JSON.stringify(started));
+
+        const sentEnd = await helpers.waitForEnd(app, sent.run, { bound: STEP_BOUND });
+        const startEnd = await helpers.waitForEnd(app, started.run, { bound: STEP_BOUND });
+
+        assert.deepEqual(sentEnd, { kind: "COMPLETED", value: { effect: "confirm", orderId: "o1" } });
+        assert.deepEqual(startEnd, { kind: "COMPLETED", value: { effect: "invoice", orderId: "o1" } });
+        await helpers.checkFreshAppReads(prog.definitions, url, [[sent.run, sentEnd], [started.run, startEnd]]);
+        await invariants.checkEffectsOnce(url, { confirm: new Set(["o1"]), invoice: new Set(["probe", "o1"]) });
+        await invariants.checkBodyStarts(url, [
+          { body: "confirm", key: "o1", count: 1 },
+          { body: "invoice", key: "probe", count: 1 },
+          { body: "invoice", key: "o1", count: 1 },
+        ]);
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
+
+  // The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open. The
+  // calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with the
+  // same key from another connection answer while it is open. After the commit each held call answers what the
+  // concurrent commands left.
+  test("txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and_the_key_that_it_names", async () => {
+    await harness.withScenario("txn01_open_tx", async ({ url, workers }) => {
+      const prog = program();
+      const worker = workers.start("intake:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        const toSignal = await helpersH.startWorkflow(app, prog.fulfil, { orderId: "to-signal" });
+        const toCancel = await helpersH.startWorkflow(app, prog.fulfil, { orderId: "to-cancel" });
+
+        for (const run of [toSignal, toCancel]) {
+          await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: `${run.id.toText()} waits for its Paid signal` });
+        }
+
+        const order: OrderRef = { orderId: "o1" };
+        const key = H.Once("receipt-o1", { keep: H.Duration.hours(1) });
+
+        const { calls, other } = await committed(app, url, async (tx) => {
+          const held = {
+            sent: ofKind(await tx.send(prog.confirmEmail, order), "SENT_ON_COMMIT", "o1 sent"),
+            signalled: ofKind(
+              await tx.signal(toSignal, Paid, { amountCents: 1 }, { matchKey: "to-signal" }), "SIGNAL_HELD", "to-signal",
+            ),
+            cancelled: ofKind(
+              await tx.signal(toCancel, Paid, { amountCents: 1 }, { matchKey: "to-cancel" }), "SIGNAL_HELD", "to-cancel",
+            ),
+            keyed: ofKind(await tx.sendKeyed(prog.sendReceipt, order, { key }), "SEND_HELD", "o1 keyed"),
+            graph: ofKind(await tx.start(prog.invoice, order), "START_HELD", "o1 started"),
+          };
+
+          // The locks of the open transaction, read from another connection.
+          const backend = await tx.connection.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+          const heldAlone = await advisoryLocksNotShared(url, Number(backend.rows[0]?.pid));
+
+          // guarantee: P8-3
+          assert.deepEqual(heldAlone, [], `the open transaction holds locks that stop other writers: ${heldAlone.join(", ")}`);
+          // The two waiting runs are the only workflow runs of the database.
+          const lockable = await lockableWorkflowRuns(url);
+
+          // guarantee: P8-3
+          assert.equal(lockable, 2, `the open transaction locked a row of a waiting run: ${String(lockable)} are free`);
+
+          // Another caller's commands on the same runs and the same key, before the commit.
+          const signalled = await app.signal(toSignal, Paid, { amountCents: 1 }, { matchKey: "to-signal" });
+
+          // guarantee: P8-3
+          assert.equal(signalled.kind, "SIGNALED", `a signal beside the open transaction: ${JSON.stringify(signalled)}`);
+          const cancelled = await app.cancel(toCancel, { runningSteps: "STOP_RUNNING_STEPS", reason: "beside a transaction" });
+
+          assert.equal(cancelled.kind, "APPLIED", `a cancel beside the open transaction: ${JSON.stringify(cancelled)}`);
+          const sentByOther = await app.sendKeyed(prog.sendReceipt, order, { key });
+
+          // guarantee: P8-3
+          assert.equal(sentByOther.kind, "SENT", `a send with the key of the open transaction: ${JSON.stringify(sentByOther)}`);
+          const otherSent = ofKind(sentByOther, "SENT", "the send of the other caller");
+
+          assert.equal(otherSent.alreadySent, false, JSON.stringify(otherSent));
+          assert.deepEqual(
+            await helpers.waitForEnd(app, toSignal, { bound: STEP_BOUND }),
+            { kind: "COMPLETED", value: { effect: "fulfil", orderId: "to-signal" } },
+          );
+          const stopped = await helpers.waitForEnd(app, toCancel, { bound: STEP_BOUND });
+
+          assert.equal(stopped.kind, "NOT_COMPLETED", JSON.stringify(stopped));
+          assert.equal((await app.callAnswer(held.keyed.call)).kind, "CALL_NOT_COMMITTED_YET");
+
+          return { calls: held, other: otherSent };
+        });
+
+        // After the commit: both signals meet an ended run, the keyed send names the run of the other caller.
+        for (const call of [calls.signalled.call, calls.cancelled.call]) {
+          const refused = await answerOf(async () => await app.callAnswer(call), "NOT_SIGNALED", "a held signal answered");
+
+          assert.equal(refused.reason.kind, "RUN_ALREADY_ENDED", JSON.stringify(refused));
+        }
+
+        const replayed = await answerOf(async () => await app.callAnswer(calls.keyed.call), "SENT", "the held keyed send answered");
+
+        assert.ok(replayed.alreadySent && invariants.isSameId(replayed.run.id, other.run.id), JSON.stringify(replayed));
+        const invoiced = await answerOf(async () => await app.callAnswer(calls.graph.call), "STARTED", "the held graph start applied");
+
+        for (const [run, effect] of [[calls.sent.run, "confirm"], [other.run, "receipt"], [invoiced.run, "invoice"]] as const) {
+          assert.deepEqual(
+            await helpers.waitForEnd(app, run, { bound: STEP_BOUND }),
+            { kind: "COMPLETED", value: { effect, orderId: "o1" } },
+          );
+        }
+
+        await invariants.checkEffectsOnce(url, {
+          fulfil: new Set(["to-signal"]), confirm: new Set(["o1"]), receipt: new Set(["o1"]), invoice: new Set(["o1"]),
+        });
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
 });

@@ -92,7 +92,6 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         await wait_for_workers(app, 1)
         url = scenario.url
         paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, reason='the hook run stays unclaimed')
-        # guarantee: X12
         assert isinstance(paused, horsies.Applied), paused
         root = await start_workflow(app, prog.review_case, Label(label=CASE))
         stages = ['score', 'notify', *(['hold_killed', 'hold_left'] if isolated else [])]
@@ -132,6 +131,7 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
             assert isinstance(applied, horsies.Applied), applied
             await wait_cancelled(app, killed_ref, subject='hold_killed')
             assert time.monotonic() - requested_at >= KILL_GRACE.total_seconds(), 'killed before its grace'
+            # guarantee: X12
             assert not process_alive(killed_pid), f'the child process {killed_pid} of hold_killed still runs'
             ledger.open_gate(url, f'hold_killed:{CASE}')
             await check_one_cancelled_attempt(app, killed_ref, subject='hold_killed')
@@ -192,6 +192,49 @@ async def test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made(sc
         inv.check_body_starts(url, starts)
         await inv.check_completed_iff_effect(app, url, root, prog.score_step, prog.score, effect='score', key=CASE)
         await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no_attempt(
+    scenario: Scenario,
+) -> None:
+    from tests.e2e.scenarios.programs import parked_step as ps
+
+    prog = ps.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.parked_step:app_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        blocker = await app.send(prog.blocker, ps.ClaimIn(key='b'))
+        assert isinstance(blocker, horsies.Sent), blocker
+        await wait_body_started(scenario.url, 'blocker', {'b'}, what='blocker holding the only isolated seat')
+        victim = await app.send(prog.step, ps.ClaimIn(key='victim'))
+        assert isinstance(victim, horsies.Sent), victim
+
+        async def victim_claimed() -> bool | None:
+            state = await app.state(victim.run)
+            if (
+                isinstance(state, horsies.Found)
+                and isinstance(state.value.state, horsies.TaskRunOpen)
+                and state.value.state.code is horsies.TaskRunStateCode.CLAIMED
+            ):
+                return True
+            return None
+
+        await wait_until(victim_claimed, bound=STEP_BOUND, what='victim claimed ahead behind blocker')
+        claimed = await inv.attempts(app, victim.run)
+        assert len(claimed) == 1 and isinstance(claimed[0], horsies.AttemptOpen) and claimed[0].began_at is None, claimed
+        cancelled = await app.cancel(victim.run, scope=horsies.CancelScope.ONLY_IF_NOT_RUNNING, reason='cancel claimed')
+        # guarantee: C15
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        await wait_cancelled(app, victim.run, subject='victim')
+        attempts = await inv.attempts(app, victim.run)
+        # guarantee: C15
+        assert len(attempts) == 0, attempts
+        ledger.open_gate(scenario.url, ps.BLOCKER_GATE)
+        assert await wait_end(app, blocker.run) == horsies.Completed(ps.StepDone(key='b'))
+        assert not any(s.body == 'step' and s.key == 'victim' for s in ledger.body_starts(scenario.url))
+        worker.terminate()
 
 
 @pytest.mark.e2e

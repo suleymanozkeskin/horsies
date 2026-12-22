@@ -17,6 +17,7 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -39,6 +40,7 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
 GATE: Final = 'ending_poison'
 LABEL: Final = 'ending'
+FIX_VARIABLE: Final = 'HORSIES_E2E_ENDING_POISON_FIX'
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ def program(mode: Mode) -> Program:
         closed = await ledger.wait_gate_async(GATE)
         if closed is not None:
             raise RuntimeError(f'ending_poison {value.label}: the gate {closed.gate} was never opened')
+        if environment.optional_variable(FIX_VARIABLE) == '1':
+            return horsies.Ok(Done(label=value.label))
         os.kill(os.getpid(), signal.SIGKILL)
         raise RuntimeError('ending_poison: the process outlived its own SIGKILL')
 

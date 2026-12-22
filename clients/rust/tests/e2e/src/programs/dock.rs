@@ -454,6 +454,10 @@ pub fn unload_ref(id: horsies::TaskRunId) -> UnloadRef {
     isolated::Unload::ref_of(id)
 }
 
+pub fn door_hold_ref(id: horsies::TaskRunId) -> DoorHoldRef {
+    isolated::DoorHold::ref_of(id)
+}
+
 pub fn dock_session_ref(id: horsies::WorkflowRunId) -> DockSessionRef {
     isolated::DockSession::ref_of(id)
 }

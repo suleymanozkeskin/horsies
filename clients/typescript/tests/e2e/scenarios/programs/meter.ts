@@ -2,10 +2,12 @@
 //
 // Durable function `meter` version 1 (`max_steps_per_segment` 12) bills each `Usage` signal with the queued step
 // `bill_usage`. Each usage takes three steps: the record of `segment_steps_left()`, the wait and the bill. The body
-// records the steps left before it decides on them, because `segment_steps_left()` counts the steps recorded by now, not
-// the steps before the replay position (see `test_dur_05_repro_...`). When the recorded value is under `ROLL_BELOW`, it
-// runs the inline step `checkpoint` (it stands at the gate `roll`; a lost try is repeated) and returns
-// `ctx.new_segment(meter v2, carried totals)`. Version 2 bills the rest and returns after `TOTAL_USAGES` usages.
+// records the steps left before it decides on them, so its output shows each value. `segment_steps_left()` counts the
+// steps up to the replay position, so every replay reads the same number (see `dur_05_repro_...`). When the recorded
+// value is under `ROLL_BELOW`, it runs the inline step `checkpoint` (it stands at the gate `roll`; a lost try is
+// repeated) and returns `ctx.new_segment(meter v2, carried totals)`. Version 2 records the steps left at its first line,
+// bills the rest and returns after `TOTAL_USAGES` usages. The output holds every recorded value of the steps left, in
+// order.
 //
 // Durable function `greedy` (`max_steps_per_segment` 5) records 8 values and never rolls.
 
@@ -80,12 +82,16 @@ export interface MeterIn {
   readonly customer: string;
   readonly billed: number;
   readonly cents: number;
+  /** The recorded values of `segmentStepsLeft()` in the segments before this one, oldest first. */
+  readonly stepsLeft: readonly number[];
 }
 
 export interface MeterOut {
   readonly customer: string;
   readonly usages: number;
   readonly cents: number;
+  /** The recorded values of `segmentStepsLeft()` in every segment, oldest first. */
+  readonly stepsLeft: readonly number[];
 }
 
 export interface BillIn {
@@ -169,8 +175,8 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
   const meterV2 = defineDurableFunction({
     name: "dur05_meter",
     version: 2,
-    input: h.object({ customer: h.string(), billed: h.int(), cents: h.int() }),
-    output: h.object({ customer: h.string(), usages: h.int(), cents: h.int() }),
+    input: h.object({ customer: h.string(), billed: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
+    output: h.object({ customer: h.string(), usages: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
@@ -180,8 +186,8 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
   const meterV1 = defineDurableFunction({
     name: "dur05_meter",
     version: 1,
-    input: h.object({ customer: h.string(), billed: h.int(), cents: h.int() }),
-    output: h.object({ customer: h.string(), usages: h.int(), cents: h.int() }),
+    input: h.object({ customer: h.string(), billed: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
+    output: h.object({ customer: h.string(), usages: h.int(), cents: h.int(), stepsLeft: h.array(h.int()) }),
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
@@ -235,6 +241,14 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
   const meterV2Body = implement(meterV2, async (ctx, value) => {
     let billed = value.billed;
     let cents = value.cents;
+    const left = ctx.segmentStepsLeft();
+    const recorded = await ctx.record(h.int(), () => left);
+
+    if (recorded.kind !== "OK") {
+      throw new Error(`record refused: ${JSON.stringify(recorded)}`);
+    }
+
+    const stepsLeft = [...value.stepsLeft, recorded.value];
 
     while (billed < TOTAL_USAGES) {
       const first = await ctx.waitFirst([Usage.arrival()], { until: USAGE_WINDOW });
@@ -261,12 +275,13 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
       }
     }
 
-    return ok({ customer: value.customer, usages: billed, cents });
+    return ok({ customer: value.customer, usages: billed, cents, stepsLeft });
   });
 
   const meterV1Body = implement(meterV1, async (ctx, value) => {
     let billed = value.billed;
     let cents = value.cents;
+    const stepsLeft = [...value.stepsLeft];
 
     while (billed < TOTAL_USAGES) {
       const left = ctx.segmentStepsLeft();
@@ -277,6 +292,8 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
       }
 
       const seenLeft = recorded.value;
+
+      stepsLeft.push(seenLeft);
 
       if (seenLeft < ROLL_BELOW) {
         const persistInput = { customer: value.customer };
@@ -297,6 +314,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
             customer: value.customer,
             billed,
             cents,
+            stepsLeft,
           });
 
           if (segment.kind === "OK") {
@@ -337,7 +355,7 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
       }
     }
 
-    return ok({ customer: value.customer, usages: billed, cents });
+    return ok({ customer: value.customer, usages: billed, cents, stepsLeft });
   });
 
   const greedyBody = implement(greedy, async (ctx, _value) => {

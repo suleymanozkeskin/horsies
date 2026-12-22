@@ -21,7 +21,17 @@ import horsies
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.claim_writes import (
+    WriteAnswer,
+    attempt_claim,
+    end_attempt,
+    end_inline_attempt,
+    end_wake_up,
+    inline_attempt,
+    wake_up_claim,
+)
 from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.exit_watch import ExitWatch
 from tests.e2e.scenarios.harness import (
     IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS,
     WORKER_STOP_BOUND,
@@ -38,7 +48,7 @@ from tests.e2e.scenarios.helpers_a import (
     step_numbers_of_kind,
     wait_for_end,
 )
-from tests.e2e.scenarios.mix import task_step_run
+from tests.e2e.scenarios.mix import start_run, task_step_run
 from tests.e2e.scenarios.programs import batch_import
 from tests.e2e.scenarios.programs import ledger_posting as lp
 from tests.e2e.scenarios.programs.common import (
@@ -288,6 +298,12 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         w2 = scenario.workers.start(locator, name='w2')
         w2_id = await live_worker_id(app, w2.pid)
 
+        step_runs = {
+            key: await task_step_run(app, root, number, prog.import_item)
+            for number, key in enumerate(KEYS, start=1)
+        }
+        claims_of_w1 = {key: attempt_claim(scenario.url, run) for key, run in step_runs.items()}
+
         stopped_at = time.monotonic()
         w1.stop_signal(signal.SIGSTOP)
         starts_both = await wait_starts(
@@ -298,16 +314,27 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         assert Counter(start.key for start in starts_both[: len(KEYS)]) == Counter(KEYS), starts_both
         assert Counter(start.key for start in starts_both[len(KEYS) :]) == Counter(KEYS), starts_both
 
+        # The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there
+        # and it is begun, so only the claim fence of horsies can refuse the write.
+        attempts_at_gate = await task_snapshot(app, step_runs)
+        history_at_gate = await inv.history(app, root)
+        answers = {key: end_attempt(scenario.url, claim) for key, claim in claims_of_w1.items()}
+        # guarantee: C20
+        # guarantee: E1
+        # guarantee: RR5
+        assert answers == dict.fromkeys(KEYS, WriteAnswer.LOST_CLAIM), 'the end write of a frozen attempt was not refused'
+        # guarantee: C20
+        # guarantee: E1
+        # guarantee: RR5
+        assert await task_snapshot(app, step_runs) == attempts_at_gate, 'the refused end write changed an attempt'
+        assert await inv.history(app, root) == history_at_gate, 'the refused end write changed the history of the run'
+
         ledger.open_gate(scenario.url, batch_import.IMPORT_GATE)
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
         assert end == horsies.Completed(batch_import.Batched(count=len(KEYS))), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
 
-        step_runs = {
-            key: await task_step_run(app, root, number, prog.import_item)
-            for number, key in enumerate(KEYS, start=1)
-        }
         await check_step_attempts(app, step_runs, w1=w1_id, w2=w2_id)
         inv.check_effects_once(scenario.url, {'import': set(KEYS)})
         inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
@@ -465,6 +492,8 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         first = await wait_until(first_stamp, bound=RECOVERY_BOUND, what='the stamp body of W1 at its gate')
         # guarantee: D09p
         assert first[0].attempt == 1 and first[0].pid in worker_tree_pids(w1)
+        wake_up_of_w1 = wake_up_claim(scenario.url, run)
+        stamp_of_w1 = inline_attempt(scenario.url, wake_up_of_w1, first[0].attempt)
         stopped_at = time.monotonic()
         w1.stop_signal(signal.SIGSTOP)
         w2 = scenario.workers.start(POSTING_LOCATOR, name='w2')
@@ -481,6 +510,21 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         elapsed = time.monotonic() - stopped_at
         assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
+        # The late writes of the frozen wake-up, while W2 holds the wake-up claim inside the retried step: the end of its
+        # inline attempt, then the end of the wake-up itself.
+        history_at_gate = await inv.history(app, run)
+        claim_of_w2 = wake_up_claim(scenario.url, run)
+        attempt_answer = end_inline_attempt(scenario.url, stamp_of_w1)
+        # guarantee: C20
+        # guarantee: RR5
+        assert attempt_answer is WriteAnswer.LOST_CLAIM, 'the end of the lost inline attempt was not refused'
+        wake_up_answer = end_wake_up(scenario.url, wake_up_of_w1)
+        # guarantee: E1
+        # guarantee: RR5
+        assert wake_up_answer is WriteAnswer.LOST_CLAIM, 'the end of the lost wake-up was not refused'
+        # guarantee: E1
+        assert wake_up_claim(scenario.url, run) == claim_of_w2, 'the refused wake-up end changed the claim of W2'
+        assert await inv.history(app, run) == history_at_gate, 'a refused late write changed the history of the run'
         # guarantee: D10p
         assert second.operation_key == first[0].operation_key
         w2_id = await live_worker_id(app, w2.pid)
@@ -712,3 +756,52 @@ async def test_flt_04_health_reads_the_frozen_worker_declared_dead(scenario: Sce
         assert seen == ('state', horsies.WorkerStateCode.DECLARED_DEAD), (
             f'ops.health read {seen} of frozen W1 after its declaration, expected DECLARED_DEAD'
         )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_flt_04_the_task_children_of_a_frozen_worker_stop_before_a_peer_retries_their_work(scenario: Scenario) -> None:
+    """SIGSTOP the worker process alone. Its task children run on with no word from it, so each must stop by itself."""
+    prog = batch_import.program(Mode.ISOLATED)
+    locator = 'tests.e2e.scenarios.programs.batch_import:app_isolated'
+    w1 = scenario.workers.start(locator, name='w1')
+
+    async with open_app(prog.definitions, scenario.url) as app:
+        w1_id = await live_worker_id(app, w1.pid)
+        root = await start_run(app, prog.batch_import, batch_import.BatchIn(batch_import.BATCH_ID, batch_import.ITEMS))
+        starts_w1 = await wait_starts(scenario.url, prior=0, worker=w1, what='six import bodies of W1 at the gate')
+        task_children = {start.pid for start in starts_w1}
+        assert len(task_children) == len(KEYS) and w1.pid not in task_children, starts_w1
+        w2 = scenario.workers.start(locator, name='w2')
+        w2_id = await live_worker_id(app, w2.pid)
+
+        with ExitWatch(scenario.url, task_children) as children:
+            os.kill(w1.pid, signal.SIGSTOP)
+            starts = await wait_starts(
+                scenario.url, prior=len(KEYS), worker=w2, what='six retried import bodies of W2 at the gate'
+            )
+            running = children.still_running()
+        assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the retry'
+        # guarantee: L3
+        assert running == [], f'task children of the frozen W1 ran beside the retry of their work: {running}'
+        first_retry_at = min(start.started_at for start in starts[len(KEYS) :])
+        # guarantee: L3
+        assert children.all_gone_by() <= first_retry_at, (children.all_gone_by(), first_retry_at)
+
+        ledger.open_gate(scenario.url, batch_import.IMPORT_GATE)
+        end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(batch_import.Batched(count=len(KEYS))), end
+        step_runs = {
+            key: await task_step_run(app, root, number, prog.import_item) for number, key in enumerate(KEYS, start=1)
+        }
+        await check_step_attempts(app, step_runs, w1=w1_id, w2=w2_id)
+        inv.check_effects_once(scenario.url, {'import': set(KEYS)})
+        inv.check_body_starts(scenario.url, {('import', key): 2 for key in KEYS})
+        assert ledger.refusals(scenario.url) == [], 'a child of W1 applied an effect after the gate opened'
+
+        w1.stop_signal(signal.SIGCONT)
+        exit_code = await wait_process_exit(w1, bound=WORKER_STOP_BOUND)
+        assert exit_code == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS], (exit_code, w1.log_tail())
+        assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
+        w2_exit = w2.terminate()
+        assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())

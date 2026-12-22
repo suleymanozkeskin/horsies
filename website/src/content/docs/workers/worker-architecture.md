@@ -94,7 +94,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
-| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | The idle wait of a wake-up for quick completions before it releases its seat. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
+| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | The idle wait of a wake-up for quick completions before it releases its seat. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
 | `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |

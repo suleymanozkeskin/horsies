@@ -2,7 +2,8 @@
 
 The short task and workflow classes keep one day, the keyed workflow class two days and the forever task class
 forever. The workflow `ret01_parent` starts `ret01_hold` with `ChildAtParentEnd.KEEP_RUNNING` and ends while its
-child waits for the signal `ret01_go`.
+child waits for the signal `ret01_go`. The workflow `ret01_lone` of the short class has no child: it ends in the
+same range as the parent. The task `ret01_keyed_task` records its start in the ledger.
 """
 
 from __future__ import annotations
@@ -55,6 +56,9 @@ class Program:
     short_task: horsies.Task[RetIn, RetOut, Never]
     forever_task: horsies.Task[RetIn, RetOut, Never]
     probe_task: horsies.Task[RetIn, RetOut, Never]
+    keyed_task: horsies.Task[RetIn, RetOut, Never]
+    quick_task: horsies.Task[RetIn, RetOut, Never]
+    lone_flow: horsies.DurableFunction[RetIn, RetOut, Never]
     keyed_flow: horsies.DurableFunction[RetIn, RetOut, Never]
     hold: horsies.DurableFunction[RetIn, RetOut, Never]
     parent: horsies.DurableFunction[RetIn, RetOut, Never]
@@ -97,6 +101,21 @@ def program() -> Program:
     probe_task = horsies.task(
         'ret01_probe', execution=execution, timeout=GATED_BODY_TIMEOUT, retention=PROBE_CLASS
     )(probe_body)
+
+    async def keyed_body(attempt: horsies.AsyncAttempt, value: RetIn) -> horsies.TaskResult[RetOut]:
+        await ledger.record_start_async('ret01_keyed_task', value.label, facts_of(attempt))
+        return horsies.Ok(RetOut(label=value.label))
+
+    keyed_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': RetIn, 'return': horsies.TaskResult[RetOut]}
+    keyed_task = horsies.task(
+        'ret01_keyed_task', execution=execution, timeout=BODY_TIMEOUT, retention=SHORT
+    )(keyed_body)
+    quick_task = horsies.task(
+        'ret01_quick_task', execution=execution, timeout=BODY_TIMEOUT, retention=PROBE_CLASS
+    )(task_body)
+    lone_flow = horsies.durable_function(
+        'ret01_lone', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT
+    )(flow_body)
     keyed_flow = horsies.durable_function(
         'ret01_keyed_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=KEYED_CLASS
     )(flow_body)
@@ -135,13 +154,17 @@ def program() -> Program:
     )(parent_body)
 
     definitions = horsies.Definitions(
-        tasks=(short_task, forever_task, probe_task), workflows=(keyed_flow, hold, parent)
+        tasks=(short_task, forever_task, probe_task, keyed_task, quick_task),
+        workflows=(keyed_flow, hold, parent, lone_flow),
     )
     return Program(
         definitions=definitions,
         short_task=short_task,
         forever_task=forever_task,
         probe_task=probe_task,
+        keyed_task=keyed_task,
+        quick_task=quick_task,
+        lone_flow=lone_flow,
         keyed_flow=keyed_flow,
         hold=hold,
         parent=parent,

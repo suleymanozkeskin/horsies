@@ -1,7 +1,8 @@
 //! Scenario MOD-05: worker topologies.
 //!
 //! One program with a family per seat mode: a task, a durable function that runs the task as a step, and a graph with the
-//! task as its only node. Three workers serve the program: `isolated_only`, `shared_only` and `mixed`. The topology of a
+//! task as its only node. Three workers serve the program: `isolated_only`, `shared_only` and `mixed`. A fourth,
+//! `shared_only_every_mode`, has the seats of `shared_only` and the definitions of every mode. The topology of a
 //! worker process is selected by the environment variable [`TOPOLOGY_VARIABLE`] (the worker selection carries only the
 //! program and the mode).
 
@@ -36,6 +37,7 @@ pub const TOPOLOGY_VARIABLE: &str = "HORSIES_E2E_TOPOLOGY";
 pub enum Topology {
     IsolatedOnly,
     SharedOnly,
+    SharedOnlyEveryMode,
     Mixed,
 }
 
@@ -44,6 +46,7 @@ impl Topology {
         match text {
             "isolated_only" => Topology::IsolatedOnly,
             "shared_only" => Topology::SharedOnly,
+            "shared_only_every_mode" => Topology::SharedOnlyEveryMode,
             "mixed" => Topology::Mixed,
             other => panic!("{}={other:?} names no topology", TOPOLOGY_VARIABLE),
         }
@@ -53,6 +56,7 @@ impl Topology {
         match self {
             Topology::IsolatedOnly => "isolated-only",
             Topology::SharedOnly => "shared-only",
+            Topology::SharedOnlyEveryMode => "shared-only-every-mode",
             Topology::Mixed => "mixed",
         }
     }
@@ -305,7 +309,9 @@ fn shared_definitions() -> Definitions {
 pub fn definitions(_mode: Mode) -> Definitions {
     match current_topology() {
         Topology::SharedOnly => shared_definitions(),
-        Topology::IsolatedOnly | Topology::Mixed => all_definitions(),
+        Topology::IsolatedOnly | Topology::SharedOnlyEveryMode | Topology::Mixed => {
+            all_definitions()
+        }
     }
 }
 
@@ -318,18 +324,20 @@ pub fn worker(_mode: Mode) -> Worker {
         Topology::IsolatedOnly => Worker::new("mod05-isolated-only")
             .isolated(IsolatedProcesses::new(ISOLATED_ONLY_CHILDREN))
             .workflows(policy()),
-        Topology::SharedOnly => Worker::new("mod05-shared-only")
-            .shared_async(SharedAsyncProcesses::new(shared_spec(
-                1,
-                SHARED_ONLY_SEATS,
-                MAX_DRAIN_TIME,
-            )))
-            .shared_thread(SharedThreadProcesses::new(shared_spec(
-                1,
-                SHARED_ONLY_SEATS,
-                MAX_DRAIN_TIME,
-            )))
-            .workflows(policy()),
+        Topology::SharedOnly | Topology::SharedOnlyEveryMode => {
+            Worker::new(format!("mod05-{}", current_topology().name()))
+                .shared_async(SharedAsyncProcesses::new(shared_spec(
+                    1,
+                    SHARED_ONLY_SEATS,
+                    MAX_DRAIN_TIME,
+                )))
+                .shared_thread(SharedThreadProcesses::new(shared_spec(
+                    1,
+                    SHARED_ONLY_SEATS,
+                    MAX_DRAIN_TIME,
+                )))
+                .workflows(policy())
+        }
         Topology::Mixed => Worker::new("mod05-mixed")
             .isolated(IsolatedProcesses::new(MIXED_SEATS_OF_EACH_MODE))
             .shared_async(SharedAsyncProcesses::new(shared_spec(

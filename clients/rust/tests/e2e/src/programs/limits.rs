@@ -168,6 +168,43 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct TwoSteps;
+            #[horsies::workflow]
+            impl DurableFunction for TwoSteps {
+                const NAME: &'static str = "lim01_two_steps";
+                const VERSION: u16 = 1;
+                type Input = SessionIn;
+                type Output = String;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .waits_on(CallVendor::definition())
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    input: SessionIn,
+                ) -> Result<String, RunStop<NoError>> {
+                    // The first step takes the only place and keeps it at the gate, so the full limit refuses the
+                    // second step.
+                    let first = ctx
+                        .start_step(CallVendor::call(CallIn {
+                            r#ref: format!("{}-first", input.r#ref),
+                            hold: true,
+                        }))
+                        .await;
+                    let second = ctx
+                        .run_step(CallVendor::call(CallIn {
+                            r#ref: format!("{}-second", input.r#ref),
+                            hold: false,
+                        }))
+                        .await;
+                    let _first_ended = ctx.wait_all_list(vec![first]).await;
+                    Ok(code_of(second))
+                }
+            }
+
             pub struct VendorGraph;
             #[horsies::workflow]
             impl Graph for VendorGraph {
@@ -198,6 +235,7 @@ macro_rules! async_program {
                     .durable_function::<VendorSession>()
                     .durable_function::<Orchestrate>()
                     .graph::<VendorGraph>()
+                    .durable_function::<TwoSteps>()
             }
 
             pub fn call_vendor_call(input: CallIn) -> TaskCall<CallIn, String, NoError> {
@@ -218,6 +256,12 @@ macro_rules! async_program {
 
             pub fn vendor_graph_call(input: SessionIn) -> GraphCall<SessionIn, SessionOut> {
                 VendorGraph::call(input)
+            }
+
+            pub fn two_steps_call(
+                input: SessionIn,
+            ) -> DurableFunctionCall<SessionIn, String, NoError> {
+                TwoSteps::call(input)
             }
         }
     };
@@ -279,6 +323,17 @@ pub fn vendor_graph_call(mode: Mode, input: SessionIn) -> GraphCall<SessionIn, S
     match mode {
         Mode::Isolated => isolated::vendor_graph_call(input),
         Mode::SharedAsync => shared_async::vendor_graph_call(input),
+        Mode::SharedThread => panic!("LIM-01 runs on async seats only (isolated and shared_async)"),
+    }
+}
+
+pub fn two_steps_call(
+    mode: Mode,
+    input: SessionIn,
+) -> DurableFunctionCall<SessionIn, String, NoError> {
+    match mode {
+        Mode::Isolated => isolated::two_steps_call(input),
+        Mode::SharedAsync => shared_async::two_steps_call(input),
         Mode::SharedThread => panic!("LIM-01 runs on async seats only (isolated and shared_async)"),
     }
 }

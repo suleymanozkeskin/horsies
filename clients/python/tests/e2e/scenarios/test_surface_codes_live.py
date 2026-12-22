@@ -74,7 +74,7 @@ async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenar
         assert isinstance(big_record, horsies.Found), big_record
         assert isinstance(big_record.value.outcome, horsies.NotCompleted), big_record.value.outcome
         assert isinstance(big_record.value.outcome.reason, horsies.SystemFailure), big_record.value.outcome
-        assert big_record.value.outcome.reason.code is horsies.BuiltInCode.VALUE_TOO_LARGE_TO_RECORD, big_record
+        assert big_record.value.outcome.reason.code is horsies.BuiltInCode.VALUE_TOO_LARGE_TO_RECORD, f'reason of the oversized record: {big_record}'
 
         started = await when_range_open(lambda: app.start(prog.publish_big, sc.Label(label='publish')))
         assert isinstance(started, horsies.Started), started
@@ -109,11 +109,11 @@ class RefusingCodec:
         return data
 
 
-def _deploy_refusal(outcome: object, code: horsies.DeployCode) -> horsies.DeployError:
+def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
     assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.NotCreated)), outcome
     reason = getattr(outcome, 'reason')
     assert isinstance(reason, horsies.DeployError), (reason, outcome)
-    assert reason.code is code, (reason, code)
+    assert reason.code is code, f'{what} {(reason, code)}'
     return reason
 
 
@@ -150,7 +150,7 @@ async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scena
             retention=sc.ABSENT_RETENTION,
         )
         # guarantee: S19
-        assert _deploy_refusal(outcome, horsies.DeployCode.RETENTION_CLASS_NOT_REGISTERED).code is horsies.DeployCode.RETENTION_CLASS_NOT_REGISTERED
+        assert _deploy_refusal(outcome, horsies.DeployCode.RETENTION_CLASS_NOT_REGISTERED).code is horsies.DeployCode.RETENTION_CLASS_NOT_REGISTERED, 'reason of the absent retention: '
 
         outcome = await app.schedules.create(
             'surface_codes_oversize_schedule',
@@ -286,7 +286,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
         assert hook_end == horsies.Completed(sc.Done(label='hook')), hook_end
         hook_state = await app.state(hook_run)
         assert isinstance(hook_state, horsies.Found), hook_state
-        assert hook_state.value.deadline == hook_state.value.due_at + sc.HOOK_DEADLINE, hook_state.value
+        assert hook_state.value.deadline == hook_state.value.due_at + sc.HOOK_DEADLINE, f'deadline of the end hook run: {hook_state.value}'
 
         sent = await when_range_open(lambda: app.send(prog.retry_task, sc.Label(label='retry')))
         assert isinstance(sent, horsies.Sent), sent
@@ -316,7 +316,7 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
             for problem in checked.problems
             if problem.code is horsies.CheckProblemCode.WORKERS_DISAGREE_ON_CLUSTER_SETTINGS
         ]
-        assert len(mismatch) == 1 and 'batches_at_once' in mismatch[0].detail, mismatch
+        assert len(mismatch) == 1 and 'batches_at_once' in mismatch[0].detail, f'cluster settings disagreement: {mismatch}'
 
     checking = horsies.AsyncHorsies.create(
         prog.definitions, database=horsies.Database(url=scenario.url), worker=sc.cluster_worker('checker')
@@ -389,7 +389,7 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(end, horsies.NotCompleted), end
         assert isinstance(end.reason, horsies.SystemFailure), end
         # guarantee: X4
-        assert end.reason.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, end
+        assert end.reason.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, f'cause of the damaged stored options: {end}'
 
         paused = await app.queues.pause(sc.PAUSED_QUEUE.name, reason='hold the wake-up')
         assert isinstance(paused, horsies.Applied), paused
@@ -426,7 +426,7 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(end, horsies.NotCompleted), end
         assert isinstance(end.reason, horsies.DeadlinePassed), end
         # guarantee: R52p
-        assert end.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED, end
+        assert end.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED, f'cause of the run deadline in a paused queue: {end}'
 
         started = await when_range_open(lambda: app.start(prog.limited_holder, sc.Label(label='holder')))
         assert isinstance(started, horsies.Started), started
@@ -494,7 +494,7 @@ async def test_surface_codes_quarantine_reasons_from_missing_definitions_and_dep
             started = await when_range_open(lambda wf=workflow, lbl=label: app.start(wf, sc.Label(label=lbl)))
             assert isinstance(started, horsies.Started), (label, started)
             held = await wait_quarantined(app, started.run, what=f'{label} quarantined its run')
-            assert held.reason is expected_reason, (label, held)
+            assert held.reason is expected_reason, f'quarantine reason of {label}: {(label, held)}'
             if expected_detail is not None:
                 assert expected_detail in held.detail, (label, held)
             await _cancel_quarantined(app, started.run)
@@ -514,7 +514,7 @@ async def test_surface_codes_unregistered_send_quarantines_sent_run_not_in_defin
         assert isinstance(started, horsies.Started), started
         held = await wait_quarantined(app, started.run, what='missing-send quarantined its run')
         try:
-            assert held.reason is horsies.QuarantineReason.SENT_RUN_NOT_IN_DEFINITIONS, held
+            assert held.reason is horsies.QuarantineReason.SENT_RUN_NOT_IN_DEFINITIONS, f'quarantine reason of the unregistered send: {held}'
         finally:
             await _cancel_quarantined(app, started.run)
 
@@ -534,7 +534,7 @@ async def test_surface_codes_wake_up_time_limit_stops_inline_step(
         # guarantee: D68p
         assert inline_end == horsies.Completed(
             sc.Done(label=horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT.value)
-        ), inline_end
+        ), f'end of the inline step over the wake-up limit: {inline_end}'
         inline_steps = [s for s in await inv.steps(app, started.run) if s.kind is horsies.StepKind.INLINE_TASK]
         assert len(inline_steps) == 2, inline_steps
         stopped = await app.step(started.run, inline_steps[1].number, prog.inline_probe)
@@ -615,7 +615,7 @@ async def test_surface_codes_cancel_by_run_reports_cancel_by_run_stop_cause(
             sc.Done(label=horsies.CancelCause.CANCELLED_BY_RUN.value)
         ), by_run_end
         recorded = [e.key for e in ledger.effects(scenario.url) if e.effect == 'stop_cause']
-        assert f'by-run:{horsies.StopCause.TASK_RUN_CANCEL_BY_RUN.value}' in recorded, recorded
+        assert f'by-run:{horsies.StopCause.TASK_RUN_CANCEL_BY_RUN.value}' in recorded, f'stop cause of the cancel by run: {recorded}'
 
 
 @pytest.mark.e2e
@@ -668,7 +668,7 @@ async def test_surface_codes_app_database_outbox_schema_and_value_refusals(scena
                 async with conn.transaction():
                     tx = app.transaction(conn, database=sc.APP_DATABASE_NAME)
                     oversize = await tx.send(prog.echo, sc.Label(label='x' * sc.OVERSIZE_BYTES))
-                    _deploy_refusal(oversize, horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT)
+                    _deploy_refusal(oversize, horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT, 'reason of the oversized outbox send:')
                     raise psycopg.Rollback()
 
             codec_created = horsies.AsyncHorsies.create(
@@ -724,7 +724,7 @@ async def test_surface_codes_absent_cluster_settings_refuses_send(scenario: Scen
 
         async with open_app(prog.definitions, temp_url) as app:
             outcome = await app.send(prog.echo, sc.Label(label='no-cluster-settings'))
-            _deploy_refusal(outcome, horsies.DeployCode.CLUSTER_SETTINGS_NOT_REGISTERED)
+            _deploy_refusal(outcome, horsies.DeployCode.CLUSTER_SETTINGS_NOT_REGISTERED, 'reason of the send with no cluster settings:')
     finally:
         drop_temp_database(admin_url, db_name)
 
@@ -764,5 +764,5 @@ async def test_surface_codes_graph_published_value_and_reused_child_loss(scenari
         lost = await wait_for_end(app, victim.run, bound=STEP_BOUND)
         assert isinstance(lost, horsies.NotCompleted), lost
         assert isinstance(lost.reason, horsies.SystemFailure), lost
-        assert lost.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED, lost
+        assert lost.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED, f'end of the attempt in a dead reused child: {lost}'
         await inv.check_no_stuck_run(app)

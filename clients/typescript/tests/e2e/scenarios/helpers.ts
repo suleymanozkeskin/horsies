@@ -8,10 +8,13 @@ import * as H from "../../../horsies/src/index.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import {
+  POLL_MS,
   STEP_BOUND,
   durationMs,
+  monotonicMs,
   openApp,
   parseProcessTable,
+  sleepMs,
   waitUntil,
 } from "./harness.ts";
 import { microsOf, type Micros } from "./time.ts";
@@ -135,6 +138,33 @@ export async function waitEffectKeys(url: string, effect: string, keys: Iterable
 
 export function openGateFor(url: string, gate: string): Promise<void> {
   return ledger.openGate(url, gate);
+}
+
+/** The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it has
+ * then, for the assertion of the caller. */
+export async function taskStatusWithin(
+  app: H.Horsies,
+  run: invariants.AnyTaskRunRef,
+  code: H.TaskRunStateCode,
+  options: { readonly bound: H.Duration },
+): Promise<H.TaskRunStatus> {
+  const deadline = monotonicMs() + durationMs(options.bound);
+
+  for (;;) {
+    const found = await app.state(run);
+
+    if (found.kind !== "FOUND") {
+      throw new Error(`state of ${run.id.toText()}: ${JSON.stringify(found)}`);
+    }
+
+    const status = found.value.state;
+
+    if ((status.kind === "OPEN" && status.code === code) || monotonicMs() >= deadline) {
+      return status;
+    }
+
+    await sleepMs(POLL_MS);
+  }
 }
 
 export async function openStepOfKind(app: H.Horsies, run: invariants.AnyWorkflowRunRef, kind: H.StepKind): Promise<boolean> {

@@ -24,10 +24,12 @@ import {
   type Worker,
 } from "../../../../horsies/src/index.ts";
 
+import * as ledger from "../ledger.ts";
 import {
   BODY_TIMEOUT,
   RETENTION,
   WORKFLOW_DEADLINE,
+  factsOf,
   mixedWorker,
   scenarioDefinitions,
 } from "./common.ts";
@@ -36,6 +38,13 @@ export const APPROVAL_WINDOW = Duration.seconds(30);
 export const NAP = Duration.seconds(1);
 export const SIGNAL_NAME = "obs04_go";
 export const LIMIT_NAME = "obs04_limit";
+export const HELD_GATE = "obs04_held";
+
+/** An inline step needs a timeout below the wake-up time limit (60 s by default). */
+const HELD_STEP_TIMEOUT = Duration.seconds(45);
+
+/** Far above the scenario: the sleeper is read while it sleeps, and cancelled at the end. */
+export const SLEEPER_SLEEP = Duration.minutes(10);
 export const BAD_LIMIT = RunLimit(LIMIT_NAME, { initialMaxOpen: 1, whenFull: "WAIT" });
 
 export const Go = defineSignal({
@@ -59,6 +68,13 @@ export interface Program {
   readonly child: DurableFunctionDefinition<WorkIn, WorkOut, never>;
   readonly bad: DurableFunctionDefinition<WorkIn, WorkOut, never>;
   readonly segment: DurableFunctionDefinition<WorkIn, WorkOut, never>;
+  /** 3 recorded steps of a segment limit of 5: below the warning level of 4/5. */
+  readonly segmentBelow: DurableFunctionDefinition<WorkIn, WorkOut, never>;
+  /** 4 recorded steps of a segment limit of 5: at the warning level of 4/5. */
+  readonly segmentAt: DurableFunctionDefinition<WorkIn, WorkOut, never>;
+  /** Its inline step stands at the gate `HELD_GATE`, so its wake-up keeps its seat. */
+  readonly held: DurableFunctionDefinition<WorkIn, WorkOut, never>;
+  readonly sleeper: DurableFunctionDefinition<WorkIn, WorkOut, never>;
   readonly step: TaskDefinition<WorkIn, WorkOut, never>;
 }
 
@@ -113,6 +129,92 @@ export function program(): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     maxStepsPerSegment: 4,
+  });
+
+  const countedSteps = (name: string, steps: number) => {
+    const definition = defineDurableFunction({
+      name,
+      version: 1,
+      input: workIn,
+      output: workOut,
+      execution,
+      deadline: WORKFLOW_DEADLINE,
+      retention: RETENTION,
+      maxStepsPerSegment: 5,
+    });
+
+    const body = implement(definition, async (ctx, value) => {
+      for (let index = 0; index < steps; index += 1) {
+        await ctx.now();
+      }
+
+      return ok({ label: value.label });
+    });
+
+    return { definition, body };
+  };
+
+  const segmentBelow = countedSteps("obs04_segment_below", 3);
+  const segmentAt = countedSteps("obs04_segment_at", 4);
+
+  const heldStep = defineTask({
+    name: "obs04_held_step",
+    input: workIn,
+    output: workOut,
+    execution,
+    timeout: HELD_STEP_TIMEOUT,
+    retention: RETENTION,
+  });
+
+  const heldStepBody = implement(heldStep, async (attempt: Attempt, value) => {
+    await ledger.recordStart("obs04_held", value.label, factsOf(attempt));
+    const closed = await ledger.waitGate(HELD_GATE);
+
+    if (closed !== undefined) {
+      throw new Error(`obs04_held ${value.label}: the gate ${closed.gate} was never opened`);
+    }
+
+    return ok({ label: value.label });
+  });
+
+  const held = defineDurableFunction({
+    name: "obs04_held",
+    version: 1,
+    input: workIn,
+    output: workOut,
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const heldBody = implement(held, async (ctx, value) => {
+    const done = await ctx.runInlineStep(heldStep, value);
+
+    if (done.kind === "COMPLETED") {
+      return ok(done.value);
+    }
+
+    if (done.kind === "NOT_COMPLETED") {
+      return done;
+    }
+
+    throw new Error(`obs04_held: step ended ${JSON.stringify(done)}`);
+  });
+
+  const sleeper = defineDurableFunction({
+    name: "obs04_sleeper",
+    version: 1,
+    input: workIn,
+    output: workOut,
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const sleeperBody = implement(sleeper, async (ctx, value) => {
+    await ctx.sleep(SLEEPER_SLEEP);
+
+    return ok({ label: value.label });
   });
 
   const graph = defineGraph({
@@ -195,8 +297,18 @@ export function program(): Program {
   });
 
   const definitions = scenarioDefinitions({
-    tasks: [stepBody],
-    workflows: [graphBody, waitBadBody, childBody, badBody, segmentBody],
+    tasks: [stepBody, heldStepBody],
+    workflows: [
+      graphBody,
+      waitBadBody,
+      childBody,
+      badBody,
+      segmentBody,
+      segmentBelow.body,
+      segmentAt.body,
+      heldBody,
+      sleeperBody,
+    ],
   });
 
   cached = {
@@ -206,6 +318,10 @@ export function program(): Program {
     child,
     bad,
     segment,
+    segmentBelow: segmentBelow.definition,
+    segmentAt: segmentAt.definition,
+    held,
+    sleeper,
     step,
   };
 
@@ -218,4 +334,8 @@ export function workerName(): string {
 
 export function worker(): Worker {
   return mixedWorker("obs04-worker", { isolated: 1, sharedSeats: 4 });
+}
+
+export function oneSeatWorker(): Worker {
+  return mixedWorker("obs04-one-seat", { isolated: 1, sharedSeats: 1 });
 }

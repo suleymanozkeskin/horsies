@@ -3,10 +3,12 @@
 
 Durable function `meter` version 1 (`max_steps_per_segment` 12) bills each `Usage` signal with the queued step
 `bill_usage`. Each usage takes three steps: the record of `segment_steps_left()`, the wait and the bill. The body
-records the steps left before it decides on them, because `segment_steps_left()` counts the steps recorded by now, not
-the steps before the replay position (see `test_dur_05_repro_...`). When the recorded value is under `ROLL_BELOW`, it
-runs the inline step `checkpoint` (it stands at the gate `roll`; a lost try is repeated) and returns
-`ctx.new_segment(meter v2, carried totals)`. Version 2 bills the rest and returns after `TOTAL_USAGES` usages.
+records the steps left before it decides on them, so its output shows each value. `segment_steps_left()` counts the
+steps up to the replay position, so every replay reads the same number (see `test_dur_05_repro_...`). When the recorded
+value is under `ROLL_BELOW`, it runs the inline step `checkpoint` (it stands at the gate `roll`; a lost try is
+repeated) and returns `ctx.new_segment(meter v2, carried totals)`. Version 2 records the steps left at its first line,
+bills the rest and returns after `TOTAL_USAGES` usages. The output holds every recorded value of the steps left, in
+order.
 
 Durable function `greedy` (`max_steps_per_segment` 5) records 8 values and never rolls.
 
@@ -64,6 +66,8 @@ class MeterIn:
     customer: str
     billed: int
     cents: int
+    steps_left: tuple[int, ...]
+    """The recorded values of `segment_steps_left()` in the segments before this one, oldest first."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,8 @@ class MeterOut:
     customer: str
     usages: int
     cents: int
+    steps_left: tuple[int, ...]
+    """The recorded values of `segment_steps_left()` in every segment, oldest first."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +179,12 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
         )
         def meter_v2(ctx: horsies.WorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
+            left = ctx.segment_steps_left()
+            match ctx.record(lambda: left):
+                case horsies.Ok(seen_left):
+                    steps_left = (*value.steps_left, seen_left)
+                case horsies.Err() as refused:
+                    raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
                 match ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
                     case horsies.First(horsies.SignalReceived() as received):
@@ -186,19 +198,19 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 return failed
                     case horsies.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents))
+            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
         @horsies.durable_function(
             'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
         def meter_v1(ctx: horsies.WorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
-            billed, cents = value.billed, value.cents
+            billed, cents, steps_left = value.billed, value.cents, list(value.steps_left)
             while billed < TOTAL_USAGES:
                 left = ctx.segment_steps_left()
                 match ctx.record(lambda: left):
                     case horsies.Ok(seen_left):
-                        pass
+                        steps_left.append(seen_left)
                     case horsies.Err() as refused:
                         raise AssertionError(f'record refused: {refused}')
                 if seen_left < ROLL_BELOW:
@@ -211,7 +223,10 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 outcome = ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     match outcome:
                         case horsies.Completed():
-                            match ctx.new_segment(meter_v2, MeterIn(customer=value.customer, billed=billed, cents=cents)):
+                            carried = MeterIn(
+                                customer=value.customer, billed=billed, cents=cents, steps_left=tuple(steps_left)
+                            )
+                            match ctx.new_segment(meter_v2, carried):
                                 case horsies.Ok(segment):
                                     return segment
                                 case horsies.Err() as refused_roll:
@@ -230,7 +245,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 return failed
                     case horsies.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents))
+            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
         @horsies.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
@@ -257,6 +272,12 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
         )
         async def meter_v2(ctx: horsies.AsyncWorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
+            left = ctx.segment_steps_left()
+            match await ctx.record(lambda: left):
+                case horsies.Ok(seen_left):
+                    steps_left = (*value.steps_left, seen_left)
+                case horsies.Err() as refused:
+                    raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
                 match await ctx.wait_first(Usage.arrival(), until=USAGE_WINDOW):
                     case horsies.First(horsies.SignalReceived() as received):
@@ -270,19 +291,19 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 return failed
                     case horsies.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents))
+            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
         @horsies.durable_function(
             'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
         async def meter_v1(ctx: horsies.AsyncWorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
-            billed, cents = value.billed, value.cents
+            billed, cents, steps_left = value.billed, value.cents, list(value.steps_left)
             while billed < TOTAL_USAGES:
                 left = ctx.segment_steps_left()
                 match await ctx.record(lambda: left):
                     case horsies.Ok(seen_left):
-                        pass
+                        steps_left.append(seen_left)
                     case horsies.Err() as refused:
                         raise AssertionError(f'record refused: {refused}')
                 if seen_left < ROLL_BELOW:
@@ -295,7 +316,10 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 outcome = await ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     match outcome:
                         case horsies.Completed():
-                            match ctx.new_segment(meter_v2, MeterIn(customer=value.customer, billed=billed, cents=cents)):
+                            carried = MeterIn(
+                                customer=value.customer, billed=billed, cents=cents, steps_left=tuple(steps_left)
+                            )
+                            match ctx.new_segment(meter_v2, carried):
                                 case horsies.Ok(segment):
                                     return segment
                                 case horsies.Err() as refused_roll:
@@ -314,7 +338,7 @@ def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
                                 return failed
                     case horsies.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents))
+            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
         @horsies.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,

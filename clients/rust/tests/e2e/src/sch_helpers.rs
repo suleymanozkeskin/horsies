@@ -182,6 +182,16 @@ pub async fn check_catch_up<W>(
             "{subject}: the catch-up fire times {times:?} are not consecutive by {step}"
         );
     }
+    // The block holds the newest missed fire times: the first regular fire is one step after it.
+    let regular = fires_after
+        .get(block_len)
+        .unwrap_or_else(|| panic!("{subject}: no regular fire follows the block: {fires_after:?}"));
+    // guarantee: SC9
+    assert_eq!(
+        regular.fire_time - times[block_len - 1],
+        step,
+        "{subject}: gap after the catch-up block: {fires_after:?}"
+    );
     let step_us = step.num_microseconds().expect("a positive step");
     let diff_us = (times[0] - last_before).num_microseconds().expect("a diff");
     let missed_before_block = diff_us / step_us - 1;
@@ -190,6 +200,8 @@ pub async fn check_catch_up<W>(
         "{subject}: the first catch-up fire {} follows {last_before}: nothing skipped",
         times[0]
     );
+    // Oldest first: the first run that the catch-up makes records the skipped count, so it is the oldest fire.
+    // guarantee: SC9
     assert_eq!(
         i64::from(fires_after[0].skipped_before),
         missed_before_block,

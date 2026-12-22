@@ -3,7 +3,7 @@
 // wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 
@@ -19,6 +19,7 @@ import * as mix from "./mix.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import {
   HELPER_FOLDER_VARIABLE,
+  HELPER_LIFETIME_MS,
   KILL_GATE,
   KILLING_PAGE,
   NODES_PER_SHEET,
@@ -80,6 +81,13 @@ interface BodyRun {
   readonly key: string;
   readonly run: invariants.AnyTaskRunRef;
 }
+
+/**
+ * The most from the kill of a child to the end of its attempts. The worker sees the exit at once, then reads the channel
+ * of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of core/src/worker/executor/supervisor/channel.rs); the
+ * helper holds that channel open. 3 s more cover the write of the end on a loaded host.
+ */
+const DEAD_CHILD_END_BOUND_MS = 8_000;
 
 async function bodyRuns(
   app: H.Horsies,
@@ -187,6 +195,38 @@ describe("MOD-01 render jobs", () => {
 
           await ledger.openGate(url, KILL_GATE);
           const lost = lostWithTheChild(mode);
+          // With no watch of the exit, the death shows only when the helper ends: this wait is longer than its life.
+          const firstEnds: [string, H.AttemptEnded][] = [];
+
+          for (const label of lost) {
+            const run = helpersH.must(runs.get(label), `${label}: missing run`).run;
+
+            const ended = await harness.waitUntil(
+              async () => {
+                const [first] = await invariants.attempts(app, run);
+
+                return first?.kind === "ENDED" ? first : undefined;
+              },
+              { bound: H.Duration.seconds(HELPER_LIFETIME_MS / 1_000 + 60), what: `the end of the first attempt of ${label}` },
+            );
+
+            firstEnds.push([label, ended]);
+          }
+
+          const markers = helpersJ.helperPids(helpersFolder);
+          const markerName = String(helpersH.must(markers[0], "no helper marker"));
+          const marker = readFileSync(path.join(helpersFolder, markerName), "utf8").split("\n");
+          const killedAt = Number(helpersH.must(marker[1], "the marker holds no kill time"));
+
+          for (const [label, ended] of firstEnds) {
+            // The helper holds the channel of the dead child open, so only the exit of the child can end the attempt
+            // before the helper ends.
+            // guarantee: R14
+            assert.ok(
+              ended.end.endedAt.getTime() - killedAt < DEAD_CHILD_END_BOUND_MS,
+              `exit of the child seen at once: ${label}: killed at ${String(killedAt)}, ${JSON.stringify(ended)}`,
+            );
+          }
 
           for (const [body, key] of keys) {
             await mix.waitBodyStarts(url, body, key, lost.has(keyLabel(body, key)) ? 2 : 1);
@@ -196,7 +236,6 @@ describe("MOD-01 render jobs", () => {
 
           assert.equal(helper.length, 1, `one helper process was forked: ${JSON.stringify(helper)}`);
           const helperPid = helpersH.must(helper[0], "missing helper pid");
-
           // The helper lives for HELPER_LIFETIME and holds the descriptors of the dead child: the retry started within
           // DEATH_BOUND, so the death was found by the child's exit, not by the end of its pipes. The worker then ends
           // the whole session of the dead child, the helper with it.
@@ -285,7 +324,9 @@ describe("MOD-01 render jobs", () => {
 
             if (lost.has(keyLabel(body, key))) {
               assert.equal(attempts.length, 2, `${key}: ${JSON.stringify(attempts)}`);
-              checkFirstAttemptEnd(mode, key, helpersH.must(attempts[0], `${key}: missing first attempt`), workerId);
+              const first = helpersH.must(attempts[0], `${key}: missing first attempt`);
+
+              checkFirstAttemptEnd(mode, key, first, workerId);
             } else {
               assert.equal(attempts.length, 1, `${key}: a body that no death touched has ${JSON.stringify(attempts)}`);
             }

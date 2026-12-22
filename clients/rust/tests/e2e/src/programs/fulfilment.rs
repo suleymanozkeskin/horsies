@@ -1307,6 +1307,11 @@ pub fn fulfil_order_ref(id: horsies::WorkflowRunId) -> FulfilOrderRef {
     isolated::FulfilOrder::ref_of(id)
 }
 
+/// A start of the pack graph; its name and its input are the same in each plan.
+pub fn pack_order_call(input: PackIn) -> GraphCall<PackIn, Packed> {
+    isolated::PackOrder::call(input)
+}
+
 pub fn pack_order_ref(id: horsies::WorkflowRunId) -> PackOrderRef {
     isolated::PackOrder::ref_of(id)
 }

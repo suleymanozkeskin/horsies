@@ -126,6 +126,20 @@ async def async_stop_aware(attempt: horsies.AsyncAttempt, value: Hold) -> horsie
     return await async_stop_aware_body(attempt, value)
 
 
+@_async_task('s2_async_ignores_stop', 60, cancel_grace=timedelta(seconds=1))
+async def async_ignores_stop(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[str]:
+    """Never reads `stop_request()`: one await of `seconds`. A cancel at that await writes `<label>:saw_cancel:<time>`."""
+    _ = attempt
+    append_line(value.path, f'{value.label}:start:{time.time()}')
+    try:
+        await asyncio.sleep(value.seconds)
+    except asyncio.CancelledError:
+        append_line(value.path, f'{value.label}:saw_cancel:{time.time()}')
+        raise
+    append_line(value.path, f'{value.label}:end:{time.time()}')
+    return horsies.Ok(value.label)
+
+
 @_async_task('s2_async_hold', 60)
 async def async_hold(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[str]:
     """Waits `seconds` and polls `stop_request()`; the result is `<label>` plus every cause that it saw."""
@@ -262,7 +276,7 @@ def isolated_quick(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[i
 
 S2_DEFS = horsies.Definitions(
     tasks=(
-        thread_hold, thread_times_out, thread_raises, async_raises, isolated_stop_aware, async_stop_aware, async_hold, *SHARED_LEFT, *ISOLATED_LEFT, thread_quick, async_quick,
+        thread_hold, thread_times_out, thread_raises, async_raises, isolated_stop_aware, async_stop_aware, async_hold, async_ignores_stop, *SHARED_LEFT, *ISOLATED_LEFT, thread_quick, async_quick,
         isolated_quick,
     ),
 )

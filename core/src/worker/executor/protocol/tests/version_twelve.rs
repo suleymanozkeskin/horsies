@@ -10,11 +10,11 @@ use super::*;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::ExecutionMode;
-use crate::events::RunTrace;
+use crate::events::{RunTrace, StepNumber};
 use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
 use crate::worker::executor::protocol::{
     NoticeBatch, NoticeCountOutOfBounds, NoticeForwarding, RunWorkflow, StoredNoticeCountRefused,
-    WorkerEndedSpanFrame, WorkflowNodeIndex,
+    WorkerEndedSpanFrame,
 };
 
 fn packed_event(number: i64) -> PackedEvent {
@@ -149,7 +149,7 @@ fn span_frame() -> WorkerEndedSpanFrame {
         trace: carrier_trace(),
         workflow: RunWorkflow::InWorkflow {
             workflow_id: Uuid::from_u128(0x61),
-            node_index: WorkflowNodeIndex::try_from(3).unwrap(),
+            step_seq: StepNumber::try_from(3).unwrap(),
             root_workflow_id: Uuid::from_u128(0x62),
         },
     }
@@ -169,7 +169,7 @@ fn the_worker_ended_span_frame_has_its_pinned_bytes() {
                 r#""ended_at":"2023-11-14T22:13:50.500654321Z","#,
                 r#""trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"#,
                 r#""workflow":{"kind":"in_workflow","workflow_id":"00000000-0000-0000-0000-000000000061","#,
-                r#""node_index":3,"root_workflow_id":"00000000-0000-0000-0000-000000000062"}}"#,
+                r#""step_seq":3,"root_workflow_id":"00000000-0000-0000-0000-000000000062"}}"#,
             ),
             b"",
         ),

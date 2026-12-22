@@ -482,6 +482,32 @@ export const LOSS_ATTEMPT_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = 
 ]);
 /** The attempt end codes that a process loss ended; the process of such an attempt is gone when its end is written. */
 
+/** The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
+ * writes such a code as the end of a lost inline attempt (`lost_inline_end` in
+ * core/src/workflow_engine/durable/inline_step.rs), so the end reads RECOVERY although the worker lived on. A seat lease
+ * expires when the worker no longer renews it, so ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here. */
+export const WORKER_LIVED_ON_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause> = new Set<
+  H.BuiltInCode | H.DeadlineCause
+>([
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
+  "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+  "ATTEMPT_LOST_SEAT_DEFECT",
+  "NEIGHBOUR_BLOCKED_LOOP",
+  "NEIGHBOUR_STUCK",
+  "TASK_BLOCKED_EVENT_LOOP",
+  "TASK_STUCK",
+  "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+]);
+
+/** Whether recovery wrote the end of `attempt` and the end code does not say that its worker lived on. */
+function lostWithItsWorker(attempt: H.AttemptFacts): boolean {
+  return attempt.kind === "ENDED"
+    && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+    && attempt.end.endedBy === "RECOVERY"
+    && !WORKER_LIVED_ON_CODES.has(attempt.end.code);
+}
+
 export function checkAttemptStarts(
   starts: readonly ledger.BodyStart[],
   facts: readonly H.AttemptFacts[],
@@ -1044,6 +1070,9 @@ export async function checkWorkflowEnd(
   }
 }
 
+/** no_overlap, from the attempt facts: the order of the numbers and the times. The attempt after one that was lost with
+ * its worker ran on another worker. A worker that lived on may run the next attempt; when the process was lost,
+ * `checkAttemptStarts` checks that the next one ran in another process. */
 export function checkAttemptSequence(
   facts: readonly H.AttemptFacts[],
   options: { readonly subject: string },
@@ -1056,7 +1085,7 @@ export function checkAttemptSequence(
   let previousEnd: number | undefined;
   let previousNumber: number | undefined;
   let previousWorker: H.WorkerId | undefined;
-  let previousRecoveryLoss = false;
+  let previousLostItsWorker = false;
   let previousReleasedAtDrain = false;
 
   for (const attempt of facts) {
@@ -1117,7 +1146,7 @@ export function checkAttemptSequence(
         );
       }
 
-      if (previousRecoveryLoss && previousWorker !== undefined) {
+      if (previousLostItsWorker && previousWorker !== undefined) {
         assert.ok(
           !isSameId(attempt.worker, previousWorker),
           `${subject}: attempt ${String(number)} ran on worker ${idText(attempt.worker)}, the worker of the lost attempt ${String(number - 1)} was not gone`,
@@ -1127,9 +1156,7 @@ export function checkAttemptSequence(
 
     previousEnd = ended;
     previousWorker = attempt.worker;
-    previousRecoveryLoss = attempt.kind === "ENDED"
-      && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
-      && attempt.end.endedBy === "RECOVERY";
+    previousLostItsWorker = lostWithItsWorker(attempt);
     previousReleasedAtDrain = attempt.kind === "RELEASED_AT_DRAIN";
   }
 }
