@@ -51,6 +51,7 @@ from horsies._reasons import (
     ReasonSubject,
     RunEndReason,
     SystemFailure,
+    ValueErased,
 )
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.codec_failures import (
@@ -3368,6 +3369,15 @@ def _codec_root_of_text(text: str) -> CodecRoot:
     return run.value
 
 
+def log_codec_failure(operation: Literal['encode', 'decode'], context: CodecContext, error: Exception) -> None:
+    """Writes the exception of a codec to the log. The refusal that the caller gets names only its type, because its text can
+    hold a part of the value."""
+    from horsies.core.body_log import AppCode, log_raised
+
+    code = AppCode(f'the value codec, in its {operation} of the role {context.role.value} for {context.root.to_text()},')
+    log_raised(code, error, logger_name='horsies.codec')
+
+
 class ValueCodecBridgeAdapter:
     """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
 
@@ -3387,9 +3397,25 @@ class ValueCodecBridgeAdapter:
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
         ctx = self._build_context(raw_ctx)
-        return self._codec.encode(data, ctx)
+        try:
+            # SAFETY: a codec of an app with no type checker can return any value; the check below reads its class.
+            encoded = cast('object', self._codec.encode(data, ctx))
+            if not isinstance(encoded, bytes):
+                raise TypeError(f'ValueCodec.encode returns bytes, and it returned {type(encoded).__name__}')
+        except Exception as error:
+            log_codec_failure('encode', ctx, error)
+            raise
+        return encoded
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
-    def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | None:
+    def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | ValueErased | None:
         ctx = self._build_context(raw_ctx)
-        return self._codec.decode(data, ctx)
+        try:
+            # SAFETY: a codec of an app with no type checker can return any value; the check below reads its class.
+            decoded = cast('object', self._codec.decode(data, ctx))
+            if not isinstance(decoded, (bytes, types.NoneType, ValueErased)):
+                raise TypeError(f'ValueCodec.decode returns bytes or None, and it returned {type(decoded).__name__}')
+        except Exception as error:
+            log_codec_failure('decode', ctx, error)
+            raise
+        return decoded

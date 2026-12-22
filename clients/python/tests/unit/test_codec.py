@@ -943,6 +943,58 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     assert erasing.decode(b'{"a":1}', ctx_dict) is None
 
 
+class _BrokenCodec:
+    """Raises an exception whose text holds a part of the value, as a codec can."""
+
+    def encode(self, data: bytes, context: CodecContext) -> bytes:
+        _ = context
+        raise KeyError(data.decode())
+
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        _ = context
+        raise KeyError(data.decode())
+
+
+class _CodecOfText:
+    """Returns text, as a codec of an app with no type checker can."""
+
+    def encode(self, data: bytes, context: CodecContext) -> bytes:
+        _ = context
+        # SAFETY: the wrong type of the returned value is what the test needs.
+        return cast('bytes', data.decode())
+
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        _ = context
+        # SAFETY: the wrong type of the returned value is what the test needs.
+        return cast('bytes', data.decode())
+
+
+@pytest.mark.parametrize('operation', ['encode', 'decode'])
+@pytest.mark.parametrize(
+    ('codec', 'raised', 'last_line'),
+    [
+        pytest.param(_BrokenCodec(), KeyError, "KeyError: 'lost'", id='raises'),
+        pytest.param(_CodecOfText(), TypeError, 'and it returned str', id='returns_text'),
+    ],
+)
+def test_the_exception_of_a_codec_is_in_the_log_and_goes_on_to_the_bridge(
+    codec: ValueCodec, raised: type[Exception], last_line: str, operation: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter = ValueCodecBridgeAdapter(codec)
+    # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
+    context: dict[str, object] = {'role': 'INPUT', 'root': f'sc_{_SAMPLE_UUID}'}
+    call = adapter.encode if operation == 'encode' else adapter.decode
+    with pytest.raises(raised):
+        call(b'lost', context)
+    (record,) = caplog.records
+    assert (record.levelname, record.name) == ('ERROR', 'horsies.codec')
+    text = record.getMessage()
+    assert text.startswith(
+        f'the value codec, in its {operation} of the role INPUT for sc_{_SAMPLE_UUID}, raised {raised.__name__}\nTraceback'
+    )
+    assert text.endswith(last_line)
+
+
 @pytest.mark.parametrize('raw_root', [str(_SAMPLE_UUID), f'xx_{_SAMPLE_UUID}', ''], ids=['no_kind', 'unknown_kind', 'empty'])
 def test_a_codec_root_of_no_known_kind_is_a_defect(raw_root: str) -> None:
     # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes

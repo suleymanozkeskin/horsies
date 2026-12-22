@@ -242,7 +242,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Value Codec
 
-A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree.
+A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree. When a codec throws, the call answers `VALUE_CODEC_REFUSED` with the name of the error. The message of the error can hold a part of the value, so it is only on stderr of the process.
 
 - Every process of an app declares the same codec.
 - `decode` returns `undefined` for a destroyed key. A typed read then gives `VALUE_ERASED`.

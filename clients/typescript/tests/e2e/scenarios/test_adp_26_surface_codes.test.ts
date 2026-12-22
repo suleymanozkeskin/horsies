@@ -252,7 +252,13 @@ test("surface_codes_deploy_refusals_read_codes_and_schedule_store", async () => 
         const appCodec = created.value;
 
         try {
-          deployRefusal(await appCodec.send(prog.echo, { label: "REFUSE_ME" }), "VALUE_CODEC_REFUSED");
+          const refused = await appCodec.send(prog.echo, { label: "REFUSE_ME" });
+
+          deployRefusal(refused, "VALUE_CODEC_REFUSED");
+          // The message of the error can hold a part of the value: it is in the log, and the refusal names the type.
+          assert.ok(refused.kind === "NOT_SENT" && refused.reason.kind === "DEPLOY_ERROR", refused.kind);
+          assert.match(refused.reason.detail, /value codec raised Error during encode/u);
+          assert.doesNotMatch(refused.reason.detail, /the test codec refuses/u);
 
           const codecSchedule = await appCodec.schedules.create({
             name: "surface_codes_codec_schedule",

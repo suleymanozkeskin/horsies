@@ -18,6 +18,7 @@ import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.t
 import { runLimitWireOf } from "./run_limit_key.ts";
 import { readThrown } from "../native/call/thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
+import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
@@ -1081,9 +1082,13 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
 /**
  * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
  * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
- * fallback value would hide it. It never throws.
+ * fallback value would hide it. What the body threw goes to the log, where `code` names the body. It never throws.
  */
-export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promise<NativeDurableAnswer>): Promise<NativeDurableAnswer> {
+export async function durableBodyAnswer(
+  ledger: DurableLedger,
+  code: () => string,
+  body: () => Promise<NativeDurableAnswer>,
+): Promise<NativeDurableAnswer> {
   try {
     const answer = await body();
 
@@ -1095,7 +1100,13 @@ export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promi
       return unreadableRecordAnswer(unreadable);
     }
 
-    return err instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : { kind: "RAISED", ...raisedFacts(err) };
+    if (err instanceof HorsiesSuspendSignal) {
+      return { kind: "SUSPENDED" };
+    }
+
+    logThrown(code(), err);
+
+    return { kind: "RAISED", ...raisedFacts(err) };
   }
 }
 
@@ -1124,6 +1135,18 @@ function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: Lo
         return loopMarks.heldCall(occupant, sharedAsync, call);
     }
   };
+}
+
+/** Runs one call of the value codec. What it throws goes to the log and then on to the core. The refusal that the caller
+ * gets names only the type of the error, because its message can hold a part of the value. */
+function loggedCodecCall(arg: NativeCodecArg, call: () => NativeCodecAnswer): NativeCodecAnswer {
+  try {
+    return call();
+  } catch (err) {
+    logThrown(`the value codec, in its ${arg.op} of the role ${arg.role} for ${arg.root},`, err);
+
+    throw err;
+  }
 }
 
 /** The task implementations of `definitions`, by task name. */
@@ -1189,6 +1212,8 @@ export async function runTaskBodyAttempt(options: {
       ledger,
     );
   } catch (err) {
+    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
+
     return {
       kind: "UNHANDLED",
       message: thrownEndText(err),
@@ -1317,6 +1342,8 @@ export function createHostCallbacks(
               ledger,
             );
           } catch (err) {
+            logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
+
             return {
               kind: "UNHANDLED",
               message: thrownEndText(err),
@@ -1347,7 +1374,9 @@ export function createHostCallbacks(
           const ledger = ctx.ledger;
           const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
-          return durableBodyAnswer(ledger, async () => {
+          const code = (): string => `the body of the durable function ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`;
+
+          return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
 
@@ -1399,6 +1428,8 @@ export function createHostCallbacks(
 
             return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {
+            logThrown(`the builder of the graph ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
+
             return { kind: "RAISED", message: readThrown(err).message };
           }
         })
@@ -1419,7 +1450,7 @@ export function createHostCallbacks(
 
   const valueCodecCb =
     valueCodec !== undefined
-      ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => {
+      ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => loggedCodecCall(arg, () => {
           const ctx: CodecContext = {
             role: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ arg.role as CodecRole,
             root: codecRootOfText(arg.root),
@@ -1442,7 +1473,7 @@ export function createHostCallbacks(
           }
 
           throw new HorsiesDefect("ValueCodec", `unknown codec op ${JSON.stringify(arg.op)}`);
-        })
+        }))
       : null;
 
   const typeCheckCb =

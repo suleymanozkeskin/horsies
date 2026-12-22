@@ -98,6 +98,15 @@ ValueError: bad input: x
 - The record shows the exceptions that led to the last one, and the exceptions of an exception group. A pydantic `ValidationError` shows its fields and its rules, and no refused value.
 - The record goes to Python `logging` with each format of `Telemetry`. A process with no `logging` setup writes it to stderr.
 
+In TypeScript, a body that throws writes the same facts to stderr of its process, as text with each format of `telemetry`:
+
+```text
+horsies: the body of the task "explode" (task run tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A, attempt 1) threw Error: bad input: x
+    at explode (/srv/app/tasks.ts:35:9)
+```
+
+It shows the stack, the `cause` of the error and the errors of an `AggregateError`.
+
 ## The Context of a Task Body
 
 The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run` is the id of the task run and `attempt.number` is the attempt number:

@@ -123,7 +123,7 @@ from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.body_log import durable_body, log_raised
-from horsies.core.exception_text import exception_end_text, exception_message
+from horsies.core.exception_text import exception_message
 from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
     decode_bytes,
@@ -133,6 +133,7 @@ from horsies.core.codec import (
     extract_declared_error_payload,
     extract_signal_reply_type,
     is_never_type,
+    log_codec_failure,
     require_ended_at,
 )
 from horsies.core.events_conv import decode_origin_dict
@@ -830,10 +831,12 @@ def _unwrap_stored_bytes(
         _unreadable(record, role.value, f'a stored value has the codec header {header!r}, which is no header of a stored value')
     if value_codec is None:
         raise HorsiesDefect('ValueCodec', f'custom-encoded stored value ({role.value}) received with no ValueCodec')
+    context = CodecContext(role=role, root=root)
     try:
-        decoded = value_codec.decode(body, CodecContext(role=role, root=root))
+        decoded = value_codec.decode(body, context)
     except Exception as refused:
-        _unreadable(record, role.value, f'the value codec raised {exception_end_text(refused)}')
+        log_codec_failure('decode', context, refused)
+        _unreadable(record, role.value, f'the value codec raised {type(refused).__name__}')
     if decoded is None:
         return ValueErased(subject=_subject(call), detail=f'stored value ({role.value}) erased by value codec')
     return decoded

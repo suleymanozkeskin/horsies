@@ -164,6 +164,18 @@ uses = [
 ]
 
 [[bound]]
+name = "LOGGED_EXCEPTION_GROUP_LEVELS_MAXIMUM"
+value = 10
+unit = "levels"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The exception groups inside each other whose members the report of a raised body shows in the log. It is `max_group_depth` of `traceback.TracebackException` of the standard library, so the report is as deep as the traceback that Python prints. A deeper group is named with the count of its members."
+reason_source = "clients/python/horsies/core/exception_text.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/exception_text.py", name = "_MAX_GROUP_DEPTH", expr = "10" },
+]
+
+[[bound]]
 name = "DECLARED_TYPE_PARTS_MAXIMUM"
 value = 10000
 unit = "count"
@@ -1109,13 +1121,6 @@ file = "clients/python/horsies/core/codec.py"
 scopes = ["to_json_native", "_epoch_micros", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
-
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/codec.py"
-scopes = ["ValueCodecBridgeAdapter._build_context"]
-values = [3]
-reason = "The length of the prefix `sc_` or `hc_` of a codec root."
 
 [[structural]]
 language = "python"
