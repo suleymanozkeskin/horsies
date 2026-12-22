@@ -209,7 +209,7 @@ impl<
         struct OutcomeHeader {
             #[serde(default)]
             kind: Option<String>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::json_values::present")]
             value: Option<Box<serde_json::value::RawValue>>,
             #[serde(default)]
             node_id: Option<String>,
@@ -222,7 +222,8 @@ impl<
                     .value
                     .ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
                 NodeOutcome::Completed(
-                    serde_json::from_str::<T>(value.get()).map_err(D::Error::custom)?,
+                    crate::json_values::value_of_json::<T>(value.get().as_bytes())
+                        .map_err(D::Error::custom)?,
                 )
             }
             Some("not_ended") => {
@@ -802,6 +803,26 @@ mod node_value_tests {
             NodeOutcome::Completed(value) => assert_eq!(value, 7),
             other => panic!("another outcome: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_completed_outcome_keeps_the_value_null() {
+        let sleep =
+            serde_json::from_str::<NodeOutcomeValue<(), Declined>>(r#"{"kind":"ok","value":null}"#)
+                .expect("the outcome of a node with no value reads")
+                .into_inner();
+        assert!(matches!(sleep, NodeOutcome::Completed(())), "{sleep:?}");
+        let nothing = serde_json::from_str::<NodeOutcomeValue<Option<u32>, Declined>>(
+            r#"{"kind":"ok","value":null}"#,
+        )
+        .expect("the outcome of an optional value reads")
+        .into_inner();
+        assert!(
+            matches!(nothing, NodeOutcome::Completed(None)),
+            "{nothing:?}"
+        );
+        let absent = read(r#"{"kind":"ok"}"#).expect_err("the value is required");
+        assert!(absent.to_string().contains("no `value`"), "{absent}");
     }
 
     #[test]

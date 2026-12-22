@@ -94,6 +94,15 @@ A durable function is a type with an `async fn run(ctx: WorkflowContext, input) 
 body. Every call on `ctx` is recorded; a replay returns the recorded answer. The body is deterministic: the
 `#[horsies::workflow]` scan refuses a clock read, randomness, environment, file, network or database call directly.
 
+The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. The same rule
+holds for the value of a child, a send, a start, a signal, a publish and a reply. A replay builds the value again and
+compares its JSON text with the recorded text. A `HashSet` or a `HashMap` gives its entries in another order each time,
+so the replay finds another input and quarantines the run with `STEP_INPUT_CHANGED`.
+
+A keyed call compares the JSON text too. Use ordered collections in the input of a keyed send or start, and in the
+payload of a signal with a dedup key: a repeat with an equal `HashMap` can be another request for the same key. A task
+output and a recorded value of `ctx.record` are not compared, so a `HashMap` works there.
+
 ```rust
 use std::time::Duration;
 
@@ -129,11 +138,12 @@ impl DurableFunction for OrderFlow {
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
 - `.waits_on(Definition::definition())` declares a possible step or child target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`. `horsies::check` and `Client::create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+- A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) declares the definition of that run in `.waits_on`. The body scan does not name these targets, and `horsies::check` does not report them. A read or a wait of a run whose definition is not declared quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `.waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
+- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`: the call comes after the suspend and quarantines the run with `DURABLE_SUSPEND_SWALLOWED`, and a call that gives a value (`run_step`, `record`) ends the process, as each panic in a destructor does during an unwind. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
 
 <!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
 ```rust

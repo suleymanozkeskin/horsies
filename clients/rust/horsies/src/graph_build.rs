@@ -25,12 +25,14 @@ use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
     encode_stored_bytes,
 };
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::context::{SignalReceived, WaitMember, WaitMemberKind};
 use crate::definitions::{EndHook, Graph, HorsiesError, StartCall, TaskCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
+use crate::json_values::value_of_json;
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
 use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
@@ -186,6 +188,8 @@ impl GraphBuilderInner {
         GraphJoinTree { rule, members }
     }
 
+    /// The static part and the bindings of an encoded node input. A stand-in of a node becomes a binding; every other
+    /// part keeps the text that the input was written with.
     fn extract_inputs(
         &mut self,
         encoded: &Result<Vec<u8>, String>,
@@ -197,138 +201,144 @@ impl GraphBuilderInner {
                 return (None, Vec::new());
             }
         };
-        let value: serde_json::Value = match serde_json::from_slice(bytes) {
-            Ok(value) => value,
+        match EncodedNodeInput::read(bytes) {
+            Ok(EncodedNodeInput::StandIn(marker)) => (None, self.whole_input_binding(marker)),
+            Ok(EncodedNodeInput::Object(members)) => self.object_input(members),
+            Ok(EncodedNodeInput::Static(text)) => {
+                (self.static_input_of(text.as_bytes()), Vec::new())
+            }
+            Ok(EncodedNodeInput::StandInInside) => {
+                self.record_error(
+                    "node outcome stand-in may only be used in a top-level input struct field",
+                );
+                (None, Vec::new())
+            }
             Err(cause) => {
                 self.record_error(format!("node input JSON is malformed: {cause}"));
-                return (None, Vec::new());
+                (None, Vec::new())
             }
-        };
-
-        if let Some(marker) = parse_placeholder_marker(&value) {
-            if marker.builder_id != self.builder_id {
-                self.record_error(
-                    "the whole input references a node from another GraphBuilder".to_owned(),
-                );
-                return (None, Vec::new());
-            }
-            return match marker.of {
-                PlaceholderOf::Value => (
-                    None,
-                    vec![NodeInputBinding::NodeValue {
-                        field: String::new(),
-                        source_step_seq: marker.step_seq,
-                    }],
-                ),
-                PlaceholderOf::Outcome => {
-                    self.record_error(
-                        "a node outcome stand-in may only be used in a field of a node input"
-                            .to_owned(),
-                    );
-                    (None, Vec::new())
-                }
-            };
         }
+    }
 
+    /// The binding of a node whose whole input is one stand-in.
+    fn whole_input_binding(&mut self, marker: OutcomePlaceholderMarker) -> Vec<NodeInputBinding> {
+        if marker.builder_id != self.builder_id {
+            self.record_error("the whole input references a node from another GraphBuilder");
+            return Vec::new();
+        }
+        match marker.of {
+            PlaceholderOf::Value => vec![NodeInputBinding::NodeValue {
+                field: String::new(),
+                source_step_seq: marker.step_seq,
+            }],
+            PlaceholderOf::Outcome => {
+                self.record_error(
+                    "a node outcome stand-in may only be used in a field of a node input",
+                );
+                Vec::new()
+            }
+        }
+    }
+
+    /// The static part and the bindings of an object input. An input of bindings only has no static part.
+    fn object_input(
+        &mut self,
+        members: Vec<(String, NodeInputMember)>,
+    ) -> (Option<Vec<u8>>, Vec<NodeInputBinding>) {
         let mut bindings = Vec::new();
-        let static_val = match value {
-            serde_json::Value::Object(map) => {
-                let mut remaining = serde_json::Map::new();
-                for (field, val) in map {
-                    if let Some(marker) = parse_placeholder_marker(&val) {
-                        if marker.builder_id != self.builder_id {
-                            self.record_error(format!(
-                                "field `{field}` references a node from another GraphBuilder"
-                            ));
-                        } else {
-                            bindings.push(match marker.of {
-                                PlaceholderOf::Value => NodeInputBinding::NodeValue {
-                                    field,
-                                    source_step_seq: marker.step_seq,
-                                },
-                                PlaceholderOf::Outcome => NodeInputBinding::NodeOutcome {
-                                    field,
-                                    source_step_seq: marker.step_seq,
-                                },
-                            });
-                        }
-                        continue;
-                    }
-                    if let serde_json::Value::Array(ref items) = val {
-                        let markers: Vec<OutcomePlaceholderMarker> =
-                            items.iter().filter_map(parse_placeholder_marker).collect();
-                        if !items.is_empty() && markers.len() == items.len() {
-                            if markers
-                                .iter()
-                                .any(|marker| marker.builder_id != self.builder_id)
-                            {
-                                self.record_error(format!(
-                                    "field `{field}` references a node from another GraphBuilder"
-                                ));
-                                continue;
-                            }
-                            let seqs: Vec<i32> =
-                                markers.iter().map(|marker| marker.step_seq).collect();
-                            let of_values = markers
-                                .iter()
-                                .all(|marker| marker.of == PlaceholderOf::Value);
-                            let of_outcomes = markers
-                                .iter()
-                                .all(|marker| marker.of == PlaceholderOf::Outcome);
-                            match (of_values, of_outcomes) {
-                                (true, _) => bindings.push(NodeInputBinding::ValuesOf {
-                                    field,
-                                    source_step_seqs: seqs,
-                                }),
-                                (_, true) => bindings.push(NodeInputBinding::OutcomesOf {
-                                    field,
-                                    source_step_seqs: seqs,
-                                }),
-                                (false, false) => self.record_error(format!(
-                                    "field `{field}` mixes node values and node outcomes in one list"
-                                )),
-                            }
-                            continue;
-                        }
-                    }
-                    if contains_placeholder(&val) {
-                        self.record_error(format!(
-                            "field `{field}` nests a node outcome stand-in inside another value"
-                        ));
-                        continue;
-                    }
-                    remaining.insert(field, val);
+        let mut remaining = Vec::new();
+        for (field, member) in members {
+            match member {
+                NodeInputMember::Static(text) => remaining.push((field, text)),
+                NodeInputMember::StandIn(marker) => bindings.extend(self.binding_of(field, marker)),
+                NodeInputMember::StandInList(markers) => {
+                    bindings.extend(self.list_binding_of(field, &markers));
                 }
-                if !bindings.is_empty() && remaining.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::Value::Object(remaining))
-                }
+                NodeInputMember::StandInInside => self.record_error(format!(
+                    "field `{field}` nests a node outcome stand-in inside another value"
+                )),
             }
-            other => {
-                if contains_placeholder(&other) {
-                    self.record_error(
-                        "node outcome stand-in may only be used in a top-level input struct field",
-                    );
-                    None
-                } else {
-                    Some(other)
-                }
+        }
+        if !bindings.is_empty() && remaining.is_empty() {
+            return (None, bindings);
+        }
+        match serde_json::to_vec(&InputMembers(remaining)) {
+            Ok(text) => (self.static_input_of(&text), bindings),
+            Err(cause) => {
+                self.record_error(format!("static node input did not encode as JSON: {cause}"));
+                (None, bindings)
             }
-        };
+        }
+    }
 
-        let limit = self.specs.stored_value_limit;
-        let static_input = match static_val {
-            None => None,
-            Some(val) => match plain_stored_json(&val, limit) {
-                Ok(stored) => Some(stored),
-                Err(cause) => {
-                    self.record_error(cause);
-                    None
-                }
+    /// The binding of the field `field` that holds one stand-in.
+    fn binding_of(
+        &mut self,
+        field: String,
+        marker: OutcomePlaceholderMarker,
+    ) -> Option<NodeInputBinding> {
+        if marker.builder_id != self.builder_id {
+            self.record_error(format!(
+                "field `{field}` references a node from another GraphBuilder"
+            ));
+            return None;
+        }
+        Some(match marker.of {
+            PlaceholderOf::Value => NodeInputBinding::NodeValue {
+                field,
+                source_step_seq: marker.step_seq,
             },
-        };
-        (static_input, bindings)
+            PlaceholderOf::Outcome => NodeInputBinding::NodeOutcome {
+                field,
+                source_step_seq: marker.step_seq,
+            },
+        })
+    }
+
+    /// The binding of the field `field` that holds a list of stand-ins only.
+    fn list_binding_of(
+        &mut self,
+        field: String,
+        markers: &[OutcomePlaceholderMarker],
+    ) -> Option<NodeInputBinding> {
+        if markers
+            .iter()
+            .any(|marker| marker.builder_id != self.builder_id)
+        {
+            self.record_error(format!(
+                "field `{field}` references a node from another GraphBuilder"
+            ));
+            return None;
+        }
+        let source_step_seqs: Vec<i32> = markers.iter().map(|marker| marker.step_seq).collect();
+        let all = |of: PlaceholderOf| markers.iter().all(|marker| marker.of == of);
+        match (all(PlaceholderOf::Value), all(PlaceholderOf::Outcome)) {
+            (true, _) => Some(NodeInputBinding::ValuesOf {
+                field,
+                source_step_seqs,
+            }),
+            (false, true) => Some(NodeInputBinding::OutcomesOf {
+                field,
+                source_step_seqs,
+            }),
+            (false, false) => {
+                self.record_error(format!(
+                    "field `{field}` mixes node values and node outcomes in one list"
+                ));
+                None
+            }
+        }
+    }
+
+    /// The stored form of the static part `plain` of a node input.
+    fn static_input_of(&mut self, plain: &[u8]) -> Option<Vec<u8>> {
+        match plain_stored_json(plain, self.specs.stored_value_limit) {
+            Ok(stored) => Some(stored),
+            Err(cause) => {
+                self.record_error(cause);
+                None
+            }
+        }
     }
 
     fn hook_targets_of<I>(
@@ -692,12 +702,13 @@ fn timer_target_of(bound: Bound) -> GraphTimerTarget {
     }
 }
 
+/// The stored form of the plain JSON text `plain` of a static node input.
+///
+/// Errors: the text of why it is refused: it is over the stored value limit. Pure.
 fn plain_stored_json(
-    val: &serde_json::Value,
+    plain: &[u8],
     limit: crate::registry::StoredValueLimit,
 ) -> Result<Vec<u8>, String> {
-    let plain = serde_json::to_vec(val)
-        .map_err(|cause| format!("static node input did not encode as JSON: {cause}"))?;
     let ctx = CoreCodecContext::new(
         CoreCodecRole::Input,
         CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
@@ -708,8 +719,125 @@ fn plain_stored_json(
         crate::registry::StoredValueLimit::Bytes(bytes) => Some(bytes),
         crate::registry::StoredValueLimit::AboveUsize { .. } => None,
     };
-    encode_stored_bytes(None, &plain, &ctx, max_stored_bytes)
+    encode_stored_bytes(None, plain, &ctx, max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
+}
+
+/// The members of an object input in their order, each as the text that the input was written with. So an integer
+/// wider than 64 bits keeps every digit; a `serde_json::Value` holds it as a float.
+struct InputMembers(Vec<(String, Box<RawValue>)>);
+
+impl serde::Serialize for InputMembers {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(field, text)| (field, text)))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for InputMembers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MembersVisitor;
+        impl<'de> serde::de::Visitor<'de> for MembersVisitor {
+            type Value = InputMembers;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<InputMembers, A::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry::<String, Box<RawValue>>()? {
+                    members.push(member);
+                }
+                Ok(InputMembers(members))
+            }
+        }
+        deserializer.deserialize_map(MembersVisitor)
+    }
+}
+
+/// What the stand-ins of nodes make of one member of an object input.
+enum NodeInputMember {
+    /// No stand-in: a part of the static input.
+    Static(Box<RawValue>),
+    /// The member is one stand-in.
+    StandIn(OutcomePlaceholderMarker),
+    /// The member is a list of stand-ins only.
+    StandInList(Vec<OutcomePlaceholderMarker>),
+    /// A stand-in is inside another value.
+    StandInInside,
+}
+
+impl NodeInputMember {
+    /// The form of the member `text`.
+    ///
+    /// Errors: the text of why `text` does not read. Pure.
+    fn read(text: Box<RawValue>) -> Result<NodeInputMember, String> {
+        // Only a text that holds the key of a stand-in can hold a stand-in. The parse decides: a text value can hold
+        // the same characters. The parsed value is never stored.
+        if !text.get().contains(OUTCOME_PLACEHOLDER_KEY) {
+            return Ok(NodeInputMember::Static(text));
+        }
+        let value = value_of_json::<serde_json::Value>(text.get().as_bytes())?;
+        if let Some(marker) = parse_placeholder_marker(&value) {
+            return Ok(NodeInputMember::StandIn(marker));
+        }
+        if let serde_json::Value::Array(items) = &value {
+            let markers: Vec<OutcomePlaceholderMarker> =
+                items.iter().filter_map(parse_placeholder_marker).collect();
+            if !items.is_empty() && markers.len() == items.len() {
+                return Ok(NodeInputMember::StandInList(markers));
+            }
+        }
+        Ok(match contains_placeholder(&value) {
+            true => NodeInputMember::StandInInside,
+            false => NodeInputMember::Static(text),
+        })
+    }
+}
+
+/// What the stand-ins of nodes make of an encoded node input.
+enum EncodedNodeInput {
+    /// The whole input is one stand-in.
+    StandIn(OutcomePlaceholderMarker),
+    /// An object: a stand-in may be a member of it.
+    Object(Vec<(String, NodeInputMember)>),
+    /// Another value with no stand-in: the text of the input.
+    Static(String),
+    /// Another value with a stand-in inside.
+    StandInInside,
+}
+
+impl EncodedNodeInput {
+    /// The form of the JSON text `bytes` of a node input.
+    ///
+    /// Errors: the text of why `bytes` do not read. Pure.
+    fn read(bytes: &[u8]) -> Result<EncodedNodeInput, String> {
+        let text = value_of_json::<Box<RawValue>>(bytes)?;
+        if !text.get().starts_with('{') {
+            let written = text.get().to_owned();
+            return Ok(match NodeInputMember::read(text)? {
+                NodeInputMember::Static(_) => EncodedNodeInput::Static(written),
+                NodeInputMember::StandIn(_)
+                | NodeInputMember::StandInList(_)
+                | NodeInputMember::StandInInside => EncodedNodeInput::StandInInside,
+            });
+        }
+        let InputMembers(members) = value_of_json(bytes)?;
+        if let [(field, _)] = members.as_slice()
+            && field == OUTCOME_PLACEHOLDER_KEY
+            && let NodeInputMember::StandIn(marker) = NodeInputMember::read(text)?
+        {
+            return Ok(EncodedNodeInput::StandIn(marker));
+        }
+        let members: Result<Vec<_>, String> = members
+            .into_iter()
+            .map(|(field, member)| Ok((field, NodeInputMember::read(member)?)))
+            .collect();
+        members.map(EncodedNodeInput::Object)
+    }
 }
 
 fn parse_placeholder_marker(val: &serde_json::Value) -> Option<OutcomePlaceholderMarker> {
@@ -745,7 +873,7 @@ pub(crate) fn run_graph_build<D: Graph>(
             "graph input is opaque (missing decoded plain_input)",
         ))
     })?;
-    let input: D::Input = serde_json::from_slice(plain_bytes).map_err(|cause| {
+    let input: D::Input = value_of_json(plain_bytes).map_err(|cause| {
         GraphBuildFailure::InputUnreadable(GraphInputUnreadable {
             declared_type: std::any::type_name::<D::Input>().to_owned(),
             cause: cause.to_string(),
@@ -761,16 +889,9 @@ pub(crate) fn run_graph_build<D: Graph>(
     match built {
         Ok(Ok(blueprint)) => Ok(blueprint),
         Ok(Err(user_err)) => Err(GraphBuildFailure::Raised(user_err)),
-        Err(panic_payload) => {
-            let msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
-                (*s).to_owned()
-            } else if let Some(s) = panic_payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "graph builder panicked".to_owned()
-            };
-            Err(GraphBuildFailure::Raised(GraphBuildUserError::new(msg)))
-        }
+        Err(payload) => Err(GraphBuildFailure::Raised(GraphBuildUserError::new(
+            crate::panics::payload_text(payload.as_ref()),
+        ))),
     }
 }
 
@@ -1038,6 +1159,50 @@ mod tests {
                 source_step_seq: 1
             }] if field.is_empty()
         ));
+    }
+
+    #[test]
+    fn a_static_part_of_a_node_input_keeps_the_text_that_the_input_was_written_with() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Transfer {
+            page: NodeValue<String>,
+            total: u128,
+            floor: i128,
+            rate: f64,
+        }
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let call = TaskCall::<Transfer, String, NoError>::new(
+            "transfer",
+            Transfer {
+                page: fetch.value(),
+                total: u128::MAX,
+                floor: i128::from(i64::MIN) - 1,
+                rate: 1e-5,
+            },
+        );
+        let (static_input, bindings) = g.inner.extract_inputs(call.encoded_input());
+        assert_eq!(bindings.len(), 1, "{bindings:?}");
+        let stored = static_input.expect("three members are static");
+        let written = String::from_utf8(stored[1..].to_vec()).expect("text after the codec header");
+        assert_eq!(
+            written,
+            format!(
+                r#"{{"total":{},"floor":-9223372036854775809,"rate":1e-05}}"#,
+                u128::MAX
+            )
+        );
+    }
+
+    #[test]
+    fn a_text_that_holds_the_key_of_a_stand_in_is_a_static_value() {
+        let mut g = builder();
+        let input = serde_json::json!({ "note": format!("the key {OUTCOME_PLACEHOLDER_KEY}") });
+        let (static_input, bindings) = g
+            .inner
+            .extract_inputs(&Ok(serde_json::to_vec(&input).expect("json")));
+        assert!(bindings.is_empty());
+        assert!(static_input.is_some(), "a text is no stand-in");
     }
 
     #[test]
