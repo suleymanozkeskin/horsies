@@ -972,6 +972,7 @@ targets = []
 command = "cd webui && bun install --frozen-lockfile && bun run test && scripts/check-core-dist.sh"
 timeout_seconds = 300
 runner = "shell"
+lane = "static"
 targets = []
 
 [groups.spec-rules]
