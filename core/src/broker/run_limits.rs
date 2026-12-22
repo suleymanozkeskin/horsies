@@ -316,17 +316,22 @@ static WAIT_FOR_HELD_KEY_LOCKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-/// The next keys of a limit whose oldest waiters can take a new place.
+/// The next keys of a limit whose oldest waiters can take a new place, after
+/// the key `$2` (NULL: from the first key). The lower bound is one comparison
+/// with the key digest, so the primary key of the table serves it in every plan,
+/// and a sweep reads each key once, however many batches it takes.
 static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_scan_growth_keys",
     "SELECT k.key_digest, \
             horsies.horsies_run_limit_lock_key($1, k.key_digest) AS lock_key \
      FROM horsies.horsies_run_limit_keys k \
-     JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
      WHERE k.run_limit_id = $1 \
+       AND k.key_digest >= coalesce($2, '00000000-0000-0000-0000-000000000000'::uuid) \
+       AND k.key_digest IS DISTINCT FROM $2 \
        AND k.waiters > 0 \
-       AND k.places < l.max_open \
-       AND ($2::uuid IS NULL OR k.key_digest > $2) \
+       AND k.places < ( \
+           SELECT l.max_open FROM horsies.horsies_run_limits l WHERE l.run_limit_id = $1 \
+       ) \
      ORDER BY k.key_digest \
      LIMIT $3",
     &[
@@ -336,10 +341,13 @@ static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     ],
 );
 
-static GROW_SINGLE_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_grow_single_key",
-    "SELECT horsies.horsies_run_limit_grow_key($1, $2) AS promoted",
-    &[ParameterType::Int4, ParameterType::Uuid],
+/// Gives the free places of each key to its oldest waiters: one row for each
+/// key. The caller holds the lock of each key.
+static GROW_KEYS: TypedStatement = TypedStatement::new(
+    "run_limit_grow_keys",
+    "SELECT horsies.horsies_run_limit_grow_key($1, k.key_digest) AS promoted \
+     FROM unnest($2::uuid[]) AS k(key_digest)",
+    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 static ADVANCE_GROWTH_CURSOR: TypedStatement = TypedStatement::new(
@@ -1190,10 +1198,38 @@ enum OpenArrivals {
 struct PendingGrowth {
     run_limit_id: i32,
     command_id: Uuid,
-    /// The sweep has grown every key up to this one; `None`: it starts. It is
-    /// set only by a pass that met [`OpenArrivals::Ended`], so a sweep that has
-    /// a cursor misses no waiter below it.
+    /// The sweep has grown every key up to this one; `None`: it starts.
     grown_below: Option<Uuid>,
+}
+
+/// Whether the growth row keeps the cursor of a sweep.
+#[derive(Debug, Clone, Copy)]
+enum SweepCursor {
+    /// The row keeps it: the next pass goes on from it.
+    KeptInRow,
+    /// Only this pass knows it: an arrival that is still open may commit a
+    /// waiter below it, so the next pass starts the sweep again.
+    OfThisPass,
+}
+
+impl SweepCursor {
+    /// The cursor of `growth` in a pass that met `arrivals`. A row that has a
+    /// cursor got it from a pass that met [`OpenArrivals::Ended`], so no
+    /// arrival can commit a waiter below it. Pure.
+    fn of(growth: &PendingGrowth, arrivals: OpenArrivals) -> Self {
+        match (growth.grown_below, arrivals) {
+            (None, OpenArrivals::StillOpen) => Self::OfThisPass,
+            (None, OpenArrivals::Ended)
+            | (Some(_), OpenArrivals::Ended | OpenArrivals::StillOpen) => Self::KeptInRow,
+        }
+    }
+}
+
+/// The sweep of one raise in a pass.
+#[derive(Debug, Clone, Copy)]
+struct GrowthSweep {
+    growth: PendingGrowth,
+    cursor: SweepCursor,
 }
 
 /// How far a batch of keys brought the sweep of its limit.
@@ -1203,15 +1239,46 @@ enum SweepReach {
     KeysUpTo(Uuid),
 }
 
-/// Processes at most `grow_batch` (default [`DEFAULT_GROW_BATCH`] = 64) waiting
-/// keys per pending row in `horsies_run_limit_growths`, each in its own
-/// synchronous transaction.
+/// What became of the record of a batch in the growth row.
+#[derive(Debug, Clone, Copy)]
+enum SweepRecord {
+    /// The row has the new cursor, or it is gone after the last key.
+    Written,
+    /// Nothing was written: the cursor is [`SweepCursor::OfThisPass`].
+    NotKept,
+    /// Nothing was written: another worker or a newer raise wrote the row since
+    /// this pass read it.
+    Overtaken,
+}
+
+/// What a batch left of its sweep for this pass.
+#[derive(Debug, Clone, Copy)]
+enum SweepRest {
+    /// Keys are left, after the new cursor.
+    GoesOn(GrowthSweep),
+    /// No key is left for this pass: the batch reached the last key, another
+    /// worker goes on with the sweep, or a newer raise starts it again in the
+    /// next pass.
+    Ended,
+}
+
+/// Gives the new places of each raised limit to its oldest waiters, in rounds:
+/// a round grows at most `grow_batch` (default [`DEFAULT_GROW_BATCH`]) waiting
+/// keys of each limit in `horsies_run_limit_growths`, the keys of each limit in
+/// a synchronous transaction of their own.
 ///
-/// Advances `grown_below` when a full batch of `grow_batch` keys was scanned,
-/// and deletes the growth row when fewer than `grow_batch` keys remained. A
-/// sweep starts when the arrivals that may have read the old maximum have
-/// ended; while one of them is open, the pass grows the keys that it sees and
-/// leaves the growth row as it is, so the next pass starts the sweep again.
+/// One more round starts while a limit has keys left and half of the time of the
+/// pass is left: it ends before the deadline when it takes no longer than all
+/// the rounds before it. The next pass goes on with the keys that are left.
+///
+/// A batch moves `grown_below` to its last key; the batch that finds fewer than
+/// `grow_batch` keys deletes the growth row. A sweep starts when the arrivals
+/// that may have read the old maximum have ended; while one of them is open, the
+/// pass grows the keys that it sees and leaves the growth row as it is, so the
+/// next pass starts the sweep again.
+///
+/// Errors: [`BrokerError`] of the statement that failed. The batches before it
+/// stay committed, and the next pass grows the keys that are left.
 pub async fn run_grow_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -1222,28 +1289,45 @@ pub async fn run_grow_pass(
     }
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LIST_PENDING_GROWTHS, deadline).await?;
-    let pending = read_pending_growths(&mut conn, log, deadline).await?;
-    let arrivals = match pending.iter().any(|growth| growth.grown_below.is_none()) {
-        true => wait_for_open_arrivals(&mut conn, log, deadline).await?,
-        false => OpenArrivals::Ended,
+    let mut sweeps = read_sweeps(&mut conn, log, deadline).await?;
+    let mut report = GrowPassReport {
+        limits_scanned: sweeps.len(),
+        ..GrowPassReport::default()
     };
-    let mut report = GrowPassReport::default();
-    for growth in &pending {
-        report.limits_scanned += 1;
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let reach =
-            grow_next_keys_in(&mut tx, log, growth, grow_batch, &mut report, deadline).await?;
-        match (growth.grown_below, arrivals) {
-            (None, OpenArrivals::StillOpen) => {}
-            (None, OpenArrivals::Ended)
-            | (Some(_), OpenArrivals::Ended | OpenArrivals::StillOpen) => {
-                report.growths_completed +=
-                    record_sweep_in(&mut tx, log, growth, reach, deadline).await?;
+    loop {
+        let mut unfinished = Vec::with_capacity(sweeps.len());
+        for sweep in sweeps {
+            match grow_one_batch(&mut conn, log, sweep, grow_batch, &mut report, deadline).await? {
+                SweepRest::GoesOn(rest) => unfinished.push(rest),
+                SweepRest::Ended => {}
             }
         }
-        tx.commit(deadline).await?;
+        if unfinished.is_empty() || !deadline.half_is_left() {
+            return Ok(report);
+        }
+        sweeps = unfinished;
     }
-    Ok(report)
+}
+
+/// The sweep of each raise that has keys to grow, after the wait for the open
+/// arrivals when a sweep starts.
+async fn read_sweeps(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<GrowthSweep>, BrokerError> {
+    let pending = read_pending_growths(conn, log, deadline).await?;
+    let arrivals = match pending.iter().any(|growth| growth.grown_below.is_none()) {
+        true => wait_for_open_arrivals(conn, log, deadline).await?,
+        false => OpenArrivals::Ended,
+    };
+    Ok(pending
+        .into_iter()
+        .map(|growth| GrowthSweep {
+            growth,
+            cursor: SweepCursor::of(&growth, arrivals),
+        })
+        .collect())
 }
 
 async fn read_pending_growths(
@@ -1298,6 +1382,45 @@ async fn wait_for_open_arrivals(
     }
 }
 
+/// Grows the next `grow_batch` keys of `sweep` in one transaction, and counts
+/// them in `report`.
+async fn grow_one_batch(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    sweep: GrowthSweep,
+    grow_batch: usize,
+    report: &mut GrowPassReport,
+    deadline: WorkDeadline,
+) -> Result<SweepRest, BrokerError> {
+    let GrowthSweep { growth, cursor } = sweep;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let reach = grow_next_keys_in(&mut tx, log, &growth, grow_batch, report, deadline).await?;
+    let record = match cursor {
+        SweepCursor::KeptInRow => record_sweep_in(&mut tx, log, &growth, reach, deadline).await?,
+        SweepCursor::OfThisPass => SweepRecord::NotKept,
+    };
+    tx.commit(deadline).await?;
+    Ok(match (reach, record) {
+        (SweepReach::KeysUpTo(last), SweepRecord::Written | SweepRecord::NotKept) => {
+            SweepRest::GoesOn(GrowthSweep {
+                growth: PendingGrowth {
+                    grown_below: Some(last),
+                    ..growth
+                },
+                cursor,
+            })
+        }
+        (SweepReach::EveryKey, SweepRecord::Written) => {
+            report.growths_completed += 1;
+            SweepRest::Ended
+        }
+        (SweepReach::EveryKey, SweepRecord::NotKept)
+        | (SweepReach::EveryKey | SweepReach::KeysUpTo(_), SweepRecord::Overtaken) => {
+            SweepRest::Ended
+        }
+    })
+}
+
 /// Grows the next `grow_batch` keys of the limit of `growth` that have waiters
 /// beside free places, under their key locks, and counts them in `report`. The
 /// caller commits.
@@ -1326,16 +1449,15 @@ async fn grow_next_keys_in(
     }
     acquire_limit_key_locks(tx, log, &lock_keys, deadline).await?;
 
-    for key_digest in &digests {
-        let grow_stmt = GROW_SINGLE_KEY
-            .bind()
-            .value(&growth.run_limit_id)
-            .value(key_digest)
-            .finish();
-        let grown_rows = query_in(tx, log, &grow_stmt, deadline).await?;
-        let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
-        let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
-        let promoted: usize = count_column(GROW_SINGLE_KEY.name(), "promoted", promoted)?;
+    let grow_stmt = GROW_KEYS
+        .bind()
+        .value(&growth.run_limit_id)
+        .value(&digests)
+        .finish();
+    let grown_rows = query_in(tx, log, &grow_stmt, deadline).await?;
+    for row in &grown_rows {
+        let promoted: i32 = column(row, &GROW_KEYS, "promoted")?;
+        let promoted: usize = count_column(GROW_KEYS.name(), "promoted", promoted)?;
         report.keys_grown += 1;
         report.waiters_promoted += promoted;
     }
@@ -1347,16 +1469,16 @@ async fn grow_next_keys_in(
 }
 
 /// Records how far the sweep of `growth` came: moves its cursor, or deletes its
-/// row after the last key. Returns the rows deleted (0 or 1). A row that a
-/// newer raise wrote meanwhile stays as it is.
+/// row after the last key. A row that another worker or a newer raise wrote
+/// meanwhile stays as it is.
 async fn record_sweep_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     growth: &PendingGrowth,
     reach: SweepReach,
     deadline: WorkDeadline,
-) -> Result<usize, BrokerError> {
-    match reach {
+) -> Result<SweepRecord, BrokerError> {
+    let rows_written = match reach {
         SweepReach::EveryKey => {
             let del_stmt = DELETE_COMPLETED_GROWTH
                 .bind()
@@ -1364,8 +1486,7 @@ async fn record_sweep_in(
                 .value(&growth.command_id)
                 .value(&growth.grown_below)
                 .finish();
-            let deleted = execute_in(tx, log, &del_stmt, deadline).await?;
-            Ok(usize::from(deleted > 0))
+            execute_in(tx, log, &del_stmt, deadline).await?
         }
         SweepReach::KeysUpTo(last_digest) => {
             let adv_stmt = ADVANCE_GROWTH_CURSOR
@@ -1375,10 +1496,13 @@ async fn record_sweep_in(
                 .value(&growth.grown_below)
                 .value(&last_digest)
                 .finish();
-            let _advanced = execute_in(tx, log, &adv_stmt, deadline).await?;
-            Ok(0)
+            execute_in(tx, log, &adv_stmt, deadline).await?
         }
-    }
+    };
+    Ok(match rows_written {
+        0 => SweepRecord::Overtaken,
+        _ => SweepRecord::Written,
+    })
 }
 
 /// Bounded sweep deleting idle run-limit keys (`holders = 0 AND waiters = 0 AND
@@ -2183,6 +2307,41 @@ mod tests {
         );
     }
 
+    /// The cursor of a sweep is a bound of the key index in a plan that knows
+    /// no parameter value, so no batch reads the keys below it again.
+    #[tokio::test]
+    async fn the_scan_of_the_next_growth_keys_starts_at_the_cursor_in_the_key_index() {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        client
+            .batch_execute(&format!(
+                "SET plan_cache_mode = 'force_generic_plan'; \
+                 SET enable_seqscan = off; SET enable_bitmapscan = off; \
+                 PREPARE next_growth_keys(int4, uuid, int8) AS {}",
+                SCAN_GROWTH_KEYS.sql()
+            ))
+            .await
+            .expect("prepare the scan");
+
+        let plan: Vec<String> = client
+            .query(
+                "EXPLAIN (COSTS OFF) EXECUTE next_growth_keys(1, NULL, 64)",
+                &[],
+            )
+            .await
+            .expect("explain the scan")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond:") && line.contains("key_digest >=")),
+            "got\n{}",
+            plan.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn set_max_open_repeat_retention_and_grow_pass_across_more_than_64_keys() {
         let fx = TaskSendFixture::new().await;
@@ -2318,33 +2477,20 @@ mod tests {
         .unwrap();
         assert!(!cmd2_exists, "AlreadyInTargetState writes no command row");
 
-        // Grow pass 1 (DEFAULT_GROW_BATCH = 64): promotes 64 keys, cursor advances.
-        let pass1 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
+        // One grow pass (DEFAULT_GROW_BATCH = 64) promotes the 70 keys in two
+        // batches and deletes the growth row.
+        let grown = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
             .await
-            .expect("grow pass 1");
-        assert_eq!(pass1.keys_grown, 64);
-        assert_eq!(pass1.waiters_promoted, 64);
-        assert_eq!(pass1.growths_completed, 0);
-
-        let grown_below_opt: Option<Uuid> = sql::query_scalar(
-            "SELECT grown_below FROM horsies.horsies_run_limit_growths WHERE run_limit_id = $1",
-        )
-        .bind(fx.ids.run_limits["wait_per_field"])
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-        assert!(
-            grown_below_opt.is_some(),
-            "cursor must advance after pass 1"
+            .expect("the grow pass");
+        assert_eq!(
+            grown,
+            GrowPassReport {
+                limits_scanned: 1,
+                keys_grown: 70,
+                waiters_promoted: 70,
+                growths_completed: 1,
+            }
         );
-
-        // Grow pass 2: promotes remaining 6 keys and deletes growth row.
-        let pass2 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
-            .await
-            .expect("grow pass 2");
-        assert_eq!(pass2.keys_grown, 6);
-        assert_eq!(pass2.waiters_promoted, 6);
-        assert_eq!(pass2.growths_completed, 1);
 
         let growth_rows: i64 =
             sql::query_scalar("SELECT count(*) FROM horsies.horsies_run_limit_growths")

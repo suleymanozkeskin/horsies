@@ -33,7 +33,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, PreparedTaskSend};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::SendOnce;
 use crate::db::step_gate::SessionIndex;
 use crate::test_support::connect;
@@ -59,9 +59,11 @@ enum Outcome {
     Sweep(Result<u64, BrokerError>),
 }
 
-/// The second send of the key, as the setup prepared it.
+/// The second send of the key. It names no run id: each order makes a new one,
+/// because a new send with an id that is too old for the server clock is
+/// refused, and a walk can take longer than that.
 struct KeySweep {
-    second: PreparedTaskSend,
+    second: TaskSendItem,
 }
 
 impl Pair for KeySweep {
@@ -75,7 +77,8 @@ impl Pair for KeySweep {
         let url = url.to_owned();
         match session {
             SEND_SESSION => {
-                let second = self.second.clone();
+                let second = prepare_task_send(&self.second, &PrepareSendConfig::default())
+                    .expect("a valid second send");
                 Box::pin(async move {
                     let pool = core_pool_for_test_url(&url);
                     let answer = send_task(
@@ -105,16 +108,19 @@ impl Pair for KeySweep {
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             let mut failed = Vec::new();
-            match &ends[SEND_SESSION.0] {
+            let new_run = match &ends[SEND_SESSION.0] {
                 SessionEnd::Returned(Outcome::Send(Ok(SendItemOutcome::Sent {
                     task_run_id,
                     ..
-                }))) if *task_run_id == self.second.task_run_id => {}
+                }))) => Some(*task_run_id),
                 other @ (SessionEnd::Returned(_)
                 | SessionEnd::Panicked(_)
                 | SessionEnd::Stopped(_)
-                | SessionEnd::NotRun) => failed.push(format!("send: ended as {other:?}")),
-            }
+                | SessionEnd::NotRun) => {
+                    failed.push(format!("send: ended as {other:?}"));
+                    None
+                }
+            };
             match &ends[SWEEP_SESSION.0] {
                 SessionEnd::Returned(Outcome::Sweep(Ok(_deleted))) => {}
                 other @ (SessionEnd::Returned(_)
@@ -129,11 +135,11 @@ impl Pair for KeySweep {
                 )
                 .await
                 .expect("read the key rows");
-            let rows: Vec<(Uuid, i16)> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-            if rows != [(self.second.task_run_id, 1)] {
+            let rows: Vec<(Option<Uuid>, i16)> =
+                rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+            if rows != [(new_run, 1)] {
                 failed.push(format!(
-                    "the key rows are {rows:?}, expected one open row of run {}",
-                    self.second.task_run_id
+                    "the key rows are {rows:?}, expected one open row of the new run {new_run:?}"
                 ));
             }
             failed
@@ -163,9 +169,9 @@ async fn a_send_that_moves_an_expired_key_keeps_its_key_row_against_the_sweep() 
         .await
         .expect("move the end of the window");
     assert_eq!(moved, 1);
-    let second = prepare_task_send(&keyed("second"), &PrepareSendConfig::default())
-        .expect("a valid second send");
-    let pair = KeySweep { second };
+    let pair = KeySweep {
+        second: keyed("second"),
+    };
     let bounds = WalkBounds {
         preemptions: 3,
         freezes: FreezeMoves::Off,

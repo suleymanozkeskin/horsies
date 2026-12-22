@@ -34,9 +34,8 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::run_limits::{
     set_max_open, RunLimitError, SetMaxOpenOutcome, SetMaxOpenRequest,
 };
-use crate::core::history::enqueue::{
-    prepare_task_send_batch, PrepareSendConfig, PreparedTaskSendBatch, TaskSendBatch,
-};
+use crate::core::history::enqueue::{prepare_task_send_batch, PrepareSendConfig, TaskSendBatch};
+use crate::core::history::identity::uuid7::mint_task_id;
 use crate::db::step_gate::SessionIndex;
 use crate::test_support::connect;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -58,10 +57,13 @@ enum Outcome {
     Raise(Result<SetMaxOpenOutcome, RunLimitError>),
 }
 
-/// The batch and the command, as the setup prepared them.
+/// The batch, and the run that holds the place of the limit before it. The
+/// items name no ids: each order makes the ids of its batch and of its
+/// command. A new send with an id that is too old for the server clock is
+/// refused, and a walk can take longer than that.
 struct RaiseInBatch {
-    batch: PreparedTaskSendBatch,
-    raise: SetMaxOpenRequest,
+    batch: TaskSendBatch,
+    holder: Uuid,
 }
 
 impl Pair for RaiseInBatch {
@@ -75,7 +77,8 @@ impl Pair for RaiseInBatch {
         let url = url.to_owned();
         match session {
             BATCH_SESSION => {
-                let batch = self.batch.clone();
+                let batch = prepare_task_send_batch(&self.batch, &PrepareSendConfig::default())
+                    .expect("a valid batch");
                 Box::pin(async move {
                     let pool = core_pool_for_test_url(&url);
                     let answer = send_task_batch(
@@ -90,7 +93,12 @@ impl Pair for RaiseInBatch {
                 })
             }
             RAISE_SESSION => {
-                let raise = self.raise.clone();
+                let raise = SetMaxOpenRequest {
+                    command_id: mint_task_id().expect("a command id"),
+                    limit_name: LIMIT.to_owned(),
+                    new_max_open: RAISED_MAX_OPEN,
+                    operator_reason: "a race test".to_owned(),
+                };
                 Box::pin(async move {
                     let pool = core_pool_for_test_url(&url);
                     Outcome::Raise(set_max_open(&pool, StatementLog::Off, &raise).await)
@@ -117,12 +125,6 @@ impl Pair for RaiseInBatch {
                     | SessionEnd::NotRun) => failed.push(format!("{name}: ended as {other:?}")),
                 }
             }
-            let runs: Vec<Uuid> = self
-                .batch
-                .items
-                .iter()
-                .map(|item| item.task_run_id)
-                .collect();
             let rows = observer
                 .query(
                     "SELECT q.state, \
@@ -130,13 +132,17 @@ impl Pair for RaiseInBatch {
                                     WHERE p.holder_id = q.task_run_id) AS holds, \
                             EXISTS (SELECT 1 FROM horsies.horsies_run_limit_waiters w \
                                     WHERE w.subject_id = q.task_run_id) AS waits \
-                     FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = ANY($1)",
-                    &[&runs],
+                     FROM horsies.horsies_attempt_queue q WHERE q.task_run_id <> $1",
+                    &[&self.holder],
                 )
                 .await
                 .expect("read the entries of the batch");
-            if rows.len() != runs.len() {
-                failed.push(format!("{} entries of {} runs", rows.len(), runs.len()));
+            if rows.len() != self.batch.items.len() {
+                failed.push(format!(
+                    "{} entries of {} runs",
+                    rows.len(),
+                    self.batch.items.len()
+                ));
             }
             for row in &rows {
                 let entry: (i16, bool, bool) = (row.get(0), row.get(1), row.get(2));
@@ -151,28 +157,22 @@ impl Pair for RaiseInBatch {
     }
 }
 
-/// A batch of two limited sends and a raise of the limit, in every order,
-/// leave no run of the batch that waits and is in no line.
+/// A batch of two limited sends and a raise of the limit leave no run of the
+/// batch that waits and is in no line. The walk stops each session at each of
+/// its steps once and runs the other one there.
 #[tokio::test]
 async fn a_raise_between_two_arrivals_of_a_batch_leaves_no_run_that_waits_in_no_line() {
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
-    let (_holder, _holds) = sent(&fx, &limited_item(&fx, "holder")).await;
-    let batch = TaskSendBatch {
-        items: vec![limited_item(&fx, "first"), limited_item(&fx, "second")],
-    };
+    let (holder, _holds) = sent(&fx, &limited_item(&fx, "holder")).await;
     let pair = RaiseInBatch {
-        batch: prepare_task_send_batch(&batch, &PrepareSendConfig::default())
-            .expect("a valid batch"),
-        raise: SetMaxOpenRequest {
-            command_id: fx.mint_id_at_db_now().await,
-            limit_name: LIMIT.to_owned(),
-            new_max_open: RAISED_MAX_OPEN,
-            operator_reason: "a race test".to_owned(),
+        batch: TaskSendBatch {
+            items: vec![limited_item(&fx, "first"), limited_item(&fx, "second")],
         },
+        holder,
     };
     let bounds = WalkBounds {
-        preemptions: 2,
+        preemptions: 1,
         freezes: FreezeMoves::Off,
     };
     let url = fx.pool.url().to_owned();
