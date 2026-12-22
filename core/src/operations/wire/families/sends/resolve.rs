@@ -37,7 +37,7 @@ use crate::core::history::enqueue::{
 };
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
-use crate::core::history::rerun::TaskRerunError;
+use crate::core::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
@@ -407,11 +407,12 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
     i16::try_from(retries.saturating_add(1)).map_err(|_| unreadable())
 }
 
-/// The facts of a source task run that its rerun keeps: its retention class
-/// and the run limit that it holds.
+/// The facts of a rerun that its source task run gives: the task, the
+/// retention class of the new run and the run limit that the source holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskRerunSource {
     pub task_name: String,
+    /// The class of the source, or of its task for a step run or a hook run.
     pub retention_class_id: i16,
     pub run_limit: Option<DeclaredRunLimitBinding>,
 }
@@ -423,14 +424,14 @@ static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-/// The retention class and the run limit of the task run `source`, which its
-/// rerun keeps. The key of an input-field limit is the key of the source run;
+/// The retention class and the run limit of the rerun of the task run
+/// `source`. The key of an input-field limit is the key of the source run;
 /// a limit keyed by the creating run counts no creating run, as every rerun of
 /// the app or an operator does.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention` or
 /// `RunNotFoundMayStillCommit` for a source that the read does not find; the
-/// failure of the reads.
+/// refusal of [`retention_class_of_rerun`]; the failure of the reads.
 pub(crate) async fn task_rerun_source(
     on: &Connected,
     call: CallName,
@@ -448,12 +449,21 @@ pub(crate) async fn task_rerun_source(
     )
     .await
     .map_err(|error| TaskRerunError::Read(error).failure(&site))?;
-    let run = match found {
-        TaskReadOutcome::Found(detail) => detail.run,
+    let detail = match found {
+        TaskReadOutcome::Found(detail) => detail,
         TaskReadOutcome::Absent { reason, .. } => {
             return Err(crate::operations::sends::task_send::convert::absent_source_failure(reason))
         }
     };
+    let run = detail.run;
+    let retention_class_id = retention_class_of_rerun(
+        pools.main(),
+        on.statement_log(),
+        &run,
+        end_kind_of(&detail.state),
+    )
+    .await
+    .map_err(|error| error.failure(&site))?;
     let run_limit = match run.run_limit_id {
         None => None,
         Some(run_limit_id) => {
@@ -490,7 +500,7 @@ pub(crate) async fn task_rerun_source(
     };
     Ok(TaskRerunSource {
         task_name: run.task_name,
-        retention_class_id: run.retention_class_id,
+        retention_class_id,
         run_limit,
     })
 }

@@ -32,6 +32,7 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
+use crate::workflow_engine::hooks::run_by_id_tests::{failed_hook_run, hooked_harness};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -1263,6 +1264,52 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_stil
         })
     );
     app.close().await;
+}
+
+/// The hook run is in the class of its workflow run, which cannot hold the new
+/// run.
+#[tokio::test]
+async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task() {
+    if !in_own_process() {
+        return;
+    }
+    let h = hooked_harness().await;
+    let source = failed_hook_run(&h).await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let rerun = json!({ "source": source.to_string(), "reason": "again" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the rerun of a hook run");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let class: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+                &[&record.command_id],
+            )
+            .await
+            .expect("the new run")
+            .get(0);
+    assert_eq!(class, h.task_class_id);
+    app.close().await;
+    h.teardown().await;
 }
 
 #[tokio::test]

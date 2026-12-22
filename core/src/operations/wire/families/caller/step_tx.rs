@@ -29,7 +29,10 @@ use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
 use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{CallerCommit, RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::core::history::rerun::{
+    end_kind_of, retention_class_of_rerun, CallerCommit, RerunKey, TaskRerunRequest,
+    WorkflowRerunRequest,
+};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
@@ -877,19 +880,19 @@ pub(crate) async fn run_task_rerun(
     .map_err(|error| {
         refused(crate::core::history::rerun::TaskRerunError::Read(error).failure(&site))
     })?;
-    let source = match found {
-        crate::core::history::reads::TaskReadOutcome::Found(detail) => detail.run,
+    let detail = match found {
+        crate::core::history::reads::TaskReadOutcome::Found(detail) => detail,
         crate::core::history::reads::TaskReadOutcome::Absent { reason, .. } => {
             return Err(refused(
                 crate::operations::sends::task_send::convert::absent_source_failure(reason),
             ))
         }
     };
-    let mut rerun = TaskRerunRequest::new(
-        request.call.source.uuid(),
-        source.retention_class_id,
-        request.call.reason.0,
-    );
+    let source = detail.run;
+    let class = retention_class_of_rerun(pool, log, &source, end_kind_of(&detail.state))
+        .await
+        .map_err(|error| refused(error.failure(&site)))?;
+    let mut rerun = TaskRerunRequest::new(request.call.source.uuid(), class, request.call.reason.0);
     rerun.declared_run_limit = rerun_limit_in(
         tx,
         log,

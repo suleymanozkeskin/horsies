@@ -37,7 +37,7 @@ mod tests {
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
-        OutcomeUnknownWorkflowStartBatch, RepeatOutcome,
+        OutcomeUnknownWorkflowStartBatch, RemovedRecord, RepeatOutcome,
     };
     use crate::broker::run_limits::run_workflow_arrival_pass;
     use crate::broker::workflow_reads::{
@@ -1549,8 +1549,10 @@ mod tests {
         assert_eq!(
             rep_purged,
             RepeatOutcome::OutcomeUnknowable {
-                retention_class_id: fx.period_class_id,
-                range_id: covered.range_id,
+                removed: RemovedRecord::IdRange {
+                    retention_class_id: fx.period_class_id,
+                    range_id: covered.range_id,
+                },
             }
         );
 

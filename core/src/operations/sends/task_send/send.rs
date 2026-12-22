@@ -15,7 +15,7 @@
 
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendMode, SendTaskAnswer,
-    SendTaskBatchAnswer, SendTaskLineage,
+    SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
     repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, OutcomeUnknownTaskSend,
@@ -28,6 +28,7 @@ use crate::core::history::enqueue::{
     PreparedTaskSendBatch, TaskSendBatch, TaskSendItem,
 };
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -95,6 +96,7 @@ pub(crate) fn lost_call_record(
 pub struct SendTask {
     prepared: PreparedTaskSend,
     lost: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl SendTask {
@@ -136,7 +138,18 @@ impl SendTask {
             LostCallKeying::of_once_keys([&prepared.once]),
         )
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
-        Ok(Self { prepared, lost })
+        Ok(Self {
+            prepared,
+            lost,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The send of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The prepared request.
@@ -172,6 +185,10 @@ impl CoreOperation for SendTask {
     const REFUSALS: &'static [RefusalCode] = SEND_REFUSALS;
     type Answer = SendTaskAnswer;
 
+    /// The key names no run, or a later one, when the run of the lost copy
+    /// ended and its window passed.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(self.task_run_id()))
     }
@@ -185,11 +202,10 @@ impl CoreOperation for SendTask {
     /// checks the sends and starts rule: the client does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
         Box::pin(async move {
-            let lineage = send_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => self.apply_first(on, lineage).await,
+                CallCopy::First => self.apply_first(on, mode.origin).await,
                 CallCopy::Repeat => self
-                    .apply_repeat_with_lineage(on, lineage)
+                    .apply_repeat(on, mode.origin)
                     .await
                     .map(|(answer, _)| answer),
             }
@@ -198,42 +214,44 @@ impl CoreOperation for SendTask {
 }
 
 impl SendTask {
+    /// Sends the task run. A send whose run id is only old, because the call
+    /// retried for long, goes on with no test of the clock.
     async fn apply_first(
         &self,
         on: &Connected,
-        lineage: Option<SendTaskLineage>,
+        origin: CallOrigin,
     ) -> Result<SendTaskAnswer, Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-        let drain = NoticeDrain::Pump(&pools);
-        send_task_with_lineage(
-            pools.main(),
-            on.statement_log(),
-            drain,
-            &self.prepared,
-            lineage,
-            SendMode::Fresh,
-        )
-        .await
-        .map_err(|error| error.failure(&site))
+        let send = |mode: SendMode| {
+            send_task_with_lineage(
+                pools.main(),
+                on.statement_log(),
+                NoticeDrain::Pump(&pools),
+                &self.prepared,
+                send_lineage_of(origin),
+                mode,
+            )
+        };
+        let sent = match send(SendMode::Fresh).await {
+            Err(SendTaskError::ClientClockSkewTooLarge {
+                id_time, db_now, ..
+            }) if self.ids.are_only_old(id_time, db_now) => send(SendMode::Repeat).await,
+            sent => sent,
+        };
+        sent.map_err(|error| error.failure(&site))
     }
 
-    /// Finds the first copy by the pre-assigned run id. Answers the stored
-    /// answer and whether the first call had committed.
+    /// Finds the first copy by the pre-assigned run id, or sends the task run
+    /// now as a call from `origin`. Answers the stored answer and whether the
+    /// first call had committed.
     ///
     /// Errors: the failure of the repeat (`RepeatRefusedFirstCallNotCommitted`,
     /// `OutcomeUnknowable`, or the failure of the statements).
     pub(crate) async fn apply_repeat(
         &self,
         on: &Connected,
-    ) -> Result<(SendTaskAnswer, bool), Failure> {
-        self.apply_repeat_with_lineage(on, None).await
-    }
-
-    async fn apply_repeat_with_lineage(
-        &self,
-        on: &Connected,
-        lineage: Option<SendTaskLineage>,
+        origin: CallOrigin,
     ) -> Result<(SendTaskAnswer, bool), Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
@@ -243,7 +261,7 @@ impl SendTask {
             on.statement_log(),
             drain,
             &self.prepared,
-            lineage,
+            send_lineage_of(origin),
         )
         .await
         .map_err(|error| error.failure(&site))?;
@@ -257,6 +275,7 @@ impl SendTask {
 pub struct SendTaskBatch {
     prepared: PreparedTaskSendBatch,
     lost: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl SendTaskBatch {
@@ -309,7 +328,18 @@ impl SendTaskBatch {
         let keying = LostCallKeying::of_once_keys(prepared.items.iter().map(|item| &item.once));
         let lost = lost_call_record(CallName::SendBatch, ids, text, CallField::Items, keying)
             .map_err(refuse)?;
-        Ok(Self { prepared, lost })
+        Ok(Self {
+            prepared,
+            lost,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The batch of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The prepared batch.
@@ -343,6 +373,9 @@ impl CoreOperation for SendTaskBatch {
     const REFUSALS: &'static [RefusalCode] = SEND_BATCH_REFUSALS;
     type Answer = SendTaskBatchAnswer;
 
+    /// As for one send ([`SendTask`]).
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget
     }
@@ -359,11 +392,10 @@ impl CoreOperation for SendTaskBatch {
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
         Box::pin(async move {
-            let lineage = send_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => self.apply_first(on, lineage).await,
+                CallCopy::First => self.apply_first(on, mode.origin).await,
                 CallCopy::Repeat => self
-                    .apply_repeat_with_lineage(on, lineage)
+                    .apply_repeat(on, mode.origin)
                     .await
                     .map(|(answer, _)| answer),
             }
@@ -372,41 +404,42 @@ impl CoreOperation for SendTaskBatch {
 }
 
 impl SendTaskBatch {
+    /// Sends the task runs, as [`SendTask`] sends one.
     async fn apply_first(
         &self,
         on: &Connected,
-        lineage: Option<SendTaskLineage>,
+        origin: CallOrigin,
     ) -> Result<SendTaskBatchAnswer, Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-        let drain = NoticeDrain::Pump(&pools);
-        send_task_batch_with_lineage(
-            pools.main(),
-            on.statement_log(),
-            drain,
-            &self.prepared,
-            lineage,
-            SendMode::Fresh,
-        )
-        .await
-        .map_err(|error| error.failure(&site))
+        let send = |mode: SendMode| {
+            send_task_batch_with_lineage(
+                pools.main(),
+                on.statement_log(),
+                NoticeDrain::Pump(&pools),
+                &self.prepared,
+                send_lineage_of(origin),
+                mode,
+            )
+        };
+        let sent = match send(SendMode::Fresh).await {
+            Err(SendTaskError::ClientClockSkewTooLarge {
+                id_time, db_now, ..
+            }) if self.ids.are_only_old(id_time, db_now) => send(SendMode::Repeat).await,
+            sent => sent,
+        };
+        sent.map_err(|error| error.failure(&site))
     }
 
-    /// Finds the first copy by the run ids. Answers the stored answer and
-    /// whether the first call had committed.
+    /// Finds the first copy by the run ids, or sends the task runs now as a
+    /// call from `origin`. Answers the stored answer and whether the first
+    /// call had committed.
     ///
     /// Errors: as [`SendTask::apply_repeat`].
     pub(crate) async fn apply_repeat(
         &self,
         on: &Connected,
-    ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
-        self.apply_repeat_with_lineage(on, None).await
-    }
-
-    async fn apply_repeat_with_lineage(
-        &self,
-        on: &Connected,
-        lineage: Option<SendTaskLineage>,
+        origin: CallOrigin,
     ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
@@ -416,7 +449,7 @@ impl SendTaskBatch {
             on.statement_log(),
             drain,
             &self.prepared,
-            lineage,
+            send_lineage_of(origin),
         )
         .await
         .map_err(|error| error.failure(&site))?;

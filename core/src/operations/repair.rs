@@ -16,7 +16,9 @@
 //! After the bound a call that no try can have written answers its last
 //! transient fault; a call that a try may have written answers
 //! `OutcomeUnknown` with its text for a later `app.repeat`.
-//! `OutcomeUnknowable` comes only from a repeat and ends the call at once.
+//! `OutcomeUnknowable` comes only from a repeat and ends the call at once. A
+//! call that has no such refusal answers the `OutcomeUnknown` of its lost try,
+//! and a later `app.repeat` of the text answers `OutcomeUnknowable`.
 //!
 //! What it does not do: it runs no caller-transaction call, no call of an
 //! attempt and no call of a durable context (the commit of the caller and
@@ -329,6 +331,31 @@ fn end_call<A>(
     Applied::Failed(failure)
 }
 
+/// The final try as the answer of a call that refuses with `allowed`: a repeat
+/// that found that the outcome of the lost try cannot be known answers
+/// `lost_kind`, the lost reply of that try, when the call has no
+/// `OutcomeUnknowable`. Every other outcome is unchanged. Pure.
+fn as_answer_of_the_call<A>(
+    applied: Applied<A>,
+    lost_kind: &RefusalKind,
+    allowed: &[RefusalCode],
+) -> Applied<A> {
+    match applied {
+        Applied::Failed(Failure::Refused {
+            kind: RefusalKind::OutcomeUnknowable { .. },
+            detail,
+            target,
+        }) if !allowed.contains(&RefusalCode::OutcomeUnknowable) => {
+            Applied::Failed(Failure::Refused {
+                kind: lost_kind.clone(),
+                detail,
+                target,
+            })
+        }
+        other @ (Applied::Answered(_) | Applied::Crashed(_) | Applied::Failed(_)) => other,
+    }
+}
+
 /// Runs `op` on `on` as [`dispatch`](crate::operations::dispatch) does, with
 /// the retry and the repair inside `within`.
 ///
@@ -346,7 +373,11 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
         target: op.target(),
     };
     let lost_kind = crate::operations::dispatch::lost_reply_kind(&op.lost_reply());
-    let applied = apply_within_bound(on, op, mode, faults, within).await;
+    let applied = as_answer_of_the_call(
+        apply_within_bound(on, op, mode, faults, within).await,
+        &lost_kind,
+        O::REFUSALS,
+    );
     settle(
         applied,
         O::CALL,
