@@ -723,11 +723,10 @@ impl Scanner<'_> {
                     .is_some_and(|name| self.held_calls.contains_key(&name)),
             );
         }
-        if is_context_call {
-            if let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
-            {
-                self.read_sent_target(*target, &argument_tokens);
-            }
+        if is_context_call
+            && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
+        {
+            self.read_sent_target(*target, &argument_tokens);
         }
         let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
