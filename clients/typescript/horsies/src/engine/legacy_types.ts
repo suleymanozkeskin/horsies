@@ -521,10 +521,10 @@ export interface WorkflowExecutionNamespace {
 export type ErrorOf<X> = X extends ErrorDefinition<infer C, infer D>
   ? DeclaredError<C, [D] extends [void] ? Record<never, never> : D>
   : never;
-/** Declares a zero-field error: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes). Call `MyError()` with no arguments.
- * `horsies check` refuses a repeated code or a reserved code (a `kind` of horsies). */
-/** Declares an error with typed payload data: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes) and its data schema.
- * `horsies check` refuses a repeated code, a reserved code (a `kind` of horsies), and a data field named `kind` or `ok`. */
+/** Declares a zero-field error: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). Call `MyError()` with no arguments.
+ * `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name. */
+/** Declares an error with typed payload data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes) and its data schema.
+ * `horsies check` refuses a malformed or repeated code, a built-in code, a reserved name, and a data field named `kind` or `ok`. */
 
 /** `maxAttempts` (2 to 32,767; `smallint` storage ceiling) counts every attempt including the initial one; the delay before attempt `n` is
  * `base * 2^(n - 2)`, capped at `maxDelay`, then uniformly jittered by ±`jitterPct`% (`0` to `100`, floored at 1 s). */

@@ -97,7 +97,6 @@ const NEGATIVE: readonly string[] = [
   "n5-request-end-graph.ts",
   "n6-keyed-batch-item.ts",
   "n7-maybe-is-not-not.ts",
-  "n8-reserved-error-code.ts",
 ];
 
 describe("v10 shape tests against the real client", () => {

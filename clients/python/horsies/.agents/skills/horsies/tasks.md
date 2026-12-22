@@ -57,7 +57,7 @@ Rules of a definition:
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
   A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
-  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not the name of a `BuiltInCode`, an `OutcomeKind` or a `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   `horsies check` prints every default that a definition uses.

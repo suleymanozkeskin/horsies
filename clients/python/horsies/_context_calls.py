@@ -1079,7 +1079,7 @@ class AsyncWorkflowContext:
             meta,
             values,
             lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN
+                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
             ),
             call=CallName.UNBLOCK_WORKFLOW_RUN,
             invalid_as=NotApplied,
@@ -1915,7 +1915,7 @@ class WorkflowContext:
             meta,
             values,
             lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN
+                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
             ),
             call=CallName.UNBLOCK_WORKFLOW_RUN,
             invalid_as=NotApplied,

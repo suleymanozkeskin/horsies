@@ -470,7 +470,7 @@ mod code_text;
 
 pub use code_text::{
     check_error_code_text, CodeTextRefusal, ErrorCodeText, ErrorCodeTextRefusal,
-    ERROR_CODE_TEXT_MAX_BYTES,
+    ERROR_CODE_TEXT_MAX_BYTES, RESERVED_DECLARED_ERROR_CODES,
 };
 
 // The codes that a task declares and the `error_code` metric label.
@@ -493,15 +493,16 @@ pub struct CustomCode(String);
 /// Why a text cannot be a custom error code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CustomCodeRefused {
-    /// The text is not an [`ErrorCodeText`]: it is empty, over 64 bytes, or has
-    /// a byte outside `A-Z`, `0-9` and `_`.
+    /// The text is not an [`ErrorCodeText`]: it is empty, over 64 bytes, starts
+    /// with no `A-Z`, or has a later byte outside `A-Z`, `0-9` and `_`.
     #[error("not an error code text: {0}")]
     Shape(#[from] ErrorCodeTextRefusal),
     /// The text is the name of a built-in code. Python: "is a reserved built-in error code"
     /// (`core/models/tasks.py:304-311`).
     #[error("'{0}' is a reserved built-in error code; pass the built-in code instead")]
     BuiltInName(BuiltInTaskCode),
-    /// The text is a reserved name that is not a task code ([`RESERVED_NON_TASK_CODES`]).
+    /// The text is a reserved name that is not a task code
+    /// ([`RESERVED_NON_TASK_CODES`] or [`RESERVED_DECLARED_ERROR_CODES`]).
     #[error("'{0}' is a reserved error code name and is not a task code")]
     ReservedName(&'static str),
 }
@@ -517,6 +518,7 @@ impl CustomCode {
         }
         match RESERVED_NON_TASK_CODES
             .into_iter()
+            .chain(RESERVED_DECLARED_ERROR_CODES)
             .find(|reserved| *reserved == text)
         {
             Some(reserved) => Err(CustomCodeRefused::ReservedName(reserved)),
@@ -1262,7 +1264,11 @@ mod tests {
             ),
             (
                 "rate_limited",
-                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+                ErrorCodeTextRefusal::FirstCharacterNotLetter,
+            ),
+            (
+                "RATE-LIMITED",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 4 },
             ),
         ];
         for (code, refusal) in cases {

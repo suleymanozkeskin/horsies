@@ -9,7 +9,7 @@ tags: [typescript, errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `switch` over a set is exhaustive: end it with `satisfies never`.
 
-A declared error of the author is a third kind: a value of `defineError(code, data)` with its own code. A declared code never equals a built-in failure code or `WORKFLOW_STOPPED`: `Horsies.create` refuses it with `ERROR_CODE_RESERVED`. A code that equals the `kind` of an outcome or of a reason is a type error, and `defineError` throws a `HorsiesDefect` for it. A declared error is the answer of `app.wait` itself: its `kind` is its code.
+A declared error of the author is a third kind: a value of `defineError(code, data)` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in failure code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `Horsies.create` with `ERROR_CODE_RESERVED`. A declared error is the answer of `app.wait` itself: its `kind` is its code.
 
 An expected failure is a value: a declared error or a reason code. A defect of the program throws a `HorsiesDefect` with its `subject` and `cause`; it is not an outcome to match. A library defect that ends the process prints its subject and cause.
 

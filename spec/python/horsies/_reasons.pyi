@@ -235,6 +235,7 @@ class ReasonCode(StrEnum):
     CANCEL_REFUSED_TASK_RUNNING = "CANCEL_REFUSED_TASK_RUNNING"
     TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
     COMMAND_ON_OWN_RUN = "COMMAND_ON_OWN_RUN"
+    COMMAND_ID_REUSED = "COMMAND_ID_REUSED"
     NOT_QUARANTINED = "NOT_QUARANTINED"
     QUARANTINE_NOT_CURRENT = "QUARANTINE_NOT_CURRENT"
     VERSION_MOVE_CHANGES_RUN_LIMIT = "VERSION_MOVE_CHANGES_RUN_LIMIT"
@@ -269,7 +270,6 @@ class ReasonCode(StrEnum):
     END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
     NODE_SKIPPED = "NODE_SKIPPED"
     CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
-    COMMAND_ID_REUSED = "COMMAND_ID_REUSED"
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
@@ -577,9 +577,9 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     def retry(self) -> Y: ...
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
-"""The lost reply of a write with no key. `app.repeat(maybe)` repairs the `Maybe...` of a send, a batch send, a start,
-a batch start, a signal and a rerun, with the same run id. It takes no other `Maybe...`: see `MaybeApplied`,
-`MaybeCreated`, `MaybeFired` and `MaybeSignaledOrStarted` for their repair."""
+"""The lost reply of a write with no key. `app.repeat(maybe)` repairs the `Maybe...` of a send, a batch send, a start, a batch start, a signal and a rerun, with the same run id. It takes no other `Maybe...`."""
+type LostReplyCallingAgain = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
+"""The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and `app.repeat` does not take the `Maybe...`. Its retry is `ONLY_AS_REPEAT`."""
 type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 """The lost reply of a write with a key: the same call again is safe."""
 

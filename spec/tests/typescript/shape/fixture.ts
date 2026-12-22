@@ -18,6 +18,10 @@ import {
   type Err,
   type Horsies,
   type KeyedSendOutcome,
+  type LostReplyCallingAgain,
+  type MaybeApplied,
+  type MaybeCreated,
+  type MaybeFired,
   type NotCompleted,
   type OutcomeKind,
   type Reason,
@@ -125,7 +129,7 @@ export const stepIsMarked: CarriesMark<StepOutcome<Stock, h.infer<typeof OutOfSt
 export const okIsMarked: CarriesMark<ReturnType<typeof ok<number>>> = true;
 /** A plain fact of an outcome is not an outcome: it has no mark. */
 export const signalSentIsNotMarked: CarriesMark<SignalSent> = false;
-/** Every outcome kind, as `defineError` refuses it. */
+/** A representative set of outcome kinds. */
 export const someOutcomeKinds: readonly OutcomeKind[] = ["OK", "ERR", "SENT", "NOT_SENT", "MAYBE_SENT", "COMPLETED"];
 
 // ── probes: one discriminant over a body result ──────────────────────────────────────────────────────────────────────
@@ -141,3 +145,15 @@ export function describe(r: Err<h.infer<typeof OrderOutOfStock>> | NotCompleted)
       return r satisfies never;
   }
 }
+
+/** The repair kind of the repeat-by-calling-again Maybe outcomes names the lost reply. */
+export type MaybeReasonIsCallingAgain<M> = M extends { readonly reason: infer R }
+  ? R extends LostReplyCallingAgain
+    ? true
+    : never
+  : never;
+export const callingAgainReasons: readonly [
+  MaybeReasonIsCallingAgain<MaybeApplied>,
+  MaybeReasonIsCallingAgain<MaybeCreated>,
+  MaybeReasonIsCallingAgain<MaybeFired>,
+] = [true, true, true];

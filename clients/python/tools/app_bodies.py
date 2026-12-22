@@ -2,8 +2,6 @@
 
 Every body is written once, in async form. The blocking classes come from the same text: `await _run(` becomes
 `_run_sync(`, `await self._tx_run(` becomes `self._tx_run_sync(`, and `async def` becomes `def`.
-A write takes `give_up_after`; the core has no in-call repair of a lost write yet,
-so the argument is not read (`_ = give_up_after` keeps the signature honest until then).
 """
 
 from __future__ import annotations
@@ -150,6 +148,7 @@ from horsies.core.held_calls import (
     decode_start_batch_in_caller_reply,
     decode_start_in_caller_reply,
 )
+from horsies.core.telemetry import get_producer_metrics
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
@@ -241,6 +240,57 @@ async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], 
     return decode(answered, meta, values)
 
 
+def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
+    """The queue label of a send in the producer metrics. A database step task has no queue: the core refuses its
+    send, and the label is the one of a batch that names no single queue."""
+    from horsies._definitions import DatabaseStepTask
+
+    if queue is not None:
+        return queue.name
+    # SAFETY: the type says `Task`; a caller that passes a database step task (a refused send) breaks the type, and the core refuses the call.
+    if isinstance(cast('object', task), DatabaseStepTask):
+        return '(unknown)'
+    # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
+    return task._execution.queue.name
+
+
+def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
+    if not items:
+        return _queue_name_for_task(task, None)
+    # SAFETY: `_queue` holds the optional queue override of a send item.
+    names = {_queue_name_for_task(task, item._queue) for item in items}
+    return next(iter(names)) if len(names) == 1 else '(unknown)'
+
+
+async def _run_send(
+    core: _AsyncWire,
+    task: Task[Any, Any, Any],
+    queue_name: str,
+    built: tuple[bytes, bytes] | InvalidCall[Any],
+    invalid: _Invalid,
+    decode: _Decode,
+) -> Any:
+    metrics = get_producer_metrics()
+    started_at = metrics.start_timer()
+    outcome = await _run(core, built, invalid, decode)
+    metrics.record_task_send(task.name, queue_name, outcome, started_at)
+    return outcome
+
+
+async def _run_start(
+    core: _AsyncWire,
+    workflow: WorkflowDefinition,
+    built: tuple[bytes, bytes] | InvalidCall[Any],
+    invalid: _Invalid,
+    decode: _Decode,
+) -> Any:
+    metrics = get_producer_metrics()
+    started_at = metrics.start_timer()
+    outcome = await _run(core, built, invalid, decode)
+    metrics.record_workflow_start(workflow.name, outcome, started_at)
+    return outcome
+
+
 def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
     """The form of each workflow that the app defines, by name (a run list names no form)."""
     from horsies._definitions import Graph as _Graph
@@ -278,9 +328,10 @@ START_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=reten
 
 def _send(key: str) -> str:
     return f"""\
-_ = give_up_after
-return await _run(
+return await _run_send(
     self._core,
+    task,
+    _queue_name_for_task(task, queue),
     build_send_task_call(task, input, key={key}, {SEND_ARGS}),
     NotSent,
     _decoder(decode_send_task_reply, task),
@@ -289,9 +340,10 @@ return await _run(
 
 def _send_batch() -> str:
     return f"""\
-_ = give_up_after
-return await _run(
+return await _run_send(
     self._core,
+    task,
+    _queue_name_for_batch(task, items),
     build_send_batch_call(task, items),
     NotSent,
     _decoder(decode_send_batch_reply, task),
@@ -309,11 +361,10 @@ async def {name}(
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
     retention: Retention | None = None,
-    give_up_after: timedelta | None = None,
 ) -> Any:
-    _ = give_up_after
-    return await _run(
+    return await _run_start(
         self._core,
+        workflow,
         build_start_workflow_call(workflow, input, key={key_value}, {START_ARGS}),
         NotStarted,
         _decoder(decode_start_workflow_reply, workflow),
@@ -323,11 +374,11 @@ async def {name}(
 def _start_batch_impl(name: str, item_type: str) -> str:
     return f'''\
 async def {name}(
-    self, workflow: WorkflowDefinition, items: Sequence[{item_type}[Any]], *, give_up_after: timedelta | None = None
+    self, workflow: WorkflowDefinition, items: Sequence[{item_type}[Any]]
 ) -> Any:
-    _ = give_up_after
-    return await _run(
+    return await _run_start(
         self._core,
+        workflow,
         build_start_batch_call(workflow, items),
         NotStarted,
         _decoder(decode_start_batch_reply, workflow),
@@ -448,9 +499,7 @@ async def signal(
     *,
     match_key: str | None = None,
     dedup_key: str | None = None,
-    give_up_after: timedelta | None = None,
 ) -> Any:
-    _ = give_up_after
     return await _run(
         self._core,
         build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
@@ -467,9 +516,7 @@ async def signal_or_start(
     key: Once,
     match_key: str | None = None,
     dedup_key: str | None = None,
-    give_up_after: timedelta | None = None,
 ) -> Any:
-    _ = give_up_after
     return await _run(
         self._core,
         build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -477,8 +524,7 @@ async def signal_or_start(
         _decoder(decode_signal_or_start_reply, workflow, payload),
     )'''
 APP_BODIES[(_NW, 'repeat')] = '''\
-async def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
-    _ = give_up_after
+async def repeat(self, maybe: Any) -> Any:
     meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))'''
@@ -509,15 +555,13 @@ async def cancel(
     scope: CancelScope | None = None,
     running_steps: RunningSteps | None = None,
     reason: str,
-    give_up_after: timedelta | None = None,
 ) -> Any:
-    _ = give_up_after
     if isinstance(run, TaskRunRef):
         task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
             'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
         )
         meta, values = wo.encode_cancel_task_run(
-            wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+            wo.CancelTaskRunReq(run=run.id._uuid, expected=run._task_name or None, scope=task_scope, reason=reason)
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
@@ -527,55 +571,49 @@ async def cancel(
         else 'STOP_RUNNING_STEPS'
     )
     meta, values = wo.encode_cancel_workflow_run(
-        wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+        wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
     )
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)'''
 APP_BODIES[(_NW, 'pause')] = '''\
-_ = give_up_after
 meta, values = wo.encode_pause_workflow_run(
-    wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+    wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)'''
 APP_BODIES[(_NW, 'resume')] = '''\
-_ = give_up_after
 meta, values = wo.encode_resume_workflow_run(
-    wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
+    wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)'''
 APP_BODIES[(_NW, 'unblock')] = '''\
-_ = give_up_after
 meta, values = wo.encode_unblock_workflow_run(
     wo.UnblockWorkflowRunReq(
-        run=run.id._uuid, expected=run.workflow_name or None, quarantine=quarantine._event_seq, reason=reason
+        run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
     )
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)'''
 APP_BODIES[(_NW, 'fail')] = '''\
-_ = give_up_after
 steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
     'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
 )
 meta, values = wo.encode_fail_workflow_run(
-    wo.FailWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
+    wo.FailWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, running_steps=steps, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)'''
 APP_BODIES[(_NW, 'request_end')] = '''\
-_ = give_up_after
 meta, values = wo.encode_request_workflow_end(
-    wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run.workflow_name or None, window=window, reason=reason)
+    wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_request_end_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_NW, 'move_to_version')] = '''\
-_ = give_up_after
 meta, values = wo.encode_move_workflow_to_version(
     wo.MoveWorkflowToVersionReq(
-        run=run.id._uuid, expected=run.workflow_name or None, version=version, reason=reason
+        run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
     )
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -643,8 +681,7 @@ def create(
 for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
     APP_BODIES[(_H, _name)] = f'return self.{_attr}'
 APP_BODIES[(_H, 'rerun')] = '''\
-async def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
-    _ = give_up_after
+async def rerun(self, source: Any, *, reason: str) -> Any:
     built = build_rerun_call(source, reason=reason, key=None)
     if isinstance(built, InvalidCall):
         return NotRerun(built)
@@ -652,8 +689,7 @@ async def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | No
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_rerun_reply(answered, ans_meta, ans_values, source)'''
 APP_BODIES[(_H, 'rerun_keyed')] = '''\
-async def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
-    _ = give_up_after
+async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
     built = build_rerun_call(source, reason=reason, key=key)
     if isinstance(built, InvalidCall):
         return NotRerun(built)
@@ -722,7 +758,7 @@ APP_BODIES[(_H, 'input')] = '''\
 async def input(self, run: Any) -> Any:
     return await _run(self._core, build_input_call(run), NotRead, _decoder(decode_input_reply, run))'''
 APP_BODIES[(_H, 'attempts')] = '''\
-meta, values = wo.encode_read_attempts(wo.ReadAttemptsReq(run=run.id._uuid, expected=run.task_name or None))
+meta, values = wo.encode_read_attempts(wo.ReadAttemptsReq(run=run.id._uuid, expected=run._task_name or None))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_attempts_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_H, 'steps')] = '''\
@@ -730,7 +766,7 @@ async def steps(self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCurs
     meta, values = wo.encode_read_steps(
         wo.ReadStepsReq(
             run=run.id._uuid,
-            expected=run.workflow_name or None,
+            expected=run._workflow_name or None,
             page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
         )
     )
@@ -750,7 +786,7 @@ APP_BODIES[(_H, 'history')] = '''\
 meta, values = wo.encode_read_history(
     wo.ReadHistoryReq(
         run=run.id._uuid,
-        expected=run.workflow_name or None,
+        expected=run._workflow_name or None,
         page=wo.ReadHistoryReqPage(size=page_size, after=None if after is None else after.to_text()),
     )
 )
@@ -1369,6 +1405,15 @@ class _ClientWire:
         return invalid(built)
     answered, meta, values = core.run_wire_blocking(built[0], built[1])
     return decode(answered, meta, values)''',
+).replace(
+    'async def _run_send(\n    core: _AsyncWire,',
+    'def _run_send_sync(\n    core: _BlockingWire,',
+).replace(
+    'async def _run_start(\n    core: _AsyncWire,',
+    'def _run_start_sync(\n    core: _BlockingWire,',
+).replace(
+    '    outcome = await _run(core, built, invalid, decode)',
+    '    outcome = _run_sync(core, built, invalid, decode)',
 ).replace('from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Mapping, Sequence', 'from collections.abc import Callable, Mapping, Sequence').replace('        AsyncDbConnection,\n', '')
 
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}

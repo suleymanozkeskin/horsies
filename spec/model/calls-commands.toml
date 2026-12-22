@@ -1,6 +1,6 @@
 # horsies API v10: commands on runs (capability rows CMD-*, DUR-24, ATT-9).
 # A command gives its happened fact (Applied for most), AlreadyInTargetState, NotApplied(reason) or
-# MaybeApplied(LostReply ONLY_AS_REPEAT). app.repeat does not take MaybeApplied: a command sets a state, so the same
+# MaybeApplied(LostReplyCallingAgain, retry ONLY_AS_REPEAT). app.repeat does not take MaybeApplied: a command sets a state, so the same
 # command again is safe, and `called_again` states what it answers.
 # The no-wait app (attempt.app) adds CommandOnOwnRun. A durable body's commands are recorded: the replay handles
 # transient and deployment faults, so they list neither, and they have no Maybe.
