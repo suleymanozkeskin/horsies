@@ -7,7 +7,7 @@ import { ErrorState } from '@/components/views/error-state';
 import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { ApiError } from '@/lib/http';
-import { statusColorVar, statusLabel } from '@/lib/status-utils';
+import { statusColorVar, statusLabel, type ChipState } from '@/lib/status-utils';
 
 /** The text of a failed read. A refusal shows its closed code and detail. */
 export function errorText(error: unknown): string {
@@ -31,7 +31,7 @@ export function Chip({ label, color, hint }: { label: string; color: string; hin
 }
 
 /** The state of a run as a chip. */
-export function StateChip({ state, hint }: { state: string; hint?: string }): ReactNode {
+export function StateChip({ state, hint }: { state: ChipState; hint?: string }): ReactNode {
   return <Chip label={statusLabel(state)} color={statusColorVar(state)} hint={hint ?? 'The state of the run.'} />;
 }
 
