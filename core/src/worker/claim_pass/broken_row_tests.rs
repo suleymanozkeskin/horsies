@@ -188,6 +188,51 @@ async fn waiting_step_task(h: &GraphTestHarness) -> Uuid {
     task_run_of(h, run).await
 }
 
+/// Registers the graph `wf.main` with one task step, which runs `t.a`.
+fn register_one_step_graph(h: &mut GraphTestHarness) {
+    h.register_builder("wf.main", 1, |_| {
+        let node = GraphNodeSpec::task(1, "only", GraphTaskNodeSpec::new("t.a"), vec![]);
+        Ok(GraphBlueprint {
+            nodes: vec![node],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+}
+
+/// The row of one step task run names the step 0, and the first step has the
+/// number 1. The task run that was claimed with it begins in the same pass.
+#[tokio::test]
+async fn a_step_task_run_with_no_step_number_is_given_back_and_the_run_claimed_with_it_begins() {
+    let mut h = GraphTestHarness::new(HarnessConfig::default()).await;
+    register_one_step_graph(&mut h);
+    let broken = waiting_step_task(&h).await;
+    let good = waiting_step_task(&h).await;
+    let owner: Uuid =
+        h.db.client()
+            .query_one(
+                "SELECT workflow_run_id FROM horsies.horsies_task_runs WHERE id = $1",
+                &[&broken],
+            )
+            .await
+            .expect("the run of the step")
+            .get(0);
+    change_one_row(
+        h.db.client(),
+        "UPDATE horsies.horsies_task_runs SET step_seq = 0 WHERE id = $1",
+        &[&broken],
+    )
+    .await;
+
+    let pass = attempt_pass(&h, "t.a").await;
+
+    let breach = format!(
+        "task run {broken} of origin 4 breaks its contract: it names the workflow run \
+         Some({owner}) and the step Some(0)"
+    );
+    assert_only_the_broken_run_is_given_back(&pass, good, broken, &breach);
+    h.teardown().await;
+}
+
 /// The row of the attempt that a claimed attempt replaces has a seat end that no
 /// build writes. The task run that was claimed with it begins in the same pass.
 #[tokio::test]
@@ -196,13 +241,7 @@ async fn an_attempt_after_a_broken_superseded_row_is_given_back_and_the_run_clai
     let retried = retrying_task_options(2, &["TEMP_ERR"]);
     let config = HarnessConfig::default().with_task_options("t.a", retried);
     let mut h = GraphTestHarness::new(config).await;
-    h.register_builder("wf.main", 1, |_| {
-        let node = GraphNodeSpec::task(1, "only", GraphTaskNodeSpec::new("t.a"), vec![]);
-        Ok(GraphBlueprint {
-            nodes: vec![node],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
-        })
-    });
+    register_one_step_graph(&mut h);
     let broken = waiting_step_task(&h).await;
     let first = h.claim_and_begin_one_task().await.expect("attempt 1");
     let retry = TaskHandlerOutcome::fail_retry("TEMP_ERR", "again", Duration::ZERO);

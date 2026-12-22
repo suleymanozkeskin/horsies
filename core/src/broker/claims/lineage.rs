@@ -103,9 +103,9 @@ fn column<'a, T: tokio_postgres::types::FromSql<'a>>(
 /// The lineage of the row `row` of the task run `task_run_id`.
 ///
 /// Errors: a column that cannot be read; a row that breaks the CHECKs of its
-/// origin (no schedule name for a fire, no workflow run for a step, and the
-/// like); a stored rerun epoch outside its CHECK. Pure beyond the reads of
-/// the row.
+/// origin (no schedule name for a fire, no workflow run for a step, a step
+/// below 1, and the like); a stored rerun epoch outside its CHECK. Pure beyond
+/// the reads of the row.
 pub(super) fn read_lineage(
     row: &Row,
     task_run_id: Uuid,
@@ -133,6 +133,7 @@ pub(super) fn read_lineage(
         sent_by_step,
     };
     let origin = facts.origin()?;
+    facts.check_owner_and_step()?;
     let pending = match code {
         1 | 2 | 3 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
         4..=6 => owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)?,
@@ -208,6 +209,25 @@ struct TaskOriginFacts<'a> {
 }
 
 impl TaskOriginFacts<'_> {
+    /// Checks the workflow run and the step that the row names: a step run and a
+    /// step hook name both, a run hook names the run, and every other task run
+    /// names none (`horsies_task_runs_owner_by_origin`,
+    /// `horsies_task_runs_step_by_origin`). The first step has the number 1.
+    /// Pure.
+    ///
+    /// Errors: the row names less or more than its origin has, or a step below 1.
+    fn check_owner_and_step(&self) -> Result<(), ContractBreach> {
+        match (self.code, self.workflow_run_id, self.step_seq) {
+            (4 | 5, Some(_), Some(1..)) | (6, Some(_), None) | (1 | 2 | 3 | 7 | 8, None, None) => {
+                Ok(())
+            }
+            (code, owner, step) => Err(ContractBreach::impossible(
+                format!("task run {} of origin {code}", self.task_run_id),
+                format!("it names the workflow run {owner:?} and the step {step:?}"),
+            )),
+        }
+    }
+
     /// The origin of the task run.
     ///
     /// Errors: a fact that the CHECKs of the origin require and the row
@@ -500,6 +520,39 @@ mod tests {
                 step: Some(6)
             }
         );
+    }
+
+    #[test]
+    fn a_row_that_names_another_workflow_run_or_step_than_its_origin_has_is_refused() {
+        let of = |code, workflow_run_id: Option<u128>, step_seq| TaskOriginFacts {
+            workflow_run_id: workflow_run_id.map(Uuid::from_u128),
+            step_seq,
+            ..facts(code)
+        };
+        for whole in [
+            of(1, None, None),
+            of(4, Some(2), Some(1)),
+            of(5, Some(2), Some(3)),
+            of(6, Some(2), None),
+            of(8, None, None),
+        ] {
+            assert_eq!(whole.check_owner_and_step(), Ok(()));
+        }
+        for broken in [
+            of(4, Some(2), Some(0)),
+            of(5, Some(2), Some(-1)),
+            of(6, Some(2), Some(3)),
+            of(1, Some(2), None),
+            of(3, None, Some(3)),
+        ] {
+            let refused = broken
+                .check_owner_and_step()
+                .expect_err("the row does not fit its origin");
+            assert_eq!(
+                refused.subject(),
+                format!("task run {} of origin {}", broken.task_run_id, broken.code)
+            );
+        }
     }
 
     #[test]

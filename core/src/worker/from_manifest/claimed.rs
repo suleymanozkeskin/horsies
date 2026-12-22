@@ -143,9 +143,9 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
 ///
 /// Defect (panics with its subject and cause): any other claim that names a
 /// workflow run with no step number, a step number below 1, a tree that no
-/// workflow run roots, or a step number with no workflow run. The claim
-/// statement writes the two columns together for a node, and a node's tree
-/// is rooted at a workflow run.
+/// workflow run roots, or a step number with no workflow run. The begin of an
+/// attempt gives back a task run whose row does not fit its origin, so no such
+/// row comes here.
 fn run_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
     match (attempt.workflow_run_id, attempt.step_seq, attempt.tree_root) {
         (None, None, _) => RunWorkflow::NotInWorkflow,
