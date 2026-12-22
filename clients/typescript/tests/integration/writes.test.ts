@@ -500,8 +500,13 @@ describe("a length with a part below one microsecond", () => {
       assert.equal(batch.kind, "NOT_SENT");
 
       if (batch.kind === "NOT_SENT") {
-        assert.equal(batch.reason.kind, "INVALID_CALL");
-        assert.equal(batch.reason.field, "items");
+        assert.equal(batch.reason.kind, "BATCH_ITEM_REFUSED");
+
+        if (batch.reason.kind === "BATCH_ITEM_REFUSED") {
+          assert.equal(batch.reason.item, 0);
+          assert.equal(batch.reason.cause.code, "DURATION_NOT_WHOLE_MICROSECONDS");
+          assert.equal(batch.reason.cause.field, "delay");
+        }
       }
     });
   });
