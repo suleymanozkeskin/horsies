@@ -4,7 +4,7 @@
 // whether a case could show the fault at all: the body did what its case says, and another run waited for its seat.
 
 import type { BodyEndCase } from "./body_end_cases.ts";
-import { TIMEOUT_MS } from "./body_end_cases.ts";
+import { THREAD_TIMEOUT_MS, TIMEOUT_MS } from "./body_end_cases.ts";
 import { textOfBody, type BodyLife } from "./body_end_lines.ts";
 
 /** The least time that a body goes on after its stop, or that the work of a body goes on after its end. It is longer than
@@ -93,8 +93,13 @@ function endsSoon({ stopSeenAt, endedAt }: BodyLife): string {
 }
 
 /** A body that wrote no end went on up to the end of its process. A database step does not see its stop: its timeout
- * passes. */
-function goesOn({ body: kind }: BodyEndCase, { startedAt, stopSeenAt, endedAt }: BodyLife): string {
+ * passes. The worker kills a child whose only thread task passed its timeout, at that timeout, so the task may not see its
+ * stop before. Its body starts later than its timeout does. */
+function goesOn({ body: kind }: BodyEndCase, { startedAt, stopSeenAt, endedAt, lastLineAt }: BodyLife): string {
+  if (kind === "SHARED_THREAD_TASK" && stopSeenAt === "NOT_SEEN" && endedAt === "NOT_ENDED") {
+    return lastLineAt - startedAt >= THREAD_TIMEOUT_MS / 2 ? "DONE" : "it ended before its timeout";
+  }
+
   const stoppedAt = kind === "DATABASE_STEP" ? startedAt + TIMEOUT_MS : stopSeenAt;
 
   if (stoppedAt === "NOT_SEEN") {

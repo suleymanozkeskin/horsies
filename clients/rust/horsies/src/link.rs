@@ -96,9 +96,10 @@ pub(crate) fn refused_text<C>(refused: InvalidCall) -> InvalidCall<C>
 where
     C: CodeSet + TryFrom<InvalidCallCode>,
 {
-    let code = match refused.code {
-        InvalidCallCode::TextSizeOutOfRange => InvalidCallCode::TextFormMalformed,
-        other => other,
+    // One code is replaced; every other one, also a new one, stays.
+    let code = match refused.code == InvalidCallCode::TextSizeOutOfRange {
+        true => InvalidCallCode::TextFormMalformed,
+        false => refused.code,
     };
     crate::refusal_map::narrowed_or_defect(InvalidCall { code, ..refused }.narrow::<C>())
 }
