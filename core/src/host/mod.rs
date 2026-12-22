@@ -30,7 +30,7 @@ pub mod unhandled_maybe_outcome;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
-    GraphBuilder,
+    GraphBuilder, GraphInputUnreadable,
 };
 pub use body_end::{
     settle_by_seal, BodySeal, DurableSuspendToken, EndingFailure, HostBodyEnd, Keeping,
@@ -170,8 +170,9 @@ pub use crate::workflow_engine::durable::{
     InlineStepConfig,
 };
 pub use crate::workflow_engine::graph_blueprint_data::{
-    parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFuture,
-    TextGraphBuilder, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
+    parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFailure,
+    GraphTextFuture, TextGraphBuilder, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+    GRAPH_BLUEPRINT_DATA_VERSION,
 };
 pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,

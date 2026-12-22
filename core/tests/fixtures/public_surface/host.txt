@@ -128,6 +128,7 @@ use GraphBuilder
 use GraphChildNodeSpec
 use GraphEdge
 use GraphEndRule
+use GraphInputUnreadable
 use GraphJoinMember
 use GraphJoinRule
 use GraphJoinTree
@@ -137,6 +138,7 @@ use GraphSignalWaitNodeSpec
 use GraphSleepNodeSpec
 use GraphTaskNodeSpec
 use GraphTextBuilder
+use GraphTextFailure
 use GraphTextFuture
 use GraphTimerTarget
 use HOST_CALLBACK_BOUND

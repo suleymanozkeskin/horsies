@@ -57,8 +57,9 @@ use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBindi
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
     GraphBuildUserError, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphInputUnreadable, GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
+    GraphTimerTarget,
 };
 use crate::workflow_engine::signals::signal_match_key_digest;
 use crate::workflow_engine::start::WorkflowStartDeadline;
@@ -736,16 +737,45 @@ impl EndData {
     }
 }
 
+/// Why a text graph builder gave no text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GraphTextFailure {
+    /// The builder code raised.
+    #[error("{0}")]
+    Raised(GraphBuildUserError),
+    /// The stored input does not read as the declared input; the builder code
+    /// did not run.
+    #[error("{0}")]
+    InputUnreadable(GraphInputUnreadable),
+}
+
+impl From<GraphBuildUserError> for GraphTextFailure {
+    fn from(error: GraphBuildUserError) -> Self {
+        Self::Raised(error)
+    }
+}
+
+impl From<GraphTextFailure> for GraphBuildFailure {
+    fn from(failure: GraphTextFailure) -> Self {
+        match failure {
+            GraphTextFailure::Raised(error) => Self::Raised(error),
+            GraphTextFailure::InputUnreadable(unreadable) => Self::InputUnreadable(unreadable),
+        }
+    }
+}
+
 /// The future of one run of a text graph builder.
 pub type GraphTextFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<String, GraphBuildUserError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<String, GraphTextFailure>> + Send + 'a>>;
 
 /// The builder of a client in another language: it answers the JSON text of
 /// graph blueprint data. [`TextGraphBuilder`] makes it a [`GraphBuilder`].
 pub trait GraphTextBuilder: Send + Sync {
     /// Builds the graph of `ctx` and answers its text.
     ///
-    /// Errors: [`GraphBuildUserError`] when the builder code raised.
+    /// Errors: [`GraphTextFailure::Raised`] when the builder code raised;
+    /// [`GraphTextFailure::InputUnreadable`] when the stored input does not
+    /// decode into the declared input type.
     fn build_text<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphTextFuture<'a>;
 }
 

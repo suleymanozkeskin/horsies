@@ -20,7 +20,7 @@ use horsies_core::host::{
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
     GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, NamedChildStartHook,
     QuarantineDetail, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
+    StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch, UnreadableRecord,
 };
 use horsies_core::refusal::BoundedText;
 use horsies_core::values::{
@@ -40,7 +40,7 @@ use crate::definitions::{
     DurableFunction, Graph, HorsiesError, Task,
 };
 use crate::durable_calls::SuspendMode;
-use crate::panics::{self, DefectPayload};
+use crate::panics::{self, DefectPayload, UnreadableRecordDefect};
 use crate::reasons::{
     FailedOutcome, Reason, ReasonSubject, ReturnedDeclaredError, ReturnedOutcome,
 };
@@ -645,15 +645,17 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
     }
 }
 
-/// The stored input of a durable run, read as the input type. An input that does not read quarantines the run.
+/// The stored input of a durable run, read as the input type. An input that does not read is an unreadable record of
+/// the run: the body does not run.
 fn durable_input<In: DeserializeOwned>(
     context: &DurableContextHandle,
-) -> Result<In, DurableBodyError> {
+) -> Result<In, DefectPayload> {
     serde_json::from_slice::<In>(&context.facts().input).map_err(|cause| {
-        DurableBodyError::Quarantine(QuarantineDetail::code_raised(
-            CodePlace::DurableFunctionBody,
-            &format!("the stored workflow input did not decode: {cause}"),
-        ))
+        DefectPayload::RecordUnreadable(UnreadableRecordDefect {
+            record: UnreadableRecord::RunInput,
+            declared_type: std::any::type_name::<In>().to_owned(),
+            cause: cause.to_string(),
+        })
     })
 }
 
@@ -696,7 +698,10 @@ impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
             let handle = context.clone();
-            let input = durable_input::<D::Input>(&context)?;
+            let input = match durable_input::<D::Input>(&context) {
+                Ok(input) => input,
+                Err(unreadable) => return settle_body_defect(&handle, unreadable).await,
+            };
             let ctx =
                 WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::AsyncPending);
             let end_run_slot = ctx.end_run_cancelled_slot();
@@ -720,7 +725,10 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
             let handle = context.clone();
-            let input = durable_input::<D::Input>(&context)?;
+            let input = match durable_input::<D::Input>(&context) {
+                Ok(input) => input,
+                Err(unreadable) => return settle_body_defect(&handle, unreadable).await,
+            };
             let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(
                 context,
                 specs,

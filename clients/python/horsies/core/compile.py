@@ -46,7 +46,13 @@ from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
 from horsies.core.settings import app_locator_from_environment
-from horsies.core.durable import _declared_signal_name, workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
+from horsies.core.durable import (
+    _declared_signal_name,
+    type_text,
+    workflow_hook_version,
+    wrap_async_durable_body,
+    wrap_blocking_durable_body,
+)
 from horsies.core.graph import GraphBuildState
 from horsies.core.wire_fields import required_field
 
@@ -712,19 +718,23 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     )
 
 
-def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]:
+def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], BridgeDict]:
+    """The runner of a graph builder for `bridge/src/app_code.rs`. It answers the blueprint text (`BLUEPRINT`), or
+    `INPUT_UNREADABLE` for a stored input that does not decode into the input type; then no builder code runs. An
+    exception of the builder code goes through."""
     from horsies._context import GraphBuilder
 
-    def _run_builder(_name: str, _version: int, raw_input: bytes) -> str:
+    def _run_builder(_name: str, _version: int, raw_input: bytes) -> BridgeDict:
         decoded_in = decode_bytes(raw_input, wf._input_type)
         if isinstance(decoded_in, Err):
-            raise HorsiesDefect(
-                f'graph {wf.name} v{wf.version}',
-                f'the stored input does not decode into the input type: {decoded_in.error.message}',
-            )
+            return {
+                'kind': 'INPUT_UNREADABLE',
+                'declared_type': type_text(wf._input_type),
+                'cause': decoded_in.error.message,
+            }
         state = GraphBuildState()
         end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
-        return state.to_blueprint_json(end_obj)
+        return {'kind': 'BLUEPRINT', 'text': state.to_blueprint_json(end_obj)}
 
     return _run_builder
 

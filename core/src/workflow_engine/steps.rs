@@ -1165,6 +1165,14 @@ pub async fn execute_graph_wake_up(
                 let detail = graph_blueprint_data_refused_detail(&refused);
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
+            Ok(Err(GraphBuildFailure::InputUnreadable(unreadable))) => {
+                drop(conn);
+                let detail = QuarantineDetail::record_unreadable(
+                    UnreadableRecord::RunInput,
+                    &format!("run {}: {unreadable}", begun.workflow_run_id),
+                );
+                return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+            }
             Err(_) => {
                 drop(conn);
                 let detail = QuarantineDetail::code_raised(
