@@ -435,19 +435,23 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           const sent = await app.signal(root, Nudge, { note: "for-parent" });
 
-          // guarantee: R16p
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
           await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
           await helpers.waitForEnd(app, child, { bound: harness.STEP_BOUND });
           const expected = { kind: "COMPLETED", value: { note: "forwarded:for-parent" } };
 
+          // guarantee: R16p
           assert.deepEqual(await invariants.waitWorkflow(app, root, H.Duration.microseconds(0)), expected);
+          // guarantee: R16b
           assert.deepEqual(await invariants.waitWorkflow(app, child, H.Duration.microseconds(0)), expected);
           const parentEvents = await invariants.history(app, root);
           const childEvents = await invariants.history(app, child);
 
+          // guarantee: R16p
           assert.equal(invariants.eventsOf(parentEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          // guarantee: R16p
           assert.equal(invariants.eventsOf(childEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          // guarantee: R16p
           assert.equal(invariants.eventsOf(childEvents, "SIGNAL_CONSUMED_EVENT").length, 1);
           await invariants.checkNoStuckRun(app);
         });

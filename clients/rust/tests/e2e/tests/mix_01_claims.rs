@@ -266,6 +266,7 @@ async fn mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the_threa
     )
     .await;
     // guarantee: RR5
+    // guarantee: R32p
     assert!(cancelled_by_operator(&end), "{end:?}");
     check_thread_step_ended_between(&url, &app, &root, &score_run, "score", claim_id, ending_at)
         .await;

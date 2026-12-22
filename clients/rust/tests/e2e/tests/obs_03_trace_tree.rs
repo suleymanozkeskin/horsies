@@ -416,8 +416,10 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     let _ = wait_for_trace_ready(&collector, &root_run_text).await;
     let exit = scenario.workers.get(worker).terminate().expect("w1 stops");
     match exit {
-        // guarantee: O16
-        WorkerExit::Code(code) => assert_eq!(code, 0, "worker exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: O16
+            assert_eq!(code, 0, "worker exit code {code}")
+        }
         other => panic!("worker exit {other:?}"),
     }
     let leaked = scenario

@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, Reason, ReasonCode, ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, Reason,
+    ReasonCode, ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome,
+    StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId,
+    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -111,7 +114,6 @@ async fn scenario(mode: Mode) {
         .queues()
         .pause(INTAKE_QUEUE_NAME, "hold R3 in front of intake")
         .await;
-    // guarantee: D31p
     assert!(
         matches!(&paused, CommandOutcome::Applied { .. }),
         "{paused:?}"
@@ -222,12 +224,14 @@ async fn scenario(mode: Mode) {
         let quarantine =
             wait_quarantined(&app, run, &format!("{claim} quarantined by build 2")).await;
         // guarantee: R41p
+        // guarantee: D31p
         assert_eq!(
             quarantine.reason,
             QuarantineReason::JournalMismatch,
             "{claim}: {quarantine:?}"
         );
         // guarantee: X12p
+        // guarantee: D31p
         assert!(
             quarantine.detail.contains("step 2"),
             "{claim}: {}",
@@ -479,6 +483,7 @@ async fn scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: G21
         assert_eq!(
             held,
             vec![(
@@ -1001,12 +1006,12 @@ async fn body_guards_concurrent_flow(mode: Mode) {
     )
     .await;
     let held = status.quarantine;
-    // guarantee: D38p
     assert_eq!(
         held.reason,
         QuarantineReason::WorkflowCodeRaised,
         "concurrent quarantine: {held:?}"
     );
+    // guarantee: D38p
     assert!(
         held.detail.to_lowercase().contains("another context call"),
         "{}",
@@ -1058,7 +1063,6 @@ async fn body_guards_swallowed_suspend_flow(mode: Mode) {
         other => panic!("start swallow: {other:?}"),
     };
     let held = wait_quarantined(&app, &swallow, "the swallowed suspend quarantined the run").await;
-    // guarantee: D38p
     assert_eq!(
         held.reason,
         QuarantineReason::DurableSuspendSwallowed,
@@ -1246,6 +1250,8 @@ async fn ending_poison_flow(mode: Mode) {
         QuarantineReason::WakeUpCrashLimitReached,
         "{status:?}"
     );
+    // guarantee: R19p
+    // guarantee: D66p
     assert_eq!(
         ledger::body_starts(&url, Some("ending_hook"))
             .await
@@ -1291,6 +1297,7 @@ async fn ending_poison_flow(mode: Mode) {
     )
     .await;
     let keys: Vec<String> = starts.into_iter().map(|start| start.key).collect();
+    // guarantee: D66p
     assert_eq!(keys, vec![ending_poison::LABEL.to_owned()], "{keys:?}");
     wait_until(
         async || {

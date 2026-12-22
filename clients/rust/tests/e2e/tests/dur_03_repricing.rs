@@ -231,8 +231,10 @@ async fn scenario(mode: Mode) {
         stopped: PROBE_REGIONS - PROBES_NEEDED,
     };
     match end {
-        // guarantee: D16p
-        Ok(actual) => assert_eq!(actual, expected_end),
+        Ok(actual) => {
+            // guarantee: D16p
+            assert_eq!(actual, expected_end)
+        }
         Err(failure) => panic!("reprice end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -357,6 +359,7 @@ async fn scenario(mode: Mode) {
             (begin, applied[sku])
         })
         .collect();
+    // guarantee: D20p
     assert_eq!(
         max_overlap(&spans),
         LIMIT_MAX_OPEN as usize,

@@ -61,6 +61,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         // guarantee: SC2
         assert.equal(new Set(tickTimes).size, ticks.length, "a fire time listed twice");
         // guarantee: SC10
+        // guarantee: T05p
         assert.equal(
           countDistinctIds(ticks.map((fire) => fire.run)),
           ticks.length,
@@ -85,7 +86,6 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
         await helpers_g.passDatabaseTime(app, PAUSE_FOR, "the pause window passed");
         const during = await helpers_g.firesOf(app, "nightly");
 
-        // guarantee: SC13
         assert.deepEqual(
           during.map((fire) => fire.fireTime.getTime()),
           before.map((fire) => fire.fireTime.getTime()),

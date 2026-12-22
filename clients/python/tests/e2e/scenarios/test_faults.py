@@ -168,7 +168,6 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.A
     await add('summary:b1', await inv.step_run_id(app, root, 'report', prog.summarize), prog.summarize)
     for order in BATCH.orders:
         ref = await order_ref(app, prog, root, order.order_id)
-        # guarantee: O09p
         assert ref is not None
         await add(f'reserve:{order.order_id}', await inv.step_run_id(app, ref, ORDER_STEP_RESERVE, prog.reserve_stock), prog.reserve_stock)
         graph_id = await inv.step_run_id(app, ref, ORDER_STEP_PACK_CHILD, prog.pack_order)

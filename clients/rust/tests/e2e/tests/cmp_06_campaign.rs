@@ -166,8 +166,10 @@ async fn scenario(mode: Mode) {
         campaign_id: CAMPAIGN_ID.to_owned(),
     };
     match end {
-        // guarantee: D18p
-        Ok(actual) => assert_eq!(actual, expected_launch),
+        Ok(actual) => {
+            // guarantee: D18p
+            assert_eq!(actual, expected_launch)
+        }
         Err(failure) => panic!("launch_campaign end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -190,12 +192,14 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-                        // guarantee: R32p
-                        DurableRunEndReason::Cancelled(cancelled) => assert_eq!(
-                            cancelled.code,
-                            WorkflowRunEndCancel::CancelledByParent,
-                            "{label}: cancel code"
-                        ),
+                        DurableRunEndReason::Cancelled(cancelled) => {
+                            // guarantee: R32p
+                            assert_eq!(
+                                cancelled.code,
+                                WorkflowRunEndCancel::CancelledByParent,
+                                "{label}: cancel code"
+                            )
+                        }
                         other => panic!("{label}: reason {other:?}"),
                     },
                     other => panic!("{label}: expected a cancellation, got {other:?}"),
@@ -235,12 +239,14 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-                        // guarantee: R28p
-                        horsies::GraphRunEndReason::Cancelled(cancelled) => assert_eq!(
-                            cancelled.code,
-                            WorkflowRunEndCancel::CancelledByParent,
-                            "{label}: cancel code"
-                        ),
+                        horsies::GraphRunEndReason::Cancelled(cancelled) => {
+                            // guarantee: R28p
+                            assert_eq!(
+                                cancelled.code,
+                                WorkflowRunEndCancel::CancelledByParent,
+                                "{label}: cancel code"
+                            )
+                        }
                         other => panic!("{label}: reason {other:?}"),
                     },
                     other => panic!("{label}: expected a cancellation, got {other:?}"),

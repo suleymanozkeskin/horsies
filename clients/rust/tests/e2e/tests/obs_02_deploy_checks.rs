@@ -142,13 +142,15 @@ async fn run_scenario() {
     );
     match scheme {
         Ok(_) => panic!("the driver-scheme URL was accepted"),
-        // guarantee: K10
-        Err(invalid) => assert!(
-            invalid
-                .detail
-                .contains("invalid database_url scheme \"postgresql+psycopg\""),
-            "{invalid}"
-        ),
+        Err(invalid) => {
+            // guarantee: K10
+            assert!(
+                invalid
+                    .detail
+                    .contains("invalid database_url scheme \"postgresql+psycopg\""),
+                "{invalid}"
+            )
+        }
     }
     let keepalives_url = url_with_query_parameter(&url, "keepalives", "1")
         .expect("the scenario URL takes a query parameter");

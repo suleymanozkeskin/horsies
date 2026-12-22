@@ -239,6 +239,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
 
           assert.equal(outcomeKind(stopped), "NOT_COMPLETED", JSON.stringify(stopped));
           assert.equal(outcomeReason(stopped)?.kind, "CANCELLED", JSON.stringify(stopped));
+          // guarantee: R32p
           assert.equal(outcomeReason(stopped)?.code, "CANCELLED_BY_WORKFLOW_ENDING", JSON.stringify(stopped));
 
           // Any-of whose members all fail: the node is skipped and the graph fails.

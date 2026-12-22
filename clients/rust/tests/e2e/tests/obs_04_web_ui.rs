@@ -19,7 +19,7 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::price_watch::{
     self as watch, PERSIST_GATE, QUOTE, QUOTE_COUNT, QuotesDone, WATCH, WatchIn, quote_gate,
 };
-use horsies_e2e::programs::web_ui::{self as obs, Go, WorkIn, WorkOut};
+use horsies_e2e::programs::web_ui::{self as obs, Go, WorkOut};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use serde_json::{Value, json};
 
@@ -325,13 +325,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(false);
     let label = "obs04-order-1";
-    let started = when_range_open(async || {
-        app.start(obs::graph_call(WorkIn {
-            label: label.to_owned(),
-        }))
-        .await
-    })
-    .await;
+    let started = when_range_open(async || app.start(obs::graph_call(label)).await).await;
     let run = match started {
         StartOutcome::Started(started) => started.run,
         other => panic!("start obs04_graph: {other:?}"),
@@ -619,13 +613,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         "{listed_flow_ids:?}"
     );
 
-    let bad_started = when_range_open(async || {
-        app.start(obs::bad_call(WorkIn {
-            label: "obs04-bad".to_owned(),
-        }))
-        .await
-    })
-    .await;
+    let bad_started = when_range_open(async || app.start(obs::bad_call("obs04-bad")).await).await;
     let bad_run = match bad_started {
         StartOutcome::Started(started) => started.run,
         other => panic!("start obs04_bad: {other:?}"),

@@ -179,12 +179,7 @@ async fn obs_04_workflow_detail_shows_the_run_key() {
 
     let graph_key = Once::keep("obs04-graph-key", Duration::from_secs(60 * 60));
     let graph_started = app
-        .start_keyed(
-            web_ui::graph_call(WorkIn {
-                label: "keyed-graph".to_owned(),
-            }),
-            graph_key,
-        )
+        .start_keyed(web_ui::graph_call("keyed-graph"), graph_key)
         .await;
     let graph = keyed_graph(graph_started);
     let graph_uuid = uuid_of(graph.id());
@@ -359,6 +354,7 @@ async fn obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_d
     );
     let detail_text = detail_text.expect("quarantine detail");
     // guarantee: E04p
+    // guarantee: D31p
     assert!(
         detail_text.contains("step 2")
             && detail_text.contains("ver02_assess")

@@ -299,6 +299,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert len(open_starts) == 1, open_starts
         _w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
         assert open_starts[0].pid in pids_w1
+        # guarantee: D02p
         assert lp.ledger_rows(scenario.url) == [], 'the killed transaction left a row'
         ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
 
@@ -454,5 +455,6 @@ async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(s
                 assert made is not None, f'step {number} ({kind}) made no run'
                 state = await app.state(horsies.TaskRunRef.of_id(made))
                 assert isinstance(state, horsies.Found), f'step {number} ({kind}): {state}'
+                # guarantee: D02p
                 assert state.value.queue == expected_queue[kind], f'step {number} ({kind}): {state.value}'
                 assert isinstance(state.value.state, horsies.RunEnded), f'step {number} ({kind}): {state.value}'

@@ -480,8 +480,10 @@ async fn scenario(mode: Mode) {
     let end = wait_for_end(&app, &root, END_BOUND).await;
     let settlement = expected_settlement();
     match end {
-        // guarantee: D18p
-        Ok(actual) => assert_eq!(actual, settlement, "settle_accounts end"),
+        Ok(actual) => {
+            // guarantee: D18p
+            assert_eq!(actual, settlement, "settle_accounts end")
+        }
         Err(failure) => panic!("settle_accounts end: {failure}"),
     }
 

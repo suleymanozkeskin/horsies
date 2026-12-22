@@ -471,7 +471,6 @@ async fn signal_scenario(mode: Mode) {
             }),
         )
         .await;
-    // guarantee: R16p
     assert!(
         matches!(sent, SignalOutcome::Signaled(_)),
         "signal to the parent: {sent:?}"
@@ -481,6 +480,7 @@ async fn signal_scenario(mode: Mode) {
     let expected = completed_text(&ChildSignalOut {
         note: "forwarded:for-parent".to_owned(),
     });
+    // guarantee: R16p
     assert_eq!(invariants::read_text(&app, &root).await, expected);
     // guarantee: R16b
     assert_eq!(invariants::read_text(&app, &child).await, expected);
@@ -498,8 +498,11 @@ async fn signal_scenario(mode: Mode) {
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
         .count();
+    // guarantee: R16p
     assert_eq!(parent_accepted, 1, "parent SignalAccepted events");
+    // guarantee: R16p
     assert_eq!(child_accepted, 1, "child SignalAccepted events");
+    // guarantee: R16p
     assert_eq!(child_consumed, 1, "child SignalConsumed events");
     invariants::check_no_stuck_run(&app).await;
     app.close().await;

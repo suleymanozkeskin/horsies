@@ -225,6 +225,7 @@ describe("QUE-01 queue claims of retries, child death and stale release", () => 
         assert.deepEqual(quickEnd, { kind: "COMPLETED", value: { key: "t" } }, JSON.stringify(quickEnd));
         const attempts = await invariants.attempts(app, quick.run);
 
+        // guarantee: R7
         assert.equal(attempts.length, 1, JSON.stringify(attempts));
         const quickEnded = attempts[0];
 

@@ -443,6 +443,7 @@ async def test_que_01_a_stale_release_does_not_touch_a_reclaimed_and_completed_r
         quick_end = await app.wait(quick.run, max_wait=RECOVERY_BOUND)
         assert quick_end == horsies.Completed(qc.Claimed(key='t')), quick_end
         attempts = await inv.attempts(app, quick.run)
+        # guarantee: R7
         assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
         assert isinstance(attempts[0].end, horsies.AttemptCompleted) and attempts[0].worker == w2_id, attempts
         quick_starts = ledger.body_starts(scenario.url, 'quick')

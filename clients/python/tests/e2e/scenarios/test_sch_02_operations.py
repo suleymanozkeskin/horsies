@@ -76,7 +76,6 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         # guarantee: SC12
         assert [f.fire_time for f in during] == [f.fire_time for f in before], 'a fire while the schedule was paused'
         state = await app.schedules.state('nightly')
-        # guarantee: SC13
         assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
         resumed = await app.schedules.resume('nightly', reason='scenario')
         # guarantee: SC3
@@ -181,6 +180,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
                     assert isinstance(fire.run, horsies.TaskRunId), fire
                     task_ref = target.ref(fire.run)
                     await inv.check_origin(app, task_ref, origin)
+                    # guarantee: T05p
                     assert await app.wait(task_ref, max_wait=timedelta(0)) == expected_end, (fire, expected_end)
                     state = await app.state(task_ref)
                     assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(

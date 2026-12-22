@@ -312,6 +312,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
             sent = await _send_ready(app, task, apps.ticket_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'note' in refused.reason.detail, refused.reason.detail
@@ -335,6 +336,7 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
             sent = await _send_ready(app, task, apps.order_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'line.note' in refused.reason.detail, refused.reason.detail

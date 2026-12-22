@@ -185,8 +185,27 @@ async fn held_child_ref(app: &Client) -> Option<program::RetRef> {
     Some(program::hold_ref(run))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class_survive_under_a_live_worker()
+#[test]
+fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class_survive_under_a_live_worker()
+ {
+    let worker = std::thread::Builder::new()
+        .name("ret-01-retention".to_owned())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()
+                .expect("the retention test runtime starts");
+            runtime.block_on(ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class_survive_under_a_live_worker_body());
+        })
+        .expect("the retention test thread starts");
+    if let Err(error) = worker.join() {
+        std::panic::resume_unwind(error);
+    }
+}
+
+async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class_survive_under_a_live_worker_body()
  {
     let mut scenario = Scenario::start(WORKER, "ret01_retention")
         .await

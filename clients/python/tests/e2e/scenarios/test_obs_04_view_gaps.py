@@ -155,6 +155,7 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
         # guarantee: E04p
         assert run_view['quarantine_reason'] == 'JOURNAL_MISMATCH' and isinstance(detail_text, str), run_view
         # guarantee: E04p
+        # guarantee: D31p
         assert 'step 2' in detail_text and 'ver02_assess' in detail_text and 'ver02_review' in detail_text, detail_text
 
         wake_ups = [json_object(item) for item in json_list(detail['wake_ups'])]

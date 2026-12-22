@@ -139,6 +139,7 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         # before the read; the cancelled-by-ending outcome keeps the order as a durable fact.
         stopped = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
         assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
+        # guarantee: R32p
         assert stopped.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, stopped
 
         # Any-of whose members all fail: the node is skipped and the graph fails.

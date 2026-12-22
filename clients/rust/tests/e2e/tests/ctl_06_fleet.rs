@@ -149,14 +149,16 @@ async fn check_cancelled_by_reads(
         .await
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
-        // guarantee: B62
-        WorkflowRunStatus::Ended(ended) => assert_eq!(
-            ended.end,
-            RunEndKind::Cancelled,
-            "{}: state {:?}",
-            run.id(),
-            ended.end
-        ),
+        WorkflowRunStatus::Ended(ended) => {
+            // guarantee: B62
+            assert_eq!(
+                ended.end,
+                RunEndKind::Cancelled,
+                "{}: state {:?}",
+                run.id(),
+                ended.end
+            )
+        }
         other => panic!("{}: state {other}", run.id()),
     }
 }
@@ -292,8 +294,10 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     };
     let end = wait_for_end(&app, &root, RECOVERY_BOUND).await;
     match end {
-        // guarantee: R41p
-        Ok(actual) => assert_eq!(actual, expected, "supervisor end"),
+        Ok(actual) => {
+            // guarantee: R41p
+            assert_eq!(actual, expected, "supervisor end")
+        }
         Err(failure) => panic!("supervisor end: {failure}"),
     }
     invariants::check_workflow_end(

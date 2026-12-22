@@ -227,8 +227,10 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         for name, reason in QUARANTINED.items():
             events = await inv.history(app, children[name])
             quarantined = inv.events_of(events, horsies.WorkflowRunQuarantinedEvent)
+            # guarantee: G21
             assert [(e.reason, e.quarantine_id) for e in quarantined] == [(reason, ids[name])], f'{name}: {quarantined}'
             causes = await inv.state_causes(app, children[name])
+            # guarantee: G21
             assert horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR in causes, f'{name}: {causes}'
             assert causes.count(horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR) == 1, f'{name}: {causes}'
             assert inv.events_of(events, horsies.CommandAppliedEvent) == [], (

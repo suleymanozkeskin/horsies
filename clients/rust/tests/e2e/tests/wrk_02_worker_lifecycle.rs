@@ -43,12 +43,14 @@ fn check_first_attempt_lost(
             code: found,
             ended_by: _,
             ..
-        // guarantee: L11
-        } => assert_eq!(
-            *found,
-            horsies::AttemptEndCode::BuiltIn(code),
-            "{subject}: {ended:?}"
-        ),
+        } => {
+            // guarantee: L11
+            assert_eq!(
+                *found,
+                horsies::AttemptEndCode::BuiltIn(code),
+                "{subject}: {ended:?}"
+            )
+        }
         other => panic!("{subject}: {other:?}"),
     }
 }

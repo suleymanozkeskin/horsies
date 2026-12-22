@@ -141,22 +141,26 @@ async fn run_sources(
         }
         let graph_end = wait_for_end(app, &graph_run, STEP_BOUND).await;
         match graph_end {
-            // guarantee: E12
-            Err(WaitError::NotCompleted(not_completed)) => assert!(
-                matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
-                "graph source end: {:?}",
-                not_completed.reason
-            ),
+            Err(WaitError::NotCompleted(not_completed)) => {
+                // guarantee: E12
+                assert!(
+                    matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
+                    "graph source end: {:?}",
+                    not_completed.reason
+                )
+            }
             other => panic!("graph source end: {other:?}"),
         }
         let flow_end = wait_for_end(app, &flow_run, STEP_BOUND).await;
         match flow_end {
-            // guarantee: T08p
-            Err(WaitError::NotCompleted(not_completed)) => assert!(
-                matches!(&not_completed.reason, DurableRunEndReason::Cancelled(_)),
-                "flow source end: {:?}",
-                not_completed.reason
-            ),
+            Err(WaitError::NotCompleted(not_completed)) => {
+                // guarantee: T08p
+                assert!(
+                    matches!(&not_completed.reason, DurableRunEndReason::Cancelled(_)),
+                    "flow source end: {:?}",
+                    not_completed.reason
+                )
+            }
             other => panic!("flow source end: {other:?}"),
         }
         ledger::open_gate(url, &program::gate_name("flow", FLOW))

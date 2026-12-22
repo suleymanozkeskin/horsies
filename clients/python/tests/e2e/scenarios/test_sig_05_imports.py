@@ -216,17 +216,20 @@ async def test_sig_05_a_parent_signals_its_own_child_through_its_run_ref_and_nev
         root = await start_workflow(app, prog.signal_parent, Label(label='SP'))
         child = await child_ref(app, root, 1, prog.signal_child)
         sent = await app.signal(root, Nudge(note='for-parent'))
-        # guarantee: R16p
         assert isinstance(sent, horsies.Signaled), sent
         await wait_end(app, root)
         await wait_end(app, child)
         expected = horsies.Completed(ChildSignalOut(note='forwarded:for-parent'))
+        # guarantee: R16p
         assert await app.wait(root, max_wait=timedelta(0)) == expected
         # guarantee: R16b
         assert await app.wait(child, max_wait=timedelta(0)) == expected
         parent_events = await inv.history(app, root)
         child_events = await inv.history(app, child)
+        # guarantee: R16p
         assert len(inv.events_of(parent_events, horsies.SignalAcceptedEvent)) == 1
+        # guarantee: R16p
         assert len(inv.events_of(child_events, horsies.SignalAcceptedEvent)) == 1
+        # guarantee: R16p
         assert len(inv.events_of(child_events, horsies.SignalConsumedEvent)) == 1
         await inv.check_no_stuck_run(app)

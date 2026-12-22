@@ -284,6 +284,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             openSpans.push([begin, finish]);
           }
 
+          // guarantee: D20p
           assert.equal(
             maxOverlap(openSpans),
             LIMIT_MAX_OPEN,

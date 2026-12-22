@@ -211,6 +211,7 @@ async fn scenario(mode: Mode) {
             "{name}: {:?}",
             attempts[1]
         );
+        // guarantee: R16
         assert_eq!(
             end_code(&attempts[0]),
             code,

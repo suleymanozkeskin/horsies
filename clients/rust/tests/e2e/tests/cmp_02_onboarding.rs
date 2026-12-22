@@ -131,8 +131,10 @@ async fn expect_completed_end<T: PartialEq + std::fmt::Debug>(
     subject: &str,
 ) {
     match result {
-        // guarantee: W1
-        Ok(found) => assert_eq!(&found, expected, "{subject}"),
+        Ok(found) => {
+            // guarantee: W1
+            assert_eq!(&found, expected, "{subject}")
+        }
         Err(failure) => panic!("{subject}: the run did not complete: {failure}"),
     }
 }

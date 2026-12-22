@@ -112,13 +112,15 @@ fn check_refused_state<T: Debug, E: Debug, N: Reason + Debug>(
             // guarantee: S1
             assert!(is_refused_call(outcome), "{outcome:?}");
             match outcome {
-                // guarantee: W10
-                Err(StepError::NotCompleted(failure)) => assert!(
-                    Reason::detail(&failure.reason)
-                        .is_some_and(|detail| detail.contains(LIMIT_NAME)),
-                    "{:?}",
-                    failure.reason
-                ),
+                Err(StepError::NotCompleted(failure)) => {
+                    // guarantee: W10
+                    assert!(
+                        Reason::detail(&failure.reason)
+                            .is_some_and(|detail| detail.contains(LIMIT_NAME)),
+                        "{:?}",
+                        failure.reason
+                    )
+                }
                 Ok(_) | Err(StepError::Failed(_)) => panic!("{outcome:?}"),
             }
         }

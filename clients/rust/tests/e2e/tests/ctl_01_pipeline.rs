@@ -492,8 +492,10 @@ async fn scenario(mode: Mode) {
         label: P1.to_owned(),
     };
     match end {
-        // guarantee: G21
-        Ok(actual) => assert_eq!(actual, expected_end, "the P1 end"),
+        Ok(actual) => {
+            // guarantee: G21
+            assert_eq!(actual, expected_end, "the P1 end")
+        }
         Err(failure) => panic!("the P1 end: {failure}"),
     }
 

@@ -138,7 +138,6 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         first.kill_tree()
         # guarantee: D25p
         assert not first.alive(), 'the killed worker process is still alive'
-        # guarantee: D26p
         assert first.leaked_children() == [], f'children of the killed worker still run: {sorted(killed_children)}'
         await send_reply(app, runs[T1], TEXTS[T1][3], match_key=T1, delivery=delivered)
         await send_reply(app, runs[T2], TEXTS[T2][1], match_key=T2, delivery=delivered)

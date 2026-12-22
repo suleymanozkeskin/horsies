@@ -155,6 +155,7 @@ async function checkSteps(
         assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
 
         if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+          // guarantee: R16
           assert.equal(attempt.end.code, endCode, `${name}: ${JSON.stringify(attempt)}`);
         }
       }

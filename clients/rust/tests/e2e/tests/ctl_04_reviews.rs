@@ -89,12 +89,14 @@ async fn wait_cancelled<In, T>(
         }
         Err(WaitError::Failed(never)) => match never {},
         Err(WaitError::NotCompleted(not_completed)) => match &not_completed.reason {
-            // guarantee: C15
-            TaskRunEndReason::Cancelled(cancelled) => assert_eq!(
-                cancelled.code,
-                TaskRunEndCancel::TaskRunCancelledByOperator,
-                "{subject}: {cancelled:?}"
-            ),
+            TaskRunEndReason::Cancelled(cancelled) => {
+                // guarantee: C15
+                assert_eq!(
+                    cancelled.code,
+                    TaskRunEndCancel::TaskRunCancelledByOperator,
+                    "{subject}: {cancelled:?}"
+                )
+            }
             other => panic!("{subject}: reason {other:?}"),
         },
         Err(WaitError::NotRead(reason)) => panic!("{subject}: wait not read: {reason:?}"),
@@ -123,12 +125,14 @@ async fn check_one_cancelled_attempt(app: &Client, run: &TaskRef, subject: &str)
     );
     match &facts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
-            // guarantee: E8
-            AttemptEnd::Cancelled { cause, .. } => assert_eq!(
-                *cause,
-                CancelCause::TaskRunCancelledByOperator,
-                "{subject}: {ended:?}"
-            ),
+            AttemptEnd::Cancelled { cause, .. } => {
+                // guarantee: E8
+                assert_eq!(
+                    *cause,
+                    CancelCause::TaskRunCancelledByOperator,
+                    "{subject}: {ended:?}"
+                )
+            }
             other => panic!("{subject}: attempt end {other:?}"),
         },
         other => panic!("{subject}: attempt {other:?}"),

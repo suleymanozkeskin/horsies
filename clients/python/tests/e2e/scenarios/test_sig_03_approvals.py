@@ -266,20 +266,24 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
                 if isinstance(e, horsies.StepRecordedEvent) and e.step == facts.number
                 and e.state in (horsies.StepStateCode.SUCCEEDED, horsies.StepStateCode.FAILED)
             ]
+            # guarantee: G04p
             assert len(wait_states) == 1, (label, wait_states)
             if facts.end is horsies.RunEndKind.COMPLETED:
+                # guarantee: G04p
                 assert len(consumed) == 1 and consumed[0].step == facts.number, (label, events)
                 assert isinstance(answer, horsies.Signaled), (label, answer)
                 assert len(accepted) == 1, (label, accepted)
                 await inv.check_signals_once(app, run, [(accepted[0].delivery, inv.SignalResolution.CONSUMED)])
             else:
                 assert facts.end is horsies.RunEndKind.FAILED, (label, facts)
+                # guarantee: G04p
                 assert consumed == [], (label, events)
                 read = await app.step(run, 'wait', prog.signal_race)
                 assert isinstance(read, horsies.Found), (label, read)
                 outcome = read.value.outcome
                 assert isinstance(outcome, horsies.NotCompleted), (label, outcome)
                 assert isinstance(outcome.reason, horsies.SystemFailure), (label, outcome)
+                # guarantee: G04p
                 assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, (label, outcome)
                 if isinstance(answer, horsies.Signaled):
                     assert len(accepted) == 1, (label, accepted)
@@ -309,7 +313,6 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         )
         first = await app.signal(equal, RaceSignal(label=EQUAL_LABEL), match_key=EQUAL_LABEL)
         assert isinstance(first, horsies.Signaled), first
-        # guarantee: G04p
         assert first.sent.delivery is horsies.SignalDelivery.BUFFERED, first
         second = await app.signal(equal, RaceSignal(label=EQUAL_LABEL), match_key=EQUAL_LABEL)
         assert isinstance(second, horsies.NotSignaled) and isinstance(second.reason, horsies.SignalBufferFull), second

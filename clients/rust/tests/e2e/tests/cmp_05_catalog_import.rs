@@ -207,14 +207,16 @@ where
         Err(reason) => panic!("state of {}: {reason}", parent.id()),
     };
     match &state.state {
-        // guarantee: R44p
-        WorkflowRunStatus::Open(open) => assert_eq!(
-            open.code,
-            WorkflowRunOpenCode::Active,
-            "parent {}: {}",
-            parent.id(),
-            state.state
-        ),
+        WorkflowRunStatus::Open(open) => {
+            // guarantee: R44p
+            assert_eq!(
+                open.code,
+                WorkflowRunOpenCode::Active,
+                "parent {}: {}",
+                parent.id(),
+                state.state
+            )
+        }
         other => panic!("parent {}: {other}", parent.id()),
     }
     match app.wait(parent, Duration::ZERO).await {
@@ -429,13 +431,17 @@ async fn scenario(mode: Mode) {
     let import_end = wait_for_end(&app, &import_run, END_BOUND).await;
     let rebuild_end = wait_for_end(&app, &rebuild_run, END_BOUND).await;
     match import_end {
-        // guarantee: G10p
-        Ok(actual) => assert_eq!(actual, expected_import()),
+        Ok(actual) => {
+            // guarantee: G10p
+            assert_eq!(actual, expected_import())
+        }
         other => panic!("import_catalog end: {other:?}"),
     }
     match rebuild_end {
-        // guarantee: D34p
-        Ok(actual) => assert_eq!(actual, expected_rebuild()),
+        Ok(actual) => {
+            // guarantee: D34p
+            assert_eq!(actual, expected_rebuild())
+        }
         other => panic!("rebuild_index end: {other:?}"),
     }
 
@@ -761,12 +767,14 @@ async fn scenario(mode: Mode) {
             })
             .collect();
         // guarantee: R01p
+        // guarantee: G21
         assert_eq!(
             quarantined,
             vec![(reason, ids[name].clone())],
             "{name}: {quarantined:?}"
         );
         let causes = children[name].state_causes(&app).await;
+        // guarantee: G21
         assert!(
             causes.contains(&StateChangeCause::UnblockedByOperator),
             "{name}: {causes:?}"

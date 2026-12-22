@@ -496,8 +496,10 @@ async fn scenario(mode: Mode) {
         ],
     };
     match end {
-        // guarantee: W7
-        Ok(actual) => assert_eq!(actual, expected_end),
+        Ok(actual) => {
+            // guarantee: W7
+            assert_eq!(actual, expected_end)
+        }
         Err(failure) => panic!("release_train end: {failure}"),
     }
     invariants::check_workflow_end(

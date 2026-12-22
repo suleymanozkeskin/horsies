@@ -172,7 +172,6 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           const killedChildren = new Set(first.descendants());
 
           await first.killTree();
-          // guarantee: D26p
           assert.equal(first.alive(), false, "the killed worker process is still alive");
           // guarantee: D01p
           assert.deepEqual(await first.leakedChildren(), [], `children of the killed worker still run: ${JSON.stringify([...killedChildren].sort((a, b) => a - b))}`);

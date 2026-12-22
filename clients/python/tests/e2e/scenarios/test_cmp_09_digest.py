@@ -102,6 +102,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
 
         # The replay made no second run: three sends and one keyed start stand in the journal, and one run per key exists.
         steps = await inv.steps(app, root)
+        # guarantee: D02p
         assert [(s.number, s.kind) for s in steps] == [
             (1, horsies.StepKind.SEND), (2, horsies.StepKind.SEND), (3, horsies.StepKind.SEND),
             (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),

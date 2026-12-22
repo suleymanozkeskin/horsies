@@ -112,23 +112,27 @@ async fn scenario(mode: Mode) {
     };
     let end_g1 = app.wait(&g1, STEP_BOUND).await;
     match &end_g1 {
-        // guarantee: R18p
-        Ok(WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            &Dispatched {
-                order_id: "g1".to_owned()
-            }
-        ),
+        Ok(WaitAnswer::Completed(value)) => {
+            // guarantee: R18p
+            assert_eq!(
+                value,
+                &Dispatched {
+                    order_id: "g1".to_owned()
+                }
+            )
+        }
         other => panic!("g1 end: {other:?}"),
     }
     let end_g2 = app.wait(&g2, STEP_BOUND).await;
     match &end_g2 {
-        // guarantee: R19p
-        Err(WaitError::NotCompleted(failure)) => assert!(
-            matches!(failure.reason, horsies::GraphRunEndReason::EndJoinNotMet(_)),
-            "g2 end: {:?}",
-            failure.reason
-        ),
+        Err(WaitError::NotCompleted(failure)) => {
+            // guarantee: R19p
+            assert!(
+                matches!(failure.reason, horsies::GraphRunEndReason::EndJoinNotMet(_)),
+                "g2 end: {:?}",
+                failure.reason
+            )
+        }
         other => panic!("g2 end: {other:?}"),
     }
 
@@ -199,13 +203,15 @@ async fn scenario(mode: Mode) {
     }
     let end_o1 = app.wait(&o1, STEP_BOUND).await;
     match &end_o1 {
-        // guarantee: R24p
-        Ok(WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            &Receipt {
-                order_id: "o1".to_owned()
-            }
-        ),
+        Ok(WaitAnswer::Completed(value)) => {
+            // guarantee: R24p
+            assert_eq!(
+                value,
+                &Receipt {
+                    order_id: "o1".to_owned()
+                }
+            )
+        }
         other => panic!("o1 end: {other:?}"),
     }
     let mut order_hooks: BTreeMap<&str, Vec<RunId>> = BTreeMap::new();
@@ -260,12 +266,14 @@ async fn scenario(mode: Mode) {
     );
     let end_o2 = app.wait(&o2, STEP_BOUND).await;
     match &end_o2 {
-        // guarantee: R28p
-        Err(WaitError::NotCompleted(failure)) => assert!(
-            matches!(failure.reason, horsies::DurableRunEndReason::Cancelled(_)),
-            "o2 end: {:?}",
-            failure.reason
-        ),
+        Err(WaitError::NotCompleted(failure)) => {
+            // guarantee: R28p
+            assert!(
+                matches!(failure.reason, horsies::DurableRunEndReason::Cancelled(_)),
+                "o2 end: {:?}",
+                failure.reason
+            )
+        }
         other => panic!("o2 end: {other:?}"),
     }
     let _previous = order_hooks.insert(
@@ -278,13 +286,15 @@ async fn scenario(mode: Mode) {
         let ref_ = program::audit_trail_ref(workflow_hook_id(&runs[0], "audit_trail"));
         let audited = app.wait(&ref_, STEP_BOUND).await;
         match audited {
-            // guarantee: D36p
-            Ok(WaitAnswer::Completed(value)) => assert_eq!(
-                value,
-                Audited {
-                    order_id: (*order_id).to_owned()
-                }
-            ),
+            Ok(WaitAnswer::Completed(value)) => {
+                // guarantee: D36p
+                assert_eq!(
+                    value,
+                    Audited {
+                        order_id: (*order_id).to_owned()
+                    }
+                )
+            }
             other => panic!("{order_id} audit_trail: {other:?}"),
         }
     }
@@ -292,13 +302,15 @@ async fn scenario(mode: Mode) {
         let ref_ = program::notify_graph_end_ref(task_hook_id(&runs[0], "notify_graph_end"));
         let done = app.wait(&ref_, STEP_BOUND).await;
         match done {
-            // guarantee: D66p
-            Ok(WaitAnswer::Completed(value)) => assert_eq!(
-                value,
-                HookDone {
-                    hook: "graph_end".to_owned()
-                }
-            ),
+            Ok(WaitAnswer::Completed(value)) => {
+                // guarantee: D66p
+                assert_eq!(
+                    value,
+                    HookDone {
+                        hook: "graph_end".to_owned()
+                    }
+                )
+            }
             other => panic!("notify_graph_end: {other:?}"),
         }
     }
@@ -306,13 +318,15 @@ async fn scenario(mode: Mode) {
         let ref_ = program::notify_charge_ref(task_hook_id(&runs[0], "notify_charge"));
         let done = app.wait(&ref_, STEP_BOUND).await;
         match done {
-            // guarantee: R56p
-            Ok(WaitAnswer::Completed(value)) => assert_eq!(
-                value,
-                HookDone {
-                    hook: "charge".to_owned()
-                }
-            ),
+            Ok(WaitAnswer::Completed(value)) => {
+                // guarantee: R56p
+                assert_eq!(
+                    value,
+                    HookDone {
+                        hook: "charge".to_owned()
+                    }
+                )
+            }
             other => panic!("notify_charge: {other:?}"),
         }
     }

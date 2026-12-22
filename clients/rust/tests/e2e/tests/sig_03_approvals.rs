@@ -175,8 +175,10 @@ async fn scenario(mode: Mode) {
         approver: "manager-a".to_owned(),
     };
     match end {
-        // guarantee: E06p
-        Ok(actual) => assert_eq!(actual, expected, "expense_approval end"),
+        Ok(actual) => {
+            // guarantee: E06p
+            assert_eq!(actual, expected, "expense_approval end")
+        }
         Err(failure) => panic!("expense_approval end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -508,8 +510,10 @@ async fn race_scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: G04p
         assert_eq!(wait_states.len(), 1, "{label}: {wait_states:?}");
         if facts.end == RunEndKind::Completed {
+            // guarantee: G04p
             assert_eq!(consumed.len(), 1, "{label}: {events:?}");
             assert_eq!(consumed[0], facts.number, "{label}");
             assert!(
@@ -525,9 +529,11 @@ async fn race_scenario(mode: Mode) {
             .await;
         } else {
             assert_eq!(facts.end, RunEndKind::Failed, "{label}");
+            // guarantee: G04p
             assert_eq!(consumed, Vec::<u32>::new(), "{label}: {events:?}");
             let (kind, code) = wait_step_error(&url, run, facts.number).await;
             assert_eq!(kind, 2, "{label}: the wait step outcome kind");
+            // guarantee: G04p
             assert_eq!(code, "SIGNAL_WAIT_TIMED_OUT", "{label}");
             match answer {
                 SignalOutcome::Signaled(_) => {
@@ -616,7 +622,6 @@ async fn race_scenario(mode: Mode) {
         SignalOutcome::Signaled(signaled) => signaled,
         other => panic!("first equal-time signal: {other:?}"),
     };
-    // guarantee: G04p
     assert_eq!(first.delivery, SignalDelivery::Buffered, "{first:?}");
     let second = app
         .signal(

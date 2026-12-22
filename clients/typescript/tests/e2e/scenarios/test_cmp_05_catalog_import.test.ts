@@ -468,6 +468,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             const id = ids.get(name);
 
             assert.ok(id !== undefined, `${name}: no quarantine id`);
+            // guarantee: G21
             assert.equal(quarantined.length, 1, `${name}: ${JSON.stringify(quarantined)}`);
             assert.equal(quarantined[0]?.reason, reason, `${name}: ${JSON.stringify(quarantined)}`);
             assert.ok(
@@ -476,6 +477,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             );
             const causes = await invariants.stateCauses(app, child);
 
+            // guarantee: G21
             assert.ok(causes.includes("UNBLOCKED_BY_OPERATOR"), `${name}: ${JSON.stringify(causes)}`);
             assert.equal(
               causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length,

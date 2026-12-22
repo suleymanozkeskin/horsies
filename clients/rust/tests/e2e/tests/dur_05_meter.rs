@@ -106,12 +106,14 @@ async fn scenario(mode: Mode) {
             )
             .await;
         match again {
-            // guarantee: D46p
-            SignalOutcome::Signaled(signaled) => assert_eq!(
-                signaled.delivery,
-                SignalDelivery::Duplicate,
-                "usage {number} repeat"
-            ),
+            SignalOutcome::Signaled(signaled) => {
+                // guarantee: D46p
+                assert_eq!(
+                    signaled.delivery,
+                    SignalDelivery::Duplicate,
+                    "usage {number} repeat"
+                )
+            }
             other => panic!("usage {number} repeat: {other:?}"),
         }
     }
@@ -175,8 +177,10 @@ async fn scenario(mode: Mode) {
         cents: expected_total_cents(),
     };
     match end {
-        // guarantee: D51p
-        Ok(actual) => assert_eq!(actual, expected, "meter end"),
+        Ok(actual) => {
+            // guarantee: D51p
+            assert_eq!(actual, expected, "meter end")
+        }
         Err(failure) => panic!("meter end: {failure}"),
     }
 

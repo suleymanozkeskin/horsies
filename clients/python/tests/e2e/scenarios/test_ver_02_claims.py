@@ -74,7 +74,6 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for claim in (R1, R2):
             started = await when_range_open(lambda claim=claim: app.start(first.claim_flow, Claim(claim_id=claim)))
-            # guarantee: D31p
             assert isinstance(started, horsies.Started), started
             runs[claim] = started.run
         started = await when_range_open(
@@ -124,7 +123,9 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         quarantines: dict[str, horsies.Quarantine] = {}
         for claim in PAST_BOTH_STEPS:
             quarantines[claim] = await wait_quarantined(app, runs[claim], what=f'{claim} quarantined by build 2')
+            # guarantee: D31p
             assert quarantines[claim].reason is horsies.QuarantineReason.JOURNAL_MISMATCH, quarantines[claim]
+            # guarantee: D31p
             assert 'step 2' in quarantines[claim].detail, quarantines[claim]
         assert await quarantine_of(app, runs[R3]) is None
         for claim in PAST_BOTH_STEPS:
@@ -197,10 +198,12 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         for claim in (R1, R2):
             events = await inv.history(app, runs[claim])
             held = inv.events_of(events, horsies.WorkflowRunQuarantinedEvent)
+            # guarantee: G21
             assert [(e.reason, e.quarantine_id) for e in held] == [(horsies.QuarantineReason.JOURNAL_MISMATCH, quarantines[claim].id)], (claim, held)
             between = await events_between_quarantine_and_unblock(app, runs[claim], quarantines[claim].id)
             assert not any(isinstance(e, horsies.StepRecordedEvent) for e in between), (claim, between)
             causes = await inv.state_causes(app, runs[claim])
+            # guarantee: G21
             assert causes.count(horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR) == 1, (claim, causes)
             await inv.check_signals_once(app, runs[claim], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         r3_events = await inv.history(app, runs[R3])
@@ -395,6 +398,8 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
         status = await wait_until(quarantined_while_ending, bound=STEP_BOUND, what='the run quarantined while ending')
         # guarantee: R29p
         assert status.quarantine.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, status
+        # guarantee: R19p
+        # guarantee: D66p
         assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while quarantined while ending'
         unblocked = await app.unblock(run, quarantine=status.quarantine.id, reason='r29p: unblock the ending')
         assert isinstance(unblocked, horsies.Applied), unblocked
@@ -410,6 +415,7 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
             return starts if starts else None
 
         starts = await wait_until(hook_started, bound=STEP_BOUND, what='the run end hook after the final end')
+        # guarantee: D66p
         assert [start.key for start in starts] == [ending_poison.LABEL], starts
 
         async def hook_effect() -> bool | None:
@@ -447,6 +453,7 @@ async def test_ver_02_concurrent_journal_calls_and_a_swallowed_suspend_quarantin
         concurrent = started.run
         held = await wait_quarantined(app, concurrent, what='the concurrent journal calls quarantined the run')
         assert held.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, held
+        # guarantee: D38p
         assert 'another context call' in held.detail.lower(), held.detail
         await _cancel_quarantined(app, concurrent, 'scenario end concurrent')
         await inv.check_no_stuck_run(app)
@@ -457,7 +464,6 @@ async def test_ver_02_concurrent_journal_calls_and_a_swallowed_suspend_quarantin
         assert isinstance(started, horsies.Started), started
         swallow = started.run
         held = await wait_quarantined(app, swallow, what='the swallowed suspend quarantined the run')
-        # guarantee: D38p
         assert held.reason is horsies.QuarantineReason.DURABLE_SUSPEND_SWALLOWED, held
         await _cancel_quarantined(app, swallow, 'scenario end swallow')
         await inv.check_no_stuck_run(app)

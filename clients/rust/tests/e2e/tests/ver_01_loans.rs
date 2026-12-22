@@ -155,8 +155,10 @@ async fn scenario(mode: Mode) {
             approver: format!("approver-{loan}"),
         };
         match app_new.wait(run, END_BOUND).await {
-            // guarantee: D30p
-            Ok(WaitAnswer::Completed(value)) => assert_eq!(value, expected, "{loan}"),
+            Ok(WaitAnswer::Completed(value)) => {
+                // guarantee: D30p
+                assert_eq!(value, expected, "{loan}")
+            }
             other => panic!("loan {loan} ended with {other:?}"),
         }
         let expected_text = completed_text(&expected);

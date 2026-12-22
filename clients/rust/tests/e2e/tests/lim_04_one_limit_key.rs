@@ -132,13 +132,15 @@ async fn scenario(mode: Mode) {
     .await;
     let waiting = wait_waiting(&app, 3, "the recorded send waits for the place of the key").await;
     match wait_for_end(&app, &send_flow, STEP_BOUND).await {
-        // guarantee: R08p
-        Ok(actual) => assert_eq!(
-            actual,
-            FlowOut {
-                reference: "recorded".to_owned()
-            }
-        ),
+        Ok(actual) => {
+            // guarantee: R08p
+            assert_eq!(
+                actual,
+                FlowOut {
+                    reference: "recorded".to_owned()
+                }
+            )
+        }
         Err(failure) => panic!("send_flow did not complete: {failure:?}"),
     }
 

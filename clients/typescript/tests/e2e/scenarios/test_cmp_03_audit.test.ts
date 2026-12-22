@@ -454,8 +454,10 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
             }
 
             if (expectedCode === null) {
+              // guarantee: E5
               assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${name}: ${JSON.stringify(attempt)}`);
             } else if (expectedCode === "BAD_WORK") {
+              // guarantee: E5
               assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${name}: ${JSON.stringify(attempt)}`);
 
               if (attempt.end.kind === "ATTEMPT_FAILED") {
@@ -465,6 +467,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
               assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
 
               if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+                // guarantee: E5
                 assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", `${name}: ${JSON.stringify(attempt)}`);
               }
             }
