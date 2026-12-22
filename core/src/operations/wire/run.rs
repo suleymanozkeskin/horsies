@@ -302,9 +302,9 @@ async fn run_as_attempt<O: WireOperation>(
 ) -> Result<O::Answer, Refusal> {
     let target = O::target_of(&request);
     facts.admitted_subject(O::CALL, target.clone())?;
-    let connected = handle.here().0;
+    let connected = handle.here().connected;
     let host = WireHost::Attempt { handle, facts };
-    let operation = build_operation::<O>(host, &connected, request, target).await?;
+    let operation = build_operation::<O>(host, connected, request, target).await?;
     operation.run_in_attempt(handle).await
 }
 
