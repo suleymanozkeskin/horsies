@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import importlib
+import itertools
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Any, Protocol, TypeVar
+from typing import Any, Final, Protocol, TypeVar
 
 from horsies._catalog import producer_metrics as pm
 from horsies._outcomes import (
@@ -37,6 +39,21 @@ from horsies._reasons import (
     RunLimitFull,
     TransientError,
 )
+from horsies.core.logging import HORSIES_LOGGER_NAME
+
+_PROPAGATOR_FAILURES_PER_REPORT: Final[int] = 1_000
+"""One report of a failing propagator stands for this many failures: a program that sends often must not fill its log.
+The worker reports a failing notice handler in the same steps."""
+
+_propagator_failures = itertools.count()
+
+
+def _report_propagator_failure(error: Exception) -> None:
+    """Logs that the propagator of the program raised, at the first failure and then once for each 1,000 failures."""
+    if next(_propagator_failures) % _PROPAGATOR_FAILURES_PER_REPORT == 0:
+        logging.getLogger(HORSIES_LOGGER_NAME).error(
+            'the OpenTelemetry propagator failed, so the call goes on with no trace', exc_info=error
+        )
 
 
 class _WireTrace(Protocol):
@@ -75,8 +92,8 @@ def _load_opentelemetry() -> tuple[ModuleType, ModuleType] | _OpenTelemetryNotIn
 def _active_trace() -> tuple[uuid.UUID, str] | None:
     """The trace id and the carrier text of the active OpenTelemetry span, or None when there is none.
 
-    None: OpenTelemetry is not installed, no span is active, or the propagator writes nothing.
-    The carrier is one JSON object of texts with sorted keys, as the core stores it.
+    None: OpenTelemetry is not installed, no span is active, or the propagator writes nothing or raises: a trace never
+    stops a send. The carrier is one JSON object of texts with sorted keys, as the core stores it.
     """
     loaded = _load_opentelemetry()
     if isinstance(loaded, _OpenTelemetryNotInstalled):
@@ -86,7 +103,11 @@ def _active_trace() -> tuple[uuid.UUID, str] | None:
     if not span_context.is_valid:
         return None
     carrier: dict[str, str] = {}
-    propagate.inject(carrier)
+    try:
+        propagate.inject(carrier)
+    except Exception as error:
+        _report_propagator_failure(error)
+        return None
     if not carrier:
         return None
     text = json.dumps(carrier, sort_keys=True, separators=(',', ':'))
