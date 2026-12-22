@@ -2542,8 +2542,16 @@ BEGIN
         RETURN 'STOP_REQUESTED';
     END IF;
 
+    -- The deadline before the first attempt applies again, for the body did not start. A drain release of the same
+    -- attempt says that its body started in an earlier claim: the deadline is met then.
     v_deadline := v_entry.deadline;
-    IF v_entry.state = 3 AND v_entry.attempt = 1 AND v_deadline IS NULL THEN
+    IF v_entry.state = 3 AND v_entry.attempt = 1 AND v_deadline IS NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM horsies_attempt_drain_releases d
+           WHERE d.task_run_id = v_entry.task_run_id
+             AND d.retention_class_id = v_entry.retention_class_id
+             AND d.attempt = v_entry.attempt
+       ) THEN
         v_leaf := horsies_task_fact_leaf_name(
             'horsies_task_runs', v_entry.retention_class_id, v_entry.task_run_id
         );

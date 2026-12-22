@@ -34,6 +34,7 @@ use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 mod left_in_routes;
+mod unreached_release;
 
 fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
     mint_engine_v8_id(ts.timestamp_millis(), b"horsies.claims_test", &[tag])
@@ -1193,7 +1194,10 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     kind: RetentionKind::Period { days: 14 },
                 },
             ],
-            error_codes: vec!["CANCELLED_BY_RUN".to_owned(), "TASK_CANCELLED".to_owned()],
+            error_codes: vec![
+                "CANCELLED_BY_WORKFLOW_ENDING".to_owned(),
+                "TASK_CANCELLED".to_owned(),
+            ],
             queues: vec![QueueDeclaration {
                 name: "wf_q".to_owned(),
                 priority: 20,
@@ -1524,6 +1528,22 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         res.outcomes[&s_ending],
         BeginAttemptOutcome::RunEnding { .. }
     ));
+    let end = client
+        .query_one(
+            "SELECT e.ended_by, c.code FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1",
+            &[&s_ending],
+        )
+        .await
+        .expect("the end of the step of the ending run");
+    assert_eq!(
+        (end.get::<_, i16>(0), end.get::<_, String>(1)),
+        (
+            crate::catalog::AttemptEndedBy::WorkflowRunEnding.to_db_code(),
+            "CANCELLED_BY_WORKFLOW_ENDING".to_owned()
+        )
+    );
 
     // A step attempt whose owning workflow run has no leaf is a defect of the
     // stored data (a claimed step keeps the range of its owner open): the

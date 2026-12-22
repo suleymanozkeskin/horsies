@@ -257,7 +257,7 @@ static END_BEGIN_RUN_ENDING: TypedStatement = TypedStatement::new(
          p_retention_class_id => $2, \
          p_ended_by => 4::smallint, \
          p_outcome => 3::smallint, \
-         p_error_code => 'CANCELLED_BY_RUN' \
+         p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING' \
      )",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -2805,8 +2805,9 @@ pub async fn release_begun_attempt(
 /// (`state = 2`) or one that the worker parent began (`state = 3`), whichever
 /// the row has. Effects: the permits return, a route wake notice is owed
 /// (drained after the commit on `Released`), the deadline before the first
-/// attempt applies again, and the attempt is due as `due` says. No row says
-/// that the attempt began.
+/// attempt applies again unless a drain released this attempt before (its body
+/// started then), and the attempt is due as `due` says. No row says that the
+/// attempt began.
 ///
 /// The caller knows that no body of the attempt started: the fence of this
 /// release does not tell a begun attempt that runs from one that reached no
