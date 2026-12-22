@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. |
+| `name` | The name of the worker. Required. It is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. `Horsies.create` refuses another name with `NAME_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |

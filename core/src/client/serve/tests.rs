@@ -103,10 +103,7 @@ fn client_from_with_exit(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
-            BTreeMap::new(),
-        )
-        .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
@@ -126,7 +123,12 @@ fn client_from_with_exit(
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, CheckedWorker::Worker(Box::new(manifest))),
+        ClientConfig::of_checked(
+            data,
+            connect,
+            crate::core::config::app_databases::AppDatabases::none().manifest(),
+            CheckedWorker::Worker(Box::new(manifest)),
+        ),
         definitions,
         app_code(),
     ))

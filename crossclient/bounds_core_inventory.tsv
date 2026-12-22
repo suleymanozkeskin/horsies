@@ -107,7 +107,7 @@ core/src/check/rules/parse_task.rs	55	DATABASE_STEP_TIMEOUT_BOUND	(i64, i64)	(MI
 core/src/check/types.rs	35	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
 core/src/check/types.rs	38	CHECK_REMEDY_MAXIMUM_BYTES	usize	240	no
 core/src/check/types.rs	41	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
-core/src/client/config.rs	35	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
+core/src/client/config.rs	36	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
 core/src/client/connected/schema_watch.rs	33	SCHEMA_CHECK_INTERVAL	Duration	Duration::from_secs(30)	no
 core/src/client/defaults.rs	22	DAY_SECONDS	u64	86_400	no
 core/src/client/give_up.rs	25	RETRY_PAUSE_INITIAL	Duration	Duration::from_millis(25)	no
@@ -905,7 +905,7 @@ clients/rust/horsies/src/step_connection.rs	26	CONNECTION_FAILURE_SQLSTATE	&str	
 clients/rust/horsies/src/step_connection.rs	30	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no
 clients/rust/horsies/src/testing.rs	26	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	27	CODE_BYTES_MAXIMUM	usize	64	no
-clients/rust/macros/src/workflow.rs	13	NESTING_BOUND	usize	128	yes
+clients/rust/macros/src/workflow.rs	15	NESTING_BOUND	usize	128	yes
 clients/python/bridge/src/bridge/blocking.rs	28	SIGNAL_CHECK_SLICE	Duration	Duration::from_millis(100)	no
 clients/python/bridge/src/bridge/blocking.rs	34	BLOCKING_CALL_BOUND	Duration	Duration::from_secs(30 * 60)	no
 clients/python/bridge/src/bridge/completion_queue.rs	48	MAX_CALLS_IN_FLIGHT_PER_LOOP	usize	65_536	no

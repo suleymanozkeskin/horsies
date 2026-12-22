@@ -18,13 +18,13 @@ use std::time::Duration;
 
 use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
-    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, ConfigSites, DatabaseSettings, ExitDrain, IsolatedProcessesSettings,
-    LogFormat, MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu,
-    PreloadImports, PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
-    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
+    ConfigSites, DatabaseSettings, ExitDrain, IsolatedProcessesSettings, LogFormat, MetricsPort,
+    NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
+    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
+    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
+    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
+    WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -179,7 +179,11 @@ pub fn parse_database_settings(dict: &Bound<'_, PyDict>) -> PyResult<DatabaseSet
     })
 }
 
-fn parse_app_databases(dict: &Bound<'_, PyDict>) -> PyResult<AppDatabasesManifest> {
+/// The app databases as the app declares them. The check of the core refuses
+/// a name, a URL or a count outside its rule.
+fn parse_app_databases(
+    dict: &Bound<'_, PyDict>,
+) -> PyResult<BTreeMap<String, AppDatabaseManifest>> {
     let mut entries: BTreeMap<String, AppDatabaseManifest> = BTreeMap::new();
     for (k, v) in dict.iter() {
         let name: String = k.extract()?;
@@ -189,8 +193,7 @@ fn parse_app_databases(dict: &Bound<'_, PyDict>) -> PyResult<AppDatabasesManifes
         let entry = parse_app_database_entry(&name, entry_dict)?;
         let _prev = entries.insert(name, entry);
     }
-    AppDatabasesManifest::try_from(entries)
-        .map_err(|err| PyValueError::new_err(format!("invalid app_databases: {err}")))
+    Ok(entries)
 }
 
 fn parse_app_database_entry(name: &str, dict: &Bound<'_, PyDict>) -> PyResult<AppDatabaseManifest> {

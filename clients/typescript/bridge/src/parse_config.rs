@@ -7,13 +7,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use horsies_core::client::{
-    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
-    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
-    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
-    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
-    WorkflowPolicySettings,
+    AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
+    DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
+    OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -217,9 +216,11 @@ fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
     }
 }
 
+/// The app databases as the app declares them. The check of the core refuses
+/// a name, a URL or a count outside its rule.
 fn convert_app_databases(
     raw: BTreeMap<String, AppDatabaseDto>,
-) -> Result<AppDatabasesManifest, String> {
+) -> Result<BTreeMap<String, AppDatabaseManifest>, String> {
     let mut entries = BTreeMap::new();
     for (name, dto) in raw {
         let manifest = match dto {
@@ -255,7 +256,7 @@ fn convert_app_databases(
         };
         let _prev = entries.insert(name, manifest);
     }
-    AppDatabasesManifest::try_from(entries).map_err(|err| format!("invalid app_databases: {err}"))
+    Ok(entries)
 }
 
 fn convert_worker_settings(dto: WorkerDto) -> Result<WorkerSettings, String> {

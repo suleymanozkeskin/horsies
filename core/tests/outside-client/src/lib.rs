@@ -27,10 +27,9 @@ use horsies_core::check::{
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use horsies_core::client::{
-    AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
-    DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
-    PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts, TelemetrySettings,
-    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
+    MetricsPort, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
 use horsies_core::host::{
@@ -104,8 +103,6 @@ pub enum OutsideAppRefused {
     TaskBody(#[from] TaskRegistrationRefused),
     #[error("a workflow body is refused: {0}")]
     WorkflowBody(#[from] CodeRegistrationRefused),
-    #[error("the app databases are refused: {0}")]
-    AppDatabases(#[from] AppDatabasesRefused),
 }
 
 /// The echo task: its output is its input.
@@ -482,15 +479,10 @@ pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
 
 /// The config of a client on `url` with `worker`: the v9 defaults of the
 /// database, no app database, no scheduler, text logs and plain values.
-///
-/// Errors: the refusal of the empty set of app databases.
-pub fn client_config(
-    url: &str,
-    worker: WorkerChoice,
-) -> Result<ClientConfigData, OutsideAppRefused> {
-    Ok(ClientConfigData {
+pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
+    ClientConfigData {
         database: DatabaseSettings::with_defaults(core_database_url(url)),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())?,
+        app_databases: BTreeMap::new(),
         worker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -503,7 +495,7 @@ pub fn client_config(
         process_exit: ProcessExit::Standard,
         give_up_after: horsies_core::client::GiveUpAfter::default(),
         sites: horsies_core::client::ConfigSites::not_captured(),
-    })
+    }
 }
 
 /// The app of the child program: the code of the app, and the facts of a

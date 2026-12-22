@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::broker::pools::main_pool_plan;
@@ -21,7 +22,7 @@ use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
 use crate::client::give_up::GiveUpAfter;
 use crate::client::worker_settings::{SchedulerSettings, WorkerSettings};
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
@@ -284,7 +285,10 @@ impl ConfigSites {
 /// check parses it.
 pub struct ClientConfigData {
     pub database: DatabaseSettings,
-    pub app_databases: AppDatabasesManifest,
+    /// The app databases by name, as the client declares them: a name of any
+    /// text, a URL of any text and any number of entries. The check parses
+    /// them.
+    pub app_databases: BTreeMap<String, AppDatabaseManifest>,
     pub worker: WorkerChoice,
     /// Read when the config has a worker: a process with no worker runs no
     /// scheduler.
@@ -452,15 +456,17 @@ pub struct ClientConfig {
 
 impl ClientConfig {
     /// The configuration of `data` with its database settings parsed as
-    /// `connect` and its worker built as `worker`.
+    /// `connect`, its app databases parsed as `app_databases` and its worker
+    /// built as `worker`.
     pub(crate) fn of_checked(
         data: ClientConfigData,
         connect: ConnectInputs,
+        app_databases: AppDatabasesManifest,
         worker: CheckedWorker,
     ) -> ClientConfig {
         ClientConfig {
             connect,
-            app_databases: data.app_databases,
+            app_databases,
             worker,
             telemetry: data.telemetry,
             codec: data.codec,

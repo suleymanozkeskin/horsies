@@ -24,7 +24,7 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{PoolRole, PoolSizingError};
@@ -298,8 +298,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url("postgresql://u@h/d"),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -320,7 +319,12 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
     let connect =
         ConnectInputs::parse(&data.database, PoolProfile::Producer).expect("a plain URL parses");
-    let config = ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker);
+    let config = ClientConfig::of_checked(
+        data,
+        connect,
+        AppDatabases::none().manifest(),
+        CheckedWorker::NoWorker,
+    );
     let code = AppCode::new(AppCodeParts {
         tasks: crate::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),

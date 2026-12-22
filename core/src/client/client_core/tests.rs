@@ -21,7 +21,7 @@ use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
     HostLoopOnThread, LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
 use crate::core::PostgresConfig;
@@ -142,8 +142,7 @@ fn checked_with_telemetry(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test helper
         // gives the checked worker itself.
         worker: WorkerChoice::NoWorker,
@@ -163,7 +162,7 @@ fn checked_with_telemetry(
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, worker),
+        ClientConfig::of_checked(data, connect, AppDatabases::none().manifest(), worker),
         definitions,
         app_code(),
     )
