@@ -11,6 +11,7 @@ mod commands;
 mod common;
 mod event_json;
 mod feed_stream;
+mod fleet_now;
 mod fleet_route;
 mod handler;
 mod name_list;

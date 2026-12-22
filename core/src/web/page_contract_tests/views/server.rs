@@ -2,6 +2,7 @@
 //! facts, health, workers, queues, the feed, and the answers of a command.
 
 use super::{at_second, run_id, Example};
+use crate::broker::class_coverage::StreamCoverageState;
 use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
 use crate::catalog::ChildProcessExitKind;
 use crate::core::task::ExecutionMode;
@@ -11,6 +12,10 @@ use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
 use crate::web::common::{ApiCode, ErrorBody};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
+use crate::web::fleet_now::{
+    CoverageView, FleetView, HeldTaskState, HeldTasksView, NamedCountView, OldestView, PartView,
+    ServedClassView, WaitingView, WakeUpsView,
+};
 use crate::web::name_list::NameListView;
 use crate::web::ops_routes::{CheckView, HealthView};
 use crate::web::routes::PausedQueueView;
@@ -243,6 +248,90 @@ fn feed_group() -> GroupView {
     }
 }
 
+fn count(name: &'static str, count: u64) -> NamedCountView {
+    NamedCountView { name, count }
+}
+
+fn served_class(queue: &str, coverage: StreamCoverageState) -> ServedClassView {
+    ServedClassView {
+        queue: queue.to_owned(),
+        execution: ExecutionMode::SharedAsync,
+        coverage,
+    }
+}
+
+/// The cluster with a part that failed, a count that stopped at its bound and
+/// each kind of coverage.
+fn fleet_now() -> FleetView {
+    let waiting = WaitingView {
+        queue: "default".to_owned(),
+        execution: ExecutionMode::SharedAsync,
+        count: 100_000,
+        capped: true,
+    };
+    let oldest = OldestView {
+        queue: "default".to_owned(),
+        execution: ExecutionMode::SharedAsync,
+        age_ms: 4_200,
+    };
+    let held = |state| HeldTasksView {
+        queue: "default".to_owned(),
+        execution: ExecutionMode::Isolated,
+        state,
+        count: 3,
+    };
+    FleetView {
+        age_ms: 900,
+        queues: vec!["default".to_owned(), "reports".to_owned()],
+        waiting_tasks: PartView::Read {
+            value: vec![waiting.clone()],
+        },
+        held_tasks: PartView::Read {
+            value: vec![
+                held(HeldTaskState::NotClaimableYet),
+                held(HeldTaskState::WaitsForWorkflowRun),
+                held(HeldTaskState::Claimed),
+                held(HeldTaskState::Running),
+                held(HeldTaskState::Cancelling),
+            ],
+        },
+        oldest_tasks: PartView::Failed,
+        wake_ups: PartView::Read {
+            value: WakeUpsView {
+                waiting: vec![waiting],
+                oldest: vec![oldest],
+            },
+        },
+        open_workflow_runs: PartView::Read {
+            value: vec![count("ACTIVE", 12), count("QUARANTINED_WHILE_PAUSED", 1)],
+        },
+        open_waits: PartView::Read {
+            value: vec![count("SLEEP", 4)],
+        },
+        coverage: PartView::Read {
+            value: CoverageView {
+                checked_at: at_second(120),
+                live_workers: 2,
+                classes: vec![
+                    served_class(
+                        "default",
+                        StreamCoverageState::Served {
+                            workers: 2,
+                            capacity: 16,
+                        },
+                    ),
+                    served_class("mail", StreamCoverageState::NoCapacity { workers: 1 }),
+                    served_class("reports", StreamCoverageState::Unserved),
+                ],
+            },
+        },
+        paused_queues: vec![PausedQueueView {
+            queue_name: "reports".to_owned(),
+            paused_at: at_second(60),
+        }],
+    }
+}
+
 fn child_exits(
     exit_kind: ChildProcessExitKind,
     latest_exit_value: Option<i32>,
@@ -261,6 +350,7 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("actingMeta", "Meta", &acting_meta()),
         Example::of("metaWithoutSchema", "Meta", &meta_without_schema()),
         Example::of("health", "Health", &health()),
+        Example::of("fleetNow", "Fleet", &fleet_now()),
         Example::of(
             "childExits",
             "ChildExits",

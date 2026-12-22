@@ -10,6 +10,7 @@ import type {
   DataSchedule,
   ErrorBody,
   FeedGroup,
+  Fleet,
   Health,
   HistoryEvent,
   LimitRunsPage,
@@ -1465,6 +1466,144 @@ export const health = {
     }
   ]
 } satisfies Health;
+
+export const fleetNow = {
+  "age_ms": 900,
+  "queues": [
+    "default",
+    "reports"
+  ],
+  "waiting_tasks": {
+    "kind": "READ",
+    "value": [
+      {
+        "queue": "default",
+        "execution": "SHARED_ASYNC",
+        "count": 100000,
+        "capped": true
+      }
+    ]
+  },
+  "held_tasks": {
+    "kind": "READ",
+    "value": [
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
+        "state": "NOT_CLAIMABLE_YET",
+        "count": 3
+      },
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
+        "state": "WAITS_FOR_WORKFLOW_RUN",
+        "count": 3
+      },
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
+        "state": "CLAIMED",
+        "count": 3
+      },
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
+        "state": "RUNNING",
+        "count": 3
+      },
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
+        "state": "CANCELLING",
+        "count": 3
+      }
+    ]
+  },
+  "oldest_tasks": {
+    "kind": "FAILED"
+  },
+  "wake_ups": {
+    "kind": "READ",
+    "value": {
+      "waiting": [
+        {
+          "queue": "default",
+          "execution": "SHARED_ASYNC",
+          "count": 100000,
+          "capped": true
+        }
+      ],
+      "oldest": [
+        {
+          "queue": "default",
+          "execution": "SHARED_ASYNC",
+          "age_ms": 4200
+        }
+      ]
+    }
+  },
+  "open_workflow_runs": {
+    "kind": "READ",
+    "value": [
+      {
+        "name": "ACTIVE",
+        "count": 12
+      },
+      {
+        "name": "QUARANTINED_WHILE_PAUSED",
+        "count": 1
+      }
+    ]
+  },
+  "open_waits": {
+    "kind": "READ",
+    "value": [
+      {
+        "name": "SLEEP",
+        "count": 4
+      }
+    ]
+  },
+  "coverage": {
+    "kind": "READ",
+    "value": {
+      "checked_at": "2026-12-23T04:28:40Z",
+      "live_workers": 2,
+      "classes": [
+        {
+          "queue": "default",
+          "execution": "SHARED_ASYNC",
+          "coverage": {
+            "kind": "served",
+            "workers": 2,
+            "capacity": 16
+          }
+        },
+        {
+          "queue": "mail",
+          "execution": "SHARED_ASYNC",
+          "coverage": {
+            "kind": "no_capacity",
+            "workers": 1
+          }
+        },
+        {
+          "queue": "reports",
+          "execution": "SHARED_ASYNC",
+          "coverage": {
+            "kind": "unserved"
+          }
+        }
+      ]
+    }
+  },
+  "paused_queues": [
+    {
+      "queue_name": "reports",
+      "paused_at": "2026-12-23T04:27:40Z"
+    }
+  ]
+} satisfies Fleet;
 
 export const childExits = {
   "groups": [

@@ -65,6 +65,64 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** One part of the fleet reading. A part that fails fails alone. */
+export type Part<T> = { kind: 'READ'; value: T } | { kind: 'FAILED' };
+
+/** The tasks or the wake-ups of one class that a worker can claim now. */
+export interface WaitingCount {
+  queue: string;
+  execution: ExecutionMode;
+  count: number;
+  /** Whether more wait than `count`: the read stops there. */
+  capped: boolean;
+}
+
+export interface OldestWaiting {
+  queue: string;
+  execution: ExecutionMode;
+  age_ms: number;
+}
+
+/** Live task runs that no worker can claim now. */
+export interface HeldTasks {
+  queue: string;
+  execution: ExecutionMode;
+  state:
+    /** They wait for a place of a run limit, or for their start time. */
+    | 'NOT_CLAIMABLE_YET'
+    | 'WAITS_FOR_WORKFLOW_RUN'
+    | 'CLAIMED'
+    | 'RUNNING'
+    | 'CANCELLING';
+  count: number;
+}
+
+export type ClassCoverage =
+  | { kind: 'served'; workers: number; capacity: number }
+  | { kind: 'no_capacity'; workers: number }
+  | { kind: 'unserved' };
+
+export interface FleetCoverage {
+  checked_at: Instant;
+  live_workers: number;
+  classes: { queue: string; execution: ExecutionMode; coverage: ClassCoverage }[];
+}
+
+/** What the whole cluster does now. */
+export interface Fleet {
+  /** The age of the reading. The pauses are read with each request. */
+  age_ms: number;
+  queues: string[];
+  waiting_tasks: Part<WaitingCount[]>;
+  held_tasks: Part<HeldTasks[]>;
+  oldest_tasks: Part<OldestWaiting[]>;
+  wake_ups: Part<{ waiting: WaitingCount[]; oldest: OldestWaiting[] }>;
+  open_workflow_runs: Part<{ name: WorkflowRunState; count: number }[]>;
+  open_waits: Part<{ name: StepKind; count: number }[]>;
+  coverage: Part<FleetCoverage>;
+  paused_queues: PausedQueue[];
+}
+
 /** The registered names of one kind, in name order. */
 export interface NameList {
   names: string[];
