@@ -38,8 +38,26 @@ The Python client writes these JSON forms:
 | `Decimal` | Text. A value that is not finite is refused |
 | `timedelta` | An integer count of microseconds |
 | `Enum` | The form of its value |
+| `list`, `tuple` | A JSON array |
+| `set`, `frozenset` | A JSON array. The items are in the order of their JSON texts, so equal sets have one text in every process |
+| A dataclass, a `TypedDict`, a pydantic model | A JSON object of its fields. Each field has the form of its declared type in this table |
 
 TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
+
+### Unions
+
+A stored value holds the JSON form and not the type that wrote it. The Python client gives the JSON value to the first type of the union that writes this value: `int | str`, `float | int` and a union of dataclasses with a required `Literal` field of their own read back as they were written.
+
+Two types that share one JSON form cannot stand in one union, because a value of one type would read back as a value of the other. `horsies check` and the start of an app refuse such a union with `UNION_MEMBERS_SHARE_JSON_FORM`:
+
+| Union | Shared form |
+|-------|-------------|
+| `bytes \| str`, `datetime \| str`, `uuid.UUID \| str` | Text |
+| `timedelta \| int` | An integer |
+| `set[int] \| list[int]` | A JSON array |
+| `dict[str, int] \| Point`, where `Point` is a dataclass with `int` fields | A JSON object |
+
+Keep one of the two types, or put each type into a dataclass of its own with a required `Literal` field.
 
 ## Where Results and Errors Are Stored
 

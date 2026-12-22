@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast, get_origin
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
+from horsies.core.client_checks.union_forms import shared_json_forms
 from horsies._outcomes import Err
 from horsies.core.codec import check_wire_type, decode_bytes, encode_value, unwrap_type
 
@@ -20,9 +21,16 @@ if TYPE_CHECKING:
 
 
 def _check_wire_types_for(subject: HostSubject, types_list: Sequence[tuple[str, object]], problems: list[HostProblem]) -> None:
+    """Each declared type crosses the wire, and no union inside it changes a value on the way."""
     for label, tp in types_list:
-        for sub, detail in check_wire_type(tp, subject=f'{subject}.{label}'):
+        place = f'{subject}.{label}'
+        without_wire_form = check_wire_type(tp, subject=place)
+        for sub, detail in without_wire_form:
             problems.append(host_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}'))
+        if without_wire_form:
+            continue
+        for shared in shared_json_forms(tp, subject=place):
+            problems.append(host_problem(CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM, subject, f'{shared.place}: {shared.detail}'))
 
 
 # SAFETY: `input_type` is the declared input type of a definition, in any annotation form; `unwrap_type` and the isinstance checks below read the form and ignore one they cannot read.

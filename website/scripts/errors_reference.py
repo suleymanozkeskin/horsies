@@ -148,7 +148,7 @@ QUARANTINE = {
     "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times.",
     "STEP_NOT_IN_DEFINITIONS": "The run has a step whose task is not in the definitions of the worker.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A recorded send or start names a definition that the worker does not have.",
-    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read names a run whose definition the worker does not have.",
+    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of a body names a run whose definition is not in the `waits_on` of the function.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
     "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
@@ -214,7 +214,7 @@ tags: [errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code may not equal a built-in code or `WORKFLOW_STOPPED`: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. It may not equal a built-in code, `WORKFLOW_STOPPED`, an outcome kind or a reason name or code: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
