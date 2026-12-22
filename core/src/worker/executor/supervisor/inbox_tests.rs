@@ -536,6 +536,13 @@ impl notice_route::NoticeSink for TellsNotices {
     }
 }
 
+/// The bell of a worker that orders no feed.
+struct NoFeedSequencer;
+
+impl notice_route::FeedBell for NoFeedSequencer {
+    fn ring(&self) {}
+}
+
 /// A child that sleeps, and the end of its socket on which the test writes the
 /// frames of the child: they are at the parent once the write returns.
 async fn channel_of_the_test(
@@ -549,7 +556,10 @@ async fn channel_of_the_test(
     let mut spawned = spawner.handle().spawn(sleeping).await.unwrap();
     let (parent_end, child_end) = UnixStream::pair().unwrap();
     spawned.socket = parent_end;
-    let notices = notice_route::NoticeRoute::To(Arc::new(TellsNotices(notices)));
+    let notices = notice_route::NoticeRoute::SinkAndBell(
+        Arc::new(TellsNotices(notices)),
+        Arc::new(NoFeedSequencer),
+    );
     let channel = ChildChannel::attach_routing(
         spawned,
         spawner.handle(),
