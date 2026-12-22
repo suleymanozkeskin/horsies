@@ -239,8 +239,8 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 `horsies::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
 check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Static
 problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
-`RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`,
-`DEFINITION_NOT_LISTED`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
+`RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED` and
+`PANIC_STRATEGY_IS_ABORT`. A clock read in a durable body or a graph builder is a compile error, not a check problem.
 `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or

@@ -1,7 +1,8 @@
 //! The closed list of check problem codes: the static checks of a
 //! definition and a configuration, and the live checks against a database.
-//! The list is equal to the v9 `CheckProblemCode` of the three clients,
-//! member by member and in the same order.
+//! A client lists the codes that its declarations can meet: the API model
+//! (`catalog_client_only`) names the clients of each other code, and the codes
+//! that are a guard of the core only.
 
 #![deny(
     clippy::too_many_lines,

@@ -467,10 +467,8 @@ impl Config {
 // `InlineStepHasDeadline`, `InlineStepHasPriority`, `NodeInputTypeMismatch` or `BuilderBranchNotRunByCheckInputs`
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
 // `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
-// Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
-// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (Python and
-// TypeScript only:
-// a Rust body always carries its tokens at compile time).
+// Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and no code of a mistake that does not
+// compile in Rust (`catalog_client_only` of the model, with the reason of each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -484,10 +482,8 @@ pub enum CheckProblemCode {
     QuorumAboveDependencyCount,
     QuorumNotAboveZero,
     GraphTooManyNodes,
-    GraphTooLarge,
     GraphJoinTreeTooDeep,
     GraphJoinTreeTooLarge,
-    GraphBuilderReadsClock,
     GraphBuilderRaisedOnCheckInput,
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
@@ -499,7 +495,6 @@ pub enum CheckProblemCode {
     ErrorCodeTextInvalid,
     ErrorCodeRepeated,
     ErrorCodeReserved,
-    TypeCannotCrossWire,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
     RetryOnUnhandledMaybeOutcome,
@@ -508,7 +503,6 @@ pub enum CheckProblemCode {
     NameInvalid,
     DefinitionReferencedNotListed,
     EndHookTargetNotQueuedTask,
-    ScheduleTargetNotQueuedTask,
     DefinitionListAboveMaximum,
     DatabaseUrlMalformed,
     PoolerSessionUrlEqualsDatabaseUrl,
@@ -526,31 +520,20 @@ pub enum CheckProblemCode {
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
-    WorkflowNameRepeated,
     WorkflowFormMismatch,
     ScheduleInputDoesNotFit,
-    DurableBodyReadsClock,
-    DurableBodyReadsRandomness,
-    DurableBodyCallsNetwork,
-    DurableBodyCallsDatabase,
-    EndHookInputTypeMismatch,
     EndHookCountAboveMaximum,
     SignalNotDeclared,
     PublishedValueNotDeclared,
     SleepLongerThanDeadline,
-    ExecutionModeNotSupportedByClient,
     NodeDefinitionNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
-    RunLimitScopeInvalid,
     RunLimitKeyIsNodeReference,
     NodeInputTooLarge,
     DurationNotAboveZero,
-    ExecutionModeBodyKindMismatch,
     CertainCrashRetryWithoutLossCodes,
     RetryPolicyHasNoCodes,
-    DefinitionNotListed,
-    ImplementationNotListed,
     /// (Rust only) The build uses `panic = "abort"`. A blocking durable body suspends by unwinding, and a builder or a
     /// task panic must not end the process.
     // The panic-strategy check covers every Rust app; the model keeps the name.
@@ -559,24 +542,14 @@ pub enum CheckProblemCode {
     PanicStrategyIsAbort,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     InlineStepOfLimitedTask,
-    DurableBodyReadsEnvironment,
-    DurableBodyReadsFile,
-    DurableBodyUnorderedIteration,
-    DurableBodyConcurrencyPrimitive,
-    DurableBodySwallowsSuspend,
     StepCallNotInDefinitions,
     InlineStepIsolationRefused,
-    ObservedRunNotInDefinitions,
     SentRunNotInDefinitions,
     EndHookCycle,
     EndHookTargetMaximumReached,
     RunLimitKeyOnEndHookTarget,
-    RecordFunctionCallsHorsies,
-    RecordFunctionDoesIo,
     PatchNotDeclared,
-    NewSegmentOfAnotherWorkflow,
     InlineStepTaskPublishesValue,
-    AppImportRaised,
     ScheduleInputTooLarge,
     VersionDefinitionConflict,
     VersionWithOpenRunsRemoved,
@@ -622,8 +595,6 @@ pub enum CheckProblemCode {
     /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
-    /// The time zone of a schedule is not an IANA time zone name in its exact form.
-    TimeZoneUnknown,
     /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
     /// number, range or step).
     CronExpressionMalformed,
@@ -638,15 +609,11 @@ pub enum CheckProblemCode {
     OutputNodeHasNoValue,
     /// A node input reads the value of a node that gives no value (a sleep or a join).
     NodeValueOfNodeWithoutValue,
-    /// A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries.
-    RetryWaitCountMismatch,
     /// A window of the cluster settings is not a whole number of days.
     DurationNotWholeDays,
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
     /// none), or `priority` or `deadline_after` on a workflow target.
     ScheduleOptionNotForTarget,
-    /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
-    TextNotUtf8,
     /// The configuration lists one app database name twice.
     AppDatabaseNameRepeated,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes

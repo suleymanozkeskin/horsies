@@ -1293,13 +1293,11 @@ pub fn split_check_codes(code: CheckProblemCode) -> &'static str {
     }
 }
 
-/// The five definition-shape codes that `check` gives; none of them is a `DeployCode` any more.
+/// The three definition-shape codes that `check` gives; none of them is a `DeployCode` any more.
 pub fn definition_shape_check_codes(code: CheckProblemCode) -> &'static str {
     match code {
         CheckProblemCode::WorkerServesNoQueue => "no queue",
-        CheckProblemCode::EndHookTargetNotQueuedTask
-        | CheckProblemCode::ScheduleTargetNotQueuedTask => "target",
-        CheckProblemCode::WorkflowNameRepeated => "repeated",
+        CheckProblemCode::EndHookTargetNotQueuedTask => "target",
         CheckProblemCode::WorkflowFormMismatch => "form",
         _ => "",
     }
