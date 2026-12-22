@@ -18,6 +18,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 from urllib.parse import urlsplit, urlunsplit
@@ -51,6 +52,13 @@ def through(url: str, port: int) -> str:
     return urlunsplit(parts._replace(netloc=f'{user}@127.0.0.1:{port}'))
 
 
+@dataclass(frozen=True)
+class WalRemoved:
+    """The WAL of a window cannot be read: the server removed a segment of it."""
+
+    detail: str
+
+
 class Counters:
     """The WAL position and the row counters of the measured database, read on a connection beside the proxies."""
 
@@ -68,11 +76,17 @@ class Counters:
         found = self.connection.execute(ROWS_SQL).fetchall()
         return {str(name): [int(value) for value in values] for name, *values in found}
 
-    def wal(self, start: str, end: str) -> dict[str, int]:
-        row = self.connection.execute(
-            'SELECT records, bytes_no_fpi, fpi_bytes, commits, btree_entries FROM bench_wal_work(%s::pg_lsn, %s::pg_lsn)',
-            (start, end),
-        ).fetchone()
+    def wal(self, start: str, end: str) -> dict[str, int] | WalRemoved:
+        """The WAL work between two positions, or WalRemoved when other databases of the server wrote so much meanwhile
+        that the server removed a segment of the window."""
+        try:
+            row = self.connection.execute(
+                'SELECT records, bytes_no_fpi, fpi_bytes, commits, btree_entries '
+                'FROM bench_wal_work(%s::pg_lsn, %s::pg_lsn)',
+                (start, end),
+            ).fetchone()
+        except psycopg.errors.UndefinedFile as removed:
+            return WalRemoved(detail=str(removed))
         assert row is not None
         return dict(zip(('records', 'bytes', 'page_image_bytes', 'commits', 'index_entries'), map(int, row), strict=True))
 
@@ -112,9 +126,15 @@ class Measure:
         # A session reports its row counters at most once per second while it works.
         await asyncio.sleep(QUIET_SECONDS)
         after = self.counters.rows()
+        wal = self.counters.wal(position, last)
+        match wal:
+            case WalRemoved(detail=detail):
+                wal_report, wal_text = {'removed': detail}, 'removed'
+            case dict():
+                wal_report, wal_text = wal, str(wal['bytes'])
         report: dict[str, Any] = {
             'operation': name, 'units': units, 'work_seconds': worked, 'window_seconds': ended - began,
-            'wal': self.counters.wal(position, last),
+            'wal': wal_report,
             'rows': {
                 table: [new - old for new, old in zip(values, rows.get(table, [0] * len(values)), strict=True)]
                 for table, values in after.items() if values != rows.get(table)
@@ -132,7 +152,7 @@ class Measure:
         print(
             f'{name:16} units={units:5} {worked:7.2f}s worker tx={worker["transactions"]:6} st={worker["statements"]:6} '
             f'caller tx={caller["transactions"]:5} st={caller["statements"]:5} '
-            f'notices={sum(worker["notices"].values()):5} wal={report["wal"]["bytes"]:9}', flush=True,
+            f'notices={sum(worker["notices"].values()):5} wal={wal_text:>9}', flush=True,
         )
 
     async def run(self, workflow: Any, units: int) -> None:  # SAFETY: every program takes Units and gives an int
