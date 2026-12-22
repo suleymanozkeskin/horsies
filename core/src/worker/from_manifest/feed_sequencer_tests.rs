@@ -304,8 +304,18 @@ async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_s
         async move { sequencer.run(&stop).await }
     });
 
+    // The gauge holds the last look: the look after the move finds nothing.
+    let nothing_pending = || {
+        watched
+            .series(MetricId::FeedPendingGroups)
+            .iter()
+            .any(|(_, value)| *value == SampleValue::Gauge(0.0))
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
-    while pending_groups(&observer).await > 0 || counter_total(&watched, MetricId::FeedEvents) < 8 {
+    while pending_groups(&observer).await > 0
+        || counter_total(&watched, MetricId::FeedEvents) < 8
+        || !nothing_pending()
+    {
         assert!(
             Instant::now() < deadline,
             "the loop did not move the groups"
@@ -325,14 +335,6 @@ async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_s
             (vec!["TASK_RUN_ENDED".to_owned()], SampleValue::Counter(4)),
             (vec!["TASK_RUN_SENT".to_owned()], SampleValue::Counter(4)),
         ]
-    );
-    assert!(
-        watched
-            .series(MetricId::FeedPendingGroups)
-            .iter()
-            .any(|(_, value)| *value == SampleValue::Gauge(0.0)),
-        "the loop read the pending groups: {:?}",
-        watched.series(MetricId::FeedPendingGroups)
     );
 }
 
