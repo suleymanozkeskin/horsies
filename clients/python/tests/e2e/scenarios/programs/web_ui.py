@@ -19,6 +19,8 @@ WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 APPROVAL_WINDOW: Final = timedelta(seconds=30)
 NAP: Final = timedelta(seconds=1)
 SIGNAL_NAME: Final = 'obs04_go'
+LIMIT_NAME: Final = 'obs04_limit'
+BAD_LIMIT: Final = horsies.RunLimit(LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
 
 
 @horsies.signal(SIGNAL_NAME, buffer_limit=4)
@@ -65,7 +67,9 @@ def program() -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('obs04_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @horsies.durable_function(
+        'obs04_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=BAD_LIMIT
+    )
     async def bad(ctx: horsies.AsyncWorkflowContext, value: WorkIn) -> horsies.WorkflowResult[WorkOut]:
         _ = ctx
         raise RuntimeError(f'obs04 failure for {value.label}')

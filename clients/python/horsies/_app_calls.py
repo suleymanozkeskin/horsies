@@ -292,6 +292,17 @@ def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
     }
 
 
+def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
+    """The declared step limit of each durable function version: `(name, version, max_steps_per_segment)`."""
+    from horsies._definitions import DurableFunction as _DurableFunction
+
+    return [
+        (w.name, w.version, w._max_steps_per_segment)
+        for w in definitions._workflows
+        if isinstance(w, _DurableFunction)
+    ]
+
+
 def _repeat_verb(maybe: object) -> WriteVerb:
     """The verb of a lost write, by the type of its `Maybe...` outcome."""
     match maybe:
@@ -1367,7 +1378,7 @@ class AsyncOps:
     """Operator, deployment and monitoring calls."""
 
 
-    __slots__ = ('_core', '_worker', '_notice_handlers', '_forms')
+    __slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
 
     def __init__(
         self,
@@ -1375,11 +1386,13 @@ class AsyncOps:
         worker: Worker | None,
         notice_handlers: list[tuple[str, Callable[[object], None]]],
         forms: Mapping[str, RunForm],
+        segment_limits: list[tuple[str, int, int]],
     ) -> None:
         self._core = core_client
         self._worker = worker
         self._notice_handlers = notice_handlers
         self._forms = forms
+        self._segment_limits = segment_limits
 
     async def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
@@ -1456,7 +1469,7 @@ class AsyncOps:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only)."""
         from horsies.core.web import AsgiWebUi
 
-        return AsgiWebUi(self._core, allow_commands=allow_commands)
+        return AsgiWebUi(self._core, allow_commands=allow_commands, segment_limits=self._segment_limits)
 
 
 @final
@@ -1486,9 +1499,10 @@ class AsyncHorsies(AsyncNoWaitApp):
         self._schedules = AsyncSchedules(core_client)
         self._queues = AsyncQueues(core_client)
         forms = _workflow_forms(definitions)
+        segment_limits = _workflow_segment_limits(definitions)
         self._limits = AsyncLimits(core_client, forms)
         self._feed = AsyncFeed(core_client)
-        self._ops = AsyncOps(core_client, worker, self._notice_handlers, forms)
+        self._ops = AsyncOps(core_client, worker, self._notice_handlers, forms, segment_limits)
 
     @staticmethod
     def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncHorsies:
