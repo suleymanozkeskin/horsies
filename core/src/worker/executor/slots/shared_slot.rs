@@ -81,10 +81,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::board::{ChildDrain, DrainClockRun, KilledChild, SlotPhase};
-use super::booting::{boot_child, BootSlot, Booted};
+use super::booting::{boot_child, AfterFailedBoot, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
 use super::dispatch::{AttemptEnd, AttemptLog, NotRunCause, ReportedEnd};
+use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
@@ -384,9 +385,18 @@ async fn serve_slot(
     drain: &mut SlotDrain,
 ) {
     let index = pool.first + local;
+    let mut idle_deaths = IdleDeaths::default();
     loop {
         let mut child = GenerationChild::NotBooted;
-        let served = CatchPanic::new(boot_and_serve(pool, local, defects, &mut child, drain)).await;
+        let served = CatchPanic::new(boot_and_serve(
+            pool,
+            local,
+            defects,
+            &mut idle_deaths,
+            &mut child,
+            drain,
+        ))
+        .await;
         let next = match served {
             Ok(SharedServed::PoolEnded) => SlotNext::Return,
             Ok(SharedServed::Ended(end)) => after_generation(pool, local, defects, child, end),
@@ -405,6 +415,10 @@ async fn serve_slot(
         match next {
             SlotNext::BootNext => {}
             SlotNext::Return => return,
+        }
+        match idle_deaths.before_next_boot(&pool.board, index).await {
+            AfterFailedBoot::BootAgain => {}
+            AfterFailedBoot::PoolFailed => return,
         }
     }
 }
@@ -444,6 +458,7 @@ async fn boot_and_serve(
     pool: &Arc<SharedPoolShared>,
     local: usize,
     defects: &SharedSlotDefects,
+    idle_deaths: &mut IdleDeaths,
     child: &mut GenerationChild,
     drain: &mut SlotDrain,
 ) -> SharedServed {
@@ -461,7 +476,7 @@ async fn boot_and_serve(
     match boot_child(&boot).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
-            serve_generation(pool, local, channel, defects, drain).await
+            serve_generation(pool, local, channel, defects, idle_deaths, drain).await
         }
         Booted::PoolStopped | Booted::PoolFailed => SharedServed::PoolEnded,
     }
@@ -477,6 +492,7 @@ async fn serve_generation(
     local: usize,
     channel: ChildChannel,
     defects: &SharedSlotDefects,
+    idle_deaths: &mut IdleDeaths,
     drain: &mut SlotDrain,
 ) -> SharedServed {
     let mut generation = Generation::new(channel, pool.seats);
@@ -489,6 +505,8 @@ async fn serve_generation(
         match step {
             Ok(Flow::Continue) => {}
             Ok(Flow::HandOff) => {
+                // The child left the slot with work on it.
+                *idle_deaths = IdleDeaths::default();
                 return SharedServed::Drains(Box::new(DrainingGeneration::of(generation)));
             }
             Ok(Flow::End(exit)) => break exit,
@@ -498,7 +516,19 @@ async fn serve_generation(
             }
         }
     };
+    let life = match (generation.tasks_done, generation.occupant_count()) {
+        (0, 0) => ChildLife::TookNothing,
+        (_, _) => ChildLife::TookWork,
+    };
+    let exit_watch = generation.channel.exit_watch();
     let end = end_generation(pool, local, SlotRole::Serving, generation, exit).await;
+    match &end {
+        GenerationEnd::Ended(leave) => {
+            idle_deaths.child_left(life, *leave, exit_watch.borrow().exit_seen());
+        }
+        // The slot counts its defects itself.
+        GenerationEnd::Defect(_) => {}
+    }
     SharedServed::Ended(end)
 }
 

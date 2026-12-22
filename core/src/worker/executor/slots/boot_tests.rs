@@ -12,10 +12,10 @@ use super::booting::{
 };
 use super::scripted::{
     answer_of, answer_runs, boot, boot_failed, ended, fail_boot, idle_child, input,
-    isolated_config, isolated_init, reported, result_frame, send, serving, shared_async_init,
-    shared_thread_init, shell, short_of_descriptors, start_isolated, start_isolated_from,
-    submit_isolated, take_init, task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT,
-    STATE_WAIT,
+    isolated_config, isolated_init, layout, reported, result_frame, send, serving,
+    shared_async_init, shared_config, shared_thread_init, shell, short_of_descriptors,
+    start_isolated, start_isolated_from, start_shared, submit_isolated, take_init, task, ticket,
+    tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 const CHILD_PROCESS_NAME: &str = "horsies-child";
@@ -171,6 +171,51 @@ async fn a_boot_that_fails_three_times_fails_the_pool_with_its_cause() {
     );
     assert_eq!(tickets(&dir), 3);
     stop_pool(pool, spawner).await;
+}
+
+/// A child that is ready and dies at once, and so does each child after it (a bad
+/// image, a memory limit): the first death is an accident, each later one counts
+/// as a failed boot, and the pool fails where the supervisor of the process sees
+/// it.
+async fn assert_deaths_while_idle_fail(board: &PoolBoard, dir: &TestDir) {
+    let failure = failure_of(board).await;
+    assert_eq!(
+        failure.to_string(),
+        "3 child boot attempts failed; the last one: the child died before it took any work, as \
+         the child before it did: exit code 9"
+    );
+    assert_eq!(
+        exhausted(failure).cause,
+        BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::Reaped(ReapedExit::ExitedWith(9)),
+        }
+    );
+    assert_eq!(tickets(dir), 4, "one accident and three counted deaths");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_child_that_dies_again_and_again_while_it_is_idle_fails_the_pool() {
+    let dir = TestDir::new();
+    let script = format!("{}{}exit 9", ticket(&dir), boot(&isolated_init()));
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_deaths_while_idle_fail(&board, &dir).await;
+    stop_pool(pool, spawner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_child_that_dies_again_and_again_while_it_is_idle_fails_the_pool() {
+    let dir = TestDir::new();
+    let init = shared_async_init(2);
+    let script = format!("{}{}exit 9", ticket(&dir), boot(&init));
+    let spawner = Spawner::start().unwrap();
+    let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
+    let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
+
+    assert_deaths_while_idle_fail(&board, &dir).await;
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
 /// Children that ended before the worker gets them, so the worker writes

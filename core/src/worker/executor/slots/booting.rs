@@ -166,7 +166,7 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
 }
 
 /// What a slot does after a failed boot.
-enum AfterFailedBoot {
+pub(super) enum AfterFailedBoot {
     BootAgain,
     PoolFailed,
 }
@@ -185,7 +185,7 @@ fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
 /// Decide by the restart rules, record the failed boot, and wait (Python
 /// `_boot_child`). Every counted attempt is recorded, the last one too,
 /// before the pool fails.
-async fn after_failed_boot(
+pub(super) async fn after_failed_boot(
     board: &PoolBoard,
     index: usize,
     counts: &mut BootCounts,

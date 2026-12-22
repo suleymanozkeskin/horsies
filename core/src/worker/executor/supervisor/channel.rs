@@ -1291,11 +1291,7 @@ impl ChildChannel {
     }
 
     fn current_exit(&self) -> ChildExit {
-        match *self.exit.borrow() {
-            ExitState::Running => ChildExit::ExitUnknown,
-            ExitState::Reaped(reaped) => ChildExit::Reaped(reaped),
-            ExitState::ReapedElsewhere => ChildExit::ReapedElsewhere,
-        }
+        self.exit.borrow().exit_seen()
     }
 
     fn lost(&self, cause: LossCause, exit: ChildExit) -> ChildLost {

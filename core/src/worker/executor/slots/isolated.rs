@@ -77,7 +77,7 @@ use tokio::time::Instant;
 
 use super::attempt_begin::AttemptBegin;
 use super::board::{KilledChild, PoolBoard, SlotPhase};
-use super::booting::{boot_child, lost_after_kill, BootSlot, Booted};
+use super::booting::{boot_child, lost_after_kill, AfterFailedBoot, BootSlot, Booted};
 use super::child_exit::{ChildExitReport, LossTrigger, SlotOccupant};
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
@@ -87,6 +87,7 @@ use super::dispatch::{
     AttemptEnd, AttemptLog, BodyReturn, CancelEnd, CancelledEnd, NotRunCause, ReportedEnd,
     RetryPlacement, SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
+use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::isolated_wake_up::serve_wake_up;
 use super::on_demand::SlotWithoutChild;
 use super::pool::{
@@ -506,14 +507,21 @@ impl CancelBound {
 /// [`SLOT_DEFECT_LIMIT`]: super::defects::SLOT_DEFECT_LIMIT
 pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
     let mut defects = SlotDefects::default();
+    let mut idle_deaths = IdleDeaths::default();
     loop {
         match wait_until_a_child_is_needed(&shared, index).await {
             ChildNeed::Needed => {}
             ChildNeed::PoolEnded => return,
         }
         let mut child = GenerationChild::NotBooted;
-        let served =
-            CatchPanic::new(boot_and_serve(&shared, index, &mut defects, &mut child)).await;
+        let served = CatchPanic::new(boot_and_serve(
+            &shared,
+            index,
+            &mut defects,
+            &mut idle_deaths,
+            &mut child,
+        ))
+        .await;
         let (defect, leave) = match served {
             Ok(Served::PoolEnded) => return,
             Ok(Served::Generation(GenerationEnd::Ended(leave))) => (None, leave),
@@ -542,6 +550,10 @@ pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
                 tell_replaced(&shared.board, index, child, leave);
                 shared.board.set(index, SlotPhase::Booting);
             }
+        }
+        match idle_deaths.before_next_boot(&shared.board, index).await {
+            AfterFailedBoot::BootAgain => {}
+            AfterFailedBoot::PoolFailed => return,
         }
     }
 }
@@ -604,6 +616,7 @@ async fn boot_and_serve(
     shared: &Arc<PoolShared>,
     index: usize,
     defects: &mut SlotDefects,
+    idle_deaths: &mut IdleDeaths,
     child: &mut GenerationChild,
 ) -> Served {
     let boot = BootSlot {
@@ -620,7 +633,7 @@ async fn boot_and_serve(
     match boot_child(&boot).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
-            Served::Generation(serve_generation(shared, index, channel, defects).await)
+            Served::Generation(serve_generation(shared, index, channel, defects, idle_deaths).await)
         }
         Booted::PoolStopped | Booted::PoolFailed => Served::PoolEnded,
     }
@@ -737,6 +750,7 @@ async fn serve_generation(
     index: usize,
     mut channel: ChildChannel,
     defects: &mut SlotDefects,
+    idle_deaths: &mut IdleDeaths,
 ) -> GenerationEnd {
     let mut tasks_done: u64 = 0;
     let mut notice = ReadyNotice::AtFirstWait;
@@ -750,6 +764,7 @@ async fn serve_generation(
             NextRun::NoRun(idle) => break (ChildLeaves::Idle(idle), LeavingTask::NoTask),
         };
         notice = ReadyNotice::Quiet;
+        *idle_deaths = IdleDeaths::default();
         let pid = channel.pid();
         shared.board.set(index, SlotPhase::Serving { pid, runs: 1 });
         tasks_done = tasks_done.saturating_add(1);
@@ -823,6 +838,11 @@ async fn serve_generation(
     let pid = channel.pid();
     let exit = channel.exit_watch();
     let leave = leave_slot(channel, leaves).await;
+    let life = match tasks_done {
+        0 => ChildLife::TookNothing,
+        _ => ChildLife::TookWork,
+    };
+    idle_deaths.child_left(life, leave, exit.borrow().exit_seen());
     release_after_exit(&shared.board, index, pid, leaving, exit);
     GenerationEnd::Ended(leave)
 }

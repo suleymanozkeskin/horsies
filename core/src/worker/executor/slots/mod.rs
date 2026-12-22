@@ -35,6 +35,7 @@ pub mod budgets;
 pub mod child_exit;
 pub mod defects;
 pub mod dispatch;
+mod idle_deaths;
 pub(crate) mod in_process;
 pub mod isolated;
 mod isolated_wake_up;
