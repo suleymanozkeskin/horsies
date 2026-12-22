@@ -36,20 +36,21 @@ use super::{
     is_unique_violation, read_run_limit_max_open, start_outcome_of_answer_facts, AppliedStartBatch,
     StartAnswerFacts, StartLimitDisposition, StartLineage, StartMode, StartWorkflowBatchAnswer,
     StartWorkflowError, StartWorkflowItemOutcome, ACQUIRE_LIMIT_KEY_LOCKS,
-    ACQUIRE_ROOT_START_ID_LOCKS, ADMIT_ID_RANGES, ARRIVE_RUN_LIMIT_LOCKED,
-    COMMIT_WAITS_FOR_REPLICATION, INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES,
-    LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS, MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS,
-    RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
+    ACQUIRE_ROOT_START_ID_LOCKS, ADMIT_ID_RANGES, COMMIT_WAITS_FOR_REPLICATION,
+    INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS,
+    MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS, RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
 };
 use crate::broker::claims::load_classes_in;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, count_column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{each_met_key_locked, ReplayedRunEnd};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
+use crate::broker::registries::{StoredDeadlineError, WorkflowForm, WorkflowRunDeadline};
 use crate::broker::run_limits::{
-    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+    arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
+    NewRunArrival, NewRunArrivals, NewRunKind,
 };
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::identity::call_clock::CallClock;
@@ -441,9 +442,7 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
     let run_deadline_micros: Option<i64> =
         column(row, statement, "run_deadline_micros").map_err(broker)?;
     let run_deadline = WorkflowRunDeadline::from_stored(run_deadline_kind, run_deadline_micros)
-        .unwrap_or_else(|cause| {
-            panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
-        });
+        .map_err(|cause| broker(broken_run_deadline(workflow_version_id, cause)))?;
     let run_limit_name: Option<String> =
         column(row, statement, "run_limit_name").map_err(broker)?;
     let run_limit_key_field: Option<String> =
@@ -469,6 +468,16 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
             run_deadline,
         },
     })
+}
+
+/// The breach of a workflow version whose stored run deadline does not decode,
+/// for `cause`. Pure.
+pub(super) fn broken_run_deadline(
+    workflow_version_id: i32,
+    cause: StoredDeadlineError,
+) -> ContractBreach {
+    let deadline = format!("the run deadline of workflow version {workflow_version_id}");
+    ContractBreach::does_not_decode(deadline, cause)
 }
 
 /// The workflow form of its stored code.
@@ -795,7 +804,7 @@ impl EngineRun {
     }
 
     /// Moves the due state-7 entries of each limit key that a non-delayed,
-    /// non-replayed item touches into the limit, in key order. Gives how many.
+    /// non-replayed item touches into the limit, in due order. Gives how many.
     async fn drain_due_entries(
         &self,
         tx: &mut Transaction<'_>,
@@ -807,12 +816,37 @@ impl EngineRun {
             .filter(|item| !replays.contains_key(&item.index) && !item.is_delayed)
             .filter_map(|item| item.run_limit_id.zip(item.limit_key_digest))
             .collect();
-        let mut drained = 0;
-        for (limit_id, key) in keys {
-            drained +=
-                arrive_due_entries_of_key(tx, self.log, limit_id, key, self.deadline).await?;
-        }
+        let drained = arrive_due_entries_of_keys(tx, self.log, &keys, self.deadline).await?;
         Ok(drained)
+    }
+
+    /// Arrives the non-delayed, non-replayed items at their run limits, in item
+    /// order.
+    async fn arrive_items(
+        &self,
+        tx: &mut Transaction<'_>,
+        items: &[PreparedWorkflowStart],
+        resolved: &[ResolvedWorkflowItem],
+        replays: &Replays,
+    ) -> Result<NewRunArrivals, StartWorkflowError> {
+        let arriving: Vec<NewRun> = resolved
+            .iter()
+            .filter(|meta| !replays.contains_key(&meta.index) && !meta.is_delayed)
+            .filter_map(|meta| {
+                let (run_limit_id, limit_key_digest) =
+                    meta.run_limit_id.zip(meta.limit_key_digest)?;
+                let item = &items[meta.index];
+                Some(NewRun {
+                    run_id: item.workflow_run_id,
+                    retention_class_id: item.retention_class_id,
+                    run_limit_id,
+                    limit_key_digest,
+                })
+            })
+            .collect();
+        let kind = NewRunKind::WorkflowRuns;
+        let arrivals = arrive_new_runs(tx, self.log, kind, &arriving, self.deadline).await?;
+        Ok(arrivals)
     }
 
     /// The row of each non-replayed item: arrival at its run limit when it is
@@ -825,6 +859,7 @@ impl EngineRun {
         replays: &Replays,
         db_now: DateTime<Utc>,
     ) -> Result<RowPlan, StartWorkflowError> {
+        let arrivals = self.arrive_items(tx, items, resolved, replays).await?;
         let mut rows = Vec::with_capacity(items.len().saturating_sub(replays.len()));
         let mut routes_with_state1 = BTreeSet::new();
         for meta in resolved
@@ -837,8 +872,16 @@ impl EngineRun {
                     PreparedInsertRow::arrives_when_due(meta, limit_id, db_now)
                 }
                 (Some(limit_id), Some(key)) => {
-                    self.arrive(tx, &items[meta.index], meta, limit_id, key, db_now)
-                        .await?
+                    let run_id = items[meta.index].workflow_run_id;
+                    match arrivals.of(run_id).map_err(broker)? {
+                        NewRunArrival::Held { from } => held_row(meta, limit_id, from),
+                        NewRunArrival::Waiting { wait_seq } => {
+                            waiting_row(meta, limit_id, wait_seq, db_now)
+                        }
+                        NewRunArrival::Refused => {
+                            return Err(self.limit_full(tx, meta, limit_id, key).await)
+                        }
+                    }
                 }
                 (None, Some(_)) | (Some(_), None) => {
                     return Err(StartWorkflowError::RunLimitOfDefinitionDiffers {
@@ -861,63 +904,33 @@ impl EngineRun {
         })
     }
 
-    /// The row of a limited item that arrives at its run limit now.
-    async fn arrive(
+    /// The refusal of an item whose run limit is full, or the failure of the
+    /// read of the limit.
+    async fn limit_full(
         &self,
         tx: &mut Transaction<'_>,
-        item: &PreparedWorkflowStart,
         meta: &ResolvedWorkflowItem,
-        limit_id: i32,
-        key: Uuid,
-        db_now: DateTime<Utc>,
-    ) -> Result<PreparedInsertRow, StartWorkflowError> {
-        let statement = &ARRIVE_RUN_LIMIT_LOCKED;
-        let rows = query_in(
-            tx,
-            self.log,
-            &statement
-                .bind()
-                .value(&limit_id)
-                .value(&key)
-                .value(&item.workflow_run_id)
-                .value(&item.retention_class_id)
-                .finish(),
-            self.deadline,
-        )
-        .await
-        .map_err(broker)?;
-        let row = one_row(rows, statement).map_err(broker)?;
-        let status: String = column(&row, statement, "status").map_err(broker)?;
-        let due: Option<DateTime<Utc>> = column(&row, statement, "due_at").map_err(broker)?;
-        let wait_seq: Option<i64> = column(&row, statement, "wait_seq").map_err(broker)?;
-        match status.as_str() {
-            "REFUSED" => {
-                // The version row names the limit of every limited workflow
-                // (foreign key to `horsies_run_limits`, whose name is NOT NULL).
-                let Some(limit_name) = meta.run_limit_name.clone() else {
-                    panic!(
-                        "workflow start item {} arrives at run limit {limit_id} and holds no \
-                         limit name: the resolve of its version gives the id, the name and the \
-                         key together",
-                        meta.index
-                    );
-                };
-                let max_open =
-                    read_run_limit_max_open(tx, self.log, limit_id, self.deadline).await?;
-                Err(StartWorkflowError::RunLimitFull {
-                    item_index: meta.index,
-                    run_limit_id: limit_id,
-                    limit_name,
-                    limit_key_digest: key,
-                    max_open,
-                })
-            }
-            "HELD" => Ok(held_row(meta, limit_id, due)),
-            "WAITING" => waiting_row(meta, limit_id, wait_seq, db_now),
-            other => Err(broker(BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: statement.name(),
-                reason: format!("unexpected run-limit arrival status {other:?}"),
-            }))),
+        run_limit_id: i32,
+        limit_key_digest: Uuid,
+    ) -> StartWorkflowError {
+        // The version row names the limit of every limited workflow (foreign
+        // key to `horsies_run_limits`, whose name is NOT NULL).
+        let Some(limit_name) = meta.run_limit_name.clone() else {
+            let limit = format!(
+                "run limit {run_limit_id} of workflow start item {}",
+                meta.index
+            );
+            return broker(ContractBreach::fact_missing(limit, "name"));
+        };
+        match read_run_limit_max_open(tx, self.log, run_limit_id, self.deadline).await {
+            Ok(max_open) => StartWorkflowError::RunLimitFull {
+                item_index: meta.index,
+                run_limit_id,
+                limit_name,
+                limit_key_digest,
+                max_open,
+            },
+            Err(failed_read) => failed_read,
         }
     }
 }
@@ -925,12 +938,8 @@ impl EngineRun {
 /// The entry of an item that holds a place of its run limit: claimable from
 /// the later of its due time and the arrival time, or at its run deadline
 /// when that comes first ([`first_wake_up_due`]).
-fn held_row(
-    meta: &ResolvedWorkflowItem,
-    limit_id: i32,
-    arrived_due: Option<DateTime<Utc>>,
-) -> PreparedInsertRow {
-    let may_run_from = arrived_due.map_or(meta.due_at, |due| due.max(meta.due_at));
+fn held_row(meta: &ResolvedWorkflowItem, limit_id: i32, from: DateTime<Utc>) -> PreparedInsertRow {
+    let may_run_from = from.max(meta.due_at);
     PreparedInsertRow {
         item_index: meta.index,
         entry_due_at: first_wake_up_due(may_run_from, meta.deadline),
@@ -950,28 +959,22 @@ fn held_row(
 fn waiting_row(
     meta: &ResolvedWorkflowItem,
     limit_id: i32,
-    wait_seq: Option<i64>,
+    wait_seq: i64,
     db_now: DateTime<Utc>,
-) -> Result<PreparedInsertRow, StartWorkflowError> {
-    let Some(sequence) = wait_seq else {
-        return Err(broker(BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
-            reason: "WAITING status returned NULL wait_seq".to_owned(),
-        })));
-    };
-    Ok(PreparedInsertRow {
+) -> PreparedInsertRow {
+    PreparedInsertRow {
         item_index: meta.index,
         entry_due_at: meta.due_at,
         arrives_at: None,
         parked_at: Some(db_now),
-        limit_wait_seq: Some(sequence),
+        limit_wait_seq: Some(wait_seq),
         entry_deadline: meta.deadline,
         state: 6,
         disposition: StartLimitDisposition::WaitingForPlace {
             run_limit_id: limit_id,
-            wait_seq: sequence,
+            wait_seq,
         },
-    })
+    }
 }
 
 impl EngineRun {

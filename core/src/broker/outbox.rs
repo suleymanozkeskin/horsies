@@ -908,8 +908,8 @@ pub enum OutcomeUnknowableReason {
     /// `pg_xact_status` gave no status for the caller transaction id: it is
     /// older than the commit log that the server keeps.
     CallerTransactionStatusUnknown { transaction: CallerTransactionId },
-    /// The caller transaction committed, and its held command row is absent
-    /// from the open range that still covers the call id.
+    /// The caller transaction committed, its held command row is absent, and
+    /// the sweep of the applied commands can have deleted it.
     CallerTransactionCommittedRecordAbsent { transaction: CallerTransactionId },
 }
 
@@ -926,8 +926,9 @@ pub enum CallAnswerOutcome {
     /// Caller's transaction may still be open (shared range lock or app-DB
     /// advisory call lock is still held, or period range is still open).
     NotCommittedYet,
-    /// The database has no commit of the caller's transaction, and none can
-    /// come: the transaction rolled back, or a failover lost its commit.
+    /// The database has no commit of the call, and none can come: the caller's
+    /// transaction rolled back, the caller rolled the call back to a savepoint
+    /// and committed the rest, or a failover lost the commit.
     NotCommitted,
     /// Retention swept or detached/dropped/purged the call's record before the
     /// answer was read.
@@ -3229,10 +3230,34 @@ async fn answer_of_command_row(
     }
 }
 
+/// The mark of the sweep of the applied commands when that sweep can have
+/// deleted the record of the call of `first_row`, a row of [`probe_held_call`];
+/// `None` when the call is above the mark. Pure.
+///
+/// Errors: a column that does not decode.
+fn sweep_loss_of(first_row: &tokio_postgres::Row) -> Result<Option<DateTime<Utc>>, OutboxError> {
+    let statement = &PROBE_HORSIES_HELD_CALL;
+    let lost_to_sweep: bool =
+        column(first_row, statement, "lost_to_sweep_mark").map_err(BrokerError::from)?;
+    if !lost_to_sweep {
+        return Ok(None);
+    }
+    let deleted_below: Option<DateTime<Utc>> =
+        column(first_row, statement, "deleted_below").map_err(BrokerError::from)?;
+    required_column(statement.name(), "deleted_below", deleted_below)
+        .map(Some)
+        .map_err(|decode| BrokerError::RowDecode(decode).into())
+}
+
 /// The answer of a held call whose caller transaction committed after a probe
 /// that found no command row: a caller commits its transaction and the command
 /// row at one moment, so a second probe finds the row of a commit that came
-/// between the two reads. No row after it is a lost record.
+/// between the two reads.
+///
+/// With no row at the second probe, the caller rolled the call back to a
+/// savepoint of its transaction, or the sweep deleted the record of the applied
+/// call. The sweep moves its mark past each record that it deletes, so a call
+/// above the mark never committed.
 async fn answer_after_the_commit(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -3242,10 +3267,15 @@ async fn answer_after_the_commit(
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let rows = probe_held_call(conn, log, call, deadline).await?;
     let first_row = first_probe_row(&rows)?;
-    let answer = answer_of_command_row(conn, log, call, first_row, deadline).await?;
-    Ok(answer.unwrap_or(CallAnswerOutcome::OutcomeUnknowable(
-        OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
-    )))
+    if let Some(answer) = answer_of_command_row(conn, log, call, first_row, deadline).await? {
+        return Ok(answer);
+    }
+    Ok(match sweep_loss_of(first_row)? {
+        Some(_deleted_below) => CallAnswerOutcome::OutcomeUnknowable(
+            OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
+        ),
+        None => CallAnswerOutcome::NotCommitted,
+    })
 }
 
 async fn call_answer_horsies_held(
@@ -3261,22 +3291,7 @@ async fn call_answer_horsies_held(
         return Ok(answer);
     }
 
-    let lost_to_sweep: bool = column(first_row, &PROBE_HORSIES_HELD_CALL, "lost_to_sweep_mark")
-        .map_err(BrokerError::from)?;
-    let deleted_below: Option<DateTime<Utc>> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "deleted_below").map_err(BrokerError::from)?;
-    let sweep_loss = if lost_to_sweep {
-        Some(
-            required_column(
-                PROBE_HORSIES_HELD_CALL.name(),
-                "deleted_below",
-                deleted_below,
-            )
-            .map_err(BrokerError::RowDecode)?,
-        )
-    } else {
-        None
-    };
+    let sweep_loss = sweep_loss_of(first_row)?;
 
     if let Some(transaction) = call.caller_transaction {
         let status = caller_transaction_status(&mut conn, log, transaction, deadline).await?;

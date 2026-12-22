@@ -1115,6 +1115,32 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
     );
 }
 
+#[test]
+fn a_relayed_command_that_ran_out_of_its_time_counts_as_deferred() {
+    use crate::worker::relay::{RelayError, RelayFailedStep, RelayFailure, RelayPassReport};
+    let watched = WatchedTelemetry::new();
+    let out_of_time = RelayFailure {
+        command_id: uuid::Uuid::from_u128(1),
+        step: RelayFailedStep::Apply,
+        cause: RelayError::RerunNotPrepared {
+            cause: "a lock was not free".to_owned(),
+        },
+    };
+    let report = RelayPassReport {
+        ran_out_of_time: vec![out_of_time],
+        ..RelayPassReport::default()
+    };
+
+    watched
+        .telemetry
+        .relay_pass(RelaySource::AppDatabase, &report);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::RelayCommands),
+        vec![(texts(&["app_database", "deferred"]), 1)]
+    );
+}
+
 /// A stopped attempt (outcome `CANCELLED`) has no error code, whatever code
 /// its end carries: a code of the stop (`TASK_CANCELLED`) never becomes a
 /// label value of `horsies.task.attempts`.

@@ -196,9 +196,9 @@ pub const RUN_LIMIT_MAXIMUM: u32 = crate::broker::registries::RUN_LIMIT_MAXIMUM.
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
 
-/// Caller commands or app-DB outbox rows answered per relay pass (a pass
-/// passes over the commands that fail, so they never count), and the rows of
-/// one outbox page read.
+/// The most caller commands or app-DB outbox rows that one relay pass tries,
+/// and the rows of one outbox page read. The next pass goes on behind them.
+/// Engine tuning: a larger value reads fewer pages, and no call depends on it.
 pub const RELAY_BATCH: usize = 64;
 
 /// Connections of the relay pool of one separate app database on a worker.

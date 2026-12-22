@@ -258,7 +258,8 @@ impl TelemetryOn {
                 RelayResult::Deferred,
                 report.transient_deferred
                     + report.waiting_for_start.len()
-                    + report.waiting_for_range.len(),
+                    + report.waiting_for_range.len()
+                    + report.ran_out_of_time.len(),
             ),
             (RelayResult::Failed, report.failed.len()),
         ];

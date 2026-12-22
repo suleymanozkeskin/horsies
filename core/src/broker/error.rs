@@ -233,6 +233,12 @@ pub enum BrokerError {
 }
 
 impl BrokerError {
+    /// Whether this error is a statement that waited in the server and did not
+    /// end ([`StatementFailure::waited_in_the_server`]). Pure.
+    pub fn waited_in_the_server(&self) -> bool {
+        matches!(self, Self::Statement(failure) if failure.waited_in_the_server())
+    }
+
     /// Whether this error is a statement that was not sent because its pool
     /// is closed. Pure.
     pub fn pool_is_closed(&self) -> bool {

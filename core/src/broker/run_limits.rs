@@ -43,6 +43,12 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::start::insert_route_pairs_in;
 
+mod call_arrivals;
+
+pub(crate) use call_arrivals::{
+    arrive_due_entries_of_keys, arrive_new_runs, NewRun, NewRunArrival, NewRunArrivals, NewRunKind,
+};
+
 /// Default number of run-limit keys promoted per grow-pass transaction.
 pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
 
@@ -64,44 +70,6 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
      ) \
      SELECT pg_advisory_xact_lock($1, k) FROM sorted",
     &[ParameterType::Int4, ParameterType::Int4Array],
-);
-
-/// Arrives each due entry of one limit key at its limit, in due order over
-/// both queues. Every entry is locked before the first arrival.
-static ARRIVE_DUE_OF_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_arrive_due_of_key",
-    "WITH due_attempts AS MATERIALIZED ( \
-         SELECT task_run_id AS id, arrives_at \
-         FROM horsies.horsies_attempt_queue \
-         WHERE run_limit_id = $1 \
-           AND limit_key_digest = $2 \
-           AND arrives_at >= '-infinity'::timestamptz \
-           AND arrives_at <= horsies.horsies_now() \
-         ORDER BY arrives_at, task_run_id \
-         FOR UPDATE \
-     ), \
-     due_wake_ups AS MATERIALIZED ( \
-         SELECT workflow_run_id AS id, arrives_at \
-         FROM horsies.horsies_wake_up_queue \
-         WHERE run_limit_id = $1 \
-           AND limit_key_digest = $2 \
-           AND arrives_at >= '-infinity'::timestamptz \
-           AND arrives_at <= horsies.horsies_now() \
-         ORDER BY arrives_at, workflow_run_id \
-         FOR UPDATE \
-     ), \
-     due AS MATERIALIZED ( \
-         SELECT id, arrives_at, 1 AS subject_kind FROM due_attempts \
-         UNION ALL \
-         SELECT id, arrives_at, 2 AS subject_kind FROM due_wake_ups \
-         ORDER BY arrives_at, id \
-     ) \
-     SELECT CASE due.subject_kind \
-                WHEN 1 THEN horsies.horsies_run_limit_arrive_attempt_locked(due.id) \
-                ELSE horsies.horsies_run_limit_arrive_wake_up_locked(due.id, false) \
-            END AS status \
-     FROM due",
-    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
@@ -603,41 +571,6 @@ pub(crate) async fn acquire_limit_key_locks(
         .finish();
     let _ = query_in(tx, log, &bound, deadline).await?;
     Ok(())
-}
-
-/// Arrives every due entry of the limit key `(run_limit_id, limit_key_digest)`
-/// at its limit in `tx`, the attempts and the first wake-ups together, in due
-/// order. Gives how many arrived. One statement for any count of due entries.
-///
-/// Precondition: the caller holds the transaction-scoped advisory lock
-/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
-/// A direct arrival calls this first, so it never passes a run that was due
-/// before it.
-///
-/// A workflow run that its full REFUSE limit refuses stays in state 7 for
-/// [`run_workflow_arrival_pass`]: its end needs the locks of the run, which
-/// come before the limit key lock.
-pub async fn arrive_due_entries_of_key(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run_limit_id: i32,
-    limit_key_digest: Uuid,
-    deadline: WorkDeadline,
-) -> Result<usize, BrokerError> {
-    let statement = ARRIVE_DUE_OF_KEY
-        .bind()
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .finish();
-    let rows = query_in(tx, log, &statement, deadline).await?;
-    let mut arrived = 0_usize;
-    for row in &rows {
-        match ArrivalStatus::of_row(row, &ARRIVE_DUE_OF_KEY)? {
-            ArrivalStatus::Held | ArrivalStatus::Waiting | ArrivalStatus::Refused => arrived += 1,
-            ArrivalStatus::RefusedLater | ArrivalStatus::NotArriving => {}
-        }
-    }
-    Ok(arrived)
 }
 
 /// Reads when the first run that waits for a later arrival is due: a delayed

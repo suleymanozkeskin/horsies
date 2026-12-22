@@ -263,18 +263,6 @@ static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
-    "wf_start_arrive_run_limit_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 2::smallint, $4)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-    ],
-);
-
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wf_start_commit_waits_for_replication",
     "SELECT horsies.horsies_commit_waits_for_replication()",

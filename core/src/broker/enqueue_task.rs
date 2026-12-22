@@ -48,7 +48,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
-    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+    arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
+    NewRunArrival, NewRunKind,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
@@ -288,18 +289,6 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
         ParameterType::UuidArray,
         ParameterType::Int8Array,
-    ],
-);
-
-static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
-    "enqueue_arrive_run_limit_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 1::smallint, $4)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
     ],
 );
 
@@ -1945,20 +1934,29 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         });
     }
 
-    // 8. Drain due state-7 entries for each touched non-delayed limit key, then
-    //    arrive every non-replayed item in batch order.
-    let mut state7_drained: usize = 0;
-    let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
-    for r in &resolved {
-        if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
-            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                touched_direct_keys.insert((lid, lk));
-            }
-        }
-    }
-    for (lid, lk) in touched_direct_keys {
-        state7_drained += arrive_due_entries_of_key(tx, log, lid, lk, deadline).await?;
-    }
+    // 8. Arrive the due state-7 entries of each touched non-delayed limit key,
+    //    then every non-replayed item in batch order.
+    let arriving: Vec<NewRun> = resolved
+        .iter()
+        .filter(|r| !replayed_outcomes.contains_key(&r.index) && !r.is_delayed)
+        .filter_map(|r| {
+            let (run_limit_id, limit_key_digest) = r.run_limit_id.zip(r.limit_key_digest)?;
+            let item = &items[r.index];
+            Some(NewRun {
+                run_id: item.task_run_id,
+                retention_class_id: item.retention_class_id,
+                run_limit_id,
+                limit_key_digest,
+            })
+        })
+        .collect();
+    let touched_direct_keys: BTreeSet<(i32, Uuid)> = arriving
+        .iter()
+        .map(|run| (run.run_limit_id, run.limit_key_digest))
+        .collect();
+    let state7_drained =
+        arrive_due_entries_of_keys(tx, log, &touched_direct_keys, deadline).await?;
+    let arrivals = arrive_new_runs(tx, log, NewRunKind::TaskRuns, &arriving, deadline).await?;
 
     let mut to_insert: Vec<PreparedInsertRow> =
         Vec::with_capacity(items.len().saturating_sub(replayed_outcomes.len()));
@@ -1997,33 +1995,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                 });
             }
             (Some(run_limit_id), Some(limit_key_digest)) => {
-                let arrive_rows = query_in(
-                    tx,
-                    log,
-                    &ARRIVE_RUN_LIMIT_LOCKED
-                        .bind()
-                        .value(&run_limit_id)
-                        .value(&limit_key_digest)
-                        .value(&item.task_run_id)
-                        .value(&item.retention_class_id)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                .map_err(BrokerError::from)?;
-                let arrive_row =
-                    one_row(arrive_rows, &ARRIVE_RUN_LIMIT_LOCKED).map_err(BrokerError::from)?;
-                let status: String = column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "status")
-                    .map_err(BrokerError::from)?;
-                let arrived_due: Option<DateTime<Utc>> =
-                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "due_at")
-                        .map_err(BrokerError::from)?;
-                let wait_seq: Option<i64> =
-                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "wait_seq")
-                        .map_err(BrokerError::from)?;
-
-                match status.as_str() {
-                    "REFUSED" => {
+                match arrivals.of(item.task_run_id).map_err(BrokerError::from)? {
+                    NewRunArrival::Refused => {
                         // `bind_registrations` gives a limited item the id, the
                         // name and the key of its registered limit together.
                         let Some(limit_name) = r.run_limit_name.clone() else {
@@ -2044,8 +2017,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             max_open,
                         });
                     }
-                    "HELD" => {
-                        let may_run_from = arrived_due.map_or(r.due_at, |t| t.max(r.due_at));
+                    NewRunArrival::Held { from } => {
+                        let may_run_from = from.max(r.due_at);
                         routes_with_state1.insert(r.route_id);
                         to_insert.push(PreparedInsertRow {
                             item_index: r.index,
@@ -2060,33 +2033,19 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             },
                         });
                     }
-                    "WAITING" => {
-                        let Some(seq) = wait_seq else {
-                            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                                statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
-                                reason: "WAITING status returned NULL wait_seq".to_owned(),
-                            })
-                            .into());
-                        };
+                    NewRunArrival::Waiting { wait_seq } => {
                         to_insert.push(PreparedInsertRow {
                             item_index: r.index,
                             entry_due_at: r.due_at,
                             arrives_at: None,
                             parked_at: Some(db_now.transaction_start),
-                            limit_wait_seq: Some(seq),
+                            limit_wait_seq: Some(wait_seq),
                             state: 6,
                             disposition: SendLimitDisposition::WaitingForPlace {
                                 run_limit_id,
-                                wait_seq: seq,
+                                wait_seq,
                             },
                         });
-                    }
-                    other => {
-                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                            statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
-                            reason: format!("unexpected run-limit arrival status {other:?}"),
-                        })
-                        .into());
                     }
                 }
             }

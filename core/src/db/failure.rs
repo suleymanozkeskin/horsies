@@ -580,6 +580,20 @@ impl StatementFailure {
         )
     }
 
+    /// Whether the server said that the statement waited: it answered
+    /// `query_canceled` after the bound of the statement, or gave up its wait
+    /// for a lock (`55P03`). The server works, and the statement did not end.
+    /// Pure.
+    pub fn waited_in_the_server(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => match cause {
+                RefusalCause::CancelledAfterBound { .. } => true,
+                RefusalCause::Server(error) => *error.code() == SqlState::LOCK_NOT_AVAILABLE,
+            },
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
     /// Whether the server refused the statement because it names a function
     /// or a table that the database does not have (SQLSTATE `42883` or
     /// `42P01`), or names it in a schema that the database does not have
@@ -591,6 +605,20 @@ impl StatementFailure {
             }
             StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
         }
+    }
+
+    /// Whether the statement was not sent because the deadline of its unit of
+    /// work had passed before it: the steps before it used up the time. (A
+    /// checkout that found no free connection waited for a time above zero.)
+    /// Pure.
+    pub fn deadline_had_passed(&self) -> bool {
+        matches!(
+            self,
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { waited, .. }),
+                ..
+            } if waited.is_zero()
+        )
     }
 }
 

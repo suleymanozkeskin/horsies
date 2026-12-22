@@ -43,7 +43,8 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::relay::{
-    log_relay_failures, relay_same_db_commands, RelayError, RelayPassReport, RelaySource,
+    log_relay_failures, relay_held_commands, PassLimits, RelayError, RelayInputs, RelayPassReport,
+    RelaySource,
 };
 use crate::worker::retry::{evaluate_retry, read_stored_options, RetryDecision, RECLAIM_FLOOR};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
@@ -703,10 +704,13 @@ pub struct ReaperPassOptions {
     pub run_idle_key_sweep: bool,
     pub idle_key_sweep_batch: i32,
     pub run_partition_maintenance: bool,
-    /// The bounded relay of the held commands of the horsies database. The
-    /// outbox of each separate app database has its own relay, woken as its
-    /// relay wake says (`WorkerCoordinator::run_app_outbox_relays`).
+    /// The bounded relay of the held commands of the horsies database. Off in
+    /// the recovery turns of a served worker, whose held commands have their
+    /// own relay loop ([`Self::of_a_served_worker`]). The outbox of each
+    /// separate app database has its own relay, woken as its relay wake says
+    /// (`WorkerCoordinator::run_app_outbox_relays`).
     pub run_relay: bool,
+    /// The most held commands that the relay step tries in one pass.
     pub relay_batch: usize,
     pub run_change_waiter_pass: bool,
     /// The pinned-leaf purge step, the last step of the pass. Off in the
@@ -764,12 +768,15 @@ impl Default for ReaperPassOptions {
 
 impl ReaperPassOptions {
     /// The options of the recovery turns of a served worker: every step but the
-    /// purge. The purge of a large backlog and the build of an index run for
-    /// longer than the other steps may wait, so the purge has its own loop
-    /// ([`purge_turns::purge_turns`]).
+    /// purge and the relay. The purge of a large backlog, the build of an index,
+    /// and the held commands whose value codec does not answer run for longer
+    /// than the other steps may wait (the recovery of a dead worker is one of
+    /// them). So the purge has its own loop ([`purge_turns::purge_turns`]), and
+    /// the relay loop of the worker alone relays the held commands.
     pub fn of_a_served_worker() -> Self {
         Self {
             run_purge: false,
+            run_relay: false,
             ..Self::default()
         }
     }
@@ -1246,6 +1253,39 @@ async fn run_purge_step(
     run.report.purge = settled;
 }
 
+/// Runs the relay step when `options` turn it on: one pass over the held
+/// commands, which goes on where the pass before it ended.
+async fn run_relay_step(
+    context: &ReaperPassContext<'_>,
+    memory: &mut ReaperPassMemory,
+    options: &ReaperPassOptions,
+    run: &mut PassRun<'_>,
+) {
+    if !options.run_relay {
+        run.report.relay = StepOutcome::Off;
+        return;
+    }
+    if !run.may_run() {
+        return;
+    }
+    let inputs = RelayInputs {
+        log: context.log,
+        notice_pump: None,
+        codec: context.relay_inputs.codec,
+    };
+    let limits = PassLimits {
+        stop: context.stop,
+        most_tries: options.relay_batch,
+    };
+    let walk = &mut memory.relay_walk;
+    let result = relay_held_commands(context.main_pool, inputs, limits, walk).await;
+    let settled = run.settle(result);
+    if let Some(report) = settled.done() {
+        log_relay_failures(RelaySource::HorsiesDatabase, report);
+    }
+    run.report.relay = settled;
+}
+
 /// Runs the partition, sweep, relay, change-waiter and purge steps that
 /// `options` turns on, in pass order.
 async fn run_closing_steps(
@@ -1259,7 +1299,6 @@ async fn run_closing_steps(
         main_pool,
         session_pool,
         log,
-        relay_inputs,
         ..
     } = *context;
     if !options.run_partition_maintenance {
@@ -1282,23 +1321,7 @@ async fn run_closing_steps(
         let result = run_operational_sweeps(main_pool, log, position, batch).await;
         run.report.operational_sweep = run.settle(result);
     }
-    if !options.run_relay {
-        run.report.relay = StepOutcome::Off;
-    } else if run.may_run() {
-        let result = relay_same_db_commands(
-            main_pool,
-            log,
-            None,
-            relay_inputs.codec,
-            options.relay_batch,
-        )
-        .await;
-        let settled = run.settle(result);
-        if let Some(report) = settled.done() {
-            log_relay_failures(RelaySource::HorsiesDatabase, report);
-        }
-        run.report.relay = settled;
-    }
+    run_relay_step(context, memory, options, run).await;
     if !options.run_change_waiter_pass {
         run.report.change_waiter_pass = StepOutcome::Off;
     } else if run.may_run() {
@@ -1323,8 +1346,10 @@ async fn run_closing_steps(
 ///    worker's pass apart from another's (each DDL unit tries its own lock)
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`]) and the
 ///    sweep of the graph shapes that no workflow run names
-/// 9. Bounded relay of the held caller commands of the horsies database
-///    ([`relay_same_db_commands`]) when enabled
+/// 9. One bounded relay pass over the held caller commands of the horsies
+///    database ([`relay_held_commands`]) when enabled; it goes on where the
+///    pass before it ended. A served worker turns it off here and relays them
+///    in its own loop
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 /// 11. The pinned-leaf purge ([`run_purge_pass`]) when enabled and due, on
 ///     the session pool; the last step, after the close of step 7. A served

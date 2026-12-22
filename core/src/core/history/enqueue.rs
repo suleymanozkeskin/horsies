@@ -43,11 +43,12 @@ use crate::core::value_codec::{
 /// When a task run becomes due to be claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskSendDue {
-    /// Claimable immediately at the database commit clock (`horsies_now()`).
+    /// Claimable from the time of the call on the database clock.
     Immediate,
     /// Claimable at an explicit UTC timestamp.
     At(DateTime<Utc>),
-    /// Claimable after a non-negative delay computed on the database clock.
+    /// Claimable after a non-negative delay from the time of the call on the
+    /// database clock.
     AfterDelay(Duration),
 }
 

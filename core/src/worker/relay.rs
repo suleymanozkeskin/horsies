@@ -6,17 +6,22 @@
 //!
 //! Operating invariants:
 //! - One command per synchronous `READ COMMITTED` engine transaction; a pass
-//!   ends after [`RELAY_BATCH`] (`64`) answered commands, and passes over the
-//!   commands that fail for good (the `pass` module).
+//!   tries at most `RELAY_BATCH` (64) commands, reads the stop of its relay
+//!   before each, and passes over the commands that stay queued. The next pass
+//!   goes on behind the last tried command (the `walk` module).
 //! - Lock order: the caller command row in `horsies_caller_commands` is locked
 //!   FIRST (via `FOR UPDATE SKIP LOCKED` for same-DB held rows, or via the
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
 //!   for separate app-DB outbox rows), before any apply advisory locks or
 //!   in-flight rows.
-//! - The held commands of one caller's transaction are applied in the order of
-//!   their calls: a relay passes over a transaction while another relay holds
-//!   its oldest queued command. Two relays apply the commands of two
+//! - The commands of one caller's transaction are applied in the order of their
+//!   calls: a command that stays queued holds back the later calls of its
+//!   transaction, and a relay passes over a transaction while another relay
+//!   holds its oldest queued command. Two relays apply the held commands of two
 //!   transactions at the same time.
+//! - A wait for one lock in the transaction of a command ends after
+//!   `RELAY_LOCK_WAIT`, so a run that another session holds locked holds up its
+//!   own commands and not those of the other callers.
 //! - The relay lock of a separate app database (`LOCK_NS_APP_OUTBOX_RELAY`,
 //!   second key `hashtext(<app database name>)`): the transaction that
 //!   applies an outbox row tries it in the statement of its slot claim,
@@ -55,12 +60,11 @@
 //!   `state = 2, answer = 3, answer_detail = <refusal>, payload = NULL` so
 //!   `call_answer` returns [`CallAnswerOutcome::RefusedAtApply`].
 //! - Every other end of a command follows one rule for every kind (the
-//!   `pass` module): a transient stop (a key moved in every try, or a retryable
-//!   database failure such as `53200` or a lost connection) rolls back the
-//!   whole transaction, the command stays queued and the pass stops; a failure
-//!   that a repeat at once does not clear rolls back too, the command stays
-//!   queued, and the pass reports it with its command id and cause and goes on
-//!   with the next command.
+//!   `pass` module): the whole transaction rolls back, the command stays queued,
+//!   and the pass reports it with its command id and cause. The pass goes on
+//!   behind the caller's transaction of the command, also when the command ran
+//!   out of its own time. Only a failure that the next command would meet too (a
+//!   lost connection, a full server such as `53200`) ends the pass.
 //! - Separate app-database outbox relay commits the `state = 2` row in
 //!   `horsies_caller_commands` on the horsies database FIRST, and only THEN
 //!   deletes the row from `horsies_app_outbox` on the app database. If the
@@ -89,6 +93,7 @@ use crate::broker::outbox::{
     CallerCommandKind, DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind,
     OutboxError, TaskRerunCommandPayload,
 };
+#[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::call_ranges::RunOfCall;
@@ -110,6 +115,9 @@ mod outbox_names;
 mod outbox_names_tests;
 mod pass;
 #[cfg(test)]
+mod pass_bound_tests;
+mod registered_names;
+#[cfg(test)]
 mod relay_lock_tests;
 #[cfg(test)]
 mod run_range_tests;
@@ -122,6 +130,7 @@ mod value_failure_tests;
 mod wake;
 #[cfg(test)]
 mod wake_tests;
+mod walk;
 #[cfg(test)]
 mod worker_pass_tests;
 mod workflow_apply;
@@ -131,14 +140,21 @@ pub(crate) use app_databases::{log_relay_failures, RelayLoopInputs, RelaySource}
 pub(crate) use app_databases::{AppDatabaseRelayOutcome, AppDatabaseRelayReport};
 pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
 #[cfg(test)]
-pub(crate) use pass::{apply_outbox_row_to_horsies, fetch_app_outbox_page, PassPosition};
-pub(crate) use pass::{relay_app_outbox, relay_same_db_commands};
+pub(crate) use pass::{
+    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
+};
+pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs};
 pub use pass::{CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
+pub use walk::NextRelayPass;
+#[cfg(test)]
+pub(crate) use walk::PassPosition;
+pub(crate) use walk::RelayWalk;
 
-/// Locks the oldest queued held command that a relay pass can take: the first
-/// command of the pass, with the database time of the read (the pass reads no
-/// command queued after it).
+/// Locks the oldest queued held command that a relay can take: the first
+/// command of a walk, with the database time of the read (the walk reads no
+/// command queued after it). `$1` is the longest wait for a lock in the rest of
+/// the transaction (`lock_timeout`).
 ///
 /// The commands of one caller's transaction have one `queued_at`, the start
 /// of that transaction, and ascending ids in the order of the calls. The
@@ -153,7 +169,8 @@ pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 /// read tests it on the locked row, and it finds the row by its primary key.
 static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_first_queued_caller_command",
-    "SELECT c.command_id, c.queued_at, c.kind, c.payload, horsies.horsies_now() AS read_at \
+    "SELECT c.command_id, c.queued_at, c.kind, c.payload, horsies.horsies_now() AS read_at, \
+            set_config('lock_timeout', $1, true) AS lock_wait \
      FROM ( \
          SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
          FROM horsies.horsies_caller_commands q \
@@ -166,18 +183,18 @@ static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
      ORDER BY oldest.queued_at ASC \
      LIMIT 1 \
      FOR UPDATE OF c SKIP LOCKED",
-    &[],
+    &[ParameterType::Text],
 );
 
-/// Locks the next queued held command that a relay pass can take: after the
-/// last command the pass read (`$1`, `$2`), queued at or before the time of
-/// the pass's first read (`$3`). It looks at the transactions as
-/// [`LOCK_FIRST_QUEUED_CALLER_COMMAND`] does, after the last command: a
-/// command that the pass read and that stays queued does not hold back the
-/// later commands of its transaction in this pass.
+/// Locks the next queued held command that a relay can take: after the key
+/// that the walk read last (`$1`, `$2`), queued at or before the time of the
+/// first read of the walk (`$3`). `$4` is the longest wait for a lock in the
+/// rest of the transaction (`lock_timeout`). It looks at the transactions as
+/// [`LOCK_FIRST_QUEUED_CALLER_COMMAND`] does, after that key.
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_next_queued_caller_command",
-    "SELECT c.command_id, c.queued_at, c.kind, c.payload \
+    "SELECT c.command_id, c.queued_at, c.kind, c.payload, \
+            set_config('lock_timeout', $4, true) AS lock_wait \
      FROM ( \
          SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
          FROM horsies.horsies_caller_commands q \
@@ -196,6 +213,7 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
         ParameterType::Timestamptz,
         ParameterType::Uuid,
         ParameterType::Timestamptz,
+        ParameterType::Text,
     ],
 );
 
@@ -220,7 +238,8 @@ static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
 /// of an outbox row (`$1`, kind `$2`). One row: whether this transaction
 /// holds the relay lock, and whether it inserted the placeholder (a
 /// committed row with the id, or one of another transaction, keeps it from
-/// the insert). The lock is evaluated once, before the insert.
+/// the insert). The lock is evaluated once, before the insert. `$5` is the
+/// longest wait for a lock in the rest of the transaction (`lock_timeout`).
 static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
     "relay_claim_outbox_command_slot",
     "WITH relay_lock AS ( \
@@ -236,12 +255,14 @@ static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
          RETURNING command_id \
      ) \
      SELECT relay_lock.held AS relay_lock_held, \
-            EXISTS (SELECT 1 FROM claimed) AS slot_claimed \
+            EXISTS (SELECT 1 FROM claimed) AS slot_claimed, \
+            set_config('lock_timeout', $5, true) AS lock_wait \
      FROM relay_lock",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int4,
+        ParameterType::Text,
         ParameterType::Text,
     ],
 );
@@ -391,8 +412,9 @@ pub struct RelayPassReport {
     /// Separate app-DB outbox rows whose `state = 2` record already existed on
     /// the horsies database (crash-replay cleanup without re-applying).
     pub already_applied_cleaned: usize,
-    /// Commands that stopped the pass for a transient reason and stay queued:
-    /// 0 or 1, because the pass stops at the first.
+    /// Commands that stay queued for a reason that passes by itself: a key that
+    /// moved in every try, and the command of
+    /// [`Self::stopped_by_retryable_failure`].
     pub transient_deferred: usize,
     /// The signals whose receiving run does not exist while a queued command
     /// can still make it, in pass order. Each stays queued; the pass went on
@@ -401,15 +423,22 @@ pub struct RelayPassReport {
     /// The commands with a run whose id no id range holds, in pass order. Each
     /// stays queued; the pass went on after each.
     pub waiting_for_range: Vec<CallWithoutRange>,
+    /// The commands that ran out of their own time, in pass order: the deadline
+    /// of the transaction of the command passed, or a lock was held for longer
+    /// than `RELAY_LOCK_WAIT`. Each stays queued; the pass went on after each.
+    pub ran_out_of_time: Vec<RelayFailure>,
     /// The commands that failed with another error than a retryable database
     /// failure, in pass order. Each stays queued; the pass went on after each.
     pub failed: Vec<RelayFailure>,
-    /// The retryable failure that stopped the pass, when one did. Its command
-    /// stays queued and is counted in `transient_deferred`.
+    /// The retryable failure that stopped the pass, when one did: the next
+    /// command would meet it too. Its command stays queued and is counted in
+    /// `transient_deferred`.
     pub stopped_by_retryable_failure: Option<RelayFailure>,
     /// Whether the pass ended at the relay lock of its app database, held by
     /// another relay.
     pub relay_lock: RelayLockMeeting,
+    /// When the relay passes again.
+    pub next_pass: NextRelayPass,
 }
 
 impl RelayPassReport {
@@ -418,14 +447,13 @@ impl RelayPassReport {
         self.applied + self.replayed + self.refused + self.already_applied_cleaned
     }
 
-    /// Whether the relay passes again at once. After a pass that ended at its
-    /// bound more commands may be queued. After a pass that answered a
-    /// command while a signal waits for its start, the answered command may
-    /// be that start. Every other pass waits for the next wake, so commands
-    /// that stay queued at every pass never keep a relay busy. Pure.
-    pub(crate) fn asks_for_another_pass(&self) -> bool {
-        self.total_processed() >= RELAY_BATCH
-            || (self.total_processed() > 0 && !self.waiting_for_start.is_empty())
+    /// Whether the relay passes again at once, with no wait for its next wake
+    /// ([`Self::next_pass`]). Pure.
+    pub(crate) const fn asks_for_another_pass(&self) -> bool {
+        match self.next_pass {
+            NextRelayPass::AtOnce => true,
+            NextRelayPass::AtTheNextWake => false,
+        }
     }
 }
 

@@ -7,12 +7,14 @@
 //!   horsies database has neither. The worker owns them and closes the pools
 //!   when it shuts down.
 //! - The relay of each database runs on its own: one bounded pass (at most
-//!   `RELAY_BATCH` answered rows; rows that fail for good are reported and
-//!   passed over) at the start, then one at each wake. A pass that ended at
-//!   its bound, or that answered a row while a signal waits for its start,
-//!   runs the next pass at once ([`RelayPassReport::asks_for_another_pass`]).
-//!   The failure of one database's pass is that database's outcome: it stops
-//!   neither its relay nor the others.
+//!   `RELAY_BATCH` rows; rows that stay queued are reported and passed over) at
+//!   the start, then one at each wake. The relay keeps its walk over the outbox
+//!   between its passes (the `walk` module), so a pass goes on behind the rows
+//!   of the pass before it. A pass that ended at its bound, or a walk that
+//!   answered a row while a signal waits for its start, is followed by the next
+//!   pass at once ([`RelayPassReport::asks_for_another_pass`]). The failure of
+//!   one database's pass is that database's outcome: it stops neither its relay
+//!   nor the others.
 //! - Every failure is logged with its subject (the database, the command id
 //!   and the step) and its cause.
 
@@ -35,7 +37,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
 use super::{
-    relay_app_outbox, CallWithoutRange, RelayError, RelayFailure, RelayPassReport, WaitingSignal,
+    relay_outbox, CallWithoutRange, PassLimits, RelayError, RelayFailure, RelayInputs,
+    RelayPassReport, RelayWalk, WaitingSignal,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
@@ -215,17 +218,28 @@ impl AppOutboxRelays {
         Ok(())
     }
 
-    /// One pass over each database in name order, as each relay runs at a
-    /// wake: the relay of the tests that read the report of each pass.
+    /// The first pass of a new walk over each database in name order, as each
+    /// relay runs at a wake: the relay of the tests that read the report of
+    /// each pass.
     #[cfg(test)]
     pub(crate) async fn relay_each_once(
         &self,
         horsies_pool: &CorePool,
         codec: Option<&dyn ValueCodec>,
     ) -> Vec<AppDatabaseRelayReport> {
+        let inputs = RelayInputs {
+            log: StatementLog::Off,
+            notice_pump: None,
+            codec,
+        };
+        let limits = PassLimits {
+            stop: &CancellationToken::new(),
+            most_tries: RELAY_BATCH,
+        };
         let mut reports = Vec::with_capacity(self.relays.len());
         for relay in &self.relays {
-            reports.push(relay_pass(relay, horsies_pool, StatementLog::Off, None, codec).await);
+            let mut walk = RelayWalk::default();
+            reports.push(relay_pass(relay, horsies_pool, inputs, limits, &mut walk).await);
         }
         reports
     }
@@ -320,7 +334,8 @@ async fn log_connections_by_server(
 }
 
 /// The relay of one database until `stop`: a pass at the start, then a pass
-/// at each wake, or at once after a pass that asks for another.
+/// at each wake, or at once after a pass that asks for another. A pass reads
+/// `stop` before each command, so the stop waits for one command at most.
 ///
 /// Errors: [`AppOutboxListenStopped`] when its listener stopped.
 async fn relay_until_stopped(
@@ -328,15 +343,19 @@ async fn relay_until_stopped(
     inputs: RelayLoopInputs,
     stop: CancellationToken,
 ) -> Result<(), AppOutboxListenStopped> {
+    let pass_inputs = RelayInputs {
+        log: inputs.log,
+        notice_pump: Some(&inputs.notice_pump),
+        codec: inputs.codec.as_deref(),
+    };
+    let limits = PassLimits {
+        stop: &stop,
+        most_tries: RELAY_BATCH,
+    };
+    let mut walk = RelayWalk::default();
     while !stop.is_cancelled() {
-        let report = relay_pass(
-            &relay,
-            &inputs.horsies_pool,
-            inputs.log,
-            Some(&inputs.notice_pump),
-            inputs.codec.as_deref(),
-        )
-        .await;
+        let horsies_pool = &inputs.horsies_pool;
+        let report = relay_pass(&relay, horsies_pool, pass_inputs, limits, &mut walk).await;
         if let AppDatabaseRelayOutcome::Relayed(relayed) = &report.outcome {
             inputs
                 .telemetry
@@ -346,7 +365,7 @@ async fn relay_until_stopped(
             continue;
         }
         match relay.wake.wait(&stop, inputs.safety_pass_every).await {
-            WaitEnd::Pass => {}
+            WaitEnd::Pass => walk.note_wake(),
             WaitEnd::Stop => return Ok(()),
             WaitEnd::ListenerStopped { listen_url } => {
                 let stopped = AppOutboxListenStopped {
@@ -394,27 +413,17 @@ pub enum AppDatabaseRelayOutcome {
     BatchReadFailed(RelayError),
 }
 
-/// One bounded pass (`RELAY_BATCH` answered rows) over the outbox of
-/// `relay`. Logs each failure. `notice_pump` sends the notices that the applied
-/// calls owe; with none another drain sends them. `codec`: the app's value
-/// codec, for the values of held signals.
+/// One pass of `walk` over the outbox of `relay`, within `limits`. Logs each
+/// command that stays queued.
 async fn relay_pass(
     relay: &AppOutboxRelay,
     horsies_pool: &CorePool,
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    codec: Option<&dyn ValueCodec>,
+    inputs: RelayInputs<'_>,
+    limits: PassLimits<'_>,
+    walk: &mut RelayWalk,
 ) -> AppDatabaseRelayReport {
-    let relayed = relay_app_outbox(
-        horsies_pool,
-        &relay.pool,
-        &relay.outbox,
-        log,
-        notice_pump,
-        codec,
-        RELAY_BATCH,
-    )
-    .await;
+    let outbox = (&relay.pool, &relay.outbox);
+    let relayed = relay_outbox(horsies_pool, outbox, inputs, limits, walk).await;
     let database = relay.outbox.database();
     let source = RelaySource::AppDatabase(database);
     let outcome = match relayed {
@@ -450,10 +459,10 @@ impl fmt::Display for RelaySource<'_> {
 
 /// Logs what one relay pass over `source` left queued: an error line for each
 /// command that failed ([`RelayPassReport::failed`]), but one line for all that
-/// failed at the value codec, an info line for each signal that waits for the
-/// start of its run, a warning for each retention class with commands that wait
-/// for an id range, and a warning for the retryable failure that stopped the
-/// pass.
+/// failed at the value codec, a warning for each command that ran out of its
+/// own time, an info line for each signal that waits for the start of its run,
+/// a warning for each retention class with commands that wait for an id range,
+/// and a warning for the retryable failure that stopped the pass.
 pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassReport) {
     let (at_the_codec, others): (Vec<&RelayFailure>, Vec<&RelayFailure>) = report
         .failed
@@ -464,6 +473,9 @@ pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassRepo
     }
     if let Some(first) = at_the_codec.first() {
         log_codec_failures(source, at_the_codec.len(), first);
+    }
+    for failure in &report.ran_out_of_time {
+        log_command_out_of_time(source, failure);
     }
     for signal in &report.waiting_for_start {
         log_waiting_signal(source, *signal);
@@ -504,6 +516,24 @@ fn log_failed_command(source: RelaySource<'_>, failure: &RelayFailure) {
     );
 }
 
+/// A command that needed more time than one transaction of the relay has, or
+/// whose lock another session holds. The next walk applies it when it fits.
+fn log_command_out_of_time(source: RelaySource<'_>, failure: &RelayFailure) {
+    let RelayFailure {
+        command_id,
+        step,
+        cause,
+    } = failure;
+    let left = step.what_is_left();
+    tracing::warn!(
+        %command_id,
+        %source,
+        error = %cause,
+        "the relay of caller command {command_id} from {source} ran out of time at its {step}: \
+         {cause}; {left}; the pass goes on with the next command"
+    );
+}
+
 /// One line for the `commands` commands of a pass whose apply failed at the
 /// app's value codec; `first` is the first of them. A codec that is down fails
 /// at each command that needs it, at each pass, so one line for each command
@@ -520,8 +550,8 @@ fn log_codec_failures(source: RelaySource<'_>, commands: usize, first: &RelayFai
         %command_id,
         error = %cause,
         "{commands} caller commands from {source} failed at the value codec of the app: each \
-         stays queued, and the next pass applies it again. The first is caller command \
-         {command_id}: {cause}"
+         stays queued with the later calls of its transaction, and a later pass applies them. \
+         The first is caller command {command_id}: {cause}"
     );
 }
 
@@ -672,6 +702,29 @@ mod tests {
         );
         assert_eq!(named, [Some(second.as_str()), Some(first.as_str())]);
         assert_eq!(lines[1].field("commands"), Some("3"), "{lines:?}");
+    }
+
+    #[test]
+    fn each_command_that_ran_out_of_its_time_has_a_warning_with_its_id() {
+        let report = RelayPassReport {
+            ran_out_of_time: [1, 2]
+                .map(|command| {
+                    let cause = "a lock was not free".to_owned();
+                    failed_command(command, RelayError::RerunNotPrepared { cause })
+                })
+                .into(),
+            ..RelayPassReport::default()
+        };
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+
+        let lines = capture.lines_starting(tracing::Level::WARN, "");
+        let named: Vec<Option<&str>> = lines.iter().map(|line| line.field("command_id")).collect();
+        let ids = [1, 2].map(|command| uuid::Uuid::from_u128(command).to_string());
+        assert_eq!(named, [Some(ids[0].as_str()), Some(ids[1].as_str())]);
+        assert!(capture.lines_starting(tracing::Level::ERROR, "").is_empty());
     }
 
     #[test]

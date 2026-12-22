@@ -64,7 +64,7 @@ use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::doorbells::{ClaimWakes, RingDemand};
 use crate::worker::executor::slots::route::ClaimRoute;
 use crate::worker::linger_wakes::LingerWakeNotices;
-use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
+use crate::worker::relay::{RelayWalk, RELAY_LISTEN_SAFETY_PASS_EVERY};
 use crate::worker::waiting_runs::{NextArrival, RoundEnd, WaitingRuns};
 use crate::worker::worker::WorkerCoordinator;
 
@@ -199,8 +199,8 @@ pub enum HeldCommandRelayEnd {
     /// The loop ran until the serve stop.
     RanUntilTheStop,
     /// The listener stopped while the loop ran (it was closed): the loop
-    /// ended, and the recovery turn relayed the held commands alone at its
-    /// interval.
+    /// ended, which its supervision reports as a death, so the worker stops and
+    /// the other workers relay the held commands.
     ListenerStopped,
     /// The loop panicked: its death is reported by the run end.
     Panicked,
@@ -212,12 +212,13 @@ pub enum HeldCommandRelayEnd {
 /// until `stop`. `notices` is LISTENed before the loop starts, so the pass at
 /// the start relays every command committed before that LISTEN (whose
 /// notice no listener of this worker heard), and each command committed
-/// after it rings `notices`. A pass that asks for another
-/// ([`RelayPassReport::asks_for_another_pass`]) runs the next pass at once;
-/// any other pass waits for the next wake, so commands that stay queued at
-/// every pass never keep the loop busy. A failed pass is logged. Each pass
-/// runs on a task of its own ([`on_own_task`]), as the relay of each separate
-/// app database does.
+/// after it rings `notices`. The loop keeps its walk over the queue between its
+/// passes, so a pass goes on behind the commands of the pass before it. A pass
+/// that asks for another ([`RelayPassReport::asks_for_another_pass`]) runs the
+/// next pass at once; any other pass waits for the next wake, so commands that
+/// stay queued at every walk never keep the loop busy. A failed pass is logged.
+/// Each pass runs on a task of its own ([`on_own_task`]), as the relay of each
+/// separate app database does, and reads `stop` before each command.
 ///
 /// [`RelayPassReport::asks_for_another_pass`]: crate::worker::relay::RelayPassReport::asks_for_another_pass
 pub(super) async fn relay_held_commands_at_notices(
@@ -225,20 +226,24 @@ pub(super) async fn relay_held_commands_at_notices(
     notices: &WakeSubscription,
     stop: &CancellationToken,
 ) -> HeldCommandRelayEnd {
+    let mut walk = RelayWalk::default();
     loop {
-        relay_until_answered(coordinator, stop).await;
+        walk = relay_until_answered(coordinator, walk, stop).await;
         let event = tokio::select! {
             biased;
             () = stop.cancelled() => return HeldCommandRelayEnd::RanUntilTheStop,
             event = notices.recv() => event,
-            () = tokio::time::sleep(RELAY_LISTEN_SAFETY_PASS_EVERY) => continue,
+            () = tokio::time::sleep(RELAY_LISTEN_SAFETY_PASS_EVERY) => {
+                walk.note_wake();
+                continue;
+            }
         };
         match event {
-            WakeEvent::Notified | WakeEvent::Gap => {}
+            WakeEvent::Notified | WakeEvent::Gap => walk.note_wake(),
             WakeEvent::Stopped => {
                 tracing::error!(
-                    "the listener of the relay notice stopped; the held commands of the horsies \
-                     database are relayed by the recovery turn alone"
+                    "the listener of the relay notice stopped; this worker relays the held \
+                     commands of the horsies database no longer, and stops"
                 );
                 return HeldCommandRelayEnd::ListenerStopped;
             }
@@ -246,29 +251,40 @@ pub(super) async fn relay_held_commands_at_notices(
     }
 }
 
-/// Runs relay passes of the held commands until a pass asks for no other
-/// pass, fails, or `stop` is cancelled.
-async fn relay_until_answered(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
+/// Runs relay passes of the held commands, which go on with `walk`, until a
+/// pass asks for no other pass, fails, or `stop` is cancelled. Gives the walk
+/// that the next pass goes on with.
+async fn relay_until_answered(
+    coordinator: &Arc<WorkerCoordinator>,
+    mut walk: RelayWalk,
+    stop: &CancellationToken,
+) -> RelayWalk {
     while !stop.is_cancelled() {
-        let pass_coordinator = Arc::clone(coordinator);
+        let (pass_coordinator, pass_stop) = (Arc::clone(coordinator), stop.clone());
+        let mut pass_walk = walk;
         let pass = on_own_task(async move {
             #[cfg(test)]
             super::loop_tasks::unit_runs(super::supervision::ServiceLoop::HeldCommandRelay);
-            Box::pin(pass_coordinator.relay_held_commands()).await
+            let relayed = pass_coordinator.relay_held_commands(&pass_stop, &mut pass_walk);
+            let relayed = Box::pin(relayed).await;
+            (relayed, pass_walk)
         });
-        match pass.await {
+        let (relayed, walked) = pass.await;
+        walk = walked;
+        match relayed {
             Ok(report) if report.asks_for_another_pass() => {}
-            Ok(_report) => return,
+            Ok(_report) => return walk,
             Err(error) => {
                 tracing::warn!(
                     %error,
                     "a relay pass of the held commands of the horsies database failed ({error}); \
                      the next pass relays them"
                 );
-                return;
+                return walk;
             }
         }
     }
+    walk
 }
 
 /// What the loop of the waiting runs does next.

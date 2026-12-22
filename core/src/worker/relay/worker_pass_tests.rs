@@ -1,11 +1,12 @@
 //! Live PostgreSQL tests of a worker's relay: a [`WorkerCoordinator`] with
 //! one separate app database relays its outbox (its own relay, woken as its
 //! relay wake says) and the held commands of the horsies database (its
-//! recovery turn); a failure that retrying does not clear is reported and
-//! leaves its command queued without blocking the commands after it, even
-//! when a full pass of such commands sits at the head of a queue; the
-//! worker's shutdown closes the relay pools. The world of these tests also
-//! serves the relay wake tests (`wake_tests`).
+//! recovery turn; a served worker has a relay loop for them); a failure that
+//! retrying does not clear is reported and leaves its command queued without
+//! blocking the commands of other transactions, even when more such commands
+//! than one pass tries sit at the head of a queue; the worker's shutdown closes
+//! the relay pools. The world of these tests also serves the relay wake tests
+//! (`wake_tests`).
 
 #![deny(
     clippy::too_many_lines,
@@ -26,8 +27,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxRelays, RelayError, RelayFailedStep,
-    RelayPassReport,
+    relay_outbox, AppDatabaseRelayOutcome, AppDatabaseRelayReport, AppOutboxRelays, PassLimits,
+    RelayError, RelayFailedStep, RelayInputs, RelayPassReport, RelayWalk,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
@@ -58,7 +59,10 @@ use crate::test_support::TestDatabase;
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
 use crate::worker::connection_fit::{SessionPoolTerm, WorkerConnectionNeed};
 use crate::worker::finalize_batch::CloseReport;
-use crate::worker::recovery::{ReaperPassOptions, ReaperPassReport};
+use crate::worker::recovery::{
+    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperPassReport,
+    ReaperRelayInputs, StepOutcome, TaskEndDeadWorkerReleaser,
+};
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -457,6 +461,23 @@ async fn app_outbox_pass(world: &RelayWorld) -> Vec<AppDatabaseRelayReport> {
         .await
 }
 
+/// The next pass of `walk` over the outbox of the app database `orders`.
+async fn next_outbox_pass(world: &RelayWorld, walk: &mut RelayWalk) -> RelayPassReport {
+    let inputs = RelayInputs {
+        log: StatementLog::Off,
+        notice_pump: None,
+        codec: None,
+    };
+    let limits = PassLimits {
+        stop: &CancellationToken::new(),
+        most_tries: RELAY_BATCH,
+    };
+    let source = (&world.app_pool, &world.outbox);
+    relay_outbox(&world.h.pool, source, inputs, limits, walk)
+        .await
+        .expect("a relay pass over the outbox")
+}
+
 /// The report of the app database `orders` in one pass.
 fn orders_relay(reports: &[AppDatabaseRelayReport]) -> &RelayPassReport {
     match reports {
@@ -705,9 +726,9 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     world.teardown().await;
 }
 
-/// The calls of the head-of-queue test: per source, [`RELAY_BATCH`] task
+/// The calls of the head-of-queue tests: per source, [`RELAY_BATCH`] task
 /// sends at the head of the queue whose apply the database refuses, then
-/// one send behind them that applies.
+/// one send behind them that applies: one call more than one pass tries.
 struct HeadOfQueueCalls {
     /// The outbox rows that fail for good, in outbox order.
     failing_outbox_ids: Vec<Uuid>,
@@ -748,11 +769,14 @@ async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_comma
 ) {
     let world = relay_world().await;
     let calls = write_head_of_queue_calls(&world).await;
+    let mut walk = RelayWalk::default();
 
-    let reports = app_outbox_pass(&world).await;
-    let relayed = orders_relay(&reports);
-    assert_eq!(failed_applies(relayed), calls.failing_outbox_ids);
-    assert_eq!((relayed.applied, relayed.transient_deferred), (1, 0));
+    let first = next_outbox_pass(&world, &mut walk).await;
+    assert_eq!(failed_applies(&first), calls.failing_outbox_ids);
+    assert_eq!((first.applied, first.transient_deferred), (0, 0));
+    assert!(first.asks_for_another_pass(), "a call waits behind them");
+    let second = next_outbox_pass(&world, &mut walk).await;
+    assert_eq!((second.applied, second.failed.len()), (1, 0));
     let answer = outbox_answer(&world, &calls.behind_outbox).await;
     assert!(
         matches!(answer, CallAnswerOutcome::Applied(_)),
@@ -761,25 +785,71 @@ async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_comma
     let report = recovery_turn(&world).await;
     let same_db = report.relay.done().expect("the relay ran");
     assert_eq!(failed_applies(same_db), calls.failing_held_ids);
-    assert_eq!((same_db.applied, same_db.transient_deferred), (1, 0));
+    assert_eq!((same_db.applied, same_db.transient_deferred), (0, 0));
+    let next_turn = recovery_turn(&world).await;
+    let same_db = next_turn.relay.done().expect("the relay ran");
+    assert_eq!((same_db.applied, same_db.failed.len()), (1, 0));
     let answer = held_answer(&world, &calls.behind_held).await;
     assert!(
         matches!(answer, CallAnswerOutcome::Applied(_)),
         "{answer:?}"
     );
 
-    let again = app_outbox_pass(&world).await;
-    let relayed_again = orders_relay(&again);
+    let again = next_outbox_pass(&world, &mut walk).await;
     assert_eq!(
-        failed_applies(relayed_again),
+        failed_applies(&again),
         calls.failing_outbox_ids,
-        "every failing row is reported at every pass"
+        "every failing row is reported at every walk"
     );
-    assert_eq!(relayed_again.applied, 0);
+    assert_eq!(again.applied, 0);
     let report_again = recovery_turn(&world).await;
     let same_db_again = report_again.relay.done().expect("the relay ran");
     assert_eq!(failed_applies(same_db_again), calls.failing_held_ids);
     assert_eq!(outbox_ids(&world).await, calls.failing_outbox_ids);
+    world.teardown().await;
+}
+
+/// The relay loop keeps its walk between its passes.
+#[tokio::test]
+async fn a_running_relay_applies_the_call_behind_more_failing_calls_than_one_pass_tries() {
+    let world = relay_world().await;
+    let calls = write_head_of_queue_calls(&world).await;
+    with_running_relays(&world, async {
+        let _waited = wait_until_applied(&world, &calls.behind_outbox, RELAY_WAIT_BOUND).await;
+    })
+    .await;
+    assert_eq!(outbox_ids(&world).await, calls.failing_outbox_ids);
+    world.teardown().await;
+}
+
+/// A served worker has a relay loop. Its recovery turn relays nothing, so held
+/// commands that take long never hold up the recovery of a dead worker.
+#[tokio::test]
+async fn the_recovery_turn_of_a_served_worker_leaves_the_held_commands_to_the_relay_loop() {
+    let world = relay_world().await;
+    let held = hold_keyed_send(&world.h, &task_send(&world.h, Some("held-1"))).await;
+    let pools = crate::broker::pools::open_pools_for_test_url(world.h.db.url());
+    let context = ReaperPassContext {
+        main_pool: &world.h.pool,
+        session_pool: &world.h.pool,
+        log: StatementLog::Off,
+        self_worker_id: Some(world.h.ids.worker_id),
+        release_hook: &TaskEndDeadWorkerReleaser::new(pools),
+        relay_inputs: ReaperRelayInputs { codec: None },
+        stop: &CancellationToken::new(),
+    };
+    let options = ReaperPassOptions::of_a_served_worker();
+    let mut memory = ReaperPassMemory::new();
+    let report = run_reaper_pass(context, &mut memory, Instant::now(), &options).await;
+    assert!(
+        matches!(report.relay, StepOutcome::Off),
+        "{:?}",
+        report.relay
+    );
+    assert_eq!(
+        held_answer(&world, &held).await,
+        CallAnswerOutcome::NotYetApplied
+    );
     world.teardown().await;
 }
 

@@ -27,10 +27,10 @@ pub(crate) fn purge_did_work(purge: &PurgePassReport) -> bool {
 
 /// Whether `report` says that a pass changed a row. Pure.
 pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
-    let relay_work = report
-        .relay
-        .done()
-        .is_some_and(|relay| relay.applied + relay.replayed + relay.refused > 0);
+    // A pass that asks for another can have left commands that it did not try.
+    let relay_work = report.relay.done().is_some_and(|relay| {
+        relay.applied + relay.replayed + relay.refused > 0 || relay.asks_for_another_pass()
+    });
     let grow_work = report
         .grow_pass
         .done()

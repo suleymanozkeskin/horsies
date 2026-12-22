@@ -85,6 +85,8 @@ mod fire_batch_tests;
 mod fire_list;
 mod fire_targets;
 #[cfg(test)]
+mod first_fire_tests;
+#[cfg(test)]
 mod id_range_tests;
 #[cfg(test)]
 mod removed_code_schedule_tests;
@@ -1128,10 +1130,14 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// The time of the database and the stored value limit, for a create, a change
+/// and a sync of schedules. Each reads them after its wait for a lock, so the
+/// time is the time of the read and not the start of the transaction: the first
+/// fire time of a schedule is after the wait.
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS db_now, \
          (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
@@ -2536,6 +2542,16 @@ async fn sync_code_schedules_in_tx(
     .await
     .map_err(BrokerError::from)?;
 
+    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
+    let _ = query_in(
+        tx,
+        log,
+        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
     let clock_rows = query_in(
         tx,
         log,
@@ -2552,16 +2568,6 @@ async fn sync_code_schedules_in_tx(
         &READ_CLOCK_AND_VALUE_LIMIT,
         "stored_value_limit",
     )
-    .map_err(BrokerError::from)?;
-
-    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
-    let _ = query_in(
-        tx,
-        log,
-        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
-        deadline,
-    )
-    .await
     .map_err(BrokerError::from)?;
 
     let mut upserted = Vec::with_capacity(prepared.len());

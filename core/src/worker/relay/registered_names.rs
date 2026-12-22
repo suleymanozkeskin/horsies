@@ -1,0 +1,298 @@
+//! The registry rows that the names of one outbox call need: the tasks, the
+//! queues, the retention classes and the workflow versions that its items name.
+//!
+//! One statement reads all rows of one kind, whatever the number of items: the
+//! relay applies a call in one transaction with one deadline, so a statement
+//! for each item would let a large batch pass its deadline at every try.
+//!
+//! The reads say what is registered. The `outbox_names` module judges the items
+//! in their order, so the refusal of a call names its first wrong item.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::broker::core_rows::{column, query_in, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::outbox::call_names::{OutboxRetention, OutboxStartItem, OutboxTaskItem};
+use crate::broker::registries::{RetentionFamily, RetentionKind};
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::operations::wire::families::sends::resolve::max_attempts_of_options;
+
+/// The registered tasks among the names `$1`, each with its stored options and
+/// the priority of its queue. A task without a queue is not in the answer.
+static REGISTERED_TASKS: TypedStatement = TypedStatement::new(
+    "outbox_names_registered_tasks",
+    "SELECT t.name, q.priority AS queue_priority, o.options AS task_options, \
+            t.retention_class_id \
+     FROM horsies.horsies_task_names t \
+     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+     WHERE t.name = ANY($1::text[])",
+    &[ParameterType::TextArray],
+);
+
+/// The registered queues among the names `$1`.
+static REGISTERED_QUEUES: TypedStatement = TypedStatement::new(
+    "outbox_names_registered_queues",
+    "SELECT name, priority FROM horsies.horsies_queues WHERE name = ANY($1::text[])",
+    &[ParameterType::TextArray],
+);
+
+/// The registered classes of the family `$1`: those with a period of `$2` days,
+/// and the forever class (the class without a period).
+static REGISTERED_CLASSES: TypedStatement = TypedStatement::new(
+    "outbox_names_registered_classes",
+    "SELECT retention_class_id, period_days \
+     FROM horsies.horsies_retention_classes \
+     WHERE family = $1 AND (period_days = ANY($2::smallint[]) OR period_days IS NULL)",
+    &[ParameterType::Int2, ParameterType::Int2Array],
+);
+
+/// The registered versions among the pairs of a workflow name `$1[i]` and a
+/// version `$2[i]`, each with its retention class.
+static REGISTERED_VERSIONS: TypedStatement = TypedStatement::new(
+    "outbox_names_registered_versions",
+    "SELECT w.name, v.version, v.retention_class_id \
+     FROM unnest($1::text[], $2::smallint[]) AS named(name, version) \
+     JOIN horsies.horsies_workflows w ON w.name = named.name \
+     JOIN horsies.horsies_workflow_versions v \
+       ON v.workflow_id = w.workflow_id AND v.version = named.version",
+    &[ParameterType::TextArray, ParameterType::Int2Array],
+);
+
+/// What the registry gives a send of a task for the facts that the call leaves
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TaskDefaults {
+    /// The priority of the queue that the task is registered on.
+    pub(super) queue_priority: i16,
+    pub(super) max_attempts: i16,
+    /// The registered retention class, which each task on a queue has.
+    pub(super) retention_class_id: i16,
+}
+
+/// The registered names of the items of one send or send batch.
+pub(super) struct SendNames {
+    tasks: HashMap<String, TaskDefaults>,
+    queue_priorities: HashMap<String, i16>,
+    classes: HashMap<RetentionKind, i16>,
+}
+
+impl SendNames {
+    /// Reads the rows that `items` name: one statement for the tasks, and one
+    /// each for the queues and the retention classes when an item needs one.
+    ///
+    /// Errors: a failed statement or a row that does not decode.
+    pub(super) async fn read_in(
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        items: &[OutboxTaskItem],
+        deadline: WorkDeadline,
+    ) -> Result<Self, BrokerError> {
+        let retentions = items.iter().map(|item| item.retention);
+        let named = named_retentions(retentions);
+        Ok(Self {
+            tasks: read_tasks(tx, log, items, deadline).await?,
+            queue_priorities: read_queue_priorities(tx, log, items, deadline).await?,
+            classes: read_classes(tx, log, RetentionFamily::Task, &named, deadline).await?,
+        })
+    }
+
+    /// The defaults of the queued task `name`; `None` when it is not
+    /// registered. Pure.
+    pub(super) fn task(&self, name: &str) -> Option<TaskDefaults> {
+        self.tasks.get(name).copied()
+    }
+
+    /// The priority of the queue `name` of an item that leaves its priority
+    /// out; `None` when the queue is not registered. Pure.
+    pub(super) fn queue_priority(&self, name: &str) -> Option<i16> {
+        self.queue_priorities.get(name).copied()
+    }
+
+    /// The class of `kind`; `None` when it is not registered. Pure.
+    pub(super) fn retention_class(&self, kind: RetentionKind) -> Option<i16> {
+        self.classes.get(&kind).copied()
+    }
+}
+
+/// The registered names of the items of one start or start batch.
+pub(super) struct StartNames {
+    classes: HashMap<RetentionKind, i16>,
+    /// The retention class of each version, by workflow name and version.
+    version_classes: HashMap<(String, i16), i16>,
+}
+
+impl StartNames {
+    /// Reads the rows that `items` name: one statement each for the retention
+    /// classes and for the versions whose own class an item takes, when an item
+    /// needs one.
+    ///
+    /// Errors: a failed statement or a row that does not decode.
+    pub(super) async fn read_in(
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        items: &[OutboxStartItem],
+        deadline: WorkDeadline,
+    ) -> Result<Self, BrokerError> {
+        let retentions = items.iter().map(|item| item.retention);
+        let named = named_retentions(retentions);
+        Ok(Self {
+            classes: read_classes(tx, log, RetentionFamily::Workflow, &named, deadline).await?,
+            version_classes: read_version_classes(tx, log, items, deadline).await?,
+        })
+    }
+
+    /// The class of `kind`; `None` when it is not registered. Pure.
+    pub(super) fn retention_class(&self, kind: RetentionKind) -> Option<i16> {
+        self.classes.get(&kind).copied()
+    }
+
+    /// The registered class of `version` of the workflow `name`, for an item
+    /// that names no retention; `None` when the version is not registered.
+    /// Pure.
+    pub(super) fn version_class(&self, name: &str, version: i16) -> Option<i16> {
+        self.version_classes
+            .get(&(name.to_owned(), version))
+            .copied()
+    }
+}
+
+/// The distinct retentions that a call names. Pure.
+fn named_retentions(retentions: impl Iterator<Item = OutboxRetention>) -> BTreeSet<RetentionKind> {
+    retentions.filter_map(OutboxRetention::kind).collect()
+}
+
+/// # Panics
+///
+/// When the stored options of a task do not read: the registration of a task
+/// refuses such options.
+async fn read_tasks(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[OutboxTaskItem],
+    deadline: WorkDeadline,
+) -> Result<HashMap<String, TaskDefaults>, BrokerError> {
+    let statement = &REGISTERED_TASKS;
+    let distinct: BTreeSet<&str> = items.iter().map(|item| item.task_name.as_str()).collect();
+    let names: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
+    let bound = statement.bind().value(&names).finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    let mut tasks = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let name: String = column(row, statement, "name")?;
+        let options: Vec<u8> = column(row, statement, "task_options")?;
+        let Ok(max_attempts) = max_attempts_of_options(&options) else {
+            panic!("a stored task options row of {name} does not read")
+        };
+        let defaults = TaskDefaults {
+            queue_priority: column(row, statement, "queue_priority")?,
+            max_attempts,
+            retention_class_id: column(row, statement, "retention_class_id")?,
+        };
+        let _none_before = tasks.insert(name, defaults);
+    }
+    Ok(tasks)
+}
+
+/// The priorities of the queues of the items that name a queue and no
+/// priority.
+async fn read_queue_priorities(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[OutboxTaskItem],
+    deadline: WorkDeadline,
+) -> Result<HashMap<String, i16>, BrokerError> {
+    let distinct: BTreeSet<&str> = items
+        .iter()
+        .filter(|item| item.priority.is_none())
+        .filter_map(|item| item.queue_override.as_deref())
+        .collect();
+    let mut priorities = HashMap::with_capacity(distinct.len());
+    if distinct.is_empty() {
+        return Ok(priorities);
+    }
+    let statement = &REGISTERED_QUEUES;
+    let names: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
+    let bound = statement.bind().value(&names).finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    for row in &rows {
+        let name: String = column(row, statement, "name")?;
+        let priority: i16 = column(row, statement, "priority")?;
+        let _none_before = priorities.insert(name, priority);
+    }
+    Ok(priorities)
+}
+
+async fn read_classes(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    family: RetentionFamily,
+    named: &BTreeSet<RetentionKind>,
+    deadline: WorkDeadline,
+) -> Result<HashMap<RetentionKind, i16>, BrokerError> {
+    let mut classes = HashMap::with_capacity(named.len());
+    if named.is_empty() {
+        return Ok(classes);
+    }
+    let statement = &REGISTERED_CLASSES;
+    let family_code = family.as_i16();
+    let periods: Vec<i16> = named.iter().filter_map(|kind| kind.period_days()).collect();
+    let bound = statement
+        .bind()
+        .value(&family_code)
+        .value(&periods)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    for row in &rows {
+        let period_days: Option<i16> = column(row, statement, "period_days")?;
+        let kind = match period_days {
+            Some(days) => RetentionKind::Period { days },
+            None => RetentionKind::Forever,
+        };
+        let class: i16 = column(row, statement, "retention_class_id")?;
+        let _none_before = classes.insert(kind, class);
+    }
+    Ok(classes)
+}
+
+/// The classes of the versions of the items that name no retention.
+async fn read_version_classes(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[OutboxStartItem],
+    deadline: WorkDeadline,
+) -> Result<HashMap<(String, i16), i16>, BrokerError> {
+    let distinct: BTreeSet<(&str, i16)> = items
+        .iter()
+        .filter(|item| item.retention.kind().is_none())
+        .map(|item| (item.workflow_name.as_str(), item.version))
+        .collect();
+    let mut classes = HashMap::with_capacity(distinct.len());
+    if distinct.is_empty() {
+        return Ok(classes);
+    }
+    let statement = &REGISTERED_VERSIONS;
+    let names: Vec<String> = distinct
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    let versions: Vec<i16> = distinct.iter().map(|(_, version)| *version).collect();
+    let bound = statement.bind().value(&names).value(&versions).finish();
+    let rows = query_in(tx, log, &bound, deadline).await?;
+    for row in &rows {
+        let name: String = column(row, statement, "name")?;
+        let version: i16 = column(row, statement, "version")?;
+        let class: i16 = column(row, statement, "retention_class_id")?;
+        let _none_before = classes.insert((name, version), class);
+    }
+    Ok(classes)
+}

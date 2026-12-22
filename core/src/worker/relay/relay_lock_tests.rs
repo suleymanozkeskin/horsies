@@ -40,6 +40,8 @@ const APP_DATABASE: &str = "orders_app";
 const ROW_TASK: &str = "plain_task";
 /// The caller command kind of a task send.
 const TASK_SEND_KIND: i16 = 3;
+/// The longest wait for a lock in the transaction of the holder.
+const LOCK_WAIT: &str = "2s";
 /// The connections of each relay's app database pool.
 const APP_POOL_SIZE: u32 = 2;
 /// The rows of the two-relay test: more than one page and one pass.
@@ -329,6 +331,7 @@ async fn a_relay_skips_a_held_relay_lock_without_waiting_and_a_crashed_holder_re
                 &TASK_SEND_KIND,
                 &LOCK_NS_APP_OUTBOX_RELAY,
                 &APP_DATABASE,
+                &LOCK_WAIT,
             ],
         )
         .await

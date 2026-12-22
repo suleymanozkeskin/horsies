@@ -65,8 +65,9 @@ use crate::worker::recovery::{
     ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
-    log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
-    RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
+    log_relay_failures, relay_held_commands, AppOutboxListenStopped, AppOutboxRelays, PassLimits,
+    RelayError, RelayInputs, RelayLoopInputs, RelayPassReport, RelaySource, RelayWalk,
+    RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
@@ -1399,25 +1400,31 @@ impl WorkerCoordinator {
             .unwrap_or_else(PoisonError::into_inner) = memory;
     }
 
-    /// One bounded relay pass of the held commands of the horsies database
-    /// (at most [`RELAY_BATCH`] answers): the pass that a relay notice, a
+    /// One bounded pass of `walk` over the held commands of the horsies
+    /// database (at most [`RELAY_BATCH`] tries): the pass that a relay notice, a
     /// reconnect of the listener or the safety pass of the relay loop runs.
+    /// The pass reads `stop` before each command and ends when it is cancelled.
     /// The notices that the applied commands owe (the doorbells of their sends
     /// and starts) are sent after their commits by the pump of the worker.
-    /// Each failed command, and each signal that waits for its start, is
-    /// logged and stays queued. The recovery turn relays the same commands.
+    /// Each command that stays queued is logged.
     ///
     /// Errors: [`RelayError`] when the pass failed before a command row was
     /// locked; each command answered before it is committed.
-    pub async fn relay_held_commands(&self) -> Result<RelayPassReport, RelayError> {
-        let report = relay_same_db_commands(
-            &self.main_pool,
-            self.log,
-            Some(&self.notice_pump),
-            self.codec.as_deref(),
-            RELAY_BATCH,
-        )
-        .await?;
+    pub(crate) async fn relay_held_commands(
+        &self,
+        stop: &CancellationToken,
+        walk: &mut RelayWalk,
+    ) -> Result<RelayPassReport, RelayError> {
+        let inputs = RelayInputs {
+            log: self.log,
+            notice_pump: Some(&self.notice_pump),
+            codec: self.codec.as_deref(),
+        };
+        let limits = PassLimits {
+            stop,
+            most_tries: RELAY_BATCH,
+        };
+        let report = relay_held_commands(&self.main_pool, inputs, limits, walk).await?;
         log_relay_failures(RelaySource::HorsiesDatabase, &report);
         self.held_ends.telemetry().relay_pass(
             crate::telemetry::labels::RelaySource::HorsiesDatabase,

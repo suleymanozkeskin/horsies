@@ -2906,16 +2906,19 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
 
-    // Pin horsies.horsies_now() to a fixed future timestamp to prove next_fire_at uses
-    // the database clock rather than wall clock.
+    // Pin the clock of the database to a fixed future time, to prove that next_fire_at uses it
+    // rather than the wall clock. The transaction began an hour earlier: it waited for the
+    // registry order lock.
     let pinned_clock = Utc.with_ymd_and_hms(2031, 4, 15, 10, 0, 0).unwrap();
     client
         .batch_execute(
             "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
-             LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
+             LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T09:00:00Z'::timestamptz $$; \
+             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+             LANGUAGE sql VOLATILE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
         )
         .await
-        .expect("pin database clock");
+        .expect("pin the clock of the database");
 
     let task_rc = RetentionClassDeclaration {
         family: RetentionFamily::Task,

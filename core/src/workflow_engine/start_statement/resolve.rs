@@ -251,24 +251,24 @@ fn check_run_id_clock(
     }
 }
 
-/// The due time of an item: never before the database clock, so the
-/// `due_at >= started_at` check of the row holds under a slow client clock.
+/// The due time of an item of a call at the database time `called_at`: never
+/// before the call, so the `due_at >= started_at` check of the row holds under
+/// a slow client clock.
 fn due_of(
     item: &PreparedWorkflowStart,
-    db_now: DateTime<Utc>,
+    called_at: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, StartWorkflowError> {
     let over_maximum =
         |delay_secs: u64| WorkflowStartValidationError::DueTimeOverMaximum { delay_secs };
     match item.due {
-        WorkflowStartDue::Immediate => Ok(db_now),
-        WorkflowStartDue::At(at) => Ok(at.max(db_now)),
+        WorkflowStartDue::Immediate => Ok(called_at),
+        WorkflowStartDue::At(at) => Ok(at.max(called_at)),
         WorkflowStartDue::AfterDelay(delay) => {
             let delta =
                 ChronoDuration::from_std(delay).map_err(|_| over_maximum(delay.as_secs()))?;
-            let due = db_now
+            called_at
                 .checked_add_signed(delta)
-                .ok_or_else(|| over_maximum(delay.as_secs()))?;
-            Ok(due.max(db_now))
+                .ok_or_else(|| over_maximum(delay.as_secs()).into())
         }
     }
 }
@@ -309,7 +309,9 @@ fn deadline_of(
 }
 
 /// The sizes, the run id clock and the timing of every item, at the database
-/// clock `db_now`.
+/// clock `db_now`. A run starts at the start of its transaction. Its due time
+/// and its delay count from the time of the call ([`CallClock::counts_from`]),
+/// which can be long after it.
 ///
 /// Errors: the refusal of the first item that breaks a bound.
 pub(super) fn resolve_timings(
@@ -323,12 +325,12 @@ pub(super) fn resolve_timings(
     for (index, item) in items.iter().enumerate() {
         check_sizes(index, item, limit, &mut total_bytes)?;
         check_run_id_clock(index, item, db_now, mode)?;
-        let started_at = db_now.transaction_start;
-        let due_at = due_of(item, started_at)?;
+        let called_at = db_now.counts_from();
+        let due_at = due_of(item, called_at)?;
         timings.push(ResolvedTiming {
-            started_at,
+            started_at: db_now.transaction_start,
             due_at,
-            is_delayed: due_at > started_at,
+            is_delayed: due_at > called_at,
             deadline: deadline_of(index, item, due_at)?,
         });
     }

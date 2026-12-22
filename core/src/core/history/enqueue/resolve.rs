@@ -177,7 +177,9 @@ pub(crate) fn check_sizes_and_skew(
 }
 
 /// The due time and the deadline of each item, after the size, clock skew,
-/// due time and deadline checks. Pure.
+/// due time and deadline checks. A due time and a delay count from the time of
+/// the call ([`CallClock::counts_from`]), which can be long after the start of
+/// its transaction. Pure.
 ///
 /// Errors: the [`SendTaskError`] of the first item that fails a check.
 #[expect(
@@ -190,6 +192,7 @@ pub(crate) fn resolve_item_timings(
     db_now: CallClock,
     stored_limit: usize,
 ) -> Result<Vec<ResolvedTiming>, SendTaskError> {
+    let called_at = db_now.counts_from();
     let mut total_stored_bytes: usize = 0;
     let mut resolved_times: Vec<ResolvedTiming> = Vec::with_capacity(items.len());
 
@@ -204,7 +207,7 @@ pub(crate) fn resolve_item_timings(
         )?;
 
         let due_at = match item.due {
-            TaskSendDue::Immediate => db_now.transaction_start,
+            TaskSendDue::Immediate => called_at,
             TaskSendDue::At(at) => at,
             TaskSendDue::AfterDelay(delay) => {
                 let delta = ChronoDuration::from_std(delay).map_err(|_| {
@@ -212,7 +215,7 @@ pub(crate) fn resolve_item_timings(
                         delay_secs: delay.as_secs(),
                     }
                 })?;
-                match db_now.transaction_start.checked_add_signed(delta) {
+                match called_at.checked_add_signed(delta) {
                     Some(ts) => ts,
                     None => {
                         return Err(SendValidationError::DueTimeOverMaximum {
@@ -223,7 +226,7 @@ pub(crate) fn resolve_item_timings(
                 }
             }
         };
-        let is_delayed = due_at > db_now.transaction_start;
+        let is_delayed = due_at > called_at;
 
         let (resolved_deadline, deadline_scope) = match item.deadline {
             None => (None, None),

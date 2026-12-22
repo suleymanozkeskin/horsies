@@ -1,6 +1,7 @@
 //! Live PostgreSQL tests of the time of a call in its caller's transaction: a
-//! call that runs long after its transaction began, and a read of the answer
-//! of a held call while its caller commits.
+//! call that runs long after its transaction began, with the times that count
+//! from the call, and a read of the answer of a held call while its caller
+//! commits.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,7 +14,7 @@
 
 use std::future::Future;
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -25,16 +26,18 @@ use super::{
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
+use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{
-    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendItem,
+    prepare_task_send, PrepareSendConfig, PreparedTaskSend, TaskSendDeadline, TaskSendDue,
+    TaskSendItem,
 };
 use crate::core::history::identity::uuid7::{mint_task_id, mint_task_id_at};
 use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::task::send_types::SendOnce;
+use crate::core::task::send_types::{DeadlineScope, SendOnce};
 use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
-use crate::db::{IsolationLevel, Transaction, TypedStatement, WorkDeadline};
+use crate::db::{IsolationLevel, SqlScript, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -44,7 +47,8 @@ use crate::workflow_engine::signals::{
     SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{
-    prepare_workflow_start, PreparedWorkflowStart, WorkflowStartItem,
+    prepare_workflow_start, PreparedWorkflowStart, WorkflowStartDeadline, WorkflowStartDue,
+    WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::inline::apply_start_inline_in_caller;
 use crate::workflow_engine::start_statement::StartLineage;
@@ -52,9 +56,22 @@ use crate::workflow_engine::start_statement::StartLineage;
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("caller_timing_tests_checkout", "SELECT 1", &[]);
 
+static SAVEPOINT_BEFORE_THE_ITEM: SqlScript = SqlScript::new(
+    "caller_timing_tests_savepoint",
+    "SAVEPOINT caller_timing_tests_item",
+);
+static ROLL_BACK_THE_ITEM: SqlScript = SqlScript::new(
+    "caller_timing_tests_roll_back",
+    "ROLLBACK TO SAVEPOINT caller_timing_tests_item",
+);
+
 /// The workflow of these tests, and its signal.
 const WORKFLOW: &str = "wf.sig";
 const SIGNAL: &str = "ask";
+/// A workflow whose version ends its runs [`AFTER_THE_CALL`] after they are due.
+const TIMED_WORKFLOW: &str = "wf.timed";
+/// The delay, or the relative deadline, of a call.
+const AFTER_THE_CALL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// How long the transactions of the clock tests are open before their call.
 const OPEN_FOR_MINUTES: i64 = 60;
@@ -81,8 +98,12 @@ const FORMS: [Form; 6] = [
 ];
 
 async fn harness() -> GraphTestHarness {
-    let workflow = WorkflowSpecConfig::graph(WORKFLOW).with_signal(SIGNAL, 4);
-    GraphTestHarness::new(HarnessConfig::default().with_workflow(workflow)).await
+    let timed = WorkflowSpecConfig::graph(TIMED_WORKFLOW)
+        .with_run_deadline(WorkflowRunDeadline::AfterDue(AFTER_THE_CALL));
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph(WORKFLOW).with_signal(SIGNAL, 4))
+        .with_workflow(timed);
+    GraphTestHarness::new(cfg).await
 }
 
 fn main_database() -> AppDatabaseName {
@@ -266,6 +287,141 @@ async fn the_id_of_a_wrong_client_clock_is_refused_in_a_long_transaction_too() {
 }
 
 // ---------------------------------------------------------------------------
+// The times that count from a call
+// ---------------------------------------------------------------------------
+
+/// An unkeyed call, which writes its run in the caller's transaction.
+enum InlineCall {
+    Send(Box<PreparedTaskSend>),
+    Start(Box<PreparedWorkflowStart>),
+}
+
+impl InlineCall {
+    /// A send with the changes of `change`.
+    fn send(h: &GraphTestHarness, change: fn(&mut TaskSendItem)) -> Self {
+        let mut item = TaskSendItem::new("t.echo", h.task_class_id, b"{}".to_vec());
+        change(&mut item);
+        let config = PrepareSendConfig::default();
+        Self::Send(Box::new(
+            prepare_task_send(&item, &config).expect("a valid send"),
+        ))
+    }
+
+    /// A start of `workflow` with the changes of `change`.
+    fn start(h: &GraphTestHarness, workflow: &str, change: fn(&mut WorkflowStartItem)) -> Self {
+        let class = h.workflow_class_id;
+        let mut item = WorkflowStartItem::new(workflow, Some(1), class, b"{}".to_vec());
+        change(&mut item);
+        Self::Start(Box::new(
+            prepare_workflow_start(&item, &Default::default()).expect("a valid start"),
+        ))
+    }
+
+    /// Runs the call in a caller's transaction of its own, which commits. Gives
+    /// its run.
+    async fn commit(&self, h: &GraphTestHarness) -> Uuid {
+        let deadline = h.pool.caller_work_deadline();
+        let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+            .await
+            .expect("a connection");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin the caller's transaction");
+        let run = match self {
+            Self::Send(send) => {
+                let (log, main) = (StatementLog::Off, main_database());
+                let mode = SendMode::Fresh;
+                let _written = send_in_caller_tx(&mut tx, log, main, send, mode, deadline)
+                    .await
+                    .expect("the inline send");
+                send.task_run_id
+            }
+            Self::Start(start) => {
+                let started = start_inline(&mut tx, start, deadline).await;
+                assert_eq!(started, Ok(()));
+                start.workflow_run_id
+            }
+        };
+        tx.commit(deadline).await.expect("commit the caller");
+        run
+    }
+}
+
+/// Each call that gives its run a time [`AFTER_THE_CALL`], with the read of
+/// that time.
+fn calls_with_a_time(h: &GraphTestHarness) -> [(&'static str, InlineCall, &'static str); 5] {
+    let run_deadline = "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1";
+    [
+        (
+            "the delay of a send",
+            InlineCall::send(h, |item| {
+                item.due = TaskSendDue::AfterDelay(AFTER_THE_CALL);
+            }),
+            "SELECT due_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        ),
+        (
+            "the deadline of a send",
+            InlineCall::send(h, |item| {
+                item.deadline = Some(TaskSendDeadline::AfterDue {
+                    duration: AFTER_THE_CALL,
+                    scope: DeadlineScope::BeforeFirstAttempt,
+                });
+            }),
+            "SELECT deadline FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        ),
+        (
+            "the delay of a start",
+            InlineCall::start(h, WORKFLOW, |item| {
+                item.due = WorkflowStartDue::AfterDelay(AFTER_THE_CALL);
+            }),
+            "SELECT due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+        ),
+        (
+            "the deadline of a start",
+            InlineCall::start(h, WORKFLOW, |item| {
+                item.deadline = WorkflowStartDeadline::AfterDue(AFTER_THE_CALL);
+            }),
+            run_deadline,
+        ),
+        (
+            "the run deadline of a version",
+            InlineCall::start(h, TIMED_WORKFLOW, |_item| {}),
+            run_deadline,
+        ),
+    ]
+}
+
+async fn database_time(h: &GraphTestHarness) -> DateTime<Utc> {
+    h.db.client()
+        .query_one("SELECT clock_timestamp()", &[])
+        .await
+        .expect("read the clock of the database")
+        .get(0)
+}
+
+/// A job opens its transaction, works for an hour, and then sends a reminder in
+/// 30 minutes.
+#[tokio::test]
+async fn a_delay_and_a_relative_deadline_count_from_a_call_late_in_a_long_transaction() {
+    let h = harness().await;
+    let_transactions_be_old(&h).await;
+    let length = Duration::from_std(AFTER_THE_CALL).expect("a length");
+    for (name, call, read) in calls_with_a_time(&h) {
+        let before = database_time(&h).await;
+        let run = call.commit(&h).await;
+        let after = database_time(&h).await;
+        let row = h.db.client().query_one(read, &[&run]).await;
+        let stored: DateTime<Utc> = row.expect("read the time of the run").get(0);
+        assert!(
+            before + length <= stored && stored <= after + length,
+            "{name}: {stored} for a call between {before} and {after}"
+        );
+    }
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
 // The answer of a held call beside the commit of its caller
 // ---------------------------------------------------------------------------
 
@@ -353,8 +509,46 @@ async fn an_answer_that_is_read_while_the_caller_commits_finds_the_held_call() {
     h.teardown().await;
 }
 
+/// One item of a job fails after its held send. The job rolls the item back to
+/// a savepoint, goes on, and commits its transaction.
 #[tokio::test]
-async fn a_held_call_of_a_committed_caller_without_its_record_has_no_answer() {
+async fn a_held_call_that_its_caller_rolled_back_to_a_savepoint_is_not_committed() {
+    let h = harness().await;
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin the caller's transaction");
+    tx.run_script(&SAVEPOINT_BEFORE_THE_ITEM, deadline)
+        .await
+        .expect("set the savepoint");
+    let call = hold_send(&mut tx, &h, deadline).await;
+    tx.run_script(&ROLL_BACK_THE_ITEM, deadline)
+        .await
+        .expect("roll back to the savepoint");
+    let main = main_database();
+    let while_open = call_answer_horsies(&h.pool, StatementLog::Off, &main, &call)
+        .await
+        .expect("the answer while the transaction is open");
+    assert_eq!(while_open, CallAnswerOutcome::NotCommittedYet);
+    tx.commit(deadline).await.expect("commit the caller");
+    drop(conn);
+
+    let answer = call_answer_horsies(&h.pool, StatementLog::Off, &main, &call)
+        .await
+        .expect("the answer of the held call");
+
+    assert_eq!(answer, CallAnswerOutcome::NotCommitted);
+    h.teardown().await;
+}
+
+/// The sweep of the applied commands deletes a record and moves its mark past
+/// the call.
+#[tokio::test]
+async fn a_held_call_of_a_committed_caller_whose_record_the_sweep_can_have_deleted_has_no_answer() {
     let h = harness().await;
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
@@ -374,8 +568,18 @@ async fn a_held_call_of_a_committed_caller_without_its_record_has_no_answer() {
                 &[&call.command_id],
             )
             .await
-            .expect("lose the record of the call");
+            .expect("delete the record of the call");
     assert_eq!(lost, 1);
+    let _marked =
+        h.db.client()
+            .execute(
+                "INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+                 VALUES (1, clock_timestamp() + interval '1 hour') \
+                 ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
+                &[],
+            )
+            .await
+            .expect("move the mark of the sweep");
 
     let answer = call_answer_horsies(&h.pool, StatementLog::Off, &main_database(), &call)
         .await

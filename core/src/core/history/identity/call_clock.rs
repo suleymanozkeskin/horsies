@@ -1,5 +1,6 @@
-//! The clock of the database at a call that makes a run, and the check of the
-//! time that the client's id carries.
+//! The clock of the database at a call that makes a run: the time that the due
+//! time of the run counts from, and the check of the time that the client's id
+//! carries.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,8 +21,7 @@ use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 /// the start of the transaction is not the time of the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallClock {
-    /// `horsies_now()`, the start of the transaction. The due time and the
-    /// deadline of a run count from it.
+    /// `horsies_now()`, the start of the transaction.
     pub(crate) transaction_start: DateTime<Utc>,
     /// `horsies_clock_timestamp()`, the time of the call.
     pub(crate) called_at: DateTime<Utc>,
@@ -35,6 +35,15 @@ pub(crate) struct IdTimeTooFar {
 }
 
 impl CallClock {
+    /// The time that a call without a due time makes its run due at, and that a
+    /// delay counts from: the time of the call. It is never before the start of
+    /// the transaction, also when the clock of the server went back since: the
+    /// stored start time of a workflow run is the start of the transaction, and
+    /// no run is due before it. Pure.
+    pub(crate) fn counts_from(self) -> DateTime<Utc> {
+        self.called_at.max(self.transaction_start)
+    }
+
     /// Checks `id_time`, the time that a client's id carries. A client with a
     /// right clock makes the id of a call between the start of the transaction
     /// and the call. Its clock may be `MAX_CLIENT_CLOCK_SKEW_SECS` behind or
@@ -68,6 +77,17 @@ mod tests {
             transaction_start,
             called_at: transaction_start + Duration::seconds(open_for),
         }
+    }
+
+    #[test]
+    fn a_due_time_counts_from_the_call_and_never_from_before_the_transaction() {
+        let late = call_after(3_600);
+        assert_eq!(late.counts_from(), late.called_at);
+        let after_the_clock_went_back = call_after(-2);
+        assert_eq!(
+            after_the_clock_went_back.counts_from(),
+            after_the_clock_went_back.transaction_start
+        );
     }
 
     fn check(clock: CallClock, from_start: i64) -> Result<(), IdTimeTooFar> {
