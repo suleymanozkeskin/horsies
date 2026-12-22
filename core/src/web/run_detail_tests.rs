@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::db_tests::{get, handler_on, handler_with_codec};
+use super::db_tests::{get, handler_on, handler_with_codec, NoTextCodec};
 use super::time_text::{task_run_text, workflow_run_text};
 use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
@@ -33,7 +33,7 @@ use crate::workflow_engine::hooks::read::{read_end_hooks, EndHooksRead, EndHooks
 use crate::workflow_engine::hooks::HookRun;
 use crate::workflow_engine::port_tests::run_end_support::{durable_spec, send_test_signal};
 use crate::workflow_engine::port_tests::support::{
-    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig, XorCodec,
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::SignalMatchKey;
 
@@ -282,7 +282,7 @@ where
 async fn a_published_value_is_read_with_the_codec_of_the_app_that_serves_the_page() {
     let h = claim_harness().await;
     let run = h.start_graph("dur.claim", 1, b"{}").await;
-    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    let codec: Arc<dyn ValueCodec> = Arc::new(NoTextCodec);
     turn_with_codec(&h, &codec, claim_body).await;
     let with_the_codec = handler_with_codec(h.db.url(), codec);
     let without_it = handler_on(h.db.url());
@@ -359,7 +359,7 @@ fn ends_at_once(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 #[tokio::test]
 async fn the_key_of_a_run_is_read_with_the_codec_of_the_app_that_serves_the_page() {
     let h = claim_harness().await;
-    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    let codec: Arc<dyn ValueCodec> = Arc::new(NoTextCodec);
     let run = start_with_key(&h, "claim-R7", codec.as_ref()).await;
     turn_with_codec(&h, &codec, ends_at_once).await;
     let reads_the_key = handler_with_codec(h.db.url(), codec);

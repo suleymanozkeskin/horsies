@@ -18,7 +18,7 @@ use crate::client::client_core::tests::empty_definitions;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::SendOnce;
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::operations::wire::families::sends::test_support::{
     client_on, client_with_definitions_and_codec,
 };
@@ -26,7 +26,6 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::task_path_fault_tests::TaskFaultProxy;
-use crate::workflow_engine::port_tests::support::XorCodec;
 
 /// The longest that one request may take while the database is cut: the
 /// pool's own bound for a unit of work, with slack for the retries inside it.
@@ -39,6 +38,25 @@ pub(super) const ALLOWED: AccessGrant = AccessGrant {
 
 pub(super) fn handler_on(url: &str) -> WebHandler {
     handler_of(client_on(url))
+}
+
+/// A codec whose sealed bytes are no text: it turns the top bit of each byte.
+pub(super) struct NoTextCodec;
+
+impl NoTextCodec {
+    fn turned(data: &[u8]) -> Vec<u8> {
+        data.iter().map(|byte| byte ^ 0x80).collect()
+    }
+}
+
+impl ValueCodec for NoTextCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        Self::turned(data)
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(Self::turned(data))
+    }
 }
 
 /// The handler of an app whose values `codec` seals.
@@ -200,7 +218,7 @@ async fn send_item(
 #[tokio::test]
 async fn a_task_run_with_a_sealed_key_has_a_detail() {
     let fx = TaskSendFixture::new().await;
-    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    let codec: Arc<dyn ValueCodec> = Arc::new(NoTextCodec);
     let mut item = plain_task_item(&fx);
     item.once = Some(SendOnce {
         key: "order-17".to_owned(),
