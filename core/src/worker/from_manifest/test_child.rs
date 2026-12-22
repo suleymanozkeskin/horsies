@@ -267,28 +267,7 @@ fn test_app() -> ChildApp {
             )
             .expect("the task registers");
     }
-    let mut workflows = WorkflowCode::new();
-    let bodies = [
-        (DURABLE_FLOW, durable_flow()),
-        (CRASH_ONCE_FLOW, crash_once_flow()),
-        (HELD_CRASH_ONCE_FLOW, crash_once_flow()),
-        (SEAT_NOTIFY_FLOW, seat_notify_flow()),
-        (
-            LINGER_FLOW,
-            step_then_wait_flow(PAUSE_TASK, StepEnd::MustSucceed),
-        ),
-        (
-            NEIGHBOUR_FLOW,
-            step_then_wait_flow(ABORT_ONCE_TASK, StepEnd::Any),
-        ),
-        (LEAF_FLOW, leaf_flow()),
-    ];
-    for (name, body) in bodies {
-        register_test_durable(&mut workflows, name, body);
-    }
-    workflows
-        .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
-        .expect("the graph registers");
+    let mut workflows = test_flows();
     loss_bodies::register(&mut registry, &mut workflows);
     app_relay_bodies::register(&mut registry, &mut workflows);
     relay_bodies::register(&mut registry);
@@ -325,6 +304,33 @@ fn test_app() -> ChildApp {
             host_core: host_core(),
         },
     }
+}
+
+/// The workflows of the core test child that need no task of their own module.
+fn test_flows() -> WorkflowCode {
+    let mut workflows = WorkflowCode::new();
+    let bodies = [
+        (DURABLE_FLOW, durable_flow()),
+        (CRASH_ONCE_FLOW, crash_once_flow()),
+        (HELD_CRASH_ONCE_FLOW, crash_once_flow()),
+        (SEAT_NOTIFY_FLOW, seat_notify_flow()),
+        (
+            LINGER_FLOW,
+            step_then_wait_flow(PAUSE_TASK, StepEnd::MustSucceed),
+        ),
+        (
+            NEIGHBOUR_FLOW,
+            step_then_wait_flow(ABORT_ONCE_TASK, StepEnd::Any),
+        ),
+        (LEAF_FLOW, leaf_flow()),
+    ];
+    for (name, body) in bodies {
+        register_test_durable(&mut workflows, name, body);
+    }
+    workflows
+        .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
+        .expect("the graph registers");
+    workflows
 }
 
 /// The key of version 1 of the workflow `name` in the code registry of the

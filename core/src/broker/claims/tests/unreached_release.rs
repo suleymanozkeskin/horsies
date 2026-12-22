@@ -6,7 +6,7 @@ use super::*;
 
 /// Claims the waiting entry of `fx` and begins it.
 async fn claim_and_begin(fx: &TaskSendFixture, route: &ClaimRouteInput) -> ClaimedAttempt {
-    let request = claim_request(fx, route.clone(), 1);
+    let request = claim_request(fx, *route, 1);
     let mut pass = claim_attempts(&fx.core, StatementLog::Off, &request)
         .await
         .expect("a claim pass");

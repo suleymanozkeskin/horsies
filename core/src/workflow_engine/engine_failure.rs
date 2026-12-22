@@ -415,17 +415,17 @@ mod tests {
             (refused_with("23514"), "read_the_run", "23514"),
             (AbortedBy::RefusedCall, "write_a_step", "25P02"),
         ] {
-            match of(by) {
-                EngineFailure::RunCannotGoOn(QuarantineDetail::DatabaseStatementRefused {
-                    statement,
-                    sqlstate,
-                    ..
-                }) => {
-                    assert_eq!(statement.as_str(), name);
-                    assert_eq!(sqlstate.as_str(), code);
-                }
-                other => panic!("the detail names the refusal {code}: {other:?}"),
-            }
+            let failure = of(by);
+            let EngineFailure::RunCannotGoOn(QuarantineDetail::DatabaseStatementRefused {
+                statement,
+                sqlstate,
+                ..
+            }) = &failure
+            else {
+                panic!("the detail names the refusal {code}: {failure:?}");
+            };
+            assert_eq!(statement.as_str(), name);
+            assert_eq!(sqlstate.as_str(), code);
         }
     }
 

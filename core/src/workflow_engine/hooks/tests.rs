@@ -1032,25 +1032,26 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_
         .expect("the waiting wake-up entry")
         .get(0);
     assert_eq!(entry_due_at, next_due_at);
-    let steps: i64 = client
-        .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
-            &[&run],
-        )
-        .await
-        .expect("steps")
-        .get(0);
-    assert_eq!(steps, 0, "nothing of the call is recorded");
-    let sent: i64 = client
-        .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE sent_by_workflow_run_id = $1",
-            &[&run],
-        )
-        .await
-        .expect("task runs")
-        .get(0);
-    assert_eq!(sent, 0);
+    assert_no_step_and_no_sent_task(&client, run).await;
     h.teardown().await;
+}
+
+/// Asserts that the record of `run` has no step, and that the run sent no task.
+async fn assert_no_step_and_no_sent_task(client: &tokio_postgres::Client, run: Uuid) {
+    for table_and_column in [
+        "horsies_workflow_run_steps WHERE workflow_run_id",
+        "horsies_task_runs WHERE sent_by_workflow_run_id",
+    ] {
+        let rows: i64 = client
+            .query_one(
+                &format!("SELECT count(*) FROM horsies.{table_and_column} = $1"),
+                &[&run],
+            )
+            .await
+            .expect("count the rows of the call")
+            .get(0);
+        assert_eq!(rows, 0, "{table_and_column}");
+    }
 }
 
 #[tokio::test]

@@ -157,7 +157,7 @@ fn host_that_judges(owners: &[StoredValueOwner], check: Arc<dyn StoredValueTypeC
         workflows: WorkflowCode::new(),
         value_types: owners
             .iter()
-            .map(|owner| (owner.clone(), Arc::clone(&check)))
+            .map(move |owner| (owner.clone(), Arc::clone(&check)))
             .collect(),
         child_start: ChildStartHook::NoHook,
         codec: AppCodec::PlainValues,

@@ -400,30 +400,30 @@ async fn a_hosted_step_runs_on_a_connection_of_the_step_pool_of_its_wake_up() {
 /// The place in a database step that waits for the lock of another session.
 #[derive(Debug, Clone, Copy)]
 enum LockMet {
-    ByTheOpen,
-    ByTheCode,
-    ByTheEnd,
+    Open,
+    Code,
+    End,
 }
 
 impl LockMet {
-    const ALL: [Self; 3] = [Self::ByTheOpen, Self::ByTheCode, Self::ByTheEnd];
+    const ALL: [Self; 3] = [Self::Open, Self::Code, Self::End];
 
     /// Takes the lock of a table that this place meets first.
     const fn take(self) -> &'static str {
         match self {
-            Self::ByTheOpen => {
+            Self::Open => {
                 "BEGIN; LOCK TABLE horsies.horsies_task_run_superseded_attempts \
                  IN ACCESS EXCLUSIVE MODE"
             }
-            Self::ByTheCode => "BEGIN; LOCK TABLE app_ledger IN ACCESS EXCLUSIVE MODE",
-            Self::ByTheEnd => "BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE",
+            Self::Code => "BEGIN; LOCK TABLE app_ledger IN ACCESS EXCLUSIVE MODE",
+            Self::End => "BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE",
         }
     }
 
     const fn phase(self) -> WakeUpPhase {
         match self {
-            Self::ByTheCode => WakeUpPhase::DatabaseStepUserSql,
-            Self::ByTheOpen | Self::ByTheEnd => WakeUpPhase::HorsiesDbCall,
+            Self::Code => WakeUpPhase::DatabaseStepUserSql,
+            Self::Open | Self::End => WakeUpPhase::HorsiesDbCall,
         }
     }
 }
