@@ -29,18 +29,22 @@ from tests.e2e.generated.checks import format_report, judge  # noqa: E402
 from tests.e2e.generated.corpus import known_open_signatures, load_corpus  # noqa: E402
 from tests.e2e.generated.generate import generate  # noqa: E402
 from tests.e2e.generated.live_filter import LivePlan, plan_live  # noqa: E402
+from tests.e2e.generated.live_pins import read_pinned_seeds  # noqa: E402
 from tests.e2e.generated.signature import signatures_of  # noqa: E402
 
 DRIVER = pathlib.Path(os.environ.get('HORSIES_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
 WORKER = pathlib.Path(os.environ.get('HORSIES_GEN_WORKER', str(WORKTREE / 'target' / 'debug' / 'generated-worker')))
 RUST_CORPUS = HERE / 'corpus'
 
-LIVE_SEEDS: dict[str, tuple[int, ...]] = {
-    'isolated': (1322, 48, 119),
-    'shared_async': (12, 32, 93),
-    'shared_thread': (1523, 1949, 63),
-    'mixed': (2400, 34, 41),
-}
+
+def pinned_seeds() -> dict[str, tuple[int, ...]]:
+    found: dict[str, list[int]] = {}
+    for mode, seed in read_pinned_seeds():
+        found.setdefault(mode, []).append(seed)
+    return {mode: tuple(seeds) for mode, seeds in found.items()}
+
+
+LIVE_SEEDS: dict[str, tuple[int, ...]] = pinned_seeds()
 
 
 def load_entries():

@@ -252,15 +252,19 @@ function mergePublishedNames(
 
 function siteOfObject(value: object): ReturnType<typeof siteDto> {
   const site: unknown = Reflect.get(value, "_site");
+
   if (typeof site !== "object" || site === null) {
     return null;
   }
+
   const file: unknown = Reflect.get(site, "file");
   const line: unknown = Reflect.get(site, "line");
   const column: unknown = Reflect.get(site, "column");
+
   if (typeof file !== "string" || typeof line !== "number" || typeof column !== "number") {
     return null;
   }
+
   return siteDto({ file, line, column });
 }
 
@@ -536,6 +540,7 @@ export function serializeDefinitions(
       key_field: limit._keyField ?? null,
       scope: limit._scope,
     };
+
     const dto = { ...base, site: siteDto(limit._site) };
     const key = declarationKey(base);
 
@@ -739,6 +744,7 @@ export function serializeDefinitions(
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
       const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit });
+
       if (!wfAgg.signals.has(key)) {
         wfAgg.signals.set(key, {
           name: s.name,
@@ -882,6 +888,18 @@ export function serializeDefinitions(
         sent_calls: [],
         inline_step_tasks: [...new Set(scannedInlineTasks)],
       });
+
+      for (const target of stepDefs) {
+        if (target.kind === "TASK") {
+          valueTypeOwners.push({
+            kind: "DURABLE_STEP_OUTCOME",
+            owner_key: `durable_step_outcome:${JSON.stringify([durDef.name, durDef.version, target.name])}`,
+            name: durDef.name,
+            version: durDef.version,
+            step: target.name,
+          });
+        }
+      }
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
@@ -1084,12 +1102,14 @@ export function serializeDefinitions(
   }
 
   const workflowEntries = [...workflowsMap.values()];
+
   const workflowsDto = workflowEntries.map((wf) => ({
     name: wf.name,
     form: wf.form,
     signals: [...wf.signals.values()].map((signal) => ({ name: signal.name, buffer_limit: signal.buffer_limit })),
     published_value_names: wf.published.map((entry) => entry.name),
   }));
+
   const workflowSites = workflowEntries.map((wf) => wf.site);
   const workflowSignalSites = workflowEntries.map((wf) => [...wf.signals.values()].map((signal) => signal.site));
   const workflowPublishedSites = workflowEntries.map((wf) => wf.published.map((entry) => entry.site));

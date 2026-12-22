@@ -487,6 +487,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::AppDatabaseIdentity | Program::ObservedLogs | Program::ObservedMetrics => {
             panic!("this program is handled before the standard worker config")
         }
+        Program::WebUi => (web_ui::definitions(), web_ui::worker()),
         Program::Retention => (retention::definitions(), retention::worker()),
         Program::Pricing => (
             pricing::definitions(selection.mode, selection.build),
@@ -558,7 +559,6 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             whole_key::worker(selection.mode),
         ),
         Program::SurfaceOps => (surface_ops::definitions(), surface_ops::worker()),
-        Program::WebUi => (web_ui::definitions(), web_ui::worker()),
     };
     Client::create(
         definitions,

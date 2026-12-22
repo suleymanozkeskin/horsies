@@ -428,9 +428,11 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.waitForWorkers(app, 1);
           const root = await startWorkflow(app, prog.signalParent, { label: "SP" });
+
           const child = await helpers.childRun(app, root, 1, prog.signalChild, {
             what: "the child run of the signal parent",
           });
+
           const sent = await app.signal(root, Nudge, { note: "for-parent" });
 
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));

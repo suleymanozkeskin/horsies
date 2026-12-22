@@ -360,15 +360,66 @@ fn durable_body() -> DeclaredVersionBody {
     }
 }
 
+/// The retention class of `family` for the number of days of the app.
+fn retention_class(family: RetentionFamily) -> DeclaredRetentionClass {
+    DeclaredRetentionClass {
+        family,
+        retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
+    }
+}
+
+/// The echo task: isolated, one minute, no retry.
+fn echo_task() -> DeclaredTask {
+    DeclaredTask {
+        name: ECHO_TASK.to_owned(),
+        placement: DeclaredTaskPlacement::Queued {
+            queue_name: Some(QUEUE.to_owned()),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+            cancel_grace: DeclaredCancelGrace::NotSet,
+            on_stop_request: DeclaredOnStopRequest::NotSet,
+            retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
+        },
+        timeout_micros: ECHO_TIMEOUT_MICROS.into(),
+        retry: DeclaredTaskRetry::NoRetry,
+        declared_error_codes: Vec::new(),
+        published_values: Vec::new(),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
+    }
+}
+
+/// The database step task: ten seconds, no retry.
+fn db_send_step_task() -> DeclaredTask {
+    DeclaredTask {
+        name: DB_SEND_STEP.to_owned(),
+        placement: DeclaredTaskPlacement::DatabaseStep,
+        timeout_micros: DB_SEND_STEP_TIMEOUT_MICROS.into(),
+        retry: DeclaredTaskRetry::NoRetry,
+        declared_error_codes: Vec::new(),
+        published_values: Vec::new(),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
+    }
+}
+
+/// The cluster settings of the app.
+fn app_cluster_settings() -> DeclaredClusterSettings {
+    DeclaredClusterSettings {
+        stored_value_limit: STORED_VALUE_LIMIT.into(),
+        cluster_cap: DeclaredClusterCap::Unlimited,
+        worker_snapshot_days: 7.into(),
+        incident_record_days: 30.into(),
+        request_record_days: 7.into(),
+        batches_at_once: 4.into(),
+        lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
+    }
+}
+
 /// The definitions of the app, as a client declares them: the echo task
 /// (isolated, one minute, no retry), the database step task (ten seconds, no
 /// retry), two durable functions and a graph.
 pub fn definitions() -> DeclaredDefinitions {
-    let retention = |family| DeclaredRetentionClass {
-        family,
-        retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
-    };
     DeclaredDefinitions {
         queues: vec![DeclaredQueue {
             name: QUEUE.to_owned(),
@@ -377,8 +428,8 @@ pub fn definitions() -> DeclaredDefinitions {
             site: horsies_core::check::DefinitionSite::NotCaptured,
         }],
         retention_classes: vec![
-            retention(RetentionFamily::Task),
-            retention(RetentionFamily::Workflow),
+            retention_class(RetentionFamily::Task),
+            retention_class(RetentionFamily::Workflow),
         ],
         default_retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
         error_codes: vec![horsies_core::check::DeclaredErrorCode {
@@ -386,33 +437,7 @@ pub fn definitions() -> DeclaredDefinitions {
             site: horsies_core::check::DefinitionSite::NotCaptured,
         }],
         run_limits: Vec::new(),
-        tasks: vec![
-            DeclaredTask {
-                name: ECHO_TASK.to_owned(),
-                placement: DeclaredTaskPlacement::Queued {
-                    queue_name: Some(QUEUE.to_owned()),
-                    execution_mode: ExecutionMode::Isolated,
-                    run_limit: None,
-                    cancel_grace: DeclaredCancelGrace::NotSet,
-                    on_stop_request: DeclaredOnStopRequest::NotSet,
-                    retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
-                },
-                timeout_micros: ECHO_TIMEOUT_MICROS.into(),
-                retry: DeclaredTaskRetry::NoRetry,
-                declared_error_codes: Vec::new(),
-                published_values: Vec::new(),
-                site: horsies_core::check::DefinitionSite::NotCaptured,
-            },
-            DeclaredTask {
-                name: DB_SEND_STEP.to_owned(),
-                placement: DeclaredTaskPlacement::DatabaseStep,
-                timeout_micros: DB_SEND_STEP_TIMEOUT_MICROS.into(),
-                retry: DeclaredTaskRetry::NoRetry,
-                declared_error_codes: Vec::new(),
-                published_values: Vec::new(),
-                site: horsies_core::check::DefinitionSite::NotCaptured,
-            },
-        ],
+        tasks: vec![echo_task(), db_send_step_task()],
         workflows: vec![
             workflow_declaration(ECHO_FLOW, WorkflowForm::DurableFunction),
             workflow_declaration(DB_SEND_FLOW, WorkflowForm::DurableFunction),
@@ -424,16 +449,7 @@ pub fn definitions() -> DeclaredDefinitions {
             version_declaration(ECHO_GRAPH, ECHO_TASK, DeclaredVersionBody::Graph),
         ],
         code_schedules: Vec::new(),
-        cluster_settings: DeclaredClusterSettings {
-            stored_value_limit: STORED_VALUE_LIMIT.into(),
-            cluster_cap: DeclaredClusterCap::Unlimited,
-            worker_snapshot_days: 7.into(),
-            incident_record_days: 30.into(),
-            request_record_days: 7.into(),
-            batches_at_once: 4.into(),
-            lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
-            site: horsies_core::check::DefinitionSite::NotCaptured,
-        },
+        cluster_settings: app_cluster_settings(),
         site: horsies_core::check::DefinitionSite::NotCaptured,
     }
 }

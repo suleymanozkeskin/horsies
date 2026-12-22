@@ -216,6 +216,10 @@ paths = ["clients/python/tests/integration/**"]
 groups = ["python-integration"]
 
 [[rules]]
+paths = ["clients/python/tests/e2e/generated/**"]
+groups = ["python-generated-unit"]
+
+[[rules]]
 paths = ["clients/python/tests/e2e/**"]
 groups = ["python-e2e-scenarios"]
 
@@ -265,6 +269,10 @@ paths = ["clients/typescript/tests/integration/**"]
 groups = ["typescript-integration"]
 
 [[rules]]
+paths = ["clients/typescript/tests/e2e/generated/**"]
+groups = ["typescript-e2e-generated"]
+
+[[rules]]
 paths = ["clients/typescript/tests/e2e/**"]
 groups = ["typescript-e2e-live"]
 
@@ -302,6 +310,10 @@ groups = ["rust-acme"]
 [[rules]]
 paths = ["clients/rust/horsies/tests/**"]
 groups = ["rust-client-tests"]
+
+[[rules]]
+paths = ["clients/rust/tests/e2e/generated/**"]
+groups = ["rust-e2e-generated"]
 
 [[rules]]
 paths = ["clients/rust/horsies/**"]
@@ -663,6 +675,12 @@ timeout_seconds = 300
 runner = "pytest"
 targets = ["clients/python/tests/e2e/scenarios/test_tsk_01_capture.py"]
 
+[groups.python-generated-unit]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/generated/test_runner_parts.py tests/e2e/generated/test_shrink.py"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["clients/python/tests/e2e/generated/test_runner_parts.py", "clients/python/tests/e2e/generated/test_shrink.py"]
+
 [groups.typescript-unit]
 command = "cd clients/typescript && bun test tests/unit"
 timeout_seconds = 240
@@ -705,6 +723,12 @@ timeout_seconds = 240
 runner = "bun"
 targets = ["clients/typescript/tests/e2e/live_worker.test.ts"]
 
+[groups.typescript-e2e-generated]
+command = "cd clients/typescript && HORSIES_GEN_SEED=1 bun test tests/e2e/generated/test_generated.test.ts tests/e2e/generated/test_generated_runner.test.ts --timeout 120000"
+timeout_seconds = 300
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/generated/test_generated.test.ts", "clients/typescript/tests/e2e/generated/test_generated_runner.test.ts"]
+
 [groups.rust-client-lib]
 command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 1"
 timeout_seconds = 240
@@ -716,6 +740,12 @@ command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --test
 timeout_seconds = 360
 runner = "cargo"
 targets = ["horsies"]
+
+[groups.rust-e2e-generated]
+command = "cargo build --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --bin generated-driver && HORSIES_GEN_DRIVER=\"${CARGO_TARGET_DIR:-target}/debug/generated-driver\" clients/python/.venv/bin/python clients/rust/tests/e2e/generated/test_generated.py --seeds 1 --jobs 1"
+timeout_seconds = 600
+runner = "shell"
+targets = ["clients/rust/tests/e2e/generated/test_generated.py"]
 
 [groups.rust-programs]
 command = "cargo test --offline --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1"

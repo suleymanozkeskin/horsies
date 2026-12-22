@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import psycopg
@@ -51,7 +51,7 @@ def _run_uuid(run: horsies.AnyWorkflowRunRef) -> uuid.UUID:
     return horsies._core.parse_workflow_run_id(run.id.to_text())
 
 
-def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str, Any]:
+def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str, datetime]:
     ids = [_run_uuid(run) for run in runs]
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
@@ -232,7 +232,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
             labels.append(label)
             offsets.append(offset)
 
-        async def all_due() -> dict[str, Any] | None:
+        async def all_due() -> dict[str, datetime] | None:
             due = signal_wait_due(url, runs)
             return due if len(due) == len(runs) else None
 
@@ -240,7 +240,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         now_db = await database_time(app)
         now_mono = time.monotonic()
 
-        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: Any, offset: float) -> horsies.SignalOutcome:
+        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.SignalOutcome:
             target = now_mono + (due - now_db).total_seconds() + offset
             delay = target - time.monotonic()
             if delay > 0:
@@ -296,7 +296,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
             app, prog.signal_race, RaceIn(label=EQUAL_LABEL, timeout_ms=EQUAL_TIMEOUT_MS)
         )
 
-        async def equal_due() -> Any | None:
+        async def equal_due() -> datetime | None:
             due = signal_wait_due(url, [equal])
             return due.get(str(_run_uuid(equal)))
 

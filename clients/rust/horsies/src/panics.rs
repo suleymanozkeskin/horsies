@@ -14,6 +14,8 @@ use std::pin::Pin;
 use std::sync::Once;
 use std::task::{Context, Poll};
 
+use horsies_core::host::UnreadableRecord;
+
 static HOOK: Once = Once::new();
 
 /// Install the hook once per process. A panic with a [`HorsiesDefect`](crate::HorsiesDefect)
@@ -22,10 +24,16 @@ pub(crate) fn install_defect_panic_hook() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
-            match info.payload().downcast_ref::<crate::HorsiesDefect>() {
-                Some(defect) => print_defect(info, defect),
-                None => previous(info),
+            if let Some(defect) = info.payload().downcast_ref::<crate::HorsiesDefect>() {
+                print_defect(info, defect);
+                return;
             }
+            if let Some(defect) = info.payload().downcast_ref::<UnreadableRecordDefect>() {
+                let _write_refused =
+                    writeln!(std::io::stderr(), "horsies defect at {}", defect.text());
+                return;
+            }
+            previous(info);
         }));
     });
 }
@@ -62,6 +70,43 @@ pub(crate) struct RaisedDefect {
     pub(crate) message: String,
 }
 
+/// A recorded value that did not decode into its declared type: the wake-up ends as `RECORD_UNREADABLE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnreadableRecordDefect {
+    pub(crate) record: UnreadableRecord,
+    pub(crate) declared_type: String,
+    pub(crate) cause: String,
+}
+
+impl UnreadableRecordDefect {
+    pub(crate) fn text(&self) -> String {
+        format!(
+            "HorsiesDefect: record unreadable ({}): {}",
+            self.declared_type, self.cause
+        )
+    }
+}
+
+/// How a body ended by a defect: an error that the body raised, or an unreadable record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DefectPayload {
+    Raised(RaisedDefect),
+    RecordUnreadable(UnreadableRecordDefect),
+}
+
+impl DefectPayload {
+    /// The raised-error form of a defect, for a host that has no unreadable-record end.
+    pub(crate) fn into_raised(self) -> RaisedDefect {
+        match self {
+            Self::Raised(defect) => defect,
+            Self::RecordUnreadable(unreadable) => RaisedDefect {
+                error_type: "HorsiesDefect".to_owned(),
+                message: unreadable.text(),
+            },
+        }
+    }
+}
+
 impl RaisedDefect {
     /// The Python form of the stored end text: `HorsiesDefect: subject: cause`.
     pub(crate) fn text(&self) -> String {
@@ -69,7 +114,7 @@ impl RaisedDefect {
     }
 }
 
-/// The defect payload of `payload`, or `None` when the payload is no defect.
+/// The defect payload of `payload`, or `None` when the payload is no raised defect.
 pub(crate) fn defect_of_payload(payload: &(dyn Any + Send)) -> Option<RaisedDefect> {
     if let Some(defect) = payload.downcast_ref::<crate::HorsiesDefect>() {
         return Some(RaisedDefect {
@@ -85,6 +130,14 @@ pub(crate) fn defect_of_payload(payload: &(dyn Any + Send)) -> Option<RaisedDefe
         })
 }
 
+/// The defect payload of `payload`: a raised defect or an unreadable record. Pure.
+pub(crate) fn failure_of_payload(payload: &(dyn Any + Send)) -> Option<DefectPayload> {
+    if let Some(unreadable) = payload.downcast_ref::<UnreadableRecordDefect>() {
+        return Some(DefectPayload::RecordUnreadable(unreadable.clone()));
+    }
+    defect_of_payload(payload).map(DefectPayload::Raised)
+}
+
 /// The text of a panic payload: its text when it is text, the text of its
 /// defect when it is a defect, else a fixed text that says it is not.
 pub(crate) fn payload_text(payload: &(dyn Any + Send)) -> String {
@@ -94,19 +147,20 @@ pub(crate) fn payload_text(payload: &(dyn Any + Send)) -> String {
     ) {
         (Some(text), _) => (*text).to_owned(),
         (None, Some(text)) => text.clone(),
-        (None, None) => match defect_of_payload(payload) {
-            Some(defect) => defect.text(),
+        (None, None) => match failure_of_payload(payload) {
+            Some(DefectPayload::Raised(defect)) => defect.text(),
+            Some(DefectPayload::RecordUnreadable(defect)) => defect.text(),
             None => "the panic payload is not text".to_owned(),
         },
     }
 }
 
 /// Runs `body` and catches its panic; a defect payload becomes its
-/// [`RaisedDefect`], any other panic is resumed.
-pub(crate) fn catch_defect<R>(body: impl FnOnce() -> R) -> Result<R, RaisedDefect> {
+/// [`DefectPayload`], any other panic is resumed.
+pub(crate) fn catch_defect<R>(body: impl FnOnce() -> R) -> Result<R, DefectPayload> {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => Ok(value),
-        Err(payload) => match defect_of_payload(payload.as_ref()) {
+        Err(payload) => match failure_of_payload(payload.as_ref()) {
             Some(defect) => Err(defect),
             None => std::panic::resume_unwind(payload),
         },
@@ -142,7 +196,7 @@ impl<F: Future> Future for CaughtPanic<F> {
 /// resumed as it is.
 pub(crate) struct CaughtDefect<F> {
     future: Pin<Box<F>>,
-    defect: Option<RaisedDefect>,
+    defect: Option<DefectPayload>,
 }
 
 /// `future`, with a defect payload caught in the poll that panicked. A future
@@ -155,7 +209,7 @@ pub(crate) fn caught_defect<F: Future>(future: F) -> CaughtDefect<F> {
 }
 
 impl<F: Future> Future for CaughtDefect<F> {
-    type Output = Result<F::Output, RaisedDefect>;
+    type Output = Result<F::Output, DefectPayload>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if let Some(defect) = &self.defect {
@@ -165,7 +219,7 @@ impl<F: Future> Future for CaughtDefect<F> {
         match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
             Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
             Ok(Poll::Pending) => Poll::Pending,
-            Err(payload) => match defect_of_payload(payload.as_ref()) {
+            Err(payload) => match failure_of_payload(payload.as_ref()) {
                 Some(defect) => {
                     self.defect = Some(defect.clone());
                     Poll::Ready(Err(defect))

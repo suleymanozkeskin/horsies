@@ -113,13 +113,15 @@ def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | 
     return {'limit_name': rl._limit._name, 'scope': rl._scope}
 
 
-def _site_of(value: object) -> dict[str, object] | None:
+# SAFETY: value is a definition or configuration object; only a captured site has a tuple `_site`, read by `source_site_of`.
+def _site_of(value: object) -> BridgeDict | None:
     from horsies._sites import site_dict, source_site_of
 
     return site_dict(source_site_of(value))
 
 
-def _class_site_of(cls: object) -> dict[str, object] | None:
+# SAFETY: cls is a declared error or signal class from the definitions; the `isinstance` check proves it is a class before reading its site.
+def _class_site_of(cls: object) -> BridgeDict | None:
     from horsies._sites import class_site, site_dict
 
     return site_dict(class_site(cls)) if isinstance(cls, type) else None
@@ -188,7 +190,7 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         queues.append(cast('WorkflowDefinition', wf)._execution.queue)
     distinct: list[BridgeDict] = []
-    seen: list[dict[str, object]] = []
+    seen: list[BridgeDict] = []
     for queue in queues:
         declaration = _queue_declaration(queue)
         key = {k: v for k, v in declaration.items() if k != 'site'}
@@ -249,7 +251,7 @@ def compile_app_definitions(
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
-    error_code_sites: list[dict[str, object] | None] = []
+    error_code_sites: list[BridgeDict | None] = []
     error_class_of_code: dict[str, type] = {}
     run_limits: list[BridgeDict] = []
     tasks_list: list[BridgeDict] = []
@@ -437,15 +439,15 @@ class _WorkflowDeclaration:
 
     name: str
     form: str
-    site: dict[str, object] | None = None
-    signals: list[tuple[str, int, dict[str, object] | None]] = dataclasses.field(
-        default_factory=list[tuple[str, int, dict[str, object] | None]]
+    site: BridgeDict | None = None
+    signals: list[tuple[str, int, BridgeDict | None]] = dataclasses.field(
+        default_factory=list[tuple[str, int, BridgeDict | None]]
     )
     published_values: list[tuple[str, object]] = dataclasses.field(default_factory=list[tuple[str, object]])
 
     def merge_version(
         self,
-        signals: list[tuple[str, int, dict[str, object] | None]],
+        signals: list[tuple[str, int, BridgeDict | None]],
         published: list[tuple[str, object]],
     ) -> None:
         """Merges the signals and the published values of one version.
@@ -749,20 +751,23 @@ def compile_app_code(
     value checks of the name, and a later one of the same kind and name gives none. The check of the core reports the
     repeated name (`TASK_NAME_REPEATED`), and each declaration of the name has a body of its kind, so the repeat is its
     one problem."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies._definitions import AnyWorkflow, DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies.core.client_checks.durable_scan import scan_durable_body
 
     tasks_map: dict[str, BridgeDict] = {}
     db_steps_map: dict[str, BridgeDict] = {}
     durable_list: list[BridgeDict] = []
     graph_list: list[BridgeDict] = []
     value_types: list[BridgeDict] = []
+    task_outcome_types: dict[str, object] = {}
 
     for t in definitions._tasks:
-        if t.name in (tasks_map if isinstance(t, Task) else db_steps_map):
-            continue
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             t_impl = cast('Task[Any, Any, Any]', t)
+            task_outcome_types.setdefault(t_impl.name, t_impl._ok_type)
+            if t_impl.name in tasks_map:
+                continue
             runner, is_blocking = wrap_task_body(t_impl)
             tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
@@ -770,6 +775,9 @@ def compile_app_code(
         elif isinstance(t, DatabaseStepTask):
             # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             db_impl = cast('DatabaseStepTask[Any, Any, Any]', t)
+            task_outcome_types.setdefault(db_impl.name, db_impl._ok_type)
+            if db_impl.name in db_steps_map:
+                continue
             runner, is_blocking = wrap_database_step_body(db_impl)
             db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
@@ -802,6 +810,26 @@ def compile_app_code(
                     else wrap_blocking_durable_body(df_impl, value_codec=value_codec),
                 }
             )
+            scan, _scan_problems = scan_durable_body(df_impl)
+            step_candidates: list[tuple[str, str]] = [(item['kind'], item['name']) for item in scan['step_calls']]
+            step_candidates.extend(('TASK', name) for name in scan['inline_step_tasks'])
+            step_candidates.extend(
+                ('WORKFLOW' if isinstance(target, AnyWorkflow) else 'TASK', target.name) for target in df_impl._waits_on
+            )
+            seen_steps: set[str] = set()
+            for kind, name in step_candidates:
+                if kind != 'TASK' or name in seen_steps or name not in task_outcome_types:
+                    continue
+                seen_steps.add(name)
+                value_types.append(
+                    {
+                        'kind': 'DURABLE_STEP_OUTCOME',
+                        'name': wf.name,
+                        'version': wf.version,
+                        'step': name,
+                        'check': _make_value_checker(task_outcome_types[name]),
+                    }
+                )
         elif isinstance(wf, Graph):
             # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             gr_impl = cast('Graph[Any, Any]', wf)
@@ -1186,17 +1214,22 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     }
 
 
+# SAFETY: raw is the location value of a core answer (a `BridgeDict` value, so `object`): either a mapping with file/line/column or a mapping with cause, checked by its keys below.
 def _public_problem_location(raw: object) -> ProblemLocation:
     from horsies._app import NoSourceCause, NoSourceLocation, SourceLocation
 
     if isinstance(raw, Mapping):
         if 'file' in raw:
             return SourceLocation(
+                # SAFETY: the core answer gives a source location with a string file, an int line and an int column.
                 file=cast('str', raw['file']),
+                # SAFETY: the core answer gives a source location with a string file, an int line and an int column.
                 line=cast('int', raw['line']),
+                # SAFETY: the core answer gives a source location with a string file, an int line and an int column.
                 column=cast('int', raw['column']),
             )
         if 'cause' in raw:
+            # SAFETY: the core answer gives a no-source cause text of the public cause set.
             return NoSourceLocation(cause=NoSourceCause(cast('str', raw['cause'])))
     return NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)
 
@@ -1210,9 +1243,12 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     items = cast('list[dict[str, object]]', raw_problems)
     return tuple(
         ConfigProblem(
+            # SAFETY: the core answer gives a code text listed by the check catalog.
             code=CheckProblemCode(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
+            # SAFETY: the core answer gives the subject text of the problem.
             subject=CheckSubject(text=cast('str', p['subject'])),
+            # SAFETY: the core answer gives the detail text of the problem.
             detail=cast('str', p['detail']),
             # SAFETY: the core answer gives a location dict (`file,line,column` or `cause`).
             location=_public_problem_location(p.get('location')),
@@ -1245,9 +1281,12 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     items = cast('list[dict[str, object]]', raw_problems)
     parsed: list[ConfigProblem] = [
         ConfigProblem(
+            # SAFETY: the core answer gives a code text listed by the check catalog.
             code=CheckProblemCode(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
+            # SAFETY: the core answer gives the subject text of the problem.
             subject=CheckSubject(text=cast('str', p['subject'])),
+            # SAFETY: the core answer gives the detail text of the problem.
             detail=cast('str', p['detail']),
             # SAFETY: the core answer gives a location dict (`file,line,column` or `cause`).
             location=_public_problem_location(p.get('location')),

@@ -57,6 +57,12 @@ pub struct Done {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedDone {
+    pub claim_id: String,
+    pub extra: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paid {
     pub claim_id: String,
     pub adjuster: String,
@@ -96,6 +102,21 @@ macro_rules! async_program {
                 key = |input: &Assessment| input.claim_id.clone(),
                 result = |input: Assessment| Done {
                     claim_id: input.claim_id
+                },
+                gate = None,
+                spec = TaskSpec::new($execution, BODY_TIMEOUT),
+            );
+
+            async_effect_task!(
+                AssessChanged,
+                name = "ver02_assess",
+                input = Assessment,
+                output = ChangedDone,
+                body = "assess",
+                key = |input: &Assessment| input.claim_id.clone(),
+                result = |input: Assessment| ChangedDone {
+                    claim_id: input.claim_id,
+                    extra: 1
                 },
                 gate = None,
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
@@ -286,6 +307,45 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct ClaimFlowChangedOutput;
+
+            #[horsies::workflow]
+            impl DurableFunction for ClaimFlowChangedOutput {
+                const NAME: &'static str = WORKFLOW_NAME;
+                const VERSION: u16 = 1;
+                type Input = Claim;
+                type Output = Paid;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                }
+
+                async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
+                    let claim_id = value.claim_id.clone();
+                    ctx.run_step(Intake::call(value.clone())).await?;
+                    ctx.run_step(AssessChanged::call(Assessment {
+                        claim_id: claim_id.clone(),
+                        rules: ASSESSMENT_RULES.to_owned(),
+                    }))
+                    .await?;
+                    ctx.run_step(Review::call(value)).await?;
+                    let adjuster = match ctx
+                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(received) => received.payload.adjuster,
+                        FirstOf1::TimeReached(_) => {
+                            panic!("claim {claim_id}: no decision within the window")
+                        }
+                    };
+                    let paid = ctx
+                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .await?;
+                    Ok(paid)
+                }
+            }
+
             pub struct ClaimFlowEarlyReturn;
 
             #[horsies::workflow]
@@ -326,18 +386,32 @@ macro_rules! async_program {
             }
 
             pub fn definitions(build: Build) -> Definitions {
-                let base = Definitions::new()
-                    .task::<Intake>()
-                    .task::<Assess>()
-                    .task::<Review>()
-                    .task::<Pay>();
                 match build {
-                    Build::ClaimFirst => base.durable_function::<ClaimFlowFirst>(),
-                    Build::ClaimReordered => base.durable_function::<ClaimFlowReordered>(),
-                    Build::ClaimFixed => base.durable_function::<ClaimFlowFixed>(),
-                    Build::ClaimChangedInput => base.durable_function::<ClaimFlowChangedInput>(),
-                    Build::ClaimEarlyReturn => base.durable_function::<ClaimFlowEarlyReturn>(),
-                    other => panic!("VER-02 has no claim build {other:?}"),
+                    Build::ClaimChangedOutput => Definitions::new()
+                        .task::<Intake>()
+                        .task::<AssessChanged>()
+                        .task::<Review>()
+                        .task::<Pay>()
+                        .durable_function::<ClaimFlowChangedOutput>(),
+                    other => {
+                        let base = Definitions::new()
+                            .task::<Intake>()
+                            .task::<Assess>()
+                            .task::<Review>()
+                            .task::<Pay>();
+                        match other {
+                            Build::ClaimFirst => base.durable_function::<ClaimFlowFirst>(),
+                            Build::ClaimReordered => base.durable_function::<ClaimFlowReordered>(),
+                            Build::ClaimFixed => base.durable_function::<ClaimFlowFixed>(),
+                            Build::ClaimChangedInput => {
+                                base.durable_function::<ClaimFlowChangedInput>()
+                            }
+                            Build::ClaimEarlyReturn => {
+                                base.durable_function::<ClaimFlowEarlyReturn>()
+                            }
+                            other => panic!("VER-02 has no claim build {other:?}"),
+                        }
+                    }
                 }
             }
 
@@ -351,6 +425,7 @@ macro_rules! async_program {
                     Build::ClaimFixed => ClaimFlowFixed::call(input),
                     Build::ClaimChangedInput => ClaimFlowChangedInput::call(input),
                     Build::ClaimEarlyReturn => ClaimFlowEarlyReturn::call(input),
+                    Build::ClaimChangedOutput => ClaimFlowChangedOutput::call(input),
                     other => panic!("VER-02 has no claim build {other:?}"),
                 }
             }

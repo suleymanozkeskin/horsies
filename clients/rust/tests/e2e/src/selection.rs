@@ -186,6 +186,8 @@ pub enum Program {
     ObservedMetrics,
     /// OBS-02: the app database identity checks.
     AppDatabaseIdentity,
+    /// OBS-04: the web UI routes and read views of a live graph, durable function, task and quarantine.
+    WebUi,
     /// RET-01: retention under a live worker.
     Retention,
     /// SCH-01: back office schedules.
@@ -206,8 +208,6 @@ pub enum Program {
     WholeKey,
     /// ADP-24: the feature surface.
     SurfaceOps,
-    /// OBS-04: the web UI read routes of a live graph, durable function, task and quarantine.
-    WebUi,
 }
 
 impl Program {
@@ -299,6 +299,7 @@ impl Program {
             Program::ObservedLogs => "observed_logs",
             Program::ObservedMetrics => "observed_metrics",
             Program::AppDatabaseIdentity => "app_database_identity",
+            Program::WebUi => "web_ui",
             Program::Retention => "retention",
             Program::BackOffice => "back_office",
             Program::SchedOps => "sched_ops",
@@ -309,7 +310,6 @@ impl Program {
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
             Program::SurfaceOps => "surface_ops",
-            Program::WebUi => "web_ui",
         }
     }
 
@@ -401,6 +401,7 @@ impl Program {
             "observed_logs" => Ok(Program::ObservedLogs),
             "observed_metrics" => Ok(Program::ObservedMetrics),
             "app_database_identity" => Ok(Program::AppDatabaseIdentity),
+            "web_ui" => Ok(Program::WebUi),
             "retention" => Ok(Program::Retention),
             "back_office" => Ok(Program::BackOffice),
             "sched_ops" => Ok(Program::SchedOps),
@@ -411,7 +412,6 @@ impl Program {
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
             "surface_ops" => Ok(Program::SurfaceOps),
-            "web_ui" => Ok(Program::WebUi),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -481,6 +481,7 @@ pub enum Build {
     ClaimFixed,
     ClaimChangedInput,
     ClaimEarlyReturn,
+    ClaimChangedOutput,
     PricingVersions1,
     PricingVersions12,
     PricingVersions123,
@@ -507,6 +508,7 @@ impl Build {
             Build::ClaimFixed => "claim_fixed",
             Build::ClaimChangedInput => "claim_changed_input",
             Build::ClaimEarlyReturn => "claim_early_return",
+            Build::ClaimChangedOutput => "claim_changed_output",
             Build::PricingVersions1 => "pricing_versions_1",
             Build::PricingVersions12 => "pricing_versions_12",
             Build::PricingVersions123 => "pricing_versions_123",
@@ -533,6 +535,7 @@ impl Build {
             "claim_fixed" => Ok(Build::ClaimFixed),
             "claim_changed_input" => Ok(Build::ClaimChangedInput),
             "claim_early_return" => Ok(Build::ClaimEarlyReturn),
+            "claim_changed_output" => Ok(Build::ClaimChangedOutput),
             "pricing_versions_1" => Ok(Build::PricingVersions1),
             "pricing_versions_12" => Ok(Build::PricingVersions12),
             "pricing_versions_123" => Ok(Build::PricingVersions123),

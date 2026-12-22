@@ -1130,9 +1130,8 @@ impl WorkerCoordinator {
             stop,
         )
         .await
-        .map_err(|error| {
+        .inspect_err(|_| {
             self.note_wake_up_claim_reconcile_needed();
-            error
         })?;
 
         Ok(WorkerWakeUpClaimTurn {

@@ -128,6 +128,8 @@ import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, makeValueUnreadabl
 import {
   decodeEncodedValue,
   decodeSchemaBytes,
+  replySchemaTypeText,
+  schemaTypeText,
   encodeSchemaBytes,
   reviveCancelledStep,
   reviveDeclaredOrSystemError,
@@ -304,6 +306,21 @@ export class HorsiesSuspendSignal extends Error {
   constructor(message = "horsies durable wake-up suspended") {
     super(message);
     this.name = "HorsiesSuspendSignal";
+  }
+}
+
+/** A recorded value that does not decode into its declared type: the wake-up ends as `RECORD_UNREADABLE`. */
+export class UnreadableRecordSignal extends Error {
+  readonly record: string;
+  readonly declaredType: string;
+  override readonly cause: string;
+
+  constructor(record: string, declaredType: string, cause: string) {
+    super(`${record} (${declaredType}): ${cause}`);
+    this.name = "UnreadableRecordSignal";
+    this.record = record;
+    this.declaredType = declaredType;
+    this.cause = cause;
   }
 }
 
@@ -699,6 +716,24 @@ function decodedOrDefect<T>(decoded: SchemaResult<T>, subject: string, what: str
   return decoded.value;
 }
 
+/** The decoded recorded value. A value that does not decode into its declared type ends the wake-up as an
+ * unreadable record; it is never the code raise of the body. */
+function decodedOrUnreadable<T>(decoded: SchemaResult<T>, record: string, declaredType: string): T {
+  if (!decoded.ok) {
+    throw new UnreadableRecordSignal(record, declaredType, decoded.error.message);
+  }
+
+  return decoded.value;
+}
+
+function errorDataTypeText(code: string, declaredErrors: readonly AnyErrorDefinition[]): string {
+  const matched = declaredErrors.find((errDef) => errDef.code === code) as
+    | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
+    | undefined;
+
+  return matched?._dataSchema !== undefined ? schemaTypeText(matched._dataSchema) : `declared error ${code}`;
+}
+
 /** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
 /** The retry of an inline or a database step: by the stored options of its task, none when the task has no policy. */
 function stepRetryOfTask(task: {
@@ -887,7 +922,7 @@ export function decodeStepOutcome<O, E>(
         throw new HorsiesDefect("ctx.step", "step output was erased by value codec");
       }
 
-      return completed(decodedOrDefect(decodeSchemaBytes(outputSchema, raw.bytes), "ctx.step", "the stored output of a step"));
+      return completed(decodedOrUnreadable(decodeSchemaBytes(outputSchema, raw.bytes), "STEP_OUTCOME", schemaTypeText(outputSchema)));
     }
 
     case "failed": {
@@ -903,7 +938,7 @@ export function decodeStepOutcome<O, E>(
           const parsed = parseErrorData(plainData.bytes);
 
           if (!parsed.ok) {
-            throw new HorsiesDefect("ctx.step", `the stored error data of a step does not decode: ${parsed.error.message}`);
+            throw new UnreadableRecordSignal("STEP_OUTCOME", errorDataTypeText(ans.errorCode, declaredErrors), parsed.error.message);
           }
 
           parsedData = parsed.value;
@@ -911,10 +946,10 @@ export function decodeStepOutcome<O, E>(
       }
 
       // SAFETY: declared/system error union matches the validated error payload.
-      return decodedOrDefect(
+      return decodedOrUnreadable(
         reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? undefined, parsedData, declaredErrors, endedFactsOf(ans), ledger),
-        "ctx.step",
-        "the stored error data of a step",
+        "STEP_OUTCOME",
+        errorDataTypeText(ans.errorCode, declaredErrors),
       ) as StepOutcome<O, E>;
     }
 
@@ -1053,13 +1088,11 @@ function decodeChangeAnswer(
         return unwrapped.outcome;
       }
 
+      const declaredType = replySchemaTypeText(cm._schema);
       const reply = cm._schema === undefined ? decodeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes);
+      const value = decodedOrUnreadable(reply, "WAIT_ANSWER", declaredType);
 
-      if (!reply.ok) {
-        return notReadOf(makeValueUnreadable("WAIT_REPLY", reply.error), ledger, "ChangeOf.reply");
-      }
-
-      return makeOutcome("REPLIED", { value: reply.value }, undefined, "ChangeOf.reply");
+      return makeOutcome("REPLIED", { value }, undefined, "ChangeOf.reply");
     }
 
     case "observed":
@@ -1497,7 +1530,7 @@ function decodeSignalReceived(
   }
 
   const plainPayload = stripPlainHeader(sig.payload);
-  const decodedPayload = decodedOrDefect(decodeSchemaBytes(sigDef._payloadSchema, plainPayload), "ctx.wait", "the stored payload of a signal");
+  const decodedPayload = decodedOrUnreadable(decodeSchemaBytes(sigDef._payloadSchema, plainPayload), "WAIT_ANSWER", schemaTypeText(sigDef._payloadSchema));
 
   return Object.freeze({
     kind: "SIGNAL_RECEIVED" as const,
@@ -2233,6 +2266,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
+
     const pending: ChildPendingInternal<unknown, unknown> = {
       ...this.#makePending<unknown>(
         ans,

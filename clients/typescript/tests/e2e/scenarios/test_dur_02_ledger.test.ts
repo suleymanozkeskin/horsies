@@ -829,6 +829,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           const inlineNumbers = await helpers.stepNumbersOfKind(app, run, "INLINE_TASK");
           const dbNumbers = await helpers.stepNumbersOfKind(app, run, "DATABASE_STEP");
+
           const inlineDefinitions = [
             prog.computeFee,
             prog.quoteFx,
@@ -836,6 +837,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             prog.sign,
             prog.stamp,
           ];
+
           const dbDefinitions = [prog.postEntry, prog.rejectEntry, prog.flakyEntry, prog.badEntry];
 
           assert.equal(inlineNumbers.length, inlineDefinitions.length, JSON.stringify(inlineNumbers));

@@ -60,7 +60,7 @@ fn task_uuid(id: &TaskRunId) -> uuid::Uuid {
 
 fn workflow_id_of_json(text: &str) -> WorkflowRunId {
     text.parse::<WorkflowRunId>()
-        .unwrap_or_else(|cause| panic!("{text:?}: {cause:?}"))
+        .unwrap_or_else(|cause| panic!("workflow run id {text:?}: {cause}"))
 }
 
 fn web_state_name(state: &WorkflowRunStatus) -> &'static str {
@@ -331,6 +331,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         other => panic!("start obs04_graph: {other:?}"),
     };
     let run_uuid = workflow_uuid(run.id()).to_string();
+    let run_text = run.id().to_string();
 
     let active = wait_until(
         async || {
@@ -606,7 +607,6 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
                 .expect("a workflow run id")
         })
         .collect();
-    let run_text = run.id().to_string();
     // guarantee: O17
     assert!(
         listed_flow_ids.contains(&run_text.as_str()),

@@ -27,14 +27,14 @@ enum Color {
     Green,
 }
 
-fn round_trip<T>(value: T, json: &str)
+fn round_trip<T>(value: &T, json: &str)
 where
     T: Serialize + DeserializeOwned + PartialEq + Debug,
 {
-    let written = serde_json::to_string(&value).expect("the value encodes");
+    let written = serde_json::to_string(value).expect("the value encodes");
     assert_eq!(written, json);
     let read: T = serde_json::from_str(json).expect("the stored text reads back");
-    assert_eq!(read, value);
+    assert_eq!(&read, value);
 }
 
 fn refuses<T>(json: &str)
@@ -49,24 +49,24 @@ where
 
 #[test]
 fn every_supported_serde_kind_round_trips_through_its_wire_json() {
-    round_trip((), "null");
-    round_trip(false, "false");
-    round_trip(0_i64, "0");
-    round_trip(9_007_199_254_740_991_i64, "9007199254740991");
-    round_trip(1.5_f64, "1.5");
-    round_trip(String::from("héllo 😀"), "\"héllo 😀\"");
-    round_trip(vec![1_i64, 2, 3], "[1,2,3]");
-    round_trip(BTreeMap::from([(String::from("a"), 1_i64)]), "{\"a\":1}");
-    round_trip(Some(7_i64), "7");
-    round_trip(None::<i64>, "null");
+    round_trip(&(), "null");
+    round_trip(&false, "false");
+    round_trip(&0_i64, "0");
+    round_trip(&9_007_199_254_740_991_i64, "9007199254740991");
+    round_trip(&1.5_f64, "1.5");
+    round_trip(&String::from("héllo 😀"), "\"héllo 😀\"");
+    round_trip(&vec![1_i64, 2, 3], "[1,2,3]");
+    round_trip(&BTreeMap::from([(String::from("a"), 1_i64)]), "{\"a\":1}");
+    round_trip(&Some(7_i64), "7");
+    round_trip(&None::<i64>, "null");
     round_trip(
-        Record {
+        &Record {
             x: 1,
             name: String::from("a"),
         },
         "{\"x\":1,\"name\":\"a\"}",
     );
-    round_trip(Color::Red, "\"red\"");
+    round_trip(&Color::Red, "\"red\"");
 }
 
 #[test]

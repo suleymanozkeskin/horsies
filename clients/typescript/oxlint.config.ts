@@ -42,11 +42,13 @@ export default defineConfig({
       },
     },
     {
-      // Boundary codecs, schema validators, SQL driver adapters, graph input
-      // splitters, and N-API bridge converters validate unknown user/wire/driver
-      // values at the I/O boundary and narrow them with `typeof`.
+      // Boundary codecs, schema validators, the V8 call-site adapter, SQL driver
+      // adapters, graph input splitters, and N-API bridge converters validate
+      // unknown user/wire/driver values at the I/O boundary and narrow them with
+      // `typeof`.
       files: [
         "horsies/src/engine/schema.ts",
+        "horsies/src/engine/caller_site.ts",
         "horsies/src/engine/json_text.ts",
         "horsies/src/engine/value_kinds.ts",
         "horsies/src/engine/wire_convert.ts",

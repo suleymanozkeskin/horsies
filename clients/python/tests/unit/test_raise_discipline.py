@@ -47,6 +47,12 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'yet. A value cannot return through the frames of user code.',
     ),
     Boundary(
+        'core/durable.py',
+        '_decoded_or_unreadable',
+        'raises `_UnreadableRecord`: it unwinds the durable body to the wrapper, which reports the unreadable recorded '
+        'value through the wake-up end as RECORD_UNREADABLE. A value cannot return through the frames of user code.',
+    ),
+    Boundary(
         'core/codec.py',
         'NodeBindingPlaceholder.__getattr__',
         'raises `AttributeError` for a dunder name: `hasattr`, `copy` and `pickle` probe objects and need it.',

@@ -17,7 +17,7 @@ use horsies_core::host::{
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -413,9 +413,10 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
     match outcome {
         DurableStepOutcome::Succeeded(bytes) => match serde_json::from_slice::<T>(&bytes) {
             Ok(value) => Ok(value),
-            Err(cause) => crate::link::defect(
-                SUBJECT.to_owned(),
-                format!("the output of a step does not read as its type: {cause}"),
+            Err(cause) => crate::link::unreadable_record(
+                UnreadableRecord::StepOutcome,
+                std::any::type_name::<T>(),
+                format!("the stored output of a step does not decode: {cause}"),
             ),
         },
         DurableStepOutcome::Failed {
@@ -432,16 +433,18 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                 .transpose();
             let data = match data {
                 Ok(data) => data,
-                Err(cause) => crate::link::defect(
-                    SUBJECT.to_owned(),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::StepOutcome,
+                    std::any::type_name::<E>(),
                     format!("the data of the error `{error_code}` is no JSON: {cause}"),
                 ),
             };
             match crate::error_codec::decode_any_error_raw::<E>(&error_code, data.as_deref()) {
                 Ok(Some(declared)) => return Err(StepError::Failed(declared)),
                 Ok(None) => {}
-                Err(cause) => crate::link::defect(
-                    SUBJECT.to_owned(),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::StepOutcome,
+                    std::any::type_name::<E>(),
                     format!("the declared error `{error_code}` does not read: {cause}"),
                 ),
             }

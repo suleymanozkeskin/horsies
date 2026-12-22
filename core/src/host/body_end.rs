@@ -20,7 +20,7 @@ use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
     MoveDifference,
 };
-use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail};
+use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail, UnreadableRecord};
 
 /// The private token of a blocking body's suspend. A client library unwinds
 /// with it (`resume_unwind`); the core recognizes the type and ends the body
@@ -42,6 +42,20 @@ pub enum HostBodyEnd {
         error_type: BoundedText,
         message: BoundedText,
     },
+    /// A recorded value did not decode into its declared type. The core
+    /// names the run and the step of the last context call in the detail.
+    RecordUnreadable {
+        record: UnreadableRecord,
+        declared_type: BoundedText,
+        cause: BoundedText,
+    },
+}
+
+/// The run and the step that the subject of an unreadable record names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordUnreadablePlace {
+    pub workflow_run_id: uuid::Uuid,
+    pub step_seq: i32,
 }
 
 /// A failure of a context call that ends the wake-up whatever the body does
@@ -192,16 +206,39 @@ pub enum BodySeal {
 pub fn settle_by_seal(
     end: HostBodyEnd,
     seal: BodySeal,
+    place: RecordUnreadablePlace,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     match (end, seal) {
         (_, BodySeal::Failed(failure)) => Err(failure.into_error()),
+        (
+            HostBodyEnd::RecordUnreadable {
+                record,
+                declared_type,
+                cause,
+            },
+            BodySeal::Open | BodySeal::Suspended { .. },
+        ) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::record_unreadable(
+                record,
+                &format!(
+                    "run {} step {}: the stored value does not decode into its declared type {}: {}",
+                    place.workflow_run_id,
+                    place.step_seq,
+                    declared_type.as_str(),
+                    cause.as_str()
+                ),
+            ),
+        )),
         (HostBodyEnd::Returned(result), BodySeal::Open) => Ok(result),
         (
             HostBodyEnd::Returned(_) | HostBodyEnd::Raised { .. },
             BodySeal::Suspended { signal, .. },
         ) => Err(swallowed_by_return(&signal)),
         (
-            HostBodyEnd::Returned(_) | HostBodyEnd::Suspended | HostBodyEnd::Raised { .. },
+            HostBodyEnd::Returned(_)
+            | HostBodyEnd::Suspended
+            | HostBodyEnd::Raised { .. }
+            | HostBodyEnd::RecordUnreadable { .. },
             BodySeal::Stopped { step_seq },
         ) => Err(DurableBodyError::WakeUpTimeLimit { step_seq }),
         (HostBodyEnd::Suspended, BodySeal::Suspended { signal, swallowed }) => match swallowed {

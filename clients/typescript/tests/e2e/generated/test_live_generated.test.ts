@@ -11,22 +11,23 @@ import { runLiveCase } from "./live_driver.ts";
 import type { LivePlanJson, LivePlanText } from "./live_driver.ts";
 import { optionsFromEnvironment, runGeneratedBridge } from "./runner.ts";
 
-const PINNED_SEEDS: readonly (readonly [number, string])[] = [
-  [1322, "isolated"],
-  [48, "isolated"],
-  [119, "isolated"],
-  [12, "shared_async"],
-  [32, "shared_async"],
-  [93, "shared_async"],
-  [1523, "shared_thread"],
-  [1949, "shared_thread"],
-  [63, "shared_thread"],
-  [2400, "mixed"],
-  [34, "mixed"],
-  [41, "mixed"],
-];
+interface LivePin {
+  readonly mode: string;
+  readonly seed: number;
+}
 
 const TEST_TIMEOUT_MS = 20 * 60_000;
+
+function pinnedSeeds(options: ReturnType<typeof optionsFromEnvironment>): readonly LivePin[] {
+  const pinsPath = path.join(options.outDir, "live-pins.json");
+
+  mkdirSync(options.outDir, { recursive: true });
+  runGeneratedBridge(options, ["live-pins", "--out", pinsPath]);
+
+  const payload = JSON.parse(readFileSync(pinsPath, "utf8")) as { readonly pins: readonly LivePin[] };
+
+  return payload.pins;
+}
 
 function safeName(id: string): string {
   return id.replace(/[^A-Za-z0-9_.-]/g, "_");
@@ -36,19 +37,20 @@ test(
   "generated live: the pinned sample",
   async () => {
     const options = optionsFromEnvironment(process.env, process.cwd(), import.meta.dirname);
+    const pinnedSeedsList = pinnedSeeds(options);
 
     mkdirSync(options.outDir, { recursive: true });
     const plansPath = path.join(options.outDir, "live-plans.json");
     const args = ["live-plan", "--out", plansPath];
 
-    for (const [seed] of PINNED_SEEDS) {
-      args.push("--seed", String(seed));
+    for (const pinned of pinnedSeedsList) {
+      args.push("--seed", String(pinned.seed));
     }
 
     runGeneratedBridge(options, args);
     const payload = JSON.parse(readFileSync(plansPath, "utf8")) as { readonly plans: readonly LivePlanJson[] };
 
-    assert.equal(payload.plans.length, PINNED_SEEDS.length);
+    assert.equal(payload.plans.length, pinnedSeedsList.length);
 
     const observationsDir = path.join(options.outDir, "observations");
 
@@ -60,7 +62,7 @@ test(
 
     for (let index = 0; index < plans.length; index += 1) {
       const plan = plans[index];
-      const pinned = PINNED_SEEDS[index];
+      const pinned = pinnedSeedsList[index];
 
       assert.ok(plan !== undefined && pinned !== undefined);
 
@@ -71,7 +73,7 @@ test(
 
       const planText = plan as LivePlanText;
 
-      assert.equal(planText.mode, pinned[1], `live seed ${String(planText.seed)} mode`);
+      assert.equal(planText.mode, pinned.mode, `live seed ${String(planText.seed)} mode`);
 
       const parsed = parseCase(planText.case_text);
       const result = await runLiveCase(planText);

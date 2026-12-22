@@ -189,6 +189,7 @@ use ReceivedSignal
 use RecordBegun
 use RecordComputed
 use RecordSlot
+use RecordUnreadablePlace
 use RecordedEndRequest
 use RecordedLimit
 use RecordedRead

@@ -1,9 +1,11 @@
-//! Scenario OBS-04: a small graph and durable program read through the web UI JSON routes.
+//! Scenario OBS-04: a small graph and durable programs read through the web UI JSON routes.
 //!
 //! Graph `obs04_graph(label)` waits for the signal `obs04_go` at node `approval` (until 30 s), sleeps 1 s at node
 //! `nap`, runs the child durable function `obs04_child` at node `child`, and runs the task `obs04_step` at node
-//! `finish`. `obs04_child` runs one step of the same task. `obs04_bad` raises at once and quarantines with
-//! `WORKFLOW_CODE_RAISED` while it holds the one place of `obs04_limit`. `obs04_segment` fills its four-step segment.
+//! `finish`. `obs04_child` runs one step of the same task. `obs04_bad` raises at once, holds the one place of
+//! `obs04_limit`, and quarantines with `WORKFLOW_CODE_RAISED`. `obs04_segment` fills its four-step segment and
+//! completes. Graph `obs04_wait_bad` runs `obs04_bad` as its child at node `bad` and `obs04_step` at node
+//! `finish`, so the parent waits while the quarantined child holds its place.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -11,8 +13,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, NoError, RunLimit, RunStop, Signal, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull,
-    Worker, WorkflowContext, WorkflowRunId,
+    GraphRunRef, GraphSpec, NoError, RunLimit, RunStop, Signal, Task, TaskCall, TaskRunRef,
+    TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +58,7 @@ impl Task for ObsStep {
         TaskSpec::new(Execution::Shared, BODY_TIMEOUT)
     }
 
-    async fn run(attempt: Attempt, value: WorkIn) -> Result<WorkOut, AttemptStop<NoError>> {
-        let _attempt = attempt;
+    async fn run(_attempt: Attempt, value: WorkIn) -> Result<WorkOut, AttemptStop<NoError>> {
         Ok(WorkOut { label: value.label })
     }
 }
@@ -215,7 +216,7 @@ pub fn worker() -> Worker {
     mixed_worker_seats("obs04-worker", 1, 4)
 }
 
-pub type GraphRef = horsies::GraphRunRef<WorkIn, WorkOut>;
+pub type GraphRef = GraphRunRef<WorkIn, WorkOut>;
 pub type ChildRef = DurableRunRef<WorkIn, WorkOut, NoError>;
 pub type TaskRef = TaskRunRef<WorkIn, WorkOut, NoError>;
 

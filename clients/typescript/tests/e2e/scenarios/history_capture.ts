@@ -88,6 +88,7 @@ function waitJson(outcome: unknown): Record<string, unknown> {
   if (kind === "NOT_COMPLETED") {
     const reason = (outcome as { readonly reason?: { readonly kind?: unknown } }).reason;
     const reasonKind = typeof reason?.kind === "string" ? reason.kind : "";
+
     const end = reasonKind === "CANCELLED"
       ? "CANCELLED"
       : reasonKind === "DEADLINE_PASSED"
@@ -147,15 +148,19 @@ async function readLedger(url: string): Promise<LedgerCapture> {
     const starts = await client.query(
       "SELECT id, body, key, operation_key, attempt, fencing_token, pid, task_run_id FROM e2e_body_starts ORDER BY id",
     );
+
     const effects = await client.query(
       "SELECT effect, key, operation_key, attempt, fencing_token FROM e2e_effects ORDER BY effect, key",
     );
+
     const repeats = await client.query(
       "SELECT id, effect, key, operation_key, attempt, fencing_token FROM e2e_effect_repeats ORDER BY id",
     );
+
     const refusals = await client.query(
       "SELECT id, effect, key, operation_key, attempt, fencing_token FROM e2e_effect_refusals ORDER BY id",
     );
+
     const fences = await client.query("SELECT operation_key, fence FROM e2e_effect_fences ORDER BY operation_key");
 
     return {
@@ -294,6 +299,7 @@ export async function captureHistory(url: string, label: string): Promise<void> 
   const ledger = await readLedger(url);
   const { workflowRuns, taskRuns } = await readRuns(url);
   captureSequence += 1;
+
   const capture = {
     schema: 1,
     client: "typescript",
@@ -302,6 +308,7 @@ export async function captureHistory(url: string, label: string): Promise<void> 
     workflow_runs: workflowRuns,
     task_runs: taskRuns,
   };
+
   const targetPath = path.resolve(target);
 
   mkdirSync(path.dirname(targetPath), { recursive: true });

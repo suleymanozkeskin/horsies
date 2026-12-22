@@ -34,6 +34,7 @@ import {
   defineTask,
   err,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -705,7 +706,7 @@ export function program(): Program {
     const resumed = await app.resume(pauseRun, { reason: "surface: resume" });
     const resumeText = notAppliedText(resumed);
 
-    await app.cancel(pauseRun, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason: "cleanup" });
+    ignore(await app.cancel(pauseRun, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason: "cleanup" }));
     const failTarget = await app.start(surfaceVersioned1, { label: `${value.quarantine_run_id}:fail` });
 
     if (failTarget.kind !== "STARTED") {
@@ -732,12 +733,13 @@ export function program(): Program {
       case "EARLIER_END_REQUEST_KEPT":
         requestEndText = "EarlierEndRequestKept";
         break;
-      default:
+      case "NOT_APPLIED":
+      case "MAYBE_APPLIED":
         requestEndText = notAppliedText(requested);
         break;
     }
 
-    await app.cancel(endRun, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason: "cleanup" });
+    ignore(await app.cancel(endRun, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason: "cleanup" }));
     const parsedRun = WorkflowRunId.parse(value.quarantine_run_id);
 
     if (parsedRun.kind !== "OK") {

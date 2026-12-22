@@ -19,10 +19,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Check one whole history file against the history predicates.')
     parser.add_argument('history', type=Path)
     args = parser.parse_args(argv)
+    text = ''
+    failure: str | None = None
     try:
         text = args.history.read_text(encoding='utf-8')
     except OSError as error:
-        print(f'check: {error}', file=sys.stderr)
+        failure = str(error)
+    if failure is not None:
+        print(f'check: {failure}', file=sys.stderr)
         return 2
     records, bad_lines = parse_history_text(text)
     report = check_history(tuple(records))

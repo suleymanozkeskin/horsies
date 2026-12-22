@@ -265,7 +265,7 @@ async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenar
 
 
 async def wait_migrate_steps_ended(
-    app: horsies.AsyncHorsies, migrates: dict[str, Any], prog: Program
+    app: horsies.AsyncHorsies, migrates: dict[str, horsies.AnyWorkflowRunRef], prog: Program
 ) -> None:
     async def read() -> bool | None:
         for name, run in migrates.items():
@@ -279,8 +279,12 @@ async def wait_migrate_steps_ended(
 
 
 async def onboarding_children(
-    app: horsies.AsyncHorsies, prog: Program, root: Any, tenant: Tenant
-) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef, tenant: Tenant
+) -> tuple[
+    horsies.AnyWorkflowRunRef,
+    dict[str, horsies.AnyWorkflowRunRef],
+    dict[str, horsies.AnyWorkflowRunRef],
+]:
     provision = await child_run(app, root, 3, prog.provision, what='the run of the child graph provision')
     services = {
         name: await child_run(app, provision, f'svc_{name}', prog.configure_service, what=f'the run of svc_{name}')
@@ -290,8 +294,8 @@ async def onboarding_children(
 
 
 async def migration_runs(
-    app: horsies.AsyncHorsies, prog: Program, services: dict[str, Any]
-) -> dict[str, Any]:
+    app: horsies.AsyncHorsies, prog: Program, services: dict[str, horsies.AnyWorkflowRunRef]
+) -> dict[str, horsies.AnyWorkflowRunRef]:
     return {
         name: await child_run(app, run, 4, prog.migrate, what=f'the run of the migrate graph of {name}')
         for name, run in services.items()

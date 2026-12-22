@@ -22,6 +22,7 @@ import {
   FIRST_BUILD,
   FIXED_BUILD,
   INTAKE_QUEUE_NAME,
+  OUTPUT_CHANGED_BUILD,
   REORDERED_BUILD,
   program,
   type Claim,
@@ -589,6 +590,113 @@ async function cancelQuarantined(
 
   assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
 }
+
+describe("VER-02 a changed stored outcome type is reported by checkLive and quarantines RECORD_UNREADABLE", () => {
+  for (const mode of MODES) {
+    test(`ver_02_a_changed_stored_outcome_type_is_reported_by_check_live [${mode}]`, async () => {
+      await harness.withScenario("ver02_stored_outcome_check_live", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const changed = program(mode, OUTPUT_CHANGED_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          await harness.openApp(changed.definitions, url, async (appChanged) => {
+            const w1 = worker("build1", FIRST_BUILD);
+
+            await helpersH.liveWorkerId(app, w1.pid);
+            const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R7" }));
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              throw new Error(JSON.stringify(started));
+            }
+
+            const run = started.run;
+
+            await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R7 waiting for its decision" });
+            await helpers.waitBodyKeys(url, "assess", new Set(["R7"]));
+            await w1.terminate();
+            const w2 = worker("build6", OUTPUT_CHANGED_BUILD);
+
+            await helpersH.liveWorkerId(app, w2.pid);
+            const live = await appChanged.ops.checkLive();
+            const problems = live.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? live.problems : [];
+            const changedProblem = problems.find((problem) => problem.code === "STORED_OUTCOME_TYPE_CHANGED");
+
+            assert.ok(changedProblem !== undefined, JSON.stringify(live));
+            assert.equal(changedProblem.subject.text, "workflow ver02_claim_flow version 1 step ver02_assess");
+            const cancelled = await app.cancel(run, {
+              runningSteps: "STOP_RUNNING_STEPS",
+              reason: "scenario end",
+            });
+
+            assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+            const end = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+            assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+            await invariants.checkNoStuckRun(app);
+          });
+        });
+      });
+    }, 180_000);
+
+    test(`ver_02_a_changed_stored_outcome_type_quarantines_record_unreadable [${mode}]`, async () => {
+      await harness.withScenario("ver02_stored_outcome_unreadable", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const changed = program(mode, OUTPUT_CHANGED_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          const w1 = worker("build1", FIRST_BUILD);
+
+          await helpersH.liveWorkerId(app, w1.pid);
+          const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R7" }));
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const run = started.run;
+
+          await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R7 waiting for its decision" });
+          await helpers.waitBodyKeys(url, "assess", new Set(["R7"]));
+          await w1.terminate();
+          const w2 = worker("build6", OUTPUT_CHANGED_BUILD);
+
+          await helpersH.liveWorkerId(app, w2.pid);
+          const sent = await app.signal(run, Decision, { adjuster: "changed" }, { matchKey: "R7" });
+
+          assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+          const held = await helpersH.waitQuarantined(app, run, {
+            what: "R7 quarantined by the changed stored outcome type",
+          });
+
+          assert.equal(held.reason, "RECORD_UNREADABLE", JSON.stringify(held));
+          assert.ok(held.detail.includes("extra"), held.detail);
+          const cancelled = await app.cancel(run, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "scenario end",
+          });
+
+          assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+          const end = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+          assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+  }
+});
 
 describe("VER-02 body guards and the cancelled run quarantined while ending", () => {
   for (const mode of MODES) {

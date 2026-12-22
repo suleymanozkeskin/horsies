@@ -98,9 +98,11 @@ async function checkLoadEnd(
   await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
 
   const events = await invariants.history(app, run);
+
   const wakeUps = [...invariants.eventsOf(events, "WAKE_UP_ENDED_EVENT")].sort(
     (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
   );
+
   const generations = wakeUps.map((event) => event.generation);
 
   assert.equal(new Set(generations).size, wakeUps.length, `wake-ups repeat a generation: ${JSON.stringify(generations)}`);
@@ -225,6 +227,7 @@ describe("DUR-07 the wait_all load point of one thousand members", () => {
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.liveWorkerId(app, worker.pid);
+
         const started = await harness.whenRangeOpen(() =>
           app.start(prog.loadPoint, { members: MEMBER_COUNT, finish: false }),
         );
@@ -272,6 +275,7 @@ describe("DUR-07 the wait_all load point of one thousand members", () => {
           await harness.liveWorkerId(app, workers[0]!.pid),
           await harness.liveWorkerId(app, workers[1]!.pid),
         ];
+
         const started = await harness.whenRangeOpen(() =>
           app.start(prog.loadPoint, { members: MEMBER_COUNT, finish: true }),
         );
@@ -332,6 +336,7 @@ describe("DUR-07 the wait_all load point of one thousand members", () => {
         const survivorWorker = workerIds[1 - victimIndex];
 
         assert.ok(killedWorker !== undefined && survivorWorker !== undefined, "missing worker ids");
+
         const lostKeys = new Set(
           victimStarts.filter((start) => start.key !== "0").map((start) => start.key),
         );

@@ -5,7 +5,9 @@
 //! of the member reads the answer of the core through the kind that it is given, so the run, the token and the
 //! value name exist in one place.
 
-use horsies_core::host::{ChangeAnswer, ChangeMemberRefusal, ObservedFact, TaskEndOutcome};
+use horsies_core::host::{
+    ChangeAnswer, ChangeMemberRefusal, ObservedFact, TaskEndOutcome, UnreadableRecord,
+};
 use horsies_core::operations::reads::{ChangeSeen, ChangeToken as CoreChangeToken};
 use horsies_core::operations::wire::context::members::{RunLocationWire, SentSignalWire};
 use horsies_core::operations::wire::context::request_members::{
@@ -467,9 +469,10 @@ pub(crate) fn decode_reply<R: Value>(
             };
             match serde_json::from_slice::<R>(&plain) {
                 Ok(value) => Ok(crate::context::ReplyAnswer::Replied(value)),
-                Err(cause) => crate::link::defect(
-                    "ChangeOf::reply".to_owned(),
-                    format!("the reply does not read as its type: {cause}"),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::WaitAnswer,
+                    std::any::type_name::<R>(),
+                    format!("the stored reply does not decode: {cause}"),
                 ),
             }
         }

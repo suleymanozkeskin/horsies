@@ -228,6 +228,18 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
+    function: "decodeStepOutcome",
+    reason:
+      "throws `UnreadableRecordSignal`: it unwinds the durable body to the wrapper, which reports an unreadable recorded error data through the wake-up end as RECORD_UNREADABLE.",
+  },
+  {
+    file: "engine/context.ts",
+    function: "decodedOrUnreadable",
+    reason:
+      "throws `UnreadableRecordSignal`: it unwinds the durable body to the wrapper, which reports an unreadable recorded value through the wake-up end as RECORD_UNREADABLE.",
+  },
+  {
+    file: "engine/context.ts",
     function: "record",
     reason:
       "rethrows the error of the function `compute` of the user after the failure is recorded.",

@@ -149,6 +149,16 @@ fn owner_subject(owner: &StoredValueOwner) -> String {
         StoredValueOwner::WorkflowInput { name, version } => {
             format!("workflow {} version {} input", name.as_str(), version.get())
         }
+        StoredValueOwner::DurableStepOutcome {
+            function,
+            version,
+            step,
+        } => format!(
+            "workflow {} version {} step {}",
+            function.as_str(),
+            version.get(),
+            step.as_str()
+        ),
     }
 }
 
@@ -161,6 +171,9 @@ fn owner_location(owner: &StoredValueOwner, sites: &LiveSites<'_>) -> ProblemLoc
         | StoredValueOwner::WorkflowInput { name, version } => {
             sites.version(name.as_str(), version.get())
         }
+        StoredValueOwner::DurableStepOutcome {
+            function, version, ..
+        } => sites.version(function.as_str(), version.get()),
     }
 }
 
