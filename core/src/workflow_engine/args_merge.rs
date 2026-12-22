@@ -23,9 +23,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_text, object_members};
-use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::{END_JOIN_NOT_MET_CAP, ERROR_MESSAGE_MAXIMUM, STORED_VALUE_MAXIMUM};
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM,
@@ -134,13 +135,18 @@ pub struct StepErrorEnvelope {
 
 /// Encodes `(code, message, data_stored)` into the binary `"HSTE\x01"` layout
 /// shared with `horsies_end_task_run_batch`.
+///
+/// A message over [`ERROR_MESSAGE_MAXIMUM`] bytes is cut on a character
+/// boundary, as the end of a task run cuts it: the readers of a failed step or
+/// run take no longer message.
 pub fn encode_step_error_envelope(
     code: &str,
     message: Option<&str>,
     data_stored: Option<&[u8]>,
 ) -> Vec<u8> {
     let code_bytes = code.as_bytes();
-    let msg_bytes = message.map(str::as_bytes);
+    let stored_message = message.map(|text| truncate_utf8_to_bytes(text, ERROR_MESSAGE_MAXIMUM));
+    let msg_bytes = stored_message.as_deref().map(str::as_bytes);
     let capacity = STEP_ERROR_ENVELOPE_MAGIC.len()
         + 4
         + code_bytes.len()
@@ -1503,6 +1509,26 @@ mod tests {
             decoded_custom.data_stored.as_deref(),
             Some(custom_data.as_slice())
         );
+    }
+
+    #[test]
+    fn a_step_error_envelope_holds_a_message_up_to_its_bound_and_cuts_a_longer_one() {
+        let message_of = |given: &str| {
+            decode_step_error_envelope(&encode_step_error_envelope("BOOM", Some(given), None))
+                .expect("the envelope decodes")
+                .message
+                .expect("a message")
+        };
+        let at_the_bound = "m".repeat(ERROR_MESSAGE_MAXIMUM);
+        assert_eq!(message_of(&at_the_bound), at_the_bound);
+        let two_bytes_each = "é".repeat(ERROR_MESSAGE_MAXIMUM);
+        let cut = message_of(&format!("a{two_bytes_each}"));
+        assert_eq!(
+            cut.len(),
+            ERROR_MESSAGE_MAXIMUM - 1,
+            "no half character at the end"
+        );
+        assert!(cut.starts_with("aé"));
     }
 
     #[test]

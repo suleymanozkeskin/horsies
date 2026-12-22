@@ -485,7 +485,8 @@ impl WorkflowStepKind {
     }
 
     /// What the envelope of the outcome row of a succeeded step of this kind
-    /// holds.
+    /// holds, with the codec role under which the writer of this kind encodes
+    /// a stored value.
     pub const fn succeeded_envelope(self) -> SucceededEnvelope {
         match self {
             Self::QueuedTask
@@ -493,12 +494,12 @@ impl WorkflowStepKind {
             | Self::DatabaseTask
             | Self::ChildWorkflow
             | Self::Sleep
-            | Self::SignalWait
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
             | Self::StopSteps
-            | Self::Join => SucceededEnvelope::StoredValue,
+            | Self::Join => SucceededEnvelope::StoredValue(CodecRole::Output),
+            Self::SignalWait => SucceededEnvelope::StoredValue(CodecRole::SignalPayload),
+            Self::PublishedValue => SucceededEnvelope::StoredValue(CodecRole::PublishedValue),
+            Self::RecordedValue => SucceededEnvelope::StoredValue(CodecRole::RecordedValue),
+            Self::SignalReply => SucceededEnvelope::StoredValue(CodecRole::Reply),
             Self::RecordedCommand
             | Self::RecordedRead
             | Self::SignalOrStart
@@ -515,8 +516,8 @@ impl WorkflowStepKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SucceededEnvelope {
     /// A stored value: a codec header byte, then the value. The step reads it
-    /// through the value codec.
-    StoredValue,
+    /// through the value codec under this role.
+    StoredValue(CodecRole),
     /// The answer of a recorded call or a recorded wait: a form that the
     /// journal of the run defines (a JSON record, an `HJR1` or an `HWA2`
     /// frame). It carries no codec header, so the step read does not decode it
@@ -2922,11 +2923,9 @@ fn decode_workflow_step_row(
                     })
                 })?;
                 match kind.succeeded_envelope() {
-                    SucceededEnvelope::StoredValue => {
-                        let ctx = CodecContext::new(
-                            CodecRole::Output,
-                            CodecRoot::workflow_run(root_workflow_run_id),
-                        );
+                    SucceededEnvelope::StoredValue(role) => {
+                        let ctx =
+                            CodecContext::new(role, CodecRoot::workflow_run(root_workflow_run_id));
                         let value = decode_value_with_erasure(codec, &raw, &ctx)?;
                         Some(WorkflowStepOutcomeRead::Succeeded { value })
                     }

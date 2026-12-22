@@ -1,4 +1,5 @@
-//! Live PostgreSQL tests of the codec root of stored values on real runs.
+//! Live PostgreSQL tests of the codec root and the codec role of stored values
+//! on real runs.
 //!
 //! The rule is [`crate::core::value_codec::value_tree_root`]: every value of a
 //! run tree is encoded under the root of the tree, so erasing the key of that
@@ -10,7 +11,7 @@
 //! It answers `None` (the key is destroyed) for an erased root. A value that a
 //! reader decodes with another root than the writer's decodes to a marker, so
 //! a wrong root is a failed read and a value that survives an erasure is a
-//! failed erasure.
+//! failed erasure. [`RoleKeyCodec`] does the same with the role.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,18 +23,26 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
+use crate::broker::workflow_reads::{
+    SucceededEnvelope, WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepsReadOutcome,
+};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::{DecodedValue, TaskReadOutcome, TaskRunLifecycleState};
 use crate::core::history::rerun::{rerun_task, TaskRerunAnswer, TaskRerunRequest};
-use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyResult, DurableRunOptions, DurableTurnOutcome,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begin_wake_up_of};
 use crate::workflow_engine::port_tests::support::{
     plain_stored, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
 const WRONG_ROOT_MARKER: &[u8] = b"decoded-with-another-root";
+const WRONG_ROLE_MARKER: &[u8] = b"decoded-with-another-role";
 
 /// Frames a value with its root. Destroyed roots answer `None`.
 #[derive(Default)]
@@ -70,6 +79,27 @@ impl ValueCodec for TreeKeyCodec {
         match data.strip_prefix(prefix.as_slice()) {
             Some(plain) => Some(plain.to_vec()),
             None => Some(WRONG_ROOT_MARKER.to_vec()),
+        }
+    }
+}
+
+/// Frames a value with its role.
+struct RoleKeyCodec;
+
+impl ValueCodec for RoleKeyCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mut framed = context.role.as_str().as_bytes().to_vec();
+        framed.push(b':');
+        framed.extend_from_slice(data);
+        framed
+    }
+
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let mut prefix = context.role.as_str().as_bytes().to_vec();
+        prefix.push(b':');
+        match data.strip_prefix(prefix.as_slice()) {
+            Some(plain) => Some(plain.to_vec()),
+            None => Some(WRONG_ROLE_MARKER.to_vec()),
         }
     }
 }
@@ -344,4 +374,73 @@ async fn the_values_of_a_rerun_read_as_erased_after_the_erasure_of_its_chain_roo
     };
     assert!(matches!(erased_input.input, DecodedValue::Erased(_)));
     h.teardown().await;
+}
+
+/// The read of the steps of a durable run decodes a recorded value and a
+/// published value under the role that their writers gave to the codec.
+#[tokio::test]
+async fn the_steps_of_a_durable_run_read_each_value_under_the_role_of_its_writer() {
+    let config = HarnessConfig::default()
+        .with_workflow(durable_spec("dur.values").with_published_value("status"));
+    let h = GraphTestHarness::new(config).await;
+    let run = h
+        .start_graph_with_codec("dur.values", 1, b"{}", Some(&RoleKeyCodec))
+        .await;
+    let begun = try_begin_wake_up_of(&h, "dur.values")
+        .await
+        .expect("a wake-up is due");
+    let mut options = DurableRunOptions::for_test_url(h.db.url());
+    options.codec = Arc::new(RoleKeyCodec);
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        |ctx| {
+            Box::pin(async move {
+                let _recorded = ctx.record(|| b"\"recorded\"".to_vec()).await?;
+                let _published = ctx.publish("status", b"\"published\"").await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{report:?}"
+    );
+    let WorkflowStepsReadOutcome::Found(steps) = h.read_steps(run, Some(&RoleKeyCodec)).await
+    else {
+        panic!("the steps of run {run} were not found");
+    };
+    let values: Vec<Option<WorkflowStepOutcomeRead>> =
+        steps.into_iter().map(|step| step.outcome).collect();
+    let succeeded = |plain: &[u8]| {
+        Some(WorkflowStepOutcomeRead::Succeeded {
+            value: DecodedValue::Decoded(plain.to_vec()),
+        })
+    };
+    assert_eq!(
+        values,
+        vec![succeeded(b"\"recorded\""), succeeded(b"\"published\"")]
+    );
+    h.teardown().await;
+}
+
+/// The role of the stored value of each kind of step that is not an output.
+#[test]
+fn the_kinds_with_a_role_of_their_own_name_it() {
+    for (kind, role) in [
+        (WorkflowStepKind::SignalWait, CodecRole::SignalPayload),
+        (WorkflowStepKind::PublishedValue, CodecRole::PublishedValue),
+        (WorkflowStepKind::RecordedValue, CodecRole::RecordedValue),
+        (WorkflowStepKind::SignalReply, CodecRole::Reply),
+        (WorkflowStepKind::QueuedTask, CodecRole::Output),
+    ] {
+        assert_eq!(
+            kind.succeeded_envelope(),
+            SucceededEnvelope::StoredValue(role)
+        );
+    }
 }

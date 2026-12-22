@@ -4162,8 +4162,6 @@ impl DurableContext {
                 step_seq,
                 task_run_id,
                 error_code,
-                error_message,
-                error_data,
                 stored_envelope,
                 ended_at,
                 ended_rank,
@@ -4195,19 +4193,12 @@ impl DurableContext {
                     step_seq,
                     outcome_kind: 2,
                     error_code_id: None,
-                    error_code: Some(error_code.clone()),
+                    error_code: Some(error_code),
                     envelope: Some(stored_envelope),
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
-                Ok(DurableStepOutcome::Failed {
-                    error_code,
-                    error_message,
-                    error_data,
-                    ended_at: Some(ended_at),
-                    deadline_cause,
-                })
+                self.recorded_step_outcome(step_seq)
             }
             InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
@@ -4409,8 +4400,6 @@ impl DurableContext {
                 step_seq,
                 task_run_id,
                 error_code,
-                error_message,
-                error_data,
                 stored_envelope,
                 ended_at,
                 ended_rank,
@@ -4442,19 +4431,12 @@ impl DurableContext {
                     step_seq,
                     outcome_kind: 2,
                     error_code_id: None,
-                    error_code: Some(error_code.clone()),
+                    error_code: Some(error_code),
                     envelope: Some(stored_envelope),
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
-                Ok(DurableStepOutcome::Failed {
-                    error_code,
-                    error_message,
-                    error_data,
-                    ended_at: Some(ended_at),
-                    deadline_cause,
-                })
+                self.recorded_step_outcome(step_seq)
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
@@ -4710,6 +4692,23 @@ impl DurableContext {
             Ok(replayed @ ReplayDecision::Replayed(_)) => Ok(replayed),
             Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
         }
+    }
+
+    /// The outcome of the ended step `step_seq` as its record gives it. The
+    /// record of a failure can hold less than the body raised (a cut message,
+    /// no data over the stored value limit), so the first run of the body reads
+    /// the record too: it gets the outcome that each replay gets.
+    ///
+    /// Errors: a record that cannot be read quarantines the run.
+    fn recorded_step_outcome(&self, step_seq: i32) -> Result<DurableStepOutcome, DurableBodyError> {
+        self.cursor
+            .decode_outcome(
+                step_seq,
+                self.codec.as_ref(),
+                self.root_workflow_run_id,
+                CodecRole::Output,
+            )
+            .map_err(|mismatch| self.replay_mismatch_error(mismatch))
     }
 
     /// The body error of a replay mismatch: the quarantine with its detail.
