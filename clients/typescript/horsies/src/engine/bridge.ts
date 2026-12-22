@@ -4,7 +4,7 @@
 
 import { loadAddon } from "../native/load.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
-import { thrownFacts } from "../native/call/thrown-facts.ts";
+import { thrownFacts } from "../thrown-facts.ts";
 import type { PanicRule } from "../thrown-errors.ts";
 import { HorsiesDefect } from "./results.ts";
 

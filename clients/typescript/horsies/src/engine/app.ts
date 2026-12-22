@@ -16,7 +16,7 @@ import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
-import { readThrown } from "../native/call/thrown-facts.ts";
+import { readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";

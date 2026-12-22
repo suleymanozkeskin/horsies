@@ -28,7 +28,7 @@ import { asSchemaInternal, encodeSchemaBytes, fromWireJsonValue, schemaOk } from
 import type { SchemaResult } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
-import { readThrown } from "../native/call/thrown-facts.ts";
+import { readThrown } from "../thrown-facts.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";

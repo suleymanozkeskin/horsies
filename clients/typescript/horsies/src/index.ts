@@ -821,7 +821,6 @@ export type {
   SignalWaitEndFailure,
   SignalWaitEndReason,
   SignalWaitNode,
-  SignalWaitStepReadEnd,
   Signaled,
   SignaledOpenRun,
   Signature,

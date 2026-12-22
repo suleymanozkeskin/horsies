@@ -3,7 +3,7 @@
 
 import { inspect } from "node:util";
 
-import { thrownText } from "../native/call/thrown-facts.ts";
+import { thrownText } from "../thrown-facts.ts";
 import type { NativeLoopOccupant } from "./bridge.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "./ids.ts";
 

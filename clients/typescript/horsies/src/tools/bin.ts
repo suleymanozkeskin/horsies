@@ -12,7 +12,7 @@ import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
-import { thrownText } from "../native/call/thrown-facts.ts";
+import { thrownText } from "../thrown-facts.ts";
 import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
 import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";

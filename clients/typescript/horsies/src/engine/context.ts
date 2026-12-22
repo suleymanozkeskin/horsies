@@ -97,7 +97,7 @@ import type {
   CtxWaitFirstReqMembersItemChangeMember,
 } from "../_catalog/wire_context.ts";
 import type { WireCall } from "../_catalog/wire_common.ts";
-import { readThrown, thrownText } from "../native/call/thrown-facts.ts";
+import { readThrown, thrownText } from "../thrown-facts.ts";
 import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreDurableContext, NativeWireReply } from "./bridge.ts";
 import type {
