@@ -25,9 +25,12 @@
 //!    the session when the body goes on. The request takes no connection of a
 //!    pool: the steps of a child can hold every connection that it has. Each
 //!    statement of the body is a unit of database work of its own: between two
-//!    of them the body runs for any time.
+//!    of them the body runs for any time. The last one is the engine's: it
+//!    checks the deferred constraints of a body that returned, so a constraint
+//!    that the body broke is a failure of the body, not of the commit.
 //! 4. **End** (by how the body ended), a unit of database work with its own
-//!    deadline, as the open:
+//!    deadline, as the open, in the role and with the bounds of the engine
+//!    (a `SET LOCAL ROLE` of the body holds for its own statements only):
 //!    - it returned: the output, the attempt's end, the step's end, its
 //!      outcome and its hook runs commit with the user's writes;
 //!    - it raised its own error (a declared error, an unhandled error, a
@@ -35,7 +38,9 @@
 //!      user's writes roll back to the savepoint, and the same transaction
 //!      writes the failure (seat end 19, or 9 with `TASK_TIMEOUT`): the
 //!      step's end, or a superseded attempt row when the retry policy names
-//!      the code and attempts are left (the step stays started);
+//!      the code and attempts are left (the step stays started). The row of
+//!      the task run holds the count of the attempts, and the row of the step
+//!      its hooks, both from the first attempt;
 //!    - the wake-up's time limit or its cancel stopped it, or the
 //!      transaction was lost (a lost connection, a transient abort): nothing
 //!      commits, no attempt is used, and the next wake-up runs the step
@@ -63,6 +68,7 @@ use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -110,7 +116,9 @@ use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
-use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plan_in;
+use crate::workflow_engine::durable::step_hooks::{
+    read_declared_step_hook_plan_in, read_step_hook_plan_in,
+};
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     lookup_error_code_id_in, DurableBodyError, DurableStepMetadata,
@@ -202,6 +210,21 @@ const SAVEPOINT_NAME: &str = "horsies_db_step_body";
 static ROLLBACK_SAVEPOINT_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_rollback_savepoint",
     "ROLLBACK TO SAVEPOINT horsies_db_step_body",
+);
+
+/// The last statement of a body that returned: it checks the deferred
+/// constraints that the writes of the body broke. Else the commit of the step
+/// would check them, when no failure of the body can be written any more.
+static CHECK_DEFERRED_CONSTRAINTS_SCRIPT: SqlScript = SqlScript::new(
+    "durable_db_step_check_deferred_constraints",
+    "SET CONSTRAINTS ALL IMMEDIATE",
+);
+
+/// The role and the bounds of the engine's own statements, after the body: a
+/// `SET LOCAL ROLE` of the body would hold until the commit.
+static RESTORE_ENGINE_SESSION_SCRIPT: SqlScript = SqlScript::new(
+    "durable_db_step_restore_engine_session",
+    "RESET ROLE; SET LOCAL statement_timeout = '30000ms'; SET LOCAL lock_timeout = '10000ms'",
 );
 
 // ---------------------------------------------------------------------------
@@ -1023,11 +1046,12 @@ async fn open_attempt_in(
     if let Some(retry_due_at) = before.retry_due_at.filter(|due| *due > before.db_now) {
         return Ok(AttemptOpening::Closed(AttemptEnd::NotDue { retry_due_at }));
     }
-    let hooks = lock_database_step_hooks_in(tx, call.log, req, deadline).await?;
+    let attempt = before.attempts.saturating_add(1);
+    let hooks = lock_step_hooks_in(tx, call, step, attempt, deadline).await?;
     Ok(AttemptOpening::Open(OpenAttempt {
         backend_pid,
         began_at: before.db_now.max(req.wake_up_claimed_at),
-        attempt: before.attempts.saturating_add(1),
+        attempt,
         next_rank,
         hooks,
     }))
@@ -1224,8 +1248,9 @@ async fn enter_body_scope_in(
     create_savepoint(tx, log, deadline).await
 }
 
-/// Runs the body of one attempt with the watchdog armed at its budget, and
-/// classifies how it ended, all in the phase of the code of the step. A cancel
+/// Runs the body of one attempt with the watchdog armed at its budget, checks
+/// the deferred constraints of a body that returned, and classifies how it
+/// ended, all in the phase of the code of the step. A cancel
 /// request that the watchdog sent stays a late cancel of `tx`: it can still
 /// come.
 async fn run_body_in<F>(
@@ -1265,6 +1290,19 @@ where
             ids: call.target.ids,
         };
         body(step_tx).await
+    };
+    let result = match (result, watchdog.fired.read()) {
+        (Ok(output), WatchdogFire::NotFired) => {
+            let unit = WorkDeadline::database_step_body(Duration::from_millis(budget.millis));
+            call.log.log_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT);
+            tx.run_script(&CHECK_DEFERRED_CONSTRAINTS_SCRIPT, unit)
+                .await
+                .map(|()| output)
+                .map_err(DatabaseStepBodyError::Sql)
+        }
+        (ended, WatchdogFire::NotFired | WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit) => {
+            ended
+        }
     };
     let ran = started.elapsed();
     let watched = watchdog.disarm_and_join().await;
@@ -1634,12 +1672,16 @@ async fn end_attempt(
             ))
         }
         BodyEnd::Returned(output) => end_returned(tx, call, step, open, output, deadline).await,
-        BodyEnd::Failed(failure) => end_failed(tx, call, step, open, failure, deadline).await,
+        BodyEnd::Failed(failure) => {
+            let retry = &call.req.config.retry;
+            let then = retry.after_failure(open.attempt, failure.error_code.as_str());
+            end_failed(tx, call, step, open, failure, then, deadline).await
+        }
     }
 }
 
 /// The body returned: its output, stored; an output above the stored value
-/// limit is the attempt's failure `RESULT_TOO_LARGE`.
+/// limit fails the step with `RESULT_TOO_LARGE`, which no policy retries.
 async fn end_returned(
     mut tx: Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1664,7 +1706,8 @@ async fn end_returned(
                 )),
                 error_data: None,
             };
-            return end_failed(tx, call, step, open, failure, deadline).await;
+            let then = AfterFailure::EndStep;
+            return end_failed(tx, call, step, open, failure, then, deadline).await;
         }
         Err(error) => {
             roll_back_attempt(tx, deadline).await;
@@ -1700,7 +1743,7 @@ async fn write_success_in(
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, DurableBodyError> {
     release_savepoint(tx, call.log, deadline).await?;
-    restore_engine_local_timeouts(tx, call.log, deadline).await?;
+    restore_engine_session(tx, call.log, deadline).await?;
     let ended =
         end_attempt_row_in(tx, call, step, open, AttemptRowEnd::Completed, deadline).await?;
     let end = StepEndWrite {
@@ -1733,9 +1776,9 @@ enum WrittenFailure {
 }
 
 /// The body failed: its writes roll back to the savepoint, and the same
-/// transaction writes the attempt's failure, a retry when the policy names
-/// its code and attempts are left, else the step's failed end. A savepoint
-/// that does not roll back loses the transaction.
+/// transaction writes the attempt's failure, a retry when `then` asks for one
+/// and attempts are left, else the step's failed end. A savepoint that does not
+/// roll back loses the transaction.
 ///
 /// A cancel request of the watchdog that comes late ends one statement of this
 /// write. The write then starts again from the savepoint: one request ends one
@@ -1746,6 +1789,7 @@ async fn end_failed(
     step: &PreparedStep,
     open: &OpenAttempt,
     failure: AttemptFailure,
+    then: AfterFailure,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     let error_data = match stored_error_data(call, failure.error_data.as_deref()) {
@@ -1755,11 +1799,10 @@ async fn end_failed(
             return Err(error);
         }
     };
-    let retry = &call.req.config.retry;
     let end = FailedEnd {
         failure: &failure,
         error_data: error_data.as_deref(),
-        then: retry.after_failure(open.attempt, failure.error_code.as_str()),
+        then,
     };
     let first = write_failed_end_in(&mut tx, call, step, open, &end, deadline).await;
     let written = match first {
@@ -1802,9 +1845,13 @@ fn is_ended_by_a_late_cancel(error: &DurableBodyError, late_cancel: LateCancel) 
 }
 
 /// Writes the failed end of the attempt after its savepoint: the body's writes
-/// roll back, the engine's bounds come back, then the retry or the failed end
-/// of the step. The savepoint stays until the commit, so a second call after a
-/// failed statement undoes the first one.
+/// roll back, the engine's session comes back, then the end of the attempt, and
+/// the started step or the failed end of the step. The savepoint stays until
+/// the commit, so a second call after a failed statement undoes the first one.
+///
+/// The row of the task run holds the attempts of the step from its first one, so
+/// the end of the attempt answers whether a retry follows. A policy that a
+/// deploy changed between two attempts gives no attempt more.
 async fn write_failed_end_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1814,28 +1861,46 @@ async fn write_failed_end_in(
     deadline: WorkDeadline,
 ) -> Result<WrittenFailure, DurableBodyError> {
     undo_body_in(tx, call.log, deadline).await?;
-    let failed = |retry: Option<Duration>| AttemptRowEnd::Failed {
-        failure: end.failure,
+    let failure = end.failure;
+    // The end statement takes registered codes only: the code is registered on
+    // its first use, as every step end does.
+    let error_code_id =
+        lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
+    let row_end = AttemptRowEnd::Failed {
+        failure,
         error_data: end.error_data,
-        retry,
+        retry: match end.then {
+            AfterFailure::RetryAfter(delay) => Some(delay),
+            AfterFailure::EndStep => None,
+        },
     };
-    match end.then {
-        AfterFailure::RetryAfter(delay) => {
-            let row_end = failed(Some(delay));
-            let retry_due_at = write_retry_in(tx, call, step, open, row_end, deadline).await?;
-            Ok(WrittenFailure::RetryDueAt(retry_due_at))
+    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
+    if let Some(retry_due_at) = ended.retry_due_at {
+        if open.attempt == 1 {
+            insert_started_step_in(tx, call, step, open.began_at, deadline).await?;
         }
-        AfterFailure::EndStep => {
-            let row_end = failed(None);
-            let (ended_at, envelope) =
-                write_final_failure_in(tx, call, step, open, row_end, deadline).await?;
-            Ok(WrittenFailure::StepEnded { ended_at, envelope })
-        }
+        return Ok(WrittenFailure::RetryDueAt(retry_due_at));
     }
+    let envelope = encode_step_error_envelope(
+        failure.error_code.as_str(),
+        failure.error_message.as_deref(),
+        end.error_data,
+    );
+    let step_end = StepEndWrite {
+        state: StepEndState::Failed,
+        ended_at: ended.ended_at,
+        error_code_id: Some(error_code_id),
+        envelope: &envelope,
+    };
+    write_step_end_in(tx, call, step, open, &step_end, deadline).await?;
+    Ok(WrittenFailure::StepEnded {
+        ended_at: ended.ended_at,
+        envelope,
+    })
 }
 
 /// Rolls the body's writes back to its savepoint, which stays, and puts the
-/// engine's bounds back.
+/// engine's session back.
 async fn undo_body_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1845,7 +1910,7 @@ async fn undo_body_in(
     tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_SCRIPT, deadline)
         .await
         .map_err(BrokerError::from)?;
-    restore_engine_local_timeouts(tx, log, deadline).await
+    restore_engine_session(tx, log, deadline).await
 }
 
 /// The stored form of a failure's error data. Data above the stored value
@@ -1873,73 +1938,6 @@ fn stored_error_data(
             ),
         )),
     }
-}
-
-/// Writes a failed attempt whose retry is due later: the task run at the
-/// first attempt, the superseded attempt row, and, at the first attempt,
-/// the started step (it has not ended: no hook). Gives the retry's due time.
-async fn write_retry_in(
-    tx: &mut Transaction<'_>,
-    call: &DatabaseStepCall<'_>,
-    step: &PreparedStep,
-    open: &OpenAttempt,
-    row_end: AttemptRowEnd<'_>,
-    deadline: WorkDeadline,
-) -> Result<DateTime<Utc>, DurableBodyError> {
-    if let AttemptRowEnd::Failed { failure, .. } = &row_end {
-        // The end statement takes registered codes only: the code is
-        // registered on its first use, as every step end does.
-        let _code_id = lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
-    }
-    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
-    let Some(retry_due_at) = ended.retry_due_at else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the retried attempt {} of database step {} has no retry due time",
-            open.attempt, call.req.step_seq
-        ))
-        .into());
-    };
-    if open.attempt == 1 {
-        insert_started_step_in(tx, call, step, open.began_at, deadline).await?;
-    }
-    Ok(retry_due_at)
-}
-
-/// Writes the failed end of the step: the attempt's end, the step's end
-/// with its error envelope, its counters and its hooks. Gives the end time
-/// and the envelope.
-async fn write_final_failure_in(
-    tx: &mut Transaction<'_>,
-    call: &DatabaseStepCall<'_>,
-    step: &PreparedStep,
-    open: &OpenAttempt,
-    row_end: AttemptRowEnd<'_>,
-    deadline: WorkDeadline,
-) -> Result<(DateTime<Utc>, Vec<u8>), DurableBodyError> {
-    let AttemptRowEnd::Failed {
-        failure,
-        error_data,
-        ..
-    } = &row_end
-    else {
-        unreachable!("the final failure of a database step writes a failed attempt end");
-    };
-    let envelope = encode_step_error_envelope(
-        failure.error_code.as_str(),
-        failure.error_message.as_deref(),
-        *error_data,
-    );
-    let error_code_id =
-        lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
-    let ended = end_attempt_row_in(tx, call, step, open, row_end, deadline).await?;
-    let end = StepEndWrite {
-        state: StepEndState::Failed,
-        ended_at: ended.ended_at,
-        error_code_id: Some(error_code_id),
-        envelope: &envelope,
-    };
-    write_step_end_in(tx, call, step, open, &end, deadline).await?;
-    Ok((ended.ended_at, envelope))
 }
 
 /// How an attempt's row ends.
@@ -2429,18 +2427,32 @@ async fn count_step_end_in(
 // Internal SQL helpers
 // ---------------------------------------------------------------------------
 
-async fn lock_database_step_hooks_in(
+/// The hooks that the end of attempt `attempt` of the step starts, with the
+/// locks of their limit keys taken. The first attempt writes the step row with
+/// the hooks of the call. A later one takes the list of that row: a deploy that
+/// changes the hooks of a call changes new steps only.
+async fn lock_step_hooks_in(
     tx: &mut Transaction<'_>,
-    log: StatementLog,
-    req: &DatabaseStepRequest,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    attempt: i16,
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
+    let (req, log) = (call.req, call.log);
     let run = WorkflowRunLocation {
         workflow_run_id: req.workflow_run_id,
         retention_class_id: req.retention_class_id,
     };
-    let declared = (req.step_seq, &req.end_hooks);
-    let plan = read_declared_step_hook_plan_in(tx, log, run, declared, deadline).await?;
+    let plan = match attempt {
+        1 => {
+            let declared = (req.step_seq, &req.end_hooks);
+            read_declared_step_hook_plan_in(tx, log, run, declared, deadline).await?
+        }
+        _later => {
+            let this_step = BTreeSet::from([req.step_seq]);
+            read_step_hook_plan_in(tx, log, &step.steps_leaf, run, &this_step, deadline).await?
+        }
+    };
     plan.lock_limit_keys_in(tx, log, deadline).await?;
     Ok(plan)
 }
@@ -2477,32 +2489,16 @@ async fn apply_local_timeouts(
     Ok(())
 }
 
-async fn restore_engine_local_timeouts(
+/// Puts the role and the bounds of the engine's own statements back.
+async fn restore_engine_session(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_restore_stmt_timeout",
-        "SET LOCAL statement_timeout = '30000ms'",
-        &[],
-        &[],
-        deadline,
-    )
-    .await?;
-    execute_unnamed_in(
-        tx,
-        log,
-        "durable_db_step_restore_lock_timeout",
-        "SET LOCAL lock_timeout = '10000ms'",
-        &[],
-        &[],
-        deadline,
-    )
-    .await?;
-    Ok(())
+    log.log_script(&RESTORE_ENGINE_SESSION_SCRIPT);
+    tx.run_script(&RESTORE_ENGINE_SESSION_SCRIPT, deadline)
+        .await
+        .map_err(BrokerError::from)
 }
 
 async fn create_savepoint(
