@@ -13,6 +13,8 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -200,11 +202,14 @@ pub(crate) struct WorkerFacts {
 }
 
 /// The workers, by worker id, with the database time of the read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct WorkerFactsRead {
     pub workers: Vec<WorkerFacts>,
     #[serde(serialize_with = "utc")]
     pub database_time: DateTime<Utc>,
+    /// How long the web server waited for the answer to the read of the clock,
+    /// with the checkout of its connection.
+    pub database_round_trip_ms: f64,
 }
 
 /// Whether the list holds the workers that the reaper declared dead.
@@ -265,6 +270,7 @@ pub(crate) fn worker_facts_view(
     read: &ops::WorkerFactsRead,
     dead: DeadWorkers,
     database_time: DateTime<Utc>,
+    database_round_trip: Duration,
 ) -> WorkerFactsRead {
     let mut workers: Vec<WorkerFacts> = read
         .workers
@@ -291,6 +297,7 @@ pub(crate) fn worker_facts_view(
     WorkerFactsRead {
         workers,
         database_time,
+        database_round_trip_ms: database_round_trip.as_secs_f64() * 1_000.0,
     }
 }
 
@@ -344,6 +351,8 @@ pub(crate) async fn list_run_limit_names(
 mod tests {
     use super::*;
     use crate::core::python_text::pydantic_json_utc;
+
+    const ROUND_TRIP: Duration = Duration::from_micros(800);
 
     /// When the drain clock of the draining child of the test snapshot
     /// started, in seconds after the base time of [`at`].
@@ -399,11 +408,11 @@ mod tests {
                 ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
             ],
         };
-        let left = worker_facts_view(&read, DeadWorkers::Left, at);
+        let left = worker_facts_view(&read, DeadWorkers::Left, at, ROUND_TRIP);
         assert_eq!(left.workers.len(), 1);
         assert_eq!(left.workers[0].worker_id, 1);
         assert!(left.workers[0].snapshot.is_none());
-        let included = worker_facts_view(&read, DeadWorkers::Included, at);
+        let included = worker_facts_view(&read, DeadWorkers::Included, at, ROUND_TRIP);
         let ids: Vec<i32> = included.workers.iter().map(|w| w.worker_id).collect();
         assert_eq!(ids, vec![1, 2]);
     }
@@ -466,7 +475,7 @@ mod tests {
     fn worker_list_ages_are_measured_to_the_read_time() {
         let read_at = at(20);
 
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at);
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at, ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         assert_eq!(view.database_time, read_at);
@@ -485,7 +494,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_profile_of_each_worker() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];
@@ -505,8 +514,13 @@ mod tests {
             ops::WorkerEntry::NotYetReported(_) => panic!("the fixture reports a snapshot"),
         }
 
-        let json = serde_json::to_value(worker_facts_view(&read, DeadWorkers::Left, at(20)))
-            .expect("json");
+        let json = serde_json::to_value(worker_facts_view(
+            &read,
+            DeadWorkers::Left,
+            at(20),
+            ROUND_TRIP,
+        ))
+        .expect("json");
 
         assert_eq!(
             json["workers"][0]["snapshot"]["profile_name"],
@@ -516,7 +530,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_slot_health() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];

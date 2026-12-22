@@ -13,6 +13,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
@@ -149,10 +150,12 @@ async fn workers(
     let read = read_worker_facts(pool, LOG)
         .await
         .map_err(|error| worker_facts_error(&error))?;
+    let asked = Instant::now();
     let time = crate::broker::ops::database_time(pool, LOG)
         .await
         .map_err(|error| ApiError::from_broker("database time", &error))?;
-    Ok(Json(worker_facts_view(&read, dead, time)))
+    let round_trip = asked.elapsed();
+    Ok(Json(worker_facts_view(&read, dead, time, round_trip)))
 }
 
 // ---- run lists ----

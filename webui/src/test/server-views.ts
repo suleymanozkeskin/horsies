@@ -1319,7 +1319,8 @@ export const workerFacts = {
       "snapshot": null
     }
   ],
-  "database_time": "2026-12-23T04:28:40Z"
+  "database_time": "2026-12-23T04:28:40Z",
+  "database_round_trip_ms": 0.8
 } satisfies WorkerFactsRead;
 
 export const workerLoad = {

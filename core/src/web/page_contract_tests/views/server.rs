@@ -187,6 +187,7 @@ fn workers() -> WorkerFactsRead {
             ),
         ],
         database_time: at_second(120),
+        database_round_trip_ms: 0.8,
     }
 }
 

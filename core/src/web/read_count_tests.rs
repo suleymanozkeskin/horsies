@@ -99,3 +99,16 @@ async fn the_detail_of_a_long_run_costs_what_the_detail_of_a_short_run_costs() {
     assert_eq!(long["run"]["segment"], 4, "{long}");
     h.teardown().await;
 }
+
+/// The worker list: its facts and the clock.
+#[tokio::test]
+async fn the_worker_list_sends_two_statements_and_measures_the_second() {
+    let fx = TaskSendFixture::new().await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (statements, body) = web.count("/api/workers").await;
+
+    assert_eq!(statements, 2);
+    let round_trip = body["database_round_trip_ms"].as_f64();
+    assert!(round_trip.is_some_and(|ms| ms > 0.0), "{body}");
+}
