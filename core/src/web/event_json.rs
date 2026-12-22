@@ -115,10 +115,11 @@ fn form_json(form: &ValueForm, wire: Value) -> Result<Value, EventJsonError> {
                 .map(|wire| form_json(item, wire))
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array),
-            other => Err(EventJsonError::OtherForm {
-                form: "List",
-                wire: other,
-            }),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_) => Err(EventJsonError::OtherForm { form: "List", wire }),
         },
     }
 }

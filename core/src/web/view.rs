@@ -27,7 +27,7 @@ use crate::broker::schedules::{
 use crate::broker::workflow_history::WakeUpRow;
 use crate::broker::workflow_reads::{
     LiveWakeUpFacts, WorkflowListEntry, WorkflowListPage, WorkflowRunDetail,
-    WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepState,
+    WorkflowRunFailureRead, WorkflowRunRecord, WorkflowStepKind, WorkflowStepState,
 };
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace,
@@ -688,6 +688,15 @@ pub(crate) struct WorkflowRunView {
     pub failure: Option<FailureView>,
 }
 
+/// The warning of a quarantined run that still holds the place of its run
+/// limit. Pure.
+fn limit_place_warning(run: &WorkflowRunRecord) -> Option<String> {
+    match run.state.is_quarantined() && run.limit_place == LimitPlace::HoldsPlace {
+        true => Some("limit place held by a quarantined run".to_owned()),
+        false => None,
+    }
+}
+
 impl WorkflowRunView {
     /// The view of `detail`.
     ///
@@ -699,11 +708,7 @@ impl WorkflowRunView {
             Some(RunKeyText::Decoded(text)) => (Some(text.clone()), false),
             Some(RunKeyText::Erased(_)) => (None, true),
         };
-        let limit_place_warning =
-            match run.state.is_quarantined() && run.limit_place == LimitPlace::HoldsPlace {
-                true => Some("limit place held by a quarantined run".to_owned()),
-                false => None,
-            };
+        let quarantine = run.quarantine.as_ref();
         Ok(Self {
             workflow_run_id: run.workflow_run_id,
             root_workflow_run_id: run.root_workflow_run_id,
@@ -729,21 +734,12 @@ impl WorkflowRunView {
             failed_steps: run.failed_steps,
             pause_reason: run.pause_reason,
             quarantine_reason: run.quarantine_reason,
-            quarantine_detail: run
-                .quarantine
-                .as_ref()
-                .map(|quarantine| render_quarantine_detail(&quarantine.detail)),
-            quarantine_step_seq: run
-                .quarantine
-                .as_ref()
-                .and_then(|quarantine| quarantined_step(&quarantine.detail)),
-            quarantine_id: run
-                .quarantine
-                .as_ref()
-                .map(|quarantine| quarantine.id.event_seq()),
+            quarantine_detail: quarantine.map(|held| render_quarantine_detail(&held.detail)),
+            quarantine_step_seq: quarantine.and_then(|held| quarantined_step(&held.detail)),
+            quarantine_id: quarantine.map(|held| held.id.event_seq()),
             quarantined_at: run.quarantined_at,
             wait_summary: None,
-            limit_place_warning,
+            limit_place_warning: limit_place_warning(run),
             segment_fill_warning: None,
             intended_end: run.intended_end,
             ending_task_policy: run.ending_task_policy,
