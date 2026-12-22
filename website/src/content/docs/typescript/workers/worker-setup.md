@@ -268,4 +268,5 @@ The worker sends a heartbeat every `beatInterval`. A heartbeat that the database
 
 - Do not start a worker with `bun -e` or from a compiled executable. The children cannot run the command again.
 - Do not set `selfStopAfter` close to `beatInterval`. One late heartbeat then stops the worker.
+- Do not serve a second app in one program. Each child runs the program from its start and compares its worker name and its definitions with the ones of its worker. A child that reaches the `serve` of another app takes no run, and the worker stops with `CHILD_BOOT_ATTEMPTS_EXHAUSTED`.
 - Do not build an app that serves in a task body. A task body uses `attempt.app`.

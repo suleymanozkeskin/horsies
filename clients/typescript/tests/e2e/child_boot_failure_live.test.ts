@@ -23,6 +23,9 @@ const CHILD_BOOT_ATTEMPTS = 3;
 /** The words of the worker for a program of a child that cannot serve. */
 const LOAD_FAILED = "the app or a task module could not be imported: ";
 
+/** The words of the worker for a child whose program serves another app. */
+const ANOTHER_APP = "the program of the child serves another app than the worker: AnotherAppServed: ";
+
 /** The last line of each bad program tells a child from its worker, as a module that changed under a running worker would. */
 const IN_A_CHILD = `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};\nif (readChildProcessState() !== undefined)`;
 
@@ -49,8 +52,8 @@ interface BootCase {
   /** The files of the program, by name; the first one is the entry. */
   readonly files: Readonly<Record<string, string>>;
   readonly argumentsOf: (entry: string) => readonly string[];
-  /** The cause that the worker names after `LOAD_FAILED`. */
-  readonly cause: string;
+  /** What the worker names for each failed boot and in its refusal. */
+  readonly named: string;
 }
 
 const CASES: readonly BootCase[] = [
@@ -58,19 +61,19 @@ const CASES: readonly BootCase[] = [
     name: "a program script that throws",
     files: { "app.ts": script(`throw new TypeError("planned at the start of a child");`) },
     argumentsOf: (entry) => [entry],
-    cause: "TypeError: planned at the start of a child",
+    named: LOAD_FAILED + "TypeError: planned at the start of a child",
   },
   {
     name: "a program script that ends before it serves",
     files: { "app.ts": script(`process.exit(9);`) },
     argumentsOf: (entry) => [entry],
-    cause: "ProgramEnded: the program ended with the exit code 9 before app.serve()",
+    named: LOAD_FAILED + "ProgramEnded: the program ended with the exit code 9 before app.serve()",
   },
   {
     name: "a module of the worker command that throws",
     files: { "module.ts": `${IN_A_CHILD} { throw new RangeError("planned in the module"); }\n${workerModuleSource(DEFAULT_TASKS_SOURCE)}` },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],
-    cause: "RangeError: planned in the module",
+    named: LOAD_FAILED + "RangeError: planned in the module",
   },
   {
     name: "a module of the worker command that exports no app",
@@ -82,7 +85,28 @@ const CASES: readonly BootCase[] = [
       ].join("\n"),
     },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],
-    cause: "MissingExport: no 'app' export found in ",
+    named: LOAD_FAILED + "MissingExport: no 'app' export found in ",
+  },
+  {
+    // A program that serves two apps one after the other gives this: each child reaches the first one.
+    name: "a program script whose child serves the worker of another app",
+    files: {
+      "app.ts": script("").replace(`name: "boot-worker"`, `name: readChildProcessState() === undefined ? "boot-worker" : "other-worker"`),
+    },
+    argumentsOf: (entry) => [entry],
+    named: `${ANOTHER_APP}this child serves the worker "other-worker" with the definitions `,
+  },
+  {
+    // A deployment that changes the files under a running worker gives this.
+    name: "a module of the worker command whose child finds other definitions",
+    files: {
+      "module.ts": [
+        `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};`,
+        workerModuleSource(DEFAULT_TASKS_SOURCE.replace(`name: "cli_worker_task"`, `name: readChildProcessState() === undefined ? "cli_worker_task" : "newer_task"`)),
+      ].join("\n"),
+    },
+    argumentsOf: (entry) => [BIN_PATH, "worker", entry],
+    named: `${ANOTHER_APP}this child serves the worker `,
   },
   {
     name: "a module of the worker command whose definitions cannot be read",
@@ -97,7 +121,7 @@ const CASES: readonly BootCase[] = [
       ].join("\n"),
     },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],
-    cause: "RangeError: planned in the definitions",
+    named: LOAD_FAILED + "RangeError: planned in the definitions",
   },
 ];
 
@@ -122,14 +146,13 @@ describe("a child that cannot serve", () => {
               // The last bytes of the pipe come after the exit.
               await new Promise((resolve) => setTimeout(resolve, 300));
 
-              const named = `${LOAD_FAILED}${boot.cause}`;
               const lines = worker.stderr().split("\n");
-              const boots = lines.filter((line) => line.includes("Child boot attempt") && line.includes(named));
+              const boots = lines.filter((line) => line.includes("Child boot attempt") && line.includes(boot.named));
               const refused = lines.filter((line) => line.includes("[CHILD_BOOT_ATTEMPTS_EXHAUSTED]"));
 
               assert.equal(code, DEPLOYMENT_PROBLEM_EXIT_CODE, worker.stderr().slice(-3_000));
               assert.equal(boots.length, CHILD_BOOT_ATTEMPTS, worker.stderr().slice(-3_000));
-              assert.ok(refused.some((line) => line.includes(named)), worker.stderr().slice(-3_000));
+              assert.ok(refused.some((line) => line.includes(boot.named)), worker.stderr().slice(-3_000));
             } finally {
               worker.child.kill("SIGKILL");
             }

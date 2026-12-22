@@ -34,6 +34,7 @@ use uuid::Uuid;
 use crate::app_code::{
     add_py_notice_handler, parse_app_code, parse_child_start_hooks, EventLoopSlot,
 };
+use crate::client::CoreClient;
 use crate::logging::{self, set_record_output, RecordOutput};
 use crate::parse_config::req_list;
 use crate::process_core::{pure_call_refusal, CallRefusal};
@@ -195,12 +196,17 @@ fn hold_socket(socket_fd: RawFd) -> io::Result<UnixStream> {
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
 /// Releases the GIL while the core child host runs. `log_format` is the
 /// `Telemetry.logs` of the app (`"TEXT"` or `"JSON"`): the output of the
-/// core records of the child ([`start_child_log`]).
+/// core records of the child ([`start_child_log`]). `client` is the client of
+/// the app: a child whose app is not the app of its worker takes no work.
 ///
 /// Errors: `ValueError` for a `log_format` other than `"TEXT"` or `"JSON"`,
 /// and for arguments that do not name a child.
 #[pyfunction]
-#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, log_format, hostname=None))]
+#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, log_format, client, hostname=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the child host takes the child arguments, the code, the handlers, the loop, the log format and the client"
+)]
 pub fn serve_child_blocking(
     socket_fd: i32,
     worker_pid: u32,
@@ -208,6 +214,7 @@ pub fn serve_child_blocking(
     notice_handlers: &Bound<'_, PyList>,
     host_loop: &Bound<'_, CoreHostLoop>,
     log_format: &str,
+    client: &Bound<'_, CoreClient>,
     hostname: Option<String>,
 ) -> PyResult<i32> {
     let py = code.py();
@@ -233,6 +240,7 @@ pub fn serve_child_blocking(
             event_loop: EventLoopWatch::Host(host_loop.get().inner()),
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
             host_core: HostCoreWatch::Host(Arc::new(read_host_core_state)),
+            served_app: client.get().client().served_app(),
         },
     };
     start_child_log(output);

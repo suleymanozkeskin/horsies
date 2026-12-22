@@ -23,7 +23,6 @@ import {
   ok,
 } from "../../clients/typescript/horsies/src/index.ts";
 import { loadDevAddon } from "../../clients/typescript/horsies/src/native/dev-addon.ts";
-import { checkChildMode, serveChildProcess } from "../../clients/typescript/horsies/src/engine/child_host.ts";
 
 const loaded = loadDevAddon(process.env["HORSIES_NATIVE_ADDON_PATH"]);
 
@@ -65,18 +64,6 @@ const definitions = Definitions({
   workflows: [implement(xlangWorkflow, async (_ctx, input) => ok(input))],
   schedules: [xlangSchedule],
 });
-
-const childMode = checkChildMode();
-
-if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {
-  const code = await serveChildProcess({
-    socketFd: childMode.socketFd,
-    workerPid: childMode.workerPid,
-    definitions,
-  });
-
-  process.exit(code);
-}
 
 function databaseUrl(): string {
   const value = process.env["HORSIES_XLANG_DATABASE_URL"] ?? "";

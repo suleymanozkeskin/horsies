@@ -574,8 +574,9 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
-    defs, worker, codec, handlers, log_format = child_main.extract_app_parts(created.value)
+    defs, worker, codec, handlers, log_format, core_client = child_main.extract_app_parts(created.value)
     assert defs is not None and worker is None and codec is None and handlers == [] and log_format == 'TEXT'
+    assert core_client.log_format() == 'TEXT'
 
     json_logs = horsies.Telemetry(logs=horsies.LogFormat.JSON)
     json_async = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)

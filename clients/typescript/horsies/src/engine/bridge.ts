@@ -703,6 +703,7 @@ export interface BridgeAddon {
   serveChild(
     socketFd: number,
     workerPid: number,
+    client: NativeCoreClient,
     codeManifestJson: string,
     callbacks: NativeHostCallbacks | null,
     noticeHandlerNames: ReadonlyArray<string>,

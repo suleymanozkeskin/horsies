@@ -47,10 +47,14 @@ At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
 ### The Files of a Running Worker
 
-A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code.
 
-- A task whose body changed runs the new body.
-- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+The worker gives each child the name of its worker and a digest of its tasks and workflow versions. The child compares them with the app that its own program serves:
+
+- When they are the same, the child serves. A changed body with the same definition runs in each later child, because the digest covers the definitions and not the code of the bodies.
+- When they differ, the child takes no run. The worker logs `the program of the child serves another app than the worker`, with the name and the digest of both. After 3 such starts, the worker stops and `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A process supervisor that starts the worker again starts it with the new files.
+
+A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The name of the worker and the definitions must be the same each time that the program starts: do not put a process id or a random text into them.
 
 Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 

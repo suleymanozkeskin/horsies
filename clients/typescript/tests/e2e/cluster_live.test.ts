@@ -36,7 +36,6 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
 const POLL_MS = 150;
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const PROFILE_VAR = "HORSIES_CLUSTER_PROFILE";
 
 const LOSS_CODES = [...PROCESS_LOSS_CODES, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"] as const;
@@ -125,7 +124,6 @@ function workerSource(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
     `import { Cap, Definitions, Duration, Horsies, PROCESS_LOSS_CODES, Queue, Retention, Retry, defineError, defineTask, err, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const LOSS_CODES = [...PROCESS_LOSS_CODES, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"];`,
@@ -160,11 +158,6 @@ function workerSource(): string {
     `    implement(fenceSharedThread, async (attempt) => ok(attempt.fencingToken)),`,
     `  ],`,
     `});`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const profile = process.env[${JSON.stringify(PROFILE_VAR)}] ?? "one";`,
     `const shortLease = { claimLease: Duration.seconds(3), beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(3), livenessMargin: Duration.seconds(1), shutdownWaitLimit: Duration.seconds(10) };`,
     `const sharedAsync = { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) };`,

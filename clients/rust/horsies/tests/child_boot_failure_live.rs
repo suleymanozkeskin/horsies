@@ -57,6 +57,8 @@ enum Program {
     ChildPanics,
     /// In a child, `create` refuses the settings, and the program panics with the refusal.
     ChildSettingsRefused,
+    /// In a child, the program serves a worker with another name, as a program that serves two apps does.
+    ChildServesAnotherApp,
     /// In each process, a first client is dropped before the second one serves.
     DropsAClient,
     /// In each process, a first `create` is refused before the second one passes.
@@ -64,11 +66,12 @@ enum Program {
 }
 
 impl Program {
-    const ALL: [Program; 6] = [
+    const ALL: [Program; 7] = [
         Program::ChildReturns,
         Program::ChildExits,
         Program::ChildPanics,
         Program::ChildSettingsRefused,
+        Program::ChildServesAnotherApp,
         Program::DropsAClient,
         Program::CreatesAgain,
     ];
@@ -80,6 +83,7 @@ impl Program {
             Program::ChildExits => "child_exits",
             Program::ChildPanics => "child_panics",
             Program::ChildSettingsRefused => "child_settings_refused",
+            Program::ChildServesAnotherApp => "child_serves_another_app",
             Program::DropsAClient => "drops_a_client",
             Program::CreatesAgain => "creates_again",
         }
@@ -93,9 +97,16 @@ impl Program {
     }
 }
 
+/// The name of the worker of [`create`].
+const WORKER_NAME: &str = "child_boot_live";
+
 fn create(url: &str) -> Result<Client, InvalidConfig> {
+    create_with_worker(url, WORKER_NAME)
+}
+
+fn create_with_worker(url: &str, worker_name: &str) -> Result<Client, InvalidConfig> {
     let worker =
-        Worker::new("child_boot_live").shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+        Worker::new(worker_name).shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
             count: 1,
             seats_per_process: 2,
             max_drain_time: Duration::from_secs(5),
@@ -151,6 +162,10 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             panic!("{PANIC_TEXT}")
         }
         (Program::ChildSettingsRefused, true) => panic!("the program of the child: {}", refused()),
+        (Program::ChildServesAnotherApp, true) => {
+            let another = create_with_worker(url, "another_app").expect("the settings are valid");
+            return serve(&another);
+        }
         (Program::DropsAClient, _) => drop(created(url)),
         (Program::CreatesAgain, _) => {
             let _refused = refused();
@@ -159,7 +174,8 @@ fn run_program(program: Program, url: &str) -> ExitCode {
             Program::ChildReturns
             | Program::ChildExits
             | Program::ChildPanics
-            | Program::ChildSettingsRefused,
+            | Program::ChildSettingsRefused
+            | Program::ChildServesAnotherApp,
             false,
         ) => {}
     }
@@ -180,18 +196,18 @@ fn serve(client: &Client) -> ExitCode {
 
 fn run_tests() {
     let panicked = format!(
-        "ProgramEnded: the program ended before it served; its last panic: {PANIC_TEXT} (at "
+        "the app or a task module could not be imported: ProgramEnded: the program ended before it served; its last panic: {PANIC_TEXT} (at "
     );
     let names_the_cause = [
         (
             "the_worker_names_the_end_of_a_child_whose_main_returns_before_it_serves",
             Program::ChildReturns,
-            "ProgramEnded: the program ended before it served: ",
+            "the app or a task module could not be imported: ProgramEnded: the program ended before it served: ",
         ),
         (
             "the_worker_names_the_end_of_a_child_that_exits_before_it_serves",
             Program::ChildExits,
-            "ProgramEnded: the program ended before it served: ",
+            "the app or a task module could not be imported: ProgramEnded: the program ended before it served: ",
         ),
         (
             "the_worker_names_the_panic_of_a_child_before_it_serves",
@@ -201,7 +217,12 @@ fn run_tests() {
         (
             "the_worker_names_the_refused_settings_of_a_child_and_no_password",
             Program::ChildSettingsRefused,
-            "InvalidConfig: Client::create was refused (1 problem(s)): DATABASE_URL_MALFORMED [database]: ",
+            "the app or a task module could not be imported: InvalidConfig: Client::create was refused (1 problem(s)): DATABASE_URL_MALFORMED [database]: ",
+        ),
+        (
+            "the_worker_names_both_apps_of_a_child_that_serves_another_one",
+            Program::ChildServesAnotherApp,
+            "the program of the child serves another app than the worker: AnotherAppServed: this child serves the worker \"another_app\" with the definitions ",
         ),
     ];
     let serves = [
@@ -237,24 +258,22 @@ fn worker_of(program: Program, database: &TestDatabase) -> TestProcess {
     TestProcess::spawn(program.name(), &binary, no_arguments, &environment)
 }
 
-/// Each failed boot and the refusal of the worker name `cause`. No line of the worker and of its children holds the
+/// Each failed boot and the refusal of the worker name `named`. No line of the worker and of its children holds the
 /// password of a refused URL.
-async fn the_worker_names_the_cause(program: Program, cause: &str) -> Result<(), String> {
+async fn the_worker_names_the_cause(program: Program, named: &str) -> Result<(), String> {
     let database = TestDatabase::create().await;
     let mut worker = worker_of(program, &database);
     let Some(status) = worker.wait_exit_with_output(WAIT).await else {
         return Err(format!("no end within {WAIT:?}\n{}", worker.report()));
     };
-    let named = format!("the app or a task module could not be imported: {cause}");
     let lines = worker.logs();
     let boots: Vec<bool> = lines
         .iter()
         .filter(|line| line.contains(FAILED_BOOT))
-        .map(|line| line.contains(&named))
+        .map(|line| line.contains(named))
         .collect();
     let refusal_is_named = lines.iter().any(|line| {
-        line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ")
-            && line.contains(&named)
+        line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ") && line.contains(named)
     });
     let code = i32::from(WorkerExitCode::DeploymentProblem.number());
     // guarantee: X13

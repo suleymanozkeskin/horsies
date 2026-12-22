@@ -42,6 +42,7 @@ use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
 };
+use crate::worker::served_app::{DefinitionsDigest, ServedApp};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
@@ -285,6 +286,9 @@ pub struct InitFrame {
     /// handler child builds its span maker from it; a task child ignores it
     /// and gets [`WorkerEndedSpans::NoSpans`].
     pub ended_spans: WorkerEndedSpans,
+    /// The app that the worker serves. A child whose program serves another
+    /// one reports it and takes no work.
+    pub served_app: ServedApp,
 }
 
 /// Whether a child runs the app's start hook before it takes work.
@@ -721,6 +725,16 @@ struct DatabaseInitWire<'a> {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedAppWire<'a> {
+    Worker {
+        worker_name: &'a str,
+        definitions: String,
+    },
+    NoWorkerOfClient,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum ParentWire<'a> {
     Init {
         protocol: u32,
@@ -734,6 +748,7 @@ enum ParentWire<'a> {
         sends_and_starts: &'static str,
         notice_forwarding: &'static str,
         ended_spans: EndedSpansWire<'a>,
+        served_app: ServedAppWire<'a>,
     },
     Run {
         task_id: Uuid,
@@ -1170,6 +1185,19 @@ fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
     }
 }
 
+fn served_app_wire(app: &ServedApp) -> ServedAppWire<'_> {
+    match app {
+        ServedApp::Worker {
+            worker_name,
+            definitions,
+        } => ServedAppWire::Worker {
+            worker_name,
+            definitions: definitions.to_hex(),
+        },
+        ServedApp::NoWorkerOfClient => ServedAppWire::NoWorkerOfClient,
+    }
+}
+
 fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
     match limit {
         StartHookLimit::Within(max) => StartHookWire::Within {
@@ -1272,6 +1300,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 sends_and_starts: sends_and_starts_text(init.sends_and_starts),
                 notice_forwarding: init.notice_forwarding.as_str(),
                 ended_spans: ended_spans_wire(&init.ended_spans),
+                served_app: served_app_wire(&init.served_app),
             },
             NO_BODY,
         ),
@@ -1655,6 +1684,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "sends_and_starts",
         "notice_forwarding",
         "ended_spans",
+        "served_app",
     ])?;
     let database = match fields.optional_object("database")? {
         Some(db_fields) => Some(decode_database_init(&db_fields)?),
@@ -1671,6 +1701,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         sends_and_starts: decode_sends_and_starts(fields)?,
         notice_forwarding: decode_notice_forwarding(fields)?,
         ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
+        served_app: decode_served_app(&fields.object("served_app")?)?,
     })
 }
 
@@ -1708,6 +1739,25 @@ fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedF
             Ok(WorkerEndedSpans::NoSpans)
         }
         other => Err(spans.unknown_kind(other)),
+    }
+}
+
+fn decode_served_app(app: &Fields<'_>) -> Result<ServedApp, MalformedFrame> {
+    match app.kind()? {
+        "worker" => {
+            app.only(&["kind", "worker_name", "definitions"])?;
+            let definitions = DefinitionsDigest::of_hex(app.text("definitions")?)
+                .ok_or_else(|| app.broken_rule("definitions", "is not a SHA-256 digest"))?;
+            Ok(ServedApp::Worker {
+                worker_name: app.owned_text("worker_name")?,
+                definitions,
+            })
+        }
+        "no_worker_of_client" => {
+            app.only(&["kind"])?;
+            Ok(ServedApp::NoWorkerOfClient)
+        }
+        other => Err(app.unknown_kind(other)),
     }
 }
 

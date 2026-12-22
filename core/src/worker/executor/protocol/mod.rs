@@ -21,6 +21,12 @@
 //!   setting of the client that serves the worker. A child that runs a wake-up
 //!   refuses the creating calls of its inline steps by it. An init frame
 //!   without the member is malformed.
+//! - The init frame carries `served_app`: the name of the worker and the digest
+//!   of the definitions that the worker serves, `{"kind":"worker",
+//!   "worker_name":..,"definitions":..}`, or `{"kind":"no_worker_of_client"}` for
+//!   a worker that no client serves. A child whose program serves another app
+//!   answers `boot_failed` with the cause `another_app_served` and takes no
+//!   work. An init frame without the member is malformed.
 //!
 //! A peer of version 21 is refused at boot.
 //!

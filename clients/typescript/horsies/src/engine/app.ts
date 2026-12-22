@@ -5026,6 +5026,7 @@ export function createHorsiesApp(
 
           const code = await serveChildProcess({
             ...childState,
+            client,
             definitions,
             valueCodec: options.valueCodec,
             childProcessStart: options.childProcessStart,
@@ -5102,6 +5103,7 @@ export function createHorsiesApp(
   // Expose internal metadata non-enumerably for CLI / child host inspection if needed.
   Object.defineProperty(app, "_noticeHandlers", { value: noticeHandlers, enumerable: false });
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
+  Object.defineProperty(app, "_client", { value: client, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
   Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });

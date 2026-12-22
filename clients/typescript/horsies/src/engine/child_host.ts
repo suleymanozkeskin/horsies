@@ -13,7 +13,7 @@ import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.
 import { applyLogFormat } from "./log_format.ts";
 import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
-import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
+import type { NativeCoreClient, NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { OPEN_WORK_LIMIT_MS } from "./process_end.ts";
 import { HorsiesDefect } from "./results.ts";
 import type { TaskDefinitionInternal } from "./definitions.ts";
@@ -130,6 +130,8 @@ function programScriptSeatTarget(): SeatTarget {
 export async function serveChildProcess(options: {
   readonly socketFd: number;
   readonly workerPid: number;
+  /** The client of the app: a child whose app is not the app of its worker takes no work. */
+  readonly client: NativeCoreClient;
   readonly definitions: Definitions;
   readonly valueCodec: ValueCodec | undefined;
   readonly noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
@@ -217,6 +219,7 @@ export async function serveChildProcess(options: {
       addon.serveChild(
         options.socketFd,
         options.workerPid,
+        options.client,
         codeManifestJson,
         callbacks,
         noticeHandlerNames,

@@ -169,6 +169,20 @@ async def test_a_program_that_skips_serve_in_the_child_ends_the_serve_with_a_ref
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
+async def test_a_program_that_serves_a_second_app_is_refused_and_no_child_runs_the_code_of_the_first_one(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_two_apps_script.py')], db_url, tmp_path) as worker:
+        code = await helpers_wait_for_exit(worker)
+    out = (tmp_path / 'out.log').read_text(encoding='utf-8')
+    assert code == 1, (code, out)
+    assert 'CHILD_BOOT_ATTEMPTS_EXHAUSTED' in out, out
+    assert 'the program of the child serves another app than the worker' in out, out
+    assert 'first-app' in out and 'second-app' in out, out
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
 async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url: str, tmp_path: pathlib.Path) -> None:
     program = (
         'import asyncio, horsies\n'

@@ -1576,9 +1576,6 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
       ).href;
 
-      const childHostUrl = pathToFileURL(
-        path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts"),
-      ).href;
 
       const scriptSource = `
 import {
@@ -1596,7 +1593,6 @@ import {
   implement,
   ok,
 } from ${JSON.stringify(horsiesIndexUrl)};
-import { serveChildProcess } from ${JSON.stringify(childHostUrl)};
 
 const MAGIC = new Uint8Array([0x48, 0x53, 0x58, 0x01]);
 const XOR_KEY = 0x5a;
@@ -1679,18 +1675,6 @@ const defs = Definitions({
     }),
   ],
 });
-
-const childFlagAt = process.argv.indexOf("--horsies-child");
-const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0]!, 10),
-    workerPid: Number.parseInt(rawArgs[1]!, 10),
-    definitions: defs,
-    valueCodec: xorCodec,
-  });
-  process.exit(code);
-}
 
 const dbUrl = process.env["HORSIES_CODEC_DB_URL"] ?? "";
 const created = Horsies.create(defs, {

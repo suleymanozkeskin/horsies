@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use horsies_core::check::{check_client, ClientInputs, InvalidConfig};
 use horsies_core::client::{CancellationToken, ClientCore, ClientFamily, WorkerChoice};
-use horsies_core::host::{child_command, AppCode};
+use horsies_core::host::{child_command, AppCode, ChildApp};
 use horsies_core::operations::wire::scalars::LengthRefused;
 use horsies_core::operations::wire::scalars::{IntegerOutsideRange, UserJsonRefused};
 use horsies_core::refusal::Refusal;
 use horsies_core::testing::TestRuntimeError;
 use horsies_outside_client::{
-    app_code_parts, client_config, definitions, worker_settings, OutsideAppRefused,
+    app_code_parts, child_app, client_config, definitions, worker_settings, OutsideAppRefused,
 };
 
 use crate::test_server::{ServerFailure, TestServer};
@@ -151,6 +151,24 @@ pub fn created_client(url: &str, worker: WorkerChoice) -> Result<ClientCore, Lif
     };
     let checked = check_client(inputs).map_err(LifeFailure::Invalid)?;
     Ok(ClientCore::create(checked))
+}
+
+/// The database URL of the client of a child: that client only names the app
+/// that this program serves, and no call of it connects.
+const URL_OF_THE_CHILD_CLIENT: &str = "postgresql://nobody@127.0.0.1:1/not_connected";
+
+/// The app of the child program: its code, and the app that the client of
+/// this program serves.
+///
+/// Errors: the refusal of the app or of the check, and no path of this
+/// program.
+pub fn app_of_child() -> Result<ChildApp, LifeFailure> {
+    let child = child_command().map_err(LifeFailure::ChildProgram)?;
+    let client = created_client(
+        URL_OF_THE_CHILD_CLIENT,
+        WorkerChoice::Worker(Box::new(worker_settings(&child))),
+    )?;
+    Ok(child_app(client.served_app())?)
 }
 
 /// The served life: the client serves its worker with a child of this

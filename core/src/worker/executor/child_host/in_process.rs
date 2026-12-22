@@ -55,6 +55,7 @@ pub(crate) async fn run_isolated_in_process_scoped(
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            served_app: crate::worker::served_app::ServedApp::NoWorkerOfClient,
         }),
         body_scope,
         relay: super::relay::ChildRelay::new(writer.clone()),

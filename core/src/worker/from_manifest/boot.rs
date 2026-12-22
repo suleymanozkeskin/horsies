@@ -98,6 +98,7 @@ use crate::worker::runner_beats::{
     WorkerBeatRuntimeConfig,
 };
 use crate::worker::scheduler::service::SchedulerConfig;
+use crate::worker::served_app::ServedApp;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker::worker_state::HandlerChildSnapshotState;
 use crate::worker_manifest::{
@@ -159,6 +160,7 @@ pub(super) struct BootPlan {
 pub(super) fn plan_of(
     manifest: &WorkerManifest,
     definitions: &AppDefinitions,
+    served_app: &ServedApp,
 ) -> Result<BootPlan, WorkerStartRefused> {
     let selected = manifest
         .selected_profile()
@@ -186,7 +188,7 @@ pub(super) fn plan_of(
         app_databases: manifest.app_databases.app_databases(),
         process_config,
         connect,
-        launch: launch_of(manifest, connection),
+        launch: launch_of(manifest, connection, served_app),
         claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
         max_claim_renew_age: Duration::from_micros(
             manifest.claim.max_claim_renew_age_micros.0.get(),
@@ -253,8 +255,12 @@ const fn child_log_level(level: WorkerLogLevel) -> ChildLogLevel {
 }
 
 /// What every child of `manifest` runs, with the connection settings
-/// `connection`. Pure.
-fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLaunch {
+/// `connection`, for the worker of `served_app`. Pure.
+fn launch_of(
+    manifest: &WorkerManifest,
+    connection: ChildConnection,
+    served_app: &ServedApp,
+) -> ChildLaunch {
     let launch = &manifest.child_launch;
     ChildLaunch {
         command: command_of(&launch.command),
@@ -289,6 +295,7 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
             EventHandlers::NoHandlers => NoticeForwarding::NotForwarded,
         },
         ended_spans: manifest.worker_ended_spans.clone(),
+        served_app: served_app.clone(),
     }
 }
 
@@ -785,7 +792,7 @@ pub(super) async fn boot_worker(
     {
         crate::telemetry::hierarchy::install_otlp_sink(endpoint.as_str().to_owned());
     }
-    let plan = plan_of(&start.manifest, &start.definitions)?;
+    let plan = plan_of(&start.manifest, &start.definitions, &start.served_app)?;
     log_boot_step(BootStep::MemoryFit);
     let _memory = log_memory_fit_at_boot(&plan.selected);
     log_boot_step(BootStep::DatabaseStart);

@@ -32,6 +32,7 @@ use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
+use crate::core::config::worker_profile::ProfileRequest;
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
@@ -48,6 +49,7 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker::served_app::{DefinitionsDigest, ServedApp};
 use crate::worker_manifest::EventHandlers;
 
 /// The subject of the call, after the guards, the check that the client of
@@ -520,6 +522,23 @@ impl ClientCore {
     /// The `attempt.app` of the attempts of the worker of this client.
     pub(crate) fn attempt_app(&self) -> AttemptApp {
         AttemptApp::OfClient(self.attempt_app_facts())
+    }
+
+    /// The app that this client serves: the name of its worker and the digest
+    /// of its definitions. The worker process and each of its children read it
+    /// here, so the two compare the same facts.
+    pub fn served_app(&self) -> ServedApp {
+        let checked = self.checked();
+        match checked.config().worker() {
+            CheckedWorker::NoWorker => ServedApp::NoWorkerOfClient,
+            CheckedWorker::Worker(manifest) => match &manifest.profile {
+                ProfileRequest::Named { name } => ServedApp::Worker {
+                    worker_name: name.clone(),
+                    definitions: DefinitionsDigest::of(checked.definitions()),
+                },
+                ProfileRequest::NotGiven => ServedApp::NoWorkerOfClient,
+            },
+        }
     }
 
     /// The connected client for the call `call`.

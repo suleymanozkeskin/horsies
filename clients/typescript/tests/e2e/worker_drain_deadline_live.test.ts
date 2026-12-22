@@ -21,7 +21,6 @@ import {
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 const POLL_MS = 100;
 
@@ -45,7 +44,6 @@ function drainWorkerScript(maxDrainSeconds: number): string {
   return [
     `import { appendFileSync } from "node:fs";`,
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const pathInput = h.object({ path: h.string() });`,
@@ -55,11 +53,6 @@ function drainWorkerScript(maxDrainSeconds: number): string {
     `    implement(holdDrain, async (_a, input) => { append(input.path, String(process.pid)); await sleep(300_000); return ok(null); }),`,
     `  ],`,
     `});`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
     `  worker: {`,

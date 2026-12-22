@@ -8,7 +8,7 @@ use horsies_core::client::{
     CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome, ServeStopped,
     WorkerStopCause,
 };
-use horsies_core::host::AppCode;
+use horsies_core::host::{AppCode, ServedApp};
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
 use horsies_core::testing::TestRuntime;
@@ -132,6 +132,15 @@ impl CoreClient {
 
     pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
         self.web_client.clone()
+    }
+
+    /// The app that this client serves. The client of a test runtime serves no
+    /// worker.
+    pub fn served_app(&self) -> ServedApp {
+        match &self.target {
+            ClientTarget::Standalone(client) => client.served_app(),
+            ClientTarget::TestRuntime(_) => ServedApp::NoWorkerOfClient,
+        }
     }
 }
 

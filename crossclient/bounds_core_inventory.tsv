@@ -626,12 +626,12 @@ core/src/worker/executor/child_host/handlers.rs	54	HANDLER_ERROR_LOG_EVERY	u64	1
 core/src/worker/executor/child_host/handlers.rs	59	HANDLER_STATISTICS_INTERVAL	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/child_host/handlers.rs	64	HANDLER_DRAIN	Duration	Duration::from_secs(2)	no
 core/src/worker/executor/child_host/handlers.rs	68	HANDLER_LAST_STATS_BOUND	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/child_host/host.rs	58	INIT_FRAME_TIMEOUT	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/child_host/host.rs	65	SMALL_RUNTIME_THREADS	usize	2	no
-core/src/worker/executor/child_host/host.rs	73	CHILD_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(512) {	no
-core/src/worker/executor/child_host/host.rs	79	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
-core/src/worker/executor/child_host/host.rs	82	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
-core/src/worker/executor/child_host/host.rs	86	CHILD_START_HOOK_BOUND	Duration	Duration::from_secs(10)	no
+core/src/worker/executor/child_host/host.rs	59	INIT_FRAME_TIMEOUT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/child_host/host.rs	66	SMALL_RUNTIME_THREADS	usize	2	no
+core/src/worker/executor/child_host/host.rs	74	CHILD_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(512) {	no
+core/src/worker/executor/child_host/host.rs	80	CHILD_POOL_CHECKOUT_WAIT_SECONDS	u32	30	no
+core/src/worker/executor/child_host/host.rs	83	CHILD_POOL_MAX_AGE	PoolRecycle	PoolRecycle::after_seconds(300)	no
+core/src/worker/executor/child_host/host.rs	87	CHILD_START_HOOK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/executor/child_host/host_core.rs	39	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/child_host/host_link.rs	57	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
 core/src/worker/executor/child_host/host_link.rs	69	HANDLER_LINK_FRAME_BOUND	usize	1	no
@@ -683,7 +683,7 @@ core/src/worker/executor/protocol/bounds.rs	63	MAX_SEATS_PER_SHARED_ASYNC_CHILD	
 core/src/worker/executor/protocol/bounds.rs	65	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
 core/src/worker/executor/protocol/bounds.rs	67	MAX_CHILD_POOL_CONNECTIONS	u64	1000	no
 core/src/worker/executor/protocol/bounds.rs	69	MAX_EXECUTOR_THREADS	u64	256	no
-core/src/worker/executor/protocol/child_frames.rs	317	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
+core/src/worker/executor/protocol/child_frames.rs	319	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
 core/src/worker/executor/protocol/exit_codes.rs	11	PARENT_GONE_EXIT_CODE	i32	71	no
 core/src/worker/executor/protocol/exit_codes.rs	13	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
 core/src/worker/executor/protocol/exit_codes.rs	15	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
@@ -719,11 +719,11 @@ core/src/worker/executor/slots/scripted.rs	55	STATE_WAIT	Duration	Duration::from
 core/src/worker/executor/slots/scripted.rs	57	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
 core/src/worker/executor/slots/scripted.rs	62	TICKET_ATTEMPTS	u32	64	no
 core/src/worker/executor/slots/scripted.rs	66	NO_TICKET_EXIT_CODE	i32	97	no
-core/src/worker/executor/slots/scripted.rs	696	HELD_RUN_LEASE_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	736	ANSWERING_CHILD_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	739	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	1518	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	1524	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/scripted.rs	697	HELD_RUN_LEASE_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	737	ANSWERING_CHILD_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	740	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
+core/src/worker/executor/slots/scripted.rs	1519	CONCURRENT_TAKERS	usize	32	no
+core/src/worker/executor/slots/scripted.rs	1525	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/slots/seat_runs.rs	77	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/slots/start.rs	25	BASELINE_WARN_SHARE	f64	0.8	no
 core/src/worker/executor/supervisor/boot.rs	19	CHILD_BOOT_ATTEMPTS	u32	3	no
@@ -771,8 +771,8 @@ core/src/worker/executor/wake_up_host.rs	87	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/src/worker/executor/wake_up_host.rs	88	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	89	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	28	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
-core/src/worker/from_manifest/boot.rs	114	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/boot.rs	117	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
+core/src/worker/from_manifest/boot.rs	115	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/src/worker/from_manifest/boot.rs	118	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no
@@ -812,6 +812,8 @@ core/src/worker/scheduler/service.rs	43	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
 core/src/worker/scheduler/service.rs	46	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
 core/src/worker/scheduler/state.rs	19	DEFAULT_DUE_SCAN_BATCH	usize	100	no
 core/src/worker/scheduler/state.rs	22	MAX_DUE_SCAN_BATCH	usize	1_000	no
+core/src/worker/served_app.rs	16	DEFINITIONS_DIGEST_BYTES	usize	32	no
+core/src/worker/served_app.rs	19	NAMED_DIGEST_BYTES	usize	6	no
 core/src/worker_manifest/config_sections.rs	31	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/config_sections.rs	34	MIN_PAYLOAD_BYTES	u64	1	no
 core/src/worker_manifest/sections.rs	34	MAX_PAYLOAD_BYTES	u64	u64::MAX	no

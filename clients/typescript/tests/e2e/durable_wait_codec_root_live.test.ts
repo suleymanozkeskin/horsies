@@ -27,7 +27,6 @@ import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 
 /** Well above the time of the two workflow runs of the test on a loaded host. */
@@ -61,7 +60,6 @@ const CODEC_SOURCE = [
 
 const WORKER_SOURCE = [
   `import { ChangeOf, Definitions, Duration, Horsies, Retention, TaskRunId, defineDurableFunction, definePublishedValue, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-  `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
   DEFINITIONS_SOURCE,
   CODEC_SOURCE,
   `const definitions = Definitions({`,
@@ -81,10 +79,6 @@ const WORKER_SOURCE = [
   `    }),`,
   `  ],`,
   `});`,
-  `const childMode = checkChildMode();`,
-  `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-  `  process.exit(await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions, valueCodec: codec, noticeHandlers: undefined, childProcessStart: undefined, logs: undefined }));`,
-  `}`,
   `const created = Horsies.create(definitions, {`,
   `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
   `  valueCodec: codec,`,

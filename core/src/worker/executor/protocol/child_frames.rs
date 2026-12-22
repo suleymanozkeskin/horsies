@@ -33,6 +33,8 @@ pub use crate::core::boot_failure::ShortageErrno;
 pub enum ReportedBootCause {
     /// Locating or importing the app or its task modules failed. Repeats.
     AppLoadFailed,
+    /// The program of the child serves another app than the worker. Repeats.
+    AnotherAppServed,
     /// The child could not set up its connection pool. Repeats.
     ChildPoolSetupFailed,
     /// A boot step failed with an errno of a resource limit. Can clear.
@@ -774,6 +776,7 @@ struct HandlerCountsWire<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum BootCauseWire {
     AppLoadFailed,
+    AnotherAppServed,
     ChildPoolSetupFailed,
     ResourceShortage { errno: &'static str },
     TaskLoopCreateFailed,
@@ -838,6 +841,7 @@ enum CulpritWire {
 fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
     match cause {
         ReportedBootCause::AppLoadFailed => BootCauseWire::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed => BootCauseWire::AnotherAppServed,
         ReportedBootCause::ChildPoolSetupFailed => BootCauseWire::ChildPoolSetupFailed,
         ReportedBootCause::ResourceShortage(errno) => BootCauseWire::ResourceShortage {
             errno: errno.as_str(),
@@ -1250,6 +1254,10 @@ fn decode_boot_cause(cause: &Fields<'_>) -> Result<ReportedBootCause, MalformedF
         "app_load_failed" => {
             cause.only(&["kind"])?;
             Ok(ReportedBootCause::AppLoadFailed)
+        }
+        "another_app_served" => {
+            cause.only(&["kind"])?;
+            Ok(ReportedBootCause::AnotherAppServed)
         }
         "child_pool_setup_failed" => {
             cause.only(&["kind"])?;

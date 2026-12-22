@@ -87,6 +87,7 @@ fn init_meta(child_kind: &Value) -> Value {
         "sends_and_starts": "allowed",
         "notice_forwarding": "not_forwarded",
         "ended_spans": {"kind": "no_spans"},
+        "served_app": {"kind": "no_worker_of_client"},
     })
 }
 

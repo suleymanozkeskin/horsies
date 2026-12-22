@@ -188,6 +188,7 @@ use crate::worker::liveness::{LivenessTimingError, SchemaStop};
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
+use crate::worker::served_app::ServedApp;
 use crate::worker::worker::CoordinatorStopped;
 use crate::worker_manifest::WorkerManifest;
 use crate::workflow_engine::wake_up::WakeUpPolicyError;
@@ -285,6 +286,9 @@ pub struct WorkerStart {
     /// The client that builds the `attempt.app` operations of the bodies in
     /// the children of this worker.
     pub app: AttemptApp,
+    /// The app that this worker serves: a child whose program serves another
+    /// one takes no work.
+    pub served_app: ServedApp,
     /// A fault that a test plants in one service loop of the worker.
     #[cfg(test)]
     pub loop_fault: LoopFault,

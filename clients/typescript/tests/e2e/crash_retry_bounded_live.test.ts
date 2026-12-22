@@ -22,7 +22,6 @@ import {
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 const CRASH_RETRY_ATTEMPTS = 3;
 
@@ -74,7 +73,6 @@ function crashRetryWorkerScript(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const pathInput = h.object({ path: h.string() });`,
     `const crashEvery = defineTask({ name: "ts_crash_retry_every_attempt", input: pathInput, output: h.none(), execution: "ISOLATED", timeout: Duration.seconds(30), retry: Retry.fixed({ maxAttempts: ${CRASH_RETRY_ATTEMPTS}, delay: Duration.seconds(1), on: ${JSON.stringify(CRASH_RETRY_CODES)} }), retention: Retention.days(1) });`,
@@ -85,11 +83,6 @@ function crashRetryWorkerScript(): string {
     `    implement(echoTask, async (_a, n) => ok(n * 2)),`,
     `  ],`,
     `});`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
     `  worker: {`,

@@ -8,7 +8,7 @@ import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
-import type { NativeCheckProblem } from "../engine/bridge.ts";
+import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
@@ -22,15 +22,16 @@ import type { DefinitionDefaults } from "../api/types.ts";
 import type { AppExport } from "./module-exports.ts";
 import type { FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
-type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
+type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "client" | "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
  * (the child delivers the notices to them), the value codec, the child start hook of the worker config, and the log format.
  */
 function childPartsOfApp(app: Horsies): ChildPartsOfApp {
-  // SAFETY: `Horsies.create` defines these four members, not enumerable, on every app it returns.
+  // SAFETY: `Horsies.create` defines these five members, not enumerable, on every app it returns.
   const hidden = app as unknown as {
+    readonly _client: NativeCoreClient;
     readonly _noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void>;
     readonly _valueCodec: ValueCodec | undefined;
     readonly _childProcessStart: (() => Promise<void>) | undefined;
@@ -38,6 +39,7 @@ function childPartsOfApp(app: Horsies): ChildPartsOfApp {
   };
 
   return {
+    client: hidden._client,
     noticeHandlers: hidden._noticeHandlers,
     valueCodec: hidden._valueCodec,
     childProcessStart: hidden._childProcessStart,

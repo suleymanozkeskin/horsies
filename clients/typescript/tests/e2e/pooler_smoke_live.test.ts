@@ -28,7 +28,6 @@ import { withTempDatabase } from "../support/pg.ts";
 import { WORKER_BOOT_BOUND, WORKER_BOOT_BOUND_MS, whenRangeOpen } from "./scenarios/harness.ts";
 import { ofKind } from "./scenarios/helpers_o.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const POOLER_VAR = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
 const TEST_TIMEOUT_MS = 120_000;
 
@@ -80,7 +79,6 @@ function poolerUrlFor(basePoolerUrl: string, dbUrl: string): string {
 function poolerWorkerScript(): string {
   return [
     `import { AllOf, Definitions, Duration, Horsies, Retention, Retry, defineGraph, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const numInput = h.object({ n: h.int() });`,
     `const doubleTask = defineTask({ name: "ts_pooler_double", input: numInput, output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     `const doubleGraph = defineGraph({ name: "ts_pooler_double_graph", version: 1, input: numInput, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(2), retention: Retention.days(1) });`,
@@ -88,11 +86,6 @@ function poolerWorkerScript(): string {
     `  tasks: [implement(doubleTask, async (_a, input) => ok(input.n * 2))],`,
     `  workflows: [implement(doubleGraph, { checkInputs: [{ n: 1 }], build: (g, input) => { const node = g.task("d", doubleTask, { n: input.n }); return g.end({ output: node, completesWhen: AllOf([node]) }); } })],`,
     `});`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const appUrl = process.env.HORSIES_POOLER_APP_DATABASE_URL;`,
     `const appSessionUrl = process.env.HORSIES_POOLER_APP_SESSION_URL;`,
     `const relayWake = appSessionUrl === undefined ? { kind: "LISTEN_ON_DATABASE_URL" } : { kind: "LISTEN_ON_SESSION_URL", url: appSessionUrl };`,

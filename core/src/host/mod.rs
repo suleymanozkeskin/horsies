@@ -114,6 +114,7 @@ pub use crate::worker::executor::child_host::{
     EndPathStep, LoopSpanDefect,
 };
 pub use crate::worker::executor::supervisor::ChildCommand;
+pub use crate::worker::served_app::{DefinitionsDigest, ServedApp};
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
 pub use crate::core::task::{

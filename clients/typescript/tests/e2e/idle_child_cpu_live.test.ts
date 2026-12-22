@@ -25,7 +25,6 @@ import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from 
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 const IDLE_SECONDS = 6;
 const CPU_BOUND_SECONDS = 0.3;
@@ -62,16 +61,10 @@ const SENDER_DEFS = Definitions({
 function workerSource(): string {
   return [
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const options = { timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) };`,
     `const asyncQuick = defineTask({ name: "ts_idle_async_quick", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", ...options });`,
     `const threadQuick = defineTask({ name: "ts_idle_thread_quick", input: h.int(), output: h.int(), execution: "SHARED_THREAD", ...options });`,
     `const definitions = Definitions({ tasks: [implement(asyncQuick, async (_attempt, input) => ok(input + 1)), implement(threadQuick, async (_attempt, input) => ok(input + 1))] });`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
     `  worker: {`,
