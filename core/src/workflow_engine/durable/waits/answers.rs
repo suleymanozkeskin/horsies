@@ -7,8 +7,10 @@
 //!   notice). The transaction that ends the wait step deletes the rows of the
 //!   step, with the open wait row. The end of the run deletes the rows of the
 //!   run (in the end function).
-//! - Reader: phase 1 loads the answered members of the run's one open wait by
-//!   the primary key prefix; a member with a row is never read again.
+//! - Reader: phase 1 reads the positions of the answered members of the run's
+//!   one open wait, with the sizes of their answers, by the primary key prefix;
+//!   a member with a row is never read again. It loads the answers once: when
+//!   every member has one, and their sum fits in the one record of the wait.
 //!
 //! These functions do not commit; the caller owns the transaction.
 
@@ -26,11 +28,14 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, execute_in, query_in, StatementLog};
+use crate::broker::core_rows::{
+    column, execute_in, query_in, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
-use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
+use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
+use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::durable::journal_state::{StoredChangeAnswer, FRAME_HEADER_BYTES};
 
 static INSERT_WAIT_ANSWER: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_answer",
@@ -50,6 +55,14 @@ static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answers",
     "SELECT member, answer FROM horsies.horsies_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = $2 ORDER BY member",
+    &[ParameterType::Uuid, ParameterType::Int4],
+);
+
+static LOAD_WAIT_ANSWER_SIZES: TypedStatement = TypedStatement::new(
+    "durable_waits_load_member_answer_sizes",
+    "SELECT member, octet_length(answer) AS stored_bytes \
+     FROM horsies.horsies_workflow_run_wait_answers \
+     WHERE workflow_run_id = $1 AND step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -86,6 +99,49 @@ impl MemberPosition {
 /// The answered members of one open wait, by position (codec-free stored form).
 pub(in crate::workflow_engine::durable) type AnsweredMembers = BTreeMap<usize, StoredChangeAnswer>;
 
+/// The answered members of one open wait, by position, each with the size of
+/// its stored answer.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::workflow_engine::durable) struct AnswerSizes(BTreeMap<usize, usize>);
+
+impl AnswerSizes {
+    pub(in crate::workflow_engine::durable) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(in crate::workflow_engine::durable) fn contains(&self, member: usize) -> bool {
+        self.0.contains_key(&member)
+    }
+
+    pub(in crate::workflow_engine::durable) fn insert(
+        &mut self,
+        member: usize,
+        stored_bytes: usize,
+    ) {
+        let _first = self.0.insert(member, stored_bytes);
+    }
+
+    /// Whether the answers can fit in the one record of the wait: the record
+    /// holds all that the stored answers hold but the header of each. A caller
+    /// asks this before it loads the answers, so it never holds more of them
+    /// than one record. Pure.
+    ///
+    /// Errors: the text that names the size and the bound.
+    pub(in crate::workflow_engine::durable) fn fit_in_one_record(&self) -> Result<(), String> {
+        let bytes = self.0.values().fold(0_usize, |sum, stored| {
+            sum.saturating_add(stored.saturating_sub(FRAME_HEADER_BYTES))
+        });
+        if bytes > STORED_WRAPPER_MAXIMUM {
+            return Err(format!(
+                "the answers of its {} members have {bytes} bytes, above STORED_WRAPPER_MAXIMUM \
+                 ({STORED_WRAPPER_MAXIMUM})",
+                self.0.len()
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// One answer row to insert.
 pub(in crate::workflow_engine::durable) struct MemberAnswerRow<'a> {
     pub workflow_run_id: Uuid,
@@ -113,14 +169,15 @@ fn decode_answer(
     })
 }
 
-/// Inserts the answer row of one member. A second answer of one member is a
-/// defect (the primary key refuses it).
+/// Inserts the answer row of one member and gives the size of its stored
+/// answer. A second answer of one member is a defect (the primary key refuses
+/// it).
 pub(in crate::workflow_engine::durable) async fn insert_member_answer_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     row: &MemberAnswerRow<'_>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<usize, BrokerError> {
     let answer = encode_answer(row.answer)?;
     let statement = INSERT_WAIT_ANSWER
         .bind()
@@ -131,7 +188,57 @@ pub(in crate::workflow_engine::durable) async fn insert_member_answer_in_tx(
         .value(&answer)
         .finish();
     let _inserted = execute_in(tx, log, &statement, deadline).await?;
-    Ok(())
+    Ok(answer.len())
+}
+
+/// Loads the positions of the answered members of one open wait and the sizes
+/// of their answers. It reads no value.
+pub(in crate::workflow_engine::durable) async fn load_answer_sizes_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    step_seq: i32,
+    deadline: WorkDeadline,
+) -> Result<AnswerSizes, BrokerError> {
+    let statement = LOAD_WAIT_ANSWER_SIZES
+        .bind()
+        .value(&workflow_run_id)
+        .value(&step_seq)
+        .finish();
+    Ok(answer_sizes_of(
+        &query_in(tx, log, &statement, deadline).await?,
+    )?)
+}
+
+/// As [`load_answer_sizes_in_tx`], in autocommit on `conn`.
+pub(super) async fn load_answer_sizes_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    step_seq: i32,
+    deadline: WorkDeadline,
+) -> Result<AnswerSizes, BrokerError> {
+    let statement = LOAD_WAIT_ANSWER_SIZES
+        .bind()
+        .value(&workflow_run_id)
+        .value(&step_seq)
+        .finish();
+    Ok(answer_sizes_of(
+        &query_on(conn, log, &statement, deadline).await?,
+    )?)
+}
+
+fn answer_sizes_of(rows: &[Row]) -> Result<AnswerSizes, RowDecodeError> {
+    let mut sizes = AnswerSizes::default();
+    for row in rows {
+        let member: i16 = column(row, &LOAD_WAIT_ANSWER_SIZES, "member")?;
+        let stored_bytes: i32 = column(row, &LOAD_WAIT_ANSWER_SIZES, "stored_bytes")?;
+        sizes.insert(
+            usize::from(member.unsigned_abs()),
+            usize::try_from(stored_bytes.unsigned_abs()).unwrap_or(usize::MAX),
+        );
+    }
+    Ok(sizes)
 }
 
 /// Loads the answered members of one open wait (the primary key prefix).
@@ -190,6 +297,20 @@ mod pure_tests {
         let last = WAIT_MEMBER_MAXIMUM - 1;
         assert_eq!(MemberPosition::of_index(last).expect("last").index(), last);
         assert!(MemberPosition::of_index(WAIT_MEMBER_MAXIMUM).is_err());
+    }
+
+    #[test]
+    fn answers_fit_in_one_record_up_to_its_bound_without_their_own_headers() {
+        let mut sizes = AnswerSizes::default();
+        sizes.insert(0, STORED_WRAPPER_MAXIMUM);
+        sizes.insert(1, 2 * FRAME_HEADER_BYTES);
+        assert_eq!(sizes.fit_in_one_record(), Ok(()));
+        sizes.insert(2, FRAME_HEADER_BYTES + 1);
+        let cause = sizes
+            .fit_in_one_record()
+            .expect_err("one byte above the bound");
+        assert!(cause.contains("3 members"), "{cause}");
+        assert!(sizes.contains(2) && !sizes.contains(3) && !sizes.is_empty());
     }
 
     #[test]

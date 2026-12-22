@@ -64,6 +64,9 @@ pub(crate) const JOURNAL_READ_MAGIC: &[u8; 4] = b"HJR1";
 pub(crate) const JOURNAL_WAIT_ANSWER_MAGIC: &[u8; 4] = b"HWA2";
 /// Binary magic for open `WaitAll` member rows in `horsies_workflow_run_wait_answers`.
 pub(crate) const JOURNAL_OPEN_WAIT_MEMBER_MAGIC: &[u8; 4] = b"HWR2";
+/// The bytes of a frame beside its metadata and its slots: the magic, the
+/// length of the metadata and the count of slots.
+pub(crate) const FRAME_HEADER_BYTES: usize = 4 + 4 + 1;
 
 // ---------------------------------------------------------------------------
 // Codec-free stored state and answer types
@@ -599,7 +602,7 @@ fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<
     }
     let slot_count = u8::try_from(slots.len())
         .map_err(|_| format!("journal slot count {} exceeds 255", slots.len()))?;
-    let mut total_len: usize = 4 + 4 + meta_bytes.len() + 1;
+    let mut total_len: usize = FRAME_HEADER_BYTES + meta_bytes.len();
     for slot in slots {
         total_len = total_len
             .checked_add(4)

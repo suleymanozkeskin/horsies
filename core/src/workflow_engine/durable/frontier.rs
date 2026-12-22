@@ -42,10 +42,11 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
 };
-use crate::catalog::{DeployCode, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_LIMIT_KEY, LOCK_NS_WORKFLOW_RUN,
-    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_LIMIT_KEY,
+    LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
+    WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
@@ -111,8 +112,9 @@ use crate::workflow_engine::durable::version_move::{
     end_wake_up_of_unsettled_move, settle_move_replay, MoveReplay, UnsettledMove,
 };
 use crate::workflow_engine::durable::waits::{
-    delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1,
-    Phase1Counters, Phase1Wait, WaitInboxItem,
+    delete_member_answers_in_tx, lock_open_wait_targets_in_phase1, look_before_phase1_on,
+    settle_open_wait_in_phase1, EarlyLook, EarlyLookCause, Phase1Counters, Phase1Wait,
+    WaitInboxItem,
 };
 use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, lookup_engine_error_code_id_in, lookup_error_code_id_in,
@@ -160,9 +162,11 @@ mod phase1;
 mod work_after_stop_tests;
 use deferred_call::end_wake_up_of_deferred_call;
 use phase1::{
-    phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
+    phase1_reconcile_in_tx, start_phase1_step_hooks_in, BodyAfterPhase1, Phase1Input, Phase1Output,
+    Phase1Result,
 };
 pub(crate) use phase1::{resolve_step_cancel_cause_in, CancelledStepSubject};
+mod step_task;
 
 // ---------------------------------------------------------------------------
 // Prepared SQL Statements
@@ -203,14 +207,24 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
 
 /// The claim time of the wake-up entry of a run, when the entry is claimed by
 /// the worker and the generation of the begun wake-up (`claimed_at` is
-/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`).
+/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`),
+/// whether the inbox of the run holds more than `$4` change items (kind 5), and
+/// whether the time of its open wait for first or for all has passed.
 static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
-    "SELECT claimed_at FROM horsies.horsies_wake_up_queue \
-     WHERE workflow_run_id = $1 AND state = 2 AND worker_id = $2 AND claim_generation = $3",
+    "SELECT q.claimed_at, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+                    WHERE i.workflow_run_id = $1 AND i.kind = 5 OFFSET $4) AS many_changes, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits w \
+                    WHERE w.workflow_run_id = $1 AND w.kind IN (13, 14) \
+                      AND w.due_at <= horsies.horsies_now()) AS time_passed \
+     FROM horsies.horsies_wake_up_queue q \
+     WHERE q.workflow_run_id = $1 AND q.state = 2 AND q.worker_id = $2 \
+       AND q.claim_generation = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
+        ParameterType::Int8,
         ParameterType::Int8,
     ],
 );
@@ -289,42 +303,6 @@ static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
-);
-
-static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_task_meta",
-    "SELECT \
-         tn.task_name_id, \
-         tn.kind, \
-         tn.queue_id, \
-         tn.execution_mode, \
-         tn.options_id, \
-         o.options AS task_options, \
-         tn.run_limit_id, \
-         tn.run_limit_scope, \
-         rl.name AS run_limit_name, \
-         rl.key_field AS run_limit_key_field, \
-         q.priority AS queue_priority \
-     FROM horsies.horsies_task_names tn \
-     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
-     WHERE tn.name = $1",
-    &[ParameterType::Text],
-);
-
-static LOOKUP_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_queue_by_name",
-    "SELECT queue_id, priority FROM horsies.horsies_queues WHERE name = $1",
-    &[ParameterType::Text],
-);
-
-static LOOKUP_ATTEMPT_ROUTE: TypedStatement = TypedStatement::new(
-    "durable_frontier_lookup_attempt_route",
-    "SELECT route_id \
-     FROM horsies.horsies_claim_routes \
-     WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
-    &[ParameterType::Int2, ParameterType::Int2],
 );
 
 static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
@@ -1431,124 +1409,27 @@ impl DurableContext {
         );
 
         let result = async {
+            // The registry rows need no lock of the run, so they are read before
+            // it. A refusal of the registry waits for the fence: a paused run,
+            // or a run that this wake-up lost, gets the answer of the fence.
+            let registered = self
+                .registered_step_task_in(&mut tx, step_seq, &req, deadline)
+                .await;
+            let registered = match registered {
+                Ok(registered) => Ok(registered),
+                Err(DurableBodyError::Quarantine(refusal)) => Err(refusal),
+                Err(failed) => return Err(failed),
+            };
             let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
-            let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-
-            // Resolve task metadata.
-            let tn_rows = query_in(
-                &mut tx,
-                self.log,
-                &LOOKUP_TASK_DISPATCH_META
-                    .bind()
-                    .value(&req.task_name)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let Some(tn_row) = tn_rows.first() else {
-                return Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::StepNotInDefinitions {
-                        step_seq,
-                        target: DetailTarget::task(&req.task_name),
-                        miss: StepDefinitionMiss::NotRegistered,
-                    },
-                ));
-            };
-            let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_name_id")?;
-            let task_options: Vec<u8> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "task_options")?;
-            let max_attempts =
-                crate::operations::wire::families::sends::resolve::max_attempts_of_options(
-                    &task_options,
-                )
-                .map_err(|failure| {
-                    BrokerError::HistoryReadContract(format!(
-                        "task {:?} stored options do not give its attempts: {failure:?}",
-                        req.task_name
-                    ))
-                })?;
-            require_step_listed_in(
-                &mut tx,
-                self.log,
-                self.version_meta.workflow_version_id,
-                step_seq,
-                StepDefinition::Task {
-                    task_name_id,
-                    name: &req.task_name,
-                },
-                deadline,
-            )
-            .await?;
-            let default_queue_id: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_id")?;
-            let execution_mode: i16 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "execution_mode")?;
-            let options_id: i32 = column(tn_row, &LOOKUP_TASK_DISPATCH_META, "options_id")?;
-            let run_limit_id: Option<i32> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_id")?;
-            let run_limit_scope: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_scope")?;
-            let run_limit_name: Option<String> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_name")?;
-            let run_limit_key_field: Option<String> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "run_limit_key_field")?;
-            let queue_priority: Option<i16> =
-                column(tn_row, &LOOKUP_TASK_DISPATCH_META, "queue_priority")?;
-
-            let (queue_id, base_prio) = if let Some(qname) = &req.queue_override {
-                let qrows = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOOKUP_QUEUE_BY_NAME.bind().value(qname).finish(),
-                    deadline,
-                )
-                .await?;
-                let Some(qrow) = qrows.first() else {
-                    return Err(step_start_deployment_problem(
-                        step_seq,
-                        DeployCode::QueueNotRegistered,
-                    ));
-                };
-                (
-                    column(qrow, &LOOKUP_QUEUE_BY_NAME, "queue_id")?,
-                    column(qrow, &LOOKUP_QUEUE_BY_NAME, "priority")?,
-                )
-            } else {
-                match (default_queue_id, queue_priority) {
-                    (Some(qid), Some(priority)) => (qid, priority),
-                    (None, _) => {
-                        return Err(step_start_deployment_problem(
-                            step_seq,
-                            DeployCode::QueueNotRegistered,
-                        ));
-                    }
-                    (Some(qid), None) => {
-                        panic!(
-                            "task {:?} has queue id {qid} and no queue priority: a task row and its queue row come together",
-                            req.task_name
-                        );
-                    }
-                }
-            };
-            let priority = req.priority_override.unwrap_or(base_prio);
-
-            let route_rows = query_in(
-                &mut tx,
-                self.log,
-                &LOOKUP_ATTEMPT_ROUTE
-                    .bind()
-                    .value(&queue_id)
-                    .value(&execution_mode)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            let Some(rrow) = route_rows.first() else {
-                return Err(step_start_deployment_problem(
-                    step_seq,
-                    DeployCode::QueueNotServedForTaskMode,
-                ));
-            };
-            let route_id: i32 = column(rrow, &LOOKUP_ATTEMPT_ROUTE, "route_id")?;
+            let (db_now, _) =
+                read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
+            let registered = registered.map_err(DurableBodyError::Quarantine)?;
+            let task_name_id = registered.task_name_id;
+            let options_id = registered.options_id;
+            let max_attempts = registered.max_attempts;
+            let priority = registered.priority;
+            let route_id = registered.route_id;
+            let run_limit_id = registered.run_limit_id;
 
             // Run-limit arrival if the task carries a run limit.
             let mut limit_key_digest: Option<Uuid> = None;
@@ -1561,12 +1442,7 @@ impl DurableContext {
 
             let target_limit = TargetRunLimit::of_columns(
                 &format!("task {:?}", req.task_name),
-                RegisteredLimitColumns {
-                    run_limit_id,
-                    scope: run_limit_scope,
-                    name: run_limit_name.as_deref(),
-                    key_field: run_limit_key_field.as_deref(),
-                },
+                registered.limit_columns(),
             )?;
             if let Some(target_limit) = target_limit {
                 let lim_id = target_limit.run_limit_id;
@@ -5337,6 +5213,7 @@ where
     // The claim time of the wake-up's entry (for inline and database step
     // attempt rows). No claimed entry of this wake-up: its claim is gone, and
     // the wake-up writes nothing.
+    let targets_of_one_transaction = i64::try_from(FRONTIER_TARGETS_MAXIMUM).unwrap_or(i64::MAX);
     let q_rows = query_on(
         &mut conn,
         log,
@@ -5345,6 +5222,7 @@ where
             .value(&begun.workflow_run_id)
             .value(&begun.worker_id)
             .value(&begun.claim_generation)
+            .value(&targets_of_one_transaction)
             .finish(),
         deadline,
     )
@@ -5357,6 +5235,25 @@ where
     };
     let wake_up_claimed_at: DateTime<Utc> =
         column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")?;
+    // The other runs of the open wait that phase 1 need not read, or must read
+    // before the time of the wait answers: found first, outside its transaction.
+    let cause = EarlyLookCause {
+        many_changes: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "many_changes")?,
+        time_passed: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "time_passed")?,
+    };
+    let look = match cause.many_changes || cause.time_passed {
+        true => {
+            let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+            let own_location = WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            };
+            let look =
+                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
+            Box::pin(look).await?
+        }
+        false => EarlyLook::default(),
+    };
 
     // Phase 1: atomic reconciliation of inbox, due timers, stop_steps, and lost inline attempts.
     let phase1 = {
@@ -5374,6 +5271,7 @@ where
                 task_runs_leaf: &task_runs_leaf,
                 sup_leaf: &sup_leaf,
                 begun,
+                look: &look,
                 deadline,
             },
         )
@@ -5404,6 +5302,7 @@ where
         child_cascades,
         emitted_notices,
         quarantine_defect,
+        body: body_after_phase1,
         phase1_steps_recorded,
         step_hooks: _,
         open_with_work: _,
@@ -5540,6 +5439,41 @@ where
         .await?;
         return Ok(DurableWakeUpReport {
             outcome,
+            segment: loaded_segment,
+        });
+    }
+
+    // The items of this wake-up gave no answer to the wait at which the body
+    // stands: the wake-up ends as the body would end it, with no replay.
+    if let BodyAfterPhase1::StaysAtItsWait {
+        step_seq,
+        reason,
+        due_at,
+    } = body_after_phase1
+    {
+        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let suspended = DurableSuspendSignal {
+            step_seq,
+            wake_up_generation: Some(begun.claim_generation),
+            reason,
+            next_due_at: due_at,
+        };
+        let facts = SuspendFacts {
+            steps_recorded: phase1_steps_recorded,
+            next_due_at: earliest_due(due_at, end_window_ends_at),
+        };
+        let steps_leaf = &leaves.steps_leaf;
+        return Ok(DurableWakeUpReport {
+            outcome: suspend_or_linger(
+                &pool,
+                log,
+                steps_leaf,
+                begun,
+                options.linger,
+                &suspended,
+                facts,
+            )
+            .await?,
             segment: loaded_segment,
         });
     }
@@ -7766,17 +7700,6 @@ async fn load_active_segment_outcomes_in(
         });
     }
     Ok(out)
-}
-
-/// The quarantine of a task step whose start meets the deployment cause
-/// `deploy_code`: no step is written, and the call is made again at the next
-/// wake-up after an unblock. Pure.
-fn step_start_deployment_problem(step_seq: i32, deploy_code: DeployCode) -> DurableBodyError {
-    DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
-        step_seq,
-        call: StepCallKind::RunStep,
-        deploy_code,
-    })
 }
 
 /// The key of a run that the durable run `creating_run` starts as a step under

@@ -260,8 +260,17 @@ pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 =
 /// Maximum number of end hooks attached to one run or step.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
-/// Maximum distinct target runs locked in a single frontier transaction.
+/// Maximum distinct target runs locked in a single frontier transaction. A wait
+/// on more other runs opens first, and the wake-ups that follow settle its
+/// members in groups of this size.
 pub const FRONTIER_TARGETS_MAXIMUM: usize = 64;
+
+/// Maximum target runs that one statement confirms for a wait on many other
+/// runs. Engine tuning: the statement holds a share lock on the row of each
+/// target until it ends, so a larger value makes the writers of these rows wait
+/// longer, and a smaller value takes more round trips. The members are settled
+/// the same way for every value.
+pub const TARGETS_CONFIRMED_AT_ONCE: usize = 1_000;
 
 /// Maximum retry attempts on key-transition races in `signal_or_start`.
 pub const SIGNAL_OR_START_TRIES: u32 = 8;

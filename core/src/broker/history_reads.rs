@@ -372,7 +372,11 @@ pub(crate) fn retention_family_of_task_run_id(task_run_id: Uuid) -> Option<Reten
     }
 }
 
-async fn load_candidate_classes_in(
+/// The retention classes of `family`, in ascending id: all of them, or only
+/// `known_class_id`.
+///
+/// Errors: the failed read, or a class row outside its contract.
+pub(crate) async fn load_candidate_classes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     family: RetentionFamily,

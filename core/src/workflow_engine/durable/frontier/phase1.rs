@@ -15,10 +15,12 @@
 use super::*;
 use crate::broker::claims::load_retention_classes_in;
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
+use crate::db::Row;
 use crate::workflow_engine::child_cascade::{
     keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
 use crate::workflow_engine::child_failure::{child_run_failure_in, ChildRunFailure, EndedChild};
+use crate::workflow_engine::durable::waits::{LockedTargets, OpenWaitSettled};
 use crate::workflow_engine::hooks::end_cause::{
     cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
 };
@@ -35,6 +37,20 @@ pub(super) enum Phase1Result {
     RunAbsent,
 }
 
+/// Whether the wake-up of an active run has work for the body after phase 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyAfterPhase1 {
+    Runs,
+    /// The body stands at the open wait of the step `step_seq`, and the items of
+    /// this wake-up gave that wait no answer. The body would replay up to the
+    /// wait and suspend there again.
+    StaysAtItsWait {
+        step_seq: i32,
+        reason: DurableSuspendReason,
+        due_at: Option<DateTime<Utc>>,
+    },
+}
+
 pub(super) struct Phase1Output {
     pub(super) run: DurableRunRow,
     pub(super) version_meta: VersionMeta,
@@ -45,6 +61,7 @@ pub(super) struct Phase1Output {
     pub(super) child_cascades: ChildCascades,
     pub(super) emitted_notices: bool,
     pub(super) quarantine_defect: Option<QuarantineDetail>,
+    pub(super) body: BodyAfterPhase1,
     pub(super) phase1_steps_recorded: i32,
     /// The steps that were open with work when phase 1 read them, with their
     /// hooks; the hooks of those that phase 1 ended start before its commit.
@@ -62,6 +79,8 @@ pub(super) struct Phase1Input<'a> {
     pub(super) task_runs_leaf: &'a str,
     pub(super) sup_leaf: &'a str,
     pub(super) begun: &'a BegunWakeUp,
+    /// What the wake-up read for the open wait before this transaction.
+    pub(super) look: &'a EarlyLook,
     pub(super) deadline: WorkDeadline,
 }
 
@@ -71,6 +90,7 @@ struct Phase1Context<'a> {
     log: StatementLog,
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
+    look: &'a EarlyLook,
     deadline: WorkDeadline,
     db_now: DateTime<Utc>,
 }
@@ -87,9 +107,23 @@ struct Phase1State {
     run_counters_dirty: bool,
 }
 
+/// The inbox of the run as the open wait reads it.
+struct WaitInbox {
+    /// The items in inbox order, but those of confirmed members, and then one
+    /// change item of each run that the look at the time of the wait left.
+    items: Vec<WaitInboxItem>,
+    /// How many of `items`, from the first one, phase 1 consumed for the wait.
+    /// The others stay in the inbox: the first of them is about a target that
+    /// is not locked.
+    settled: usize,
+    /// The count of items that the inbox held.
+    rows: usize,
+}
+
 /// What phase 1 read before it changes anything.
 struct Phase1Loaded {
     state: Phase1State,
+    locked_targets: LockedTargets,
     version_meta: VersionMeta,
     stored_value_limit: usize,
     db_now: DateTime<Utc>,
@@ -140,19 +174,73 @@ pub(super) async fn phase1_reconcile_in_tx(
         log: input.log,
         leaves: input.leaves,
         begun: input.begun,
+        look: input.look,
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
     let defect = recover_lost_inline_steps(tx, input, cx.db_now, &mut loaded.state).await?;
     if defect.is_some() {
-        return finish_phase1(tx, &cx, *loaded, defect).await;
+        return finish_phase1(tx, &cx, *loaded, defect, BodyAfterPhase1::Runs).await;
     }
     loaded.state.step_index_by_seq = index_of(&loaded.state.steps);
-    let items = consume_inbox(tx, &cx, &mut loaded.state).await?;
-    settle_waits(tx, &cx, &mut loaded.state, &items).await?;
+    let inbox = consume_inbox(tx, &cx, &mut loaded.state, &loaded.locked_targets).await?;
+    let not_storable = settle_waits(tx, &cx, &mut loaded.state, &inbox).await?;
     resolve_due_waits(tx, &cx, &mut loaded.state).await?;
     write_run_counters(tx, &cx, &loaded.state).await?;
-    finish_phase1(tx, &cx, *loaded, None).await
+    let body = body_after_phase1(&loaded.state, &inbox);
+    finish_phase1(tx, &cx, *loaded, not_storable, body).await
+}
+
+/// Whether the body has work after phase 1.
+///
+/// It has none when the wake-up came for the members of the wait at which the
+/// body stands, and the wait has no answer yet. A durable function makes one
+/// call after the other, so an open wait is its last recorded step. The body
+/// runs for a command all the same: the replay after a resume or an unblock
+/// shows at once whether the record fits the code. It runs for a recorded
+/// version move, which only a replay settles, and for a wake-up with an empty
+/// inbox. Pure.
+fn body_after_phase1(state: &Phase1State, inbox: &WaitInbox) -> BodyAfterPhase1 {
+    let came_for_members = inbox.rows > 0 && !inbox.items.contains(&WaitInboxItem::Command);
+    let last = state.steps.iter().max_by_key(|step| step.step_seq);
+    let (Some(step), true, None) = (last, came_for_members, state.run.pending_version_id) else {
+        return BodyAfterPhase1::Runs;
+    };
+    match (step.state.is_ended(), reason_of_open_wait(step.kind)) {
+        (false, Some(reason)) => BodyAfterPhase1::StaysAtItsWait {
+            step_seq: step.step_seq,
+            reason,
+            due_at: step.due_at,
+        },
+        (true, _) | (false, None) => BodyAfterPhase1::Runs,
+    }
+}
+
+/// Why a body suspends at an open step of this kind, when the step waits for
+/// members; none for a step that is work of its own. Pure.
+fn reason_of_open_wait(kind: DurableStepKind) -> Option<DurableSuspendReason> {
+    match kind {
+        DurableStepKind::WaitFirst | DurableStepKind::WaitAll => {
+            Some(DurableSuspendReason::WaitingOnOpenWait)
+        }
+        DurableStepKind::StopSteps => Some(DurableSuspendReason::WaitingOnStopSteps),
+        DurableStepKind::QueuedTask
+        | DurableStepKind::InlineTask
+        | DurableStepKind::DatabaseTask
+        | DurableStepKind::ChildWorkflow
+        | DurableStepKind::Sleep
+        | DurableStepKind::SignalWait
+        | DurableStepKind::RecordedCommand
+        | DurableStepKind::PublishedValue
+        | DurableStepKind::RecordedValue
+        | DurableStepKind::SignalReply
+        | DurableStepKind::RecordedRead
+        | DurableStepKind::SignalOrStart
+        | DurableStepKind::Signal
+        | DurableStepKind::JoinNode
+        | DurableStepKind::Send
+        | DurableStepKind::Start => None,
+    }
 }
 
 /// The position of each step in `steps`, by step sequence. Pure.
@@ -174,6 +262,7 @@ async fn load_phase1(
         log,
         leaves,
         begun,
+        look,
         deadline,
         ..
     } = *input;
@@ -194,7 +283,8 @@ async fn load_phase1(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, deadline).await?;
+    let locked_targets =
+        lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline).await?;
     if !run.is_claimed_by(begun) {
         return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
     }
@@ -216,6 +306,7 @@ async fn load_phase1(
             emitted_notices: false,
             run_counters_dirty: false,
         },
+        locked_targets,
         version_meta,
         stored_value_limit,
         db_now,
@@ -308,6 +399,7 @@ async fn recover_lost_inline_steps(
         sup_leaf,
         begun,
         deadline,
+        ..
     } = *input;
     let lost_inline_run = LostInlineRun {
         workflow_run_id: begun.workflow_run_id,
@@ -347,6 +439,7 @@ async fn finish_phase1(
     cx: &Phase1Context<'_>,
     loaded: Phase1Loaded,
     quarantine_defect: Option<QuarantineDetail>,
+    body: BodyAfterPhase1,
 ) -> Result<Phase1Result, BrokerError> {
     let Phase1Loaded {
         state,
@@ -385,6 +478,7 @@ async fn finish_phase1(
         child_cascades: state.child_cascades,
         emitted_notices: state.emitted_notices,
         quarantine_defect,
+        body,
         phase1_steps_recorded: state.phase1_steps_recorded,
         step_hooks,
         open_with_work,
@@ -626,11 +720,16 @@ async fn read_child_cancel_cause_in(
 /// consumed ones, and gives the items for the open wait. A pause or a resume
 /// that the run passes on to its children stays until their delivery deletes
 /// it.
+///
+/// From the first change item of a target that is not locked, only the commands
+/// are consumed: the wait takes its items in inbox order, and the items that
+/// stay make the run due again at once. A command waits for no member.
 async fn consume_inbox(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
-) -> Result<Vec<WaitInboxItem>, BrokerError> {
+    locked_targets: &LockedTargets,
+) -> Result<WaitInbox, BrokerError> {
     let inbox_rows = query_in(
         tx,
         cx.log,
@@ -643,23 +742,22 @@ async fn consume_inbox(
     .await?;
     let mut consumed_inbox_seqs: Vec<i64> = Vec::with_capacity(inbox_rows.len());
     let mut wait_items: Vec<WaitInboxItem> = Vec::with_capacity(inbox_rows.len());
+    let mut first_left: Option<usize> = None;
     for row in &inbox_rows {
-        let item = InboxItemRow {
-            seq: column(row, &LOAD_INBOX_ITEMS, "seq")?,
-            kind: column(row, &LOAD_INBOX_ITEMS, "kind")?,
-            step_seq: column(row, &LOAD_INBOX_ITEMS, "step_seq")?,
-            outcome_kind: column(row, &LOAD_INBOX_ITEMS, "outcome_kind")?,
-            command: column(row, &LOAD_INBOX_ITEMS, "command")?,
-            ending_task_policy: column(row, &LOAD_INBOX_ITEMS, "ending_task_policy")?,
-            signal_seq: column(row, &LOAD_INBOX_ITEMS, "signal_seq")?,
-            other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
-        };
-        wait_items.push(WaitInboxItem::from_row(
-            item.kind,
-            item.step_seq,
-            item.signal_seq,
-            item.other_run_id,
-        )?);
+        let item = inbox_item_of(row)?;
+        if cx.look.confirms(item.seq) {
+            consumed_inbox_seqs.push(item.seq);
+            continue;
+        }
+        let wait_item =
+            WaitInboxItem::from_row(item.kind, item.step_seq, item.signal_seq, item.other_run_id)?;
+        if first_left.is_none() && item_stays(&wait_item, locked_targets) {
+            first_left = Some(wait_items.len());
+        }
+        wait_items.push(wait_item);
+        if first_left.is_some() && wait_item != WaitInboxItem::Command {
+            continue;
+        }
         consumed_inbox_seqs.push(item.seq);
         apply_inbox_item(tx, cx, state, &item).await?;
     }
@@ -685,7 +783,43 @@ async fn consume_inbox(
         cx.deadline,
     )
     .await?;
-    Ok(wait_items)
+    for other_run_id in cx.look.unsettled_runs().iter().copied() {
+        let wait_item = WaitInboxItem::RunChanged { other_run_id };
+        if first_left.is_none() && item_stays(&wait_item, locked_targets) {
+            first_left = Some(wait_items.len());
+        }
+        wait_items.push(wait_item);
+    }
+    Ok(WaitInbox {
+        settled: first_left.unwrap_or(wait_items.len()),
+        items: wait_items,
+        rows: inbox_rows.len(),
+    })
+}
+
+/// The inbox item of a row of [`LOAD_INBOX_ITEMS`]. Pure.
+fn inbox_item_of(row: &Row) -> Result<InboxItemRow, RowDecodeError> {
+    Ok(InboxItemRow {
+        seq: column(row, &LOAD_INBOX_ITEMS, "seq")?,
+        kind: column(row, &LOAD_INBOX_ITEMS, "kind")?,
+        step_seq: column(row, &LOAD_INBOX_ITEMS, "step_seq")?,
+        outcome_kind: column(row, &LOAD_INBOX_ITEMS, "outcome_kind")?,
+        command: column(row, &LOAD_INBOX_ITEMS, "command")?,
+        ending_task_policy: column(row, &LOAD_INBOX_ITEMS, "ending_task_policy")?,
+        signal_seq: column(row, &LOAD_INBOX_ITEMS, "signal_seq")?,
+        other_run_id: column(row, &LOAD_INBOX_ITEMS, "other_run_id")?,
+    })
+}
+
+/// Whether `item` is about a target of the open wait that phase 1 did not lock.
+/// Pure.
+fn item_stays(item: &WaitInboxItem, locked_targets: &LockedTargets) -> bool {
+    match item {
+        WaitInboxItem::RunChanged { other_run_id } => locked_targets.leaves_item_of(*other_run_id),
+        WaitInboxItem::StepEnded { .. }
+        | WaitInboxItem::SignalArrived { .. }
+        | WaitInboxItem::Command => false,
+    }
 }
 
 /// Applies one inbox item. A signal, change or reply item changes nothing
@@ -1263,13 +1397,15 @@ async fn enter_ending_by_command(
 
 /// Settles the open wait for first or wait for all (its answer in inbox
 /// order, then its time), and enters the ending of a run whose end window
-/// has passed.
+/// has passed. Gives the defect that quarantines the run when the answer does
+/// not fit its record; none for a run that is ending, whose drain ends the
+/// open wait with no answer.
 async fn settle_waits(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
-    wait_items: &[WaitInboxItem],
-) -> Result<(), BrokerError> {
+    inbox: &WaitInbox,
+) -> Result<Option<QuarantineDetail>, BrokerError> {
     let own_location = WorkflowRunLocation {
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
@@ -1286,23 +1422,31 @@ async fn settle_waits(
             leaves: cx.leaves,
             wake_up_generation: cx.begun.claim_generation,
             db_now: cx.db_now,
-            items: wait_items,
+            items: &inbox.items,
+            settled_items: inbox.settled,
+            look: cx.look,
         },
         &mut state.steps,
         &mut wait_counters,
         cx.deadline,
     )
     .await?;
-    if settled > 0 {
-        state.run.open_steps = wait_counters.open_steps;
-        state.run.next_ended_rank = wait_counters.next_ended_rank;
-        state.run_counters_dirty = true;
-        state.phase1_steps_recorded += settled;
-    }
+    let not_storable = match settled {
+        OpenWaitSettled::Answered => {
+            state.run.open_steps = wait_counters.open_steps;
+            state.run.next_ended_rank = wait_counters.next_ended_rank;
+            state.run_counters_dirty = true;
+            state.phase1_steps_recorded += 1;
+            None
+        }
+        OpenWaitSettled::NoAnswerYet => None,
+        OpenWaitSettled::AnswerNotStorable(detail) => Some(detail),
+    };
     if end_window_is_due(state.run.state, state.run.end_window_ends_at, cx.db_now) {
         enter_ending_at_end_window(tx, cx, state).await?;
     }
-    Ok(())
+    let ending = state.run.state == WorkflowRunState::Ending.to_db_code();
+    Ok(not_storable.filter(|_| !ending))
 }
 
 /// The end window is due: the run enters its ending, cancelled with the

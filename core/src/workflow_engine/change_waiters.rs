@@ -3,7 +3,9 @@
 //!
 //! - The registration: under the target's lock, the frontier reads the
 //!   target's fact ([`read_change_fact_in_tx`]); a fact past the member's token
-//!   answers at once, else one waiter row ([`register_change_waiter_in_tx`]).
+//!   answers at once, else one waiter row ([`register_change_waiters_in_tx`]).
+//!   A wait on more targets than one transaction locks commits its waiter rows
+//!   first and reads the facts after that ([`confirm`]).
 //! - The writers of each fact write one notice in a statement after their
 //!   write (the end of a run, a state change, a publish).
 //! - A task run has no lock that holds back its purge: one statement reads its
@@ -23,6 +25,11 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+pub(crate) mod confirm;
+pub(crate) mod leaves;
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -1192,26 +1199,37 @@ pub(crate) struct ChangeWaiterRegistration {
     pub waiter_step_seq: i32,
 }
 
-static REGISTER_WAITER: TypedStatement = TypedStatement::new(
+/// Inserts the waiter rows of `$1` to `$9`, one array for each column, in key
+/// order. A row that is there gets the wait step and the token of its new
+/// registration.
+static REGISTER_WAITERS: TypedStatement = TypedStatement::new(
     "change_waiters_register",
     "INSERT INTO horsies.horsies_run_change_waiters ( \
          target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
          seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+     ) \
+     SELECT t.target_id, t.waiter_run_id, t.waiter_step_seq, t.value_name_id, \
+            t.seen_state_change_seq, t.seen_publish_count, t.waiter_retention_class_id, \
+            t.target_kind, t.fact_kind \
+     FROM unnest($1::uuid[], $2::uuid[], $3::integer[], $4::integer[], $5::integer[], \
+                 $6::integer[], $7::smallint[], $8::smallint[], $9::smallint[]) \
+          AS t(target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
+               seen_publish_count, waiter_retention_class_id, target_kind, fact_kind) \
+     ORDER BY t.target_id, t.fact_kind, t.value_name_id, t.waiter_run_id \
      ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id) DO UPDATE \
      SET waiter_step_seq = EXCLUDED.waiter_step_seq, \
          seen_state_change_seq = EXCLUDED.seen_state_change_seq, \
          seen_publish_count = EXCLUDED.seen_publish_count",
     &[
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
     ],
 );
 
@@ -1275,29 +1293,114 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
     }
 }
 
-/// Inserts or refreshes one waiter row (a loop that waits again adds no row).
-pub(crate) async fn register_change_waiter_in_tx(
+/// Whether `registration` gets a waiter row. A state of which the member has
+/// seen nothing gets none: the first read of the run answers the member (CHECK
+/// `horsies_run_change_waiters_fact_shape`: a state token is 1 or more). Pure.
+fn has_a_waiter_row(registration: &ChangeWaiterRegistration) -> bool {
+    match (registration.watched, registration.token) {
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
+            SeenToken::StateChangeSeq(seen),
+        ) => seen >= 1,
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
+            SeenToken::NotSeenYet | SeenToken::PublishCount(_),
+        ) => false,
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::End | WorkflowRunFact::PublishedValue { .. },
+                ..
+            }
+            | WatchedFact::TaskRun { .. },
+            _,
+        ) => true,
+    }
+}
+
+/// Waiter rows to insert, one array for each column.
+#[derive(Default)]
+struct WaiterRowColumns {
+    target_ids: Vec<Uuid>,
+    waiter_run_ids: Vec<Uuid>,
+    waiter_step_seqs: Vec<i32>,
+    value_name_ids: Vec<i32>,
+    seen_state_change_seqs: Vec<Option<i32>>,
+    seen_publish_counts: Vec<Option<i32>>,
+    waiter_retention_class_ids: Vec<i16>,
+    target_kinds: Vec<i16>,
+    fact_kinds: Vec<i16>,
+}
+
+impl WaiterRowColumns {
+    /// The rows of `registrations`, one for each key: one statement updates a
+    /// row once, so the last registration of a key gives its token. Pure.
+    fn of(registrations: &[ChangeWaiterRegistration]) -> Self {
+        let mut by_key: BTreeMap<(Uuid, i16, i32, Uuid), &ChangeWaiterRegistration> =
+            BTreeMap::new();
+        for registration in registrations
+            .iter()
+            .filter(|registration| has_a_waiter_row(registration))
+        {
+            let watched = registration.watched;
+            let key = (
+                watched.target_id(),
+                watched.fact_code(),
+                watched.value_name_id(),
+                registration.waiter.workflow_run_id,
+            );
+            by_key.insert(key, registration);
+        }
+        let mut rows = Self::default();
+        for ((target_id, fact_kind, value_name_id, waiter_run_id), registration) in by_key {
+            let token = token_columns(registration);
+            rows.target_ids.push(target_id);
+            rows.waiter_run_ids.push(waiter_run_id);
+            rows.waiter_step_seqs.push(registration.waiter_step_seq);
+            rows.value_name_ids.push(value_name_id);
+            rows.seen_state_change_seqs
+                .push(token.seen_state_change_seq);
+            rows.seen_publish_counts.push(token.seen_publish_count);
+            rows.waiter_retention_class_ids
+                .push(registration.waiter.retention_class_id);
+            rows.target_kinds
+                .push(registration.watched.target_kind_code());
+            rows.fact_kinds.push(fact_kind);
+        }
+        rows
+    }
+}
+
+/// Inserts or refreshes the waiter rows of `registrations` in one statement (a
+/// loop that waits again adds no row).
+///
+/// Errors: a failed statement; it wrote nothing.
+pub(crate) async fn register_change_waiters_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    registration: &ChangeWaiterRegistration,
+    registrations: &[ChangeWaiterRegistration],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let columns = token_columns(registration);
-    let target_id = registration.watched.target_id();
-    let value_name_id = registration.watched.value_name_id();
-    let target_kind = registration.watched.target_kind_code();
-    let fact_kind = registration.watched.fact_code();
-    let statement = REGISTER_WAITER
+    let rows = WaiterRowColumns::of(registrations);
+    if rows.target_ids.is_empty() {
+        return Ok(());
+    }
+    let statement = REGISTER_WAITERS
         .bind()
-        .value(&target_id)
-        .value(&registration.waiter.workflow_run_id)
-        .value(&registration.waiter_step_seq)
-        .value(&value_name_id)
-        .value(&columns.seen_state_change_seq)
-        .value(&columns.seen_publish_count)
-        .value(&registration.waiter.retention_class_id)
-        .value(&target_kind)
-        .value(&fact_kind)
+        .value(&rows.target_ids)
+        .value(&rows.waiter_run_ids)
+        .value(&rows.waiter_step_seqs)
+        .value(&rows.value_name_ids)
+        .value(&rows.seen_state_change_seqs)
+        .value(&rows.seen_publish_counts)
+        .value(&rows.waiter_retention_class_ids)
+        .value(&rows.target_kinds)
+        .value(&rows.fact_kinds)
         .finish();
     let _registered = query_in(tx, log, &statement, deadline).await?;
     Ok(())

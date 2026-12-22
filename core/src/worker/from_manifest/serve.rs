@@ -11,14 +11,17 @@
 //!   class with a watched placement, and its end is written by the outcome
 //!   writer of the slots on the coordinator's end batcher. With no work it
 //!   waits for a claim wake (a doorbell of a served route, a queue pause
-//!   notice, a reconnect of the listener), a freed seat, a ready child or
+//!   notice, a reconnect of the listener), a freed seat, a ready child, the
+//!   first later due time that its claims read ([`StepRest`]: a retry, a
+//!   delayed send or a sleep, for which no notice comes when it is due) or
 //!   [`CLAIM_POLL_INTERVAL`], the safety poll of a lost notice. After a claim
 //!   wake it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes,
 //!   which the next claim turn answers too.
 //! - Linger preemption: after the claims, each budget whose pool holds
 //!   attempts past its free seats, and each budget with no free seat whose
-//!   task route doorbell rang since the last claim step (an attempt of the
-//!   budget waits and its claim finds no seat), asks its wake-ups to
+//!   task route doorbell rang, or whose attempt became due, since the last
+//!   claim step (an attempt of the budget waits and its claim finds no
+//!   seat), asks its wake-ups to
 //!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
 //!   a lingering wake-up never holds the seat that its own step needs. A
 //!   lost doorbell costs at most the linger time.
@@ -32,9 +35,9 @@
 //!   of its own beside the recovery turns ([`purge_turns`]): the deletes of the
 //!   ended runs of pinned ranges, with the index builds that they need. The
 //!   serve stop cancels its running statement.
-//! - The registry refresh, every `REGISTRY_REFRESH_INTERVAL`: the takeover
-//!   of the task name rows and the cluster settings row of dead registrants
-//!   ([`run_registry_refresh`]).
+//! - The registry refresh, every `REGISTRY_REFRESH_INTERVAL`: the newest live
+//!   worker writes its declaration again when the worker that wrote the
+//!   registry last is gone ([`run_registry_refresh`]).
 //! - Beside them: the relay of the held commands of the horsies database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
@@ -67,7 +70,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -80,6 +83,7 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
 use super::confirmations::{dispatch_confirmation, Confirmation};
+use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::notices::{
     relay_held_commands_at_notices, wake_waiting_runs_at_notices, HeldCommandRelayEnd,
     ServingNotices, WaitingRunNotices,
@@ -87,6 +91,7 @@ use super::notices::{
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
+use super::step_rest::{AfterStep, StepRest};
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     SettleTasks, Supervision,
@@ -97,7 +102,7 @@ use super::wake_ups::{
 };
 use super::worker_telemetry::WorkerTelemetryParts;
 use super::{WorkerRunEnd, WorkerStopped};
-use crate::broker::claims::{ClaimedWakeUp, ReleaseDue};
+use crate::broker::claims::{ClaimedWakeUp, LeftInRoutes, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
@@ -118,6 +123,7 @@ use crate::worker::executor::slots::{
 use crate::worker::held_ends::{ClaimGate, EndSubject, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
 use crate::worker::liveness::LivenessState;
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::own_stop::OwnStopWrite;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
@@ -126,11 +132,6 @@ use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
     WorkerCoordinator,
 };
-
-/// The time past the safety poll that one claim step may take before the
-/// liveness probe of the metrics endpoint answers that the claim loop is
-/// stuck. Provisional: the overhead measurement of the endpoint sets it.
-const CLAIM_STEP_ALLOWANCE: Duration = Duration::from_secs(60);
 
 /// What the serve loops share. A claim step clones it onto its own task; the
 /// clones share the children, the held ends and the dispatched occupants.
@@ -158,7 +159,7 @@ struct Serving {
     dispatched: Arc<Dispatched>,
     /// Notified when the end of an attempt came back from its pool: a seat
     /// may be free.
-    freed: Arc<Notify>,
+    freed: Arc<FreedSeats>,
     /// The wake-ups that the children hold, by the budget of their seat.
     live_wake_ups: LiveWakeUps,
     /// Where a loop that lost its listener reports its death.
@@ -202,7 +203,7 @@ pub(super) async fn serve_until_stopped(
     fault: LoopFault,
 ) -> WorkerRunEnd {
     let dispatched = Arc::new(Dispatched::default());
-    let freed = Arc::new(Notify::new());
+    let freed = Arc::new(FreedSeats::default());
     let deaths = Arc::new(ServiceDeaths::default());
     let settle_tasks = SettleTasks::new(Arc::clone(&deaths), fault);
     let ahead = Arc::new(ClaimedAhead::default());
@@ -281,7 +282,7 @@ enum OwnStopPolicy {
 struct ServeShared<'a> {
     settle_tasks: &'a SettleTasks,
     dispatched: &'a Arc<Dispatched>,
-    freed: &'a Arc<Notify>,
+    freed: &'a Arc<FreedSeats>,
     wake_ups: &'a WakeUpService,
     ahead: &'a Arc<ClaimedAhead>,
     deaths: &'a Arc<ServiceDeaths>,
@@ -351,6 +352,7 @@ async fn run_services(
             liveness,
             shared.deaths,
             &serving.children,
+            &serving.telemetry.endpoint,
             &serve_stop
         )),
         Box::pin(supervision.run(
@@ -388,7 +390,6 @@ async fn run_services(
         )),
         Box::pin(notices.run(&supervision)),
     );
-    parts.telemetry.endpoint.stopping();
     (joined.0, joined.8)
 }
 
@@ -453,13 +454,16 @@ fn open_probes(_parts: &ServingParts, _beats: &StartedBeats) {}
 
 /// Cancels `serve_stop` when `stop` is cancelled, the operator asks the
 /// `drain`, a beat asks the schema stop, a service loop of `deaths` died, or
-/// `children` cannot serve on. Returns whether the children raised it: a
-/// cause that came with a failure of the children wins over it.
+/// `children` cannot serve on, and tells the probes of `endpoint` at once that
+/// the worker stops: a loop can take long to end, and the claim loop turns no
+/// more. Returns whether the children raised it: a cause that came with a
+/// failure of the children wins over it.
 async fn raise_serve_stop(
     stop: &CancellationToken,
     liveness: &LivenessState,
     deaths: &ServiceDeaths,
     children: &WorkerChildren,
+    endpoint: &WorkerEndpoint,
     serve_stop: &CancellationToken,
 ) -> ChildrenAtServeStop {
     let drain = liveness.drain_token();
@@ -472,6 +476,7 @@ async fn raise_serve_stop(
         () = deaths.raised() => ChildrenAtServeStop::Serving,
         failure = children.failed_while_serving() => ChildrenAtServeStop::Failed(failure),
     };
+    endpoint.stopping();
     serve_stop.cancel();
     at_stop
 }
@@ -573,17 +578,16 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 /// wake-ups that the worker claimed
 /// ([`reconcile_claimed_wake_ups_after_reconnect`]); the start of
 /// [`claim_wake_ups`] reconciles them after a wake-up claim, begin or end
-/// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Each turn
+/// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Before each
+/// database step of a turn and before each wait it sets the deadline of its
+/// next turn for the liveness probe ([`WorkerEndpoint::turning_while`]). Each turn
 /// pokes the notice pump of the worker: a drain sends every committed owed
 /// notice of any process, so a notice that no other drain sent waits at
 /// most one claim poll.
 async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
+    let longest_wait = serving.coordinator.longest_claim_statement();
     while !stop.is_cancelled() {
-        serving
-            .telemetry
-            .endpoint
-            .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
         serving.coordinator.poke_owed_notices();
         let rung_now = std::mem::take(&mut rung);
         let step_serving = serving.clone();
@@ -591,20 +595,29 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
         let step = on_own_task(async move {
             #[cfg(test)]
             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
-            claim_once(&step_serving, &rung_now, &step_stop).await
+            let endpoint = &step_serving.telemetry.endpoint;
+            let claim = claim_once(&step_serving, &rung_now, &step_stop);
+            endpoint.turning_while(longest_wait, claim).await
         })
         .await;
         match step {
-            ClaimStep::ClaimAgain => {}
-            ClaimStep::WaitForWork => {
-                let taken = wait_for_work(serving, wakes, stop).await;
+            AfterStep::ClaimAgain => {}
+            AfterStep::WaitForWork(rest) => {
+                serving
+                    .telemetry
+                    .endpoint
+                    .claim_turn_within(CLAIM_POLL_INTERVAL);
+                let taken = wait_for_work(serving, wakes, &rest, stop).await;
                 match taken.gap {
                     ListenerGap::Reconnected => {
                         let reconcile_serving = serving.clone();
                         on_own_task(async move {
                             #[cfg(test)]
                             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
-                            reconcile_claimed_wake_ups_after_reconnect(&reconcile_serving).await;
+                            let endpoint = &reconcile_serving.telemetry.endpoint;
+                            let reconcile =
+                                reconcile_claimed_wake_ups_after_reconnect(&reconcile_serving);
+                            endpoint.turning_while(longest_wait, reconcile).await;
                         })
                         .await;
                     }
@@ -680,36 +693,29 @@ async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
     }
 }
 
-/// What the claim loop does after one step.
-enum ClaimStep {
-    /// The step began wake-ups or dispatched attempts: claim again at once.
-    ClaimAgain,
-    /// Nothing was claimed, or nothing may be: wait for work.
-    WaitForWork,
-}
-
 /// One step of the claim loop: the claim gate, the free capacity, the
 /// wake-up claims of each budget, the begin of the claim-ahead attempts that
 /// a free seat takes, then one task claim turn of at most the free seats
 /// that no waiting wake-up holds and the claim-ahead room, the dispatch of
 /// each attempt, and the linger preemption of the budgets that need a seat
 /// (`rung`: the budgets whose task route doorbells rang before this step).
-async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationToken) -> ClaimStep {
+/// Gives what the claim loop does next ([`StepRest::after_claiming`]).
+async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationToken) -> AfterStep {
     match serving.coordinator.claim_gate() {
         ClaimGate::Open => {}
         ClaimGate::LivenessClosed
         | ClaimGate::HeldEndsFull { .. }
-        | ClaimGate::HeldBytesFull { .. } => return ClaimStep::WaitForWork,
+        | ClaimGate::HeldBytesFull { .. } => {
+            return AfterStep::WaitForWork(StepRest::of_closed_gate())
+        }
     }
+    let mut rest = StepRest::default();
     let free = serving.children.free_capacity();
-    let begun = claim_wake_ups(serving, free, stop).await;
+    let begun = claim_wake_ups(serving, free, &mut rest, stop).await;
     let begun_ahead = begin_claimed_ahead(serving, stop).await;
-    let dispatched = claim_tasks(serving, stop).await;
+    let dispatched = claim_tasks(serving, &mut rest, stop).await;
     preempt_lingering_wake_ups(serving, free, rung).await;
-    match (begun, begun_ahead, dispatched) {
-        (0, 0, 0) => ClaimStep::WaitForWork,
-        _ => ClaimStep::ClaimAgain,
-    }
+    rest.after_claiming(begun.saturating_add(begun_ahead).saturating_add(dispatched))
 }
 
 /// The task claim of one step: one claim turn for each budget, of at most the
@@ -718,9 +724,10 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
 /// budget serves; then, when the claim-ahead room is not zero, one turn over
 /// every served mode of at most that room. Each claimed attempt that a free
 /// seat of its mode takes is begun and dispatched; the others are kept claimed
-/// ([`ClaimedAhead`]). Returns how many it dispatched or kept. A failed turn
-/// is logged; the next step claims again.
-async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
+/// ([`ClaimedAhead`]). Returns how many it dispatched or kept, and notes in
+/// `rest` what its turns left. A failed turn is logged; the next step claims
+/// again.
+async fn claim_tasks(serving: &Serving, rest: &mut StepRest, stop: &CancellationToken) -> usize {
     let mut free = serving.children.free_capacity();
     for budget in serving.claim_plan.budgets() {
         let waiting = serving.ahead.waiting_of(budget, serving.claim_plan);
@@ -729,11 +736,13 @@ async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
     let mut dispatched = 0_usize;
     for budget in serving.claim_plan.budgets() {
         let Some(room) = NonZeroUsize::new(open_seats(free, budget)) else {
+            rest.note(LeftInRoutes::NotRead);
             continue;
         };
         let modes = serving.claim_plan.served_by(budget);
         let begin_room = begin_room_of(free, serving.claim_plan);
         let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
+        rest.note_attempts_of(budget, turn.left);
         free = free.less(budget, turn.seats_taken);
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
@@ -747,6 +756,7 @@ async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
             begin_room,
         )
         .await;
+        rest.note(turn.left);
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
     dispatched
@@ -757,8 +767,11 @@ struct TaskTurnEnd {
     /// The attempts and confirmations that were begun into a seat, and the
     /// attempts whose begin is sent again for the seat that waits for them.
     seats_taken: usize,
-    /// The attempts that it dispatched, submitted or kept.
+    /// The attempts that it dispatched, submitted, kept, ended or settled
+    /// ([`dispatch_turn`]).
     dispatched: usize,
+    /// What its claim left in its routes.
+    left: LeftInRoutes,
 }
 
 /// One task claim turn of at most `room` attempts over the routes that
@@ -783,6 +796,7 @@ async fn claim_turn(
                 .saturating_add(turn.confirmations.len())
                 .saturating_add(turn.begin_unanswered.len());
             let failed = matches!(turn.end, ClaimPassEnd::Failed(_));
+            let left = turn.left;
             let dispatched = dispatch_turn(serving, turn);
             serving
                 .telemetry
@@ -795,6 +809,7 @@ async fn claim_turn(
             TaskTurnEnd {
                 seats_taken,
                 dispatched,
+                left,
             }
         }
         Err(error) => {
@@ -806,6 +821,7 @@ async fn claim_turn(
             TaskTurnEnd {
                 seats_taken: 0,
                 dispatched: 0,
+                left: LeftInRoutes::NotRead,
             }
         }
     }
@@ -1012,7 +1028,12 @@ pub(super) fn claim_ahead_room(claim_ahead: u32, waiting: u32) -> usize {
 /// prefetch), and dispatches each to the pool of the budget; a claimed
 /// fresh-process confirmation goes to the isolated pool not begun. Returns
 /// how many it claimed for a seat.
-async fn claim_wake_ups(serving: &Serving, free: FreeCapacity, stop: &CancellationToken) -> usize {
+async fn claim_wake_ups(
+    serving: &Serving,
+    free: FreeCapacity,
+    rest: &mut StepRest,
+    stop: &CancellationToken,
+) -> usize {
     let dispatch = match &serving.wake_ups {
         WakeUpService::Dispatching(dispatch) => dispatch,
         WakeUpService::NotServed => return 0,
@@ -1022,16 +1043,33 @@ async fn claim_wake_ups(serving: &Serving, free: FreeCapacity, stop: &Cancellati
     }
     let mut begun = 0_usize;
     for budget in serving.claim_plan.budgets() {
-        begun =
-            begun.saturating_add(claim_wake_ups_of(serving, dispatch, budget, free, stop).await);
+        let turn = claim_wake_ups_of(serving, dispatch, budget, free, stop).await;
+        rest.note(turn.left);
+        begun = begun.saturating_add(turn.begun);
     }
     begun
 }
 
+/// What one claim turn of the wake-ups of one budget did.
+struct WakeUpTurnEnd {
+    /// The wake-ups that it began, the confirmations that it submitted, and
+    /// the claims that its begins settled.
+    begun: usize,
+    /// What its claim left in its routes.
+    left: LeftInRoutes,
+}
+
+impl WakeUpTurnEnd {
+    /// The turn claimed nothing and read no route.
+    const NOT_RUN: Self = Self {
+        begun: 0,
+        left: LeftInRoutes::NotRead,
+    };
+}
+
 /// Claims and begins the due wake-ups of the routes that `budget` serves,
 /// strictly into its open seats, and dispatches each to the pool of the
-/// budget. Returns how many it began. A failed turn is logged; the next
-/// step claims again.
+/// budget. A failed turn is logged; the next step claims again.
 ///
 /// The claim skips the runs whose earlier wake-up the worker still holds
 /// (read before the claim): the end of a held wake-up reaches the database
@@ -1047,10 +1085,10 @@ async fn claim_wake_ups_of(
     budget: ExecutionMode,
     free: FreeCapacity,
     stop: &CancellationToken,
-) -> usize {
+) -> WakeUpTurnEnd {
     let open = open_seats(free, budget);
     if open == 0 {
-        return 0;
+        return WakeUpTurnEnd::NOT_RUN;
     }
     let modes = serving.claim_plan.served_by(budget);
     let held = dispatch
@@ -1072,13 +1110,15 @@ async fn claim_wake_ups_of(
                 "a wake-up claim turn of the worker failed ({error}); it claims again and the \
                  next claim pass reconciles the wake-ups claimed after its claim"
             );
-            return 0;
+            return WakeUpTurnEnd::NOT_RUN;
         }
     };
+    let left = turn.left;
     let begun = turn
         .ready_to_dispatch
         .len()
-        .saturating_add(turn.confirmations.len());
+        .saturating_add(turn.confirmations.len())
+        .saturating_add(turn.settled_without_dispatch);
     for wake_up in turn.ready_to_dispatch {
         dispatch_wake_up(dispatch, budget, wake_up);
     }
@@ -1088,7 +1128,7 @@ async fn claim_wake_ups_of(
     for claimed in &turn.unbegun {
         release_unbegun_wake_up(dispatch, claimed);
     }
-    begun
+    WakeUpTurnEnd { begun, left }
 }
 
 /// Releases the claimed wake-up `claimed`, which the claim pass did not begin
@@ -1109,7 +1149,7 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
             .release_unbegun_claim(run, class, generation)
             .await;
         count_release(&release, run, NotRunCause::PoolStopping, released);
-        forget_settled(&release, run);
+        forget_settled(&release, run, LeftOfRun::MaybeADueEntry);
     });
 }
 
@@ -1118,14 +1158,19 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
 /// waits for a seat, or for the reply of its begin, with its lease renewed;
 /// writes the end of each attempt that no child runs and releases each claim
 /// that the turn did not begin, each on a task of its own. Returns how many
-/// attempts it dispatched, submitted, kept for a seat or ended.
+/// attempts it dispatched, submitted, kept for a seat or ended, or moved to the
+/// `ISOLATED` route of their queue (the next claim step can take those), with
+/// those that the begins of the turn settled: a turn that only parked its
+/// claims is no empty turn, and due work can wait behind them.
 fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
-    let dispatched = turn
+    let taken = turn
         .ready_to_dispatch
         .len()
         .saturating_add(turn.confirmations.len())
         .saturating_add(turn.claimed_ahead.len())
-        .saturating_add(turn.ends_before_launch.len());
+        .saturating_add(turn.ends_before_launch.len())
+        .saturating_add(turn.moved_to_isolated_route)
+        .saturating_add(turn.settled_without_dispatch);
     let now = Instant::now();
     for attempt in turn.claimed_ahead.iter().chain(&turn.begin_unanswered) {
         attempt.read.hold.renew_lease_from(now);
@@ -1155,7 +1200,7 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
         };
         dispatch_attempt_confirmation(&parts, confirmation);
     }
-    dispatched
+    taken
 }
 
 /// Releases the claim `unbegun` on a task of its own ([`release_unbegun`]).
@@ -1169,8 +1214,8 @@ fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
         let due = unbegun.due;
         release_unbegun(writer, unbegun).await;
         match due {
-            ReleaseDue::AtOnce => freed.notify_one(),
-            // The claim poll takes the attempt once it is due.
+            ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueEntry),
+            // The release rang the route, and the claims read the due time.
             ReleaseDue::After(_) => {}
         }
     });
@@ -1210,7 +1255,7 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
             );
         }
         drop(hand_over);
-        freed.notify_one();
+        freed.give_back(LeftOfRun::MaybeADueEntry);
     });
 }
 
@@ -1283,7 +1328,7 @@ struct EndPaths {
     writer: OutcomeWriter,
     coordinator: Arc<WorkerCoordinator>,
     dispatched: Arc<Dispatched>,
-    freed: Arc<Notify>,
+    freed: Arc<FreedSeats>,
     /// The telemetry of the worker.
     telemetry: WorkerTelemetry,
     /// Where the facts of the span of an attempt that the worker ended go.
@@ -1371,7 +1416,7 @@ async fn settle_attempt(
     .await;
     forget_attempt_then_notify(
         || paths.dispatched.attempts.forget(task.task_id, settlement),
-        || paths.freed.notify_one(),
+        || paths.freed.give_back(LeftOfRun::of_attempt(settlement)),
     );
     log_settlement(&task, settlement);
 }
@@ -1483,56 +1528,75 @@ enum WorkWake {
     CapacityReleased,
     /// A child became ready.
     ChildReady,
-    /// The safety poll interval elapsed.
-    PollElapsed,
+    /// The wait took as long as it may: a later due time came, or the safety
+    /// poll interval elapsed.
+    WaitEnded,
     /// A claim wake of the listener.
     Claim(ClaimWake),
 }
 
-/// Waits for `stop`, `freed`, `board.child_ready()`, `poll`, or `wakes.next()`.
+/// Waits for `stop`, `freed`, `board.child_ready()`, `wait_end`, or `wakes.next()`.
 async fn select_work_wake(
     stop: &CancellationToken,
-    freed: &Notify,
+    freed: &FreedSeats,
     board: &crate::worker::executor::slots::board::PoolBoard,
     wakes: &ClaimWakes,
-    poll: Duration,
+    wait_end: TokioInstant,
 ) -> WorkWake {
     tokio::select! {
         () = stop.cancelled() => WorkWake::Stopped,
-        () = freed.notified() => WorkWake::CapacityReleased,
+        () = freed.next() => WorkWake::CapacityReleased,
         () = board.child_ready() => WorkWake::ChildReady,
-        () = tokio::time::sleep(poll) => WorkWake::PollElapsed,
+        () = tokio::time::sleep_until(wait_end) => WorkWake::WaitEnded,
         wake = wakes.next() => WorkWake::Claim(wake),
     }
 }
 
-/// Waits for a claim wake of `wakes`, a freed seat, a ready child,
-/// [`CLAIM_POLL_INTERVAL`] or `stop`. After a doorbell or a reconnect it
-/// takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes, which the
-/// next claim turn answers too. A listener that stopped is the death of the
-/// claim wake listener ([`ServiceLoop::ClaimWakeListener`]). Gives the budgets whose task
-/// route doorbells rang, and whether a gap of a reconnect was taken.
+/// Whether a claim can find work for a seat that was freed after the step that
+/// left `rest`: due entries can wait for a seat, an attempt waits claimed ahead of
+/// the seats, or a run that the worker forgot left an entry that the step passed
+/// over. Without one of these the seat stays free until the next wake.
+fn a_freed_seat_can_take_work(serving: &Serving, rest: &StepRest) -> bool {
+    let left = serving.freed.take_left();
+    left == LeftOfRun::MaybeADueEntry || rest.needs_a_seat() || serving.ahead.len() > 0
+}
+
+/// Waits for a claim wake of `wakes`, a freed seat with work
+/// ([`a_freed_seat_can_take_work`]), a ready child, the first
+/// later due time of `rest`, [`CLAIM_POLL_INTERVAL`] or `stop`. After a
+/// doorbell or a reconnect it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more
+/// pending wakes, which the next claim turn answers too. A listener that
+/// stopped is the death of the claim wake listener
+/// ([`ServiceLoop::ClaimWakeListener`]). Gives the budgets whose task route
+/// doorbells rang or whose attempts became due, and whether a gap of a
+/// reconnect was taken.
 async fn wait_for_work(
     serving: &Serving,
     wakes: &mut ClaimWakes,
+    rest: &StepRest,
     stop: &CancellationToken,
 ) -> TakenWakes {
-    let woke = select_work_wake(
-        stop,
-        &serving.freed,
-        serving.children.board(),
-        wakes,
-        CLAIM_POLL_INTERVAL,
-    )
-    .await;
+    let wait_end = rest.wait_end(TokioInstant::now() + CLAIM_POLL_INTERVAL);
+    let board = serving.children.board();
+    let woke = loop {
+        let woke = select_work_wake(stop, &serving.freed, board, wakes, wait_end).await;
+        if woke != WorkWake::CapacityReleased {
+            break woke;
+        }
+        #[cfg(test)]
+        super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
+        if a_freed_seat_can_take_work(serving, rest) {
+            break woke;
+        }
+    };
     let mut rung = RungBudgets::default();
+    rest.ring_those_due_by(TokioInstant::now(), &mut rung);
     let mut gap = ListenerGap::NoGap;
     match woke {
-        WorkWake::CapacityReleased => {
-            #[cfg(test)]
-            super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
-        }
-        WorkWake::Stopped | WorkWake::ChildReady | WorkWake::PollElapsed => {}
+        WorkWake::CapacityReleased
+        | WorkWake::Stopped
+        | WorkWake::ChildReady
+        | WorkWake::WaitEnded => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
             if wake == ClaimWake::Reconnected {
                 serving
@@ -1916,17 +1980,22 @@ mod wait_tests {
         })
     }
 
+    /// The end of a wait that something else is to end first.
+    fn in_a_minute() -> TokioInstant {
+        TokioInstant::now() + Duration::from_secs(60)
+    }
+
     #[tokio::test]
     async fn released_capacity_wakes_claim_wait_before_poll_deadline() {
-        let released = Notify::new();
+        let released = FreedSeats::default();
         let cancel = CancellationToken::new();
         let board = quiet_board();
         let wakes = ClaimWakes::ListenerStopped;
-        let wait = select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60));
+        let wait = select_work_wake(&cancel, &released, &board, &wakes, in_a_minute());
         tokio::pin!(wait);
         assert!(wait.as_mut().now_or_never().is_none());
 
-        released.notify_one();
+        released.give_back(LeftOfRun::Nothing);
         let wake = tokio::time::timeout(Duration::from_secs(1), wait)
             .await
             .expect("local capacity wakes the claim loop before polling");
@@ -1935,21 +2004,21 @@ mod wait_tests {
 
     #[tokio::test]
     async fn released_capacity_is_retained_before_claim_wait_starts() {
-        let released = Notify::new();
-        released.notify_one();
+        let released = FreedSeats::default();
+        released.give_back(LeftOfRun::Nothing);
         let cancel = CancellationToken::new();
         let board = quiet_board();
         let wakes = ClaimWakes::ListenerStopped;
 
         let wake = tokio::time::timeout(
             Duration::from_secs(1),
-            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60)),
+            select_work_wake(&cancel, &released, &board, &wakes, in_a_minute()),
         )
         .await
         .expect("release before waiting must not lose the wake");
         assert_eq!(wake, WorkWake::CapacityReleased);
         assert!(
-            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60))
+            select_work_wake(&cancel, &released, &board, &wakes, in_a_minute())
                 .now_or_never()
                 .is_none(),
             "an idle worker must not keep waking"
@@ -1958,11 +2027,11 @@ mod wait_tests {
 
     #[tokio::test]
     async fn a_child_ready_after_a_boot_wakes_the_claim_wait_once() {
-        let released = Notify::new();
+        let released = FreedSeats::default();
         let cancel = CancellationToken::new();
         let board = quiet_board();
         let wakes = ClaimWakes::ListenerStopped;
-        let wait = select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60));
+        let wait = select_work_wake(&cancel, &released, &board, &wakes, in_a_minute());
         tokio::pin!(wait);
         assert!(wait.as_mut().now_or_never().is_none());
 
@@ -1976,13 +2045,13 @@ mod wait_tests {
         board.note_child_ready();
         let wake = tokio::time::timeout(
             Duration::from_secs(1),
-            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60)),
+            select_work_wake(&cancel, &released, &board, &wakes, in_a_minute()),
         )
         .await
         .expect("a ready child noted before the wait must not lose the wake");
         assert_eq!(wake, WorkWake::ChildReady);
         assert!(
-            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60))
+            select_work_wake(&cancel, &released, &board, &wakes, in_a_minute())
                 .now_or_never()
                 .is_none(),
             "two ready children noted during one pass wake one wait"
@@ -1990,8 +2059,8 @@ mod wait_tests {
     }
 
     #[tokio::test]
-    async fn the_claim_wait_ends_at_the_poll_interval() {
-        let released = Notify::new();
+    async fn the_claim_wait_ends_when_its_time_comes() {
+        let released = FreedSeats::default();
         let cancel = CancellationToken::new();
         let board = quiet_board();
         let wakes = ClaimWakes::ListenerStopped;
@@ -2002,11 +2071,11 @@ mod wait_tests {
             &released,
             &board,
             &wakes,
-            Duration::from_millis(50),
+            TokioInstant::now() + Duration::from_millis(50),
         )
         .await;
 
-        assert_eq!(wake, WorkWake::PollElapsed);
+        assert_eq!(wake, WorkWake::WaitEnded);
         assert!(started.elapsed() >= Duration::from_millis(50));
     }
 }

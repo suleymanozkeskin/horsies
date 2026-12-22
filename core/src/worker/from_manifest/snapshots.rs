@@ -449,15 +449,22 @@ mod tests {
 
     #[test]
     fn a_snapshot_holds_the_seats_the_children_the_held_work_and_the_endpoint_state() {
-        let counts = |isolated, shared_async| ClassCounts {
-            isolated,
-            shared_async,
-            shared_thread: 0,
-        };
         let board = BoardFacts {
-            seats: counts(2, 8),
-            seats_down: counts(1, 0),
-            slots_down: counts(1, 0),
+            seats: ClassCounts {
+                isolated: 2,
+                shared_async: 8,
+                shared_thread: 0,
+            },
+            seats_down: ClassCounts {
+                isolated: 1,
+                shared_async: 0,
+                shared_thread: 0,
+            },
+            slots_down: ClassCounts {
+                isolated: 1,
+                shared_async: 0,
+                shared_thread: 0,
+            },
             children: vec![ChildProcessFact {
                 pid: 4242,
                 mode: ExecutionMode::SharedAsync,
@@ -471,7 +478,11 @@ mod tests {
             }],
         };
         let held = HeldWork {
-            attempts: counts(1, 2),
+            attempts: ClassCounts {
+                isolated: 1,
+                shared_async: 2,
+                shared_thread: 0,
+            },
             wake_ups: 4,
             claimed_ahead: 2,
         };

@@ -33,7 +33,7 @@ use crate::core::task::send_types::SendOnce;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::change_waiters::{
-    read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
+    read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
     ChangeMemberRefusal, ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken,
     TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
@@ -596,7 +596,7 @@ async fn register_publish_wait(
             waiter,
             waiter_step_seq: 1,
         };
-        register_change_waiter_in_tx(&mut tx, StatementLog::Off, &registration, deadline)
+        register_change_waiters_in_tx(&mut tx, StatementLog::Off, &[registration], deadline)
             .await
             .expect("register");
     }

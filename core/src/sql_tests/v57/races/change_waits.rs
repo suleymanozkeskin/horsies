@@ -34,7 +34,7 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
-    read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
+    read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
     ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, ObservedFact, SeenToken,
     TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
@@ -82,7 +82,7 @@ pub(super) async fn register_in(
             waiter: at(h, waiter),
             waiter_step_seq: 1,
         };
-        register_change_waiter_in_tx(tx, StatementLog::Off, &registration, deadline)
+        register_change_waiters_in_tx(tx, StatementLog::Off, &[registration], deadline)
             .await
             .expect("the waiter row");
     }
