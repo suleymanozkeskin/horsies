@@ -4225,6 +4225,7 @@ impl DurableContext {
                 pool: &self.pool,
                 log: self.log,
                 run: self.wake_up.location(),
+                wake_up_generation: claim.begun.claim_generation,
                 work_came: &self.work_came,
             },
             work: &self.work,

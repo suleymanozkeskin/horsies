@@ -94,6 +94,8 @@ pub(crate) struct RunStopWatch<'a> {
     pub(crate) pool: &'a CorePool,
     pub(crate) log: StatementLog,
     pub(crate) run: WorkflowRunLocation,
+    /// The claim generation of the wake-up that runs the body.
+    pub(crate) wake_up_generation: i64,
     /// Rings when work came for the run.
     pub(crate) work_came: &'a WakeUpWorkBell,
 }
@@ -116,6 +118,7 @@ impl RunStopWatch<'_> {
                 Err(failed) => {
                     tracing::warn!(
                         workflow_run_id = %self.run.workflow_run_id,
+                        wake_up_generation = self.wake_up_generation,
                         "an inline step could not read whether its run stops, and reads it again: \
                          {failed}"
                     );
