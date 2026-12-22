@@ -48,7 +48,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        '_decoded_or_unreadable',
+        '_unreadable',
         'raises `_UnreadableRecord`: it unwinds the durable body to the wrapper, which reports the unreadable recorded '
         'value through the wake-up end as RECORD_UNREADABLE. A value cannot return through the frames of user code.',
     ),
@@ -70,7 +70,8 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/caller_tx.py',
         'make_async_driver_runner._run',
-        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement.',
+        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement. It '
+        'forwards the cancel of the caller too: the caller leaves the call.',
     ),
     Boundary(
         'core/caller_tx.py',
