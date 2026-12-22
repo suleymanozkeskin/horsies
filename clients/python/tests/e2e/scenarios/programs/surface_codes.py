@@ -1,0 +1,744 @@
+"""Live feature codes program: context refusals, oversized values, pause timers, deploy refusals, options and quarantine.
+
+The worker locators of the module run the program with different worker profiles:
+
+- `app`: cluster stored value limit 64 KiB and the default worker policy.
+- `app_inline`: wake-up time limit 3 s, slice 1 s and linger 1 s for the inline step limit probe.
+- `app_cluster`: cluster `batches_at_once` 7 and `lock_entries_for_other_apps` 1,000,000.
+- `app_isolated_one`: one isolated child process so a second isolated task runs on a reused child.
+- `app_outbox`: the worker app of the separate app database whose URL, name and schema come from the environment.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import os
+import signal
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final, Never
+from zoneinfo import ZoneInfo
+
+import horsies
+from tests import environment
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BEAT_INTERVAL,
+    BODY_TIMEOUT,
+    CLAIM_LEASE,
+    GATED_BODY_TIMEOUT,
+    LIVENESS_MARGIN,
+    MAX_DRAIN_TIME,
+    RETRY_DELAY,
+    SELF_STOP_AFTER,
+    SHUTDOWN_WAIT_LIMIT,
+    WAKE_UP_CRASH_LIMIT,
+    facts_of,
+)
+
+UTC: Final = ZoneInfo('UTC')
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+STORED_VALUE_LIMIT_BYTES: Final = 64 * 1024
+OVERSIZE_BYTES: Final = STORED_VALUE_LIMIT_BYTES + 1024
+GATE: Final = 'surface_codes_gate'
+SERIALIZE_QUEUE: Final = horsies.Queue('surface_codes_serialize', priority=40)
+PAUSED_QUEUE: Final = horsies.Queue('surface_codes_paused', priority=41)
+PAUSED_DEADLINE_QUEUE: Final = horsies.Queue('surface_codes_deadline_paused', priority=42)
+SHARED_QUEUE: Final = horsies.Queue('surface_codes_shared', priority=43)
+ISOLATED_QUEUE: Final = horsies.Queue('surface_codes_isolated', priority=44)
+LIMIT_WAIT: Final = horsies.RunLimit('surface_codes_place', initial_max_open=1, when_full=horsies.WhenFull.WAIT)
+LIMIT_A: Final = horsies.RunLimit('surface_codes_limit_a', initial_max_open=3, when_full=horsies.WhenFull.REFUSE)
+LIMIT_B: Final = horsies.RunLimit('surface_codes_limit_b', initial_max_open=3, when_full=horsies.WhenFull.REFUSE)
+GRAPH_LIMIT: Final = horsies.RunLimit('surface_codes_graph_place', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+SCHEDULE_EVERY: Final = timedelta(seconds=60)
+SCHEDULE_RETENTION: Final = horsies.Retention.days(2)
+ABSENT_RETENTION: Final = horsies.Retention.days(9)
+SCHEDULE_PRIORITY: Final = 7
+SCHEDULE_DEADLINE_AFTER: Final = timedelta(seconds=30)
+HOOK_DEADLINE: Final = timedelta(seconds=7)
+RETRY_TIMEOUT: Final = timedelta(seconds=1)
+INLINE_WAKE_UP_LIMIT: Final = timedelta(seconds=3)
+INLINE_WAKE_UP_SLICE: Final = timedelta(seconds=1)
+INLINE_WAKE_UP_LINGER: Final = timedelta(seconds=1)
+INLINE_TIMEOUT: Final = timedelta(milliseconds=2500)
+INLINE_WARM_SECONDS: Final = 1.0
+INLINE_WATCH_SECONDS: Final = 10.0
+BULK: Final = horsies.PublishedValue('surface_codes_bulk', str)
+REUSED_GATE: Final = 'surface_codes_reused_gate'
+REUSED_QUEUE: Final = horsies.Queue('surface_codes_reused', priority=45)
+APP_DATABASE_NAME: Final = 'surface_ledger'
+APP_DATABASE_URL_VARIABLE: Final = 'SURFACE_APP_DATABASE_URL'
+APP_DATABASE_NAME_VARIABLE: Final = 'SURFACE_APP_DATABASE_NAME'
+APP_DATABASE_SCHEMA_VARIABLE: Final = 'SURFACE_APP_DATABASE_SCHEMA'
+OUTBOX_SCHEMA: Final = 'surface_outbox'
+OUTBOX_POLL_EVERY: Final = timedelta(milliseconds=100)
+
+
+@dataclass(frozen=True)
+class Label:
+    label: str
+
+
+@dataclass(frozen=True)
+class Done:
+    label: str
+
+
+@dataclass(frozen=True)
+class InlineIn:
+    label: str
+    seconds: float
+    watch: bool
+
+
+@horsies.signal('surface_codes_go', buffer_limit=4)
+@dataclass(frozen=True)
+class Go(horsies.Signal):
+    note: str
+
+
+async def _send_unlisted(ctx_like: Any, task: Any, value: Any) -> Any:
+    return await ctx_like.send(task, value)
+
+
+async def _run_step_with_unlisted_hook(ctx_like: Any, task: Any, value: Any, hook_task: Any) -> Any:
+    return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(hook_task),))
+
+
+async def _new_unlisted_segment(ctx_like: Any, workflow: Any, value: Any) -> Any:
+    return ctx_like.new_segment(workflow, value)
+
+
+@dataclass(frozen=True)
+class Program:
+    definitions: horsies.Definitions
+    echo: horsies.Task[Label, Done, Never]
+    serialize: horsies.Task[Label, Done, Never]
+    shared_task: horsies.Task[Label, Done, Never]
+    isolated_task: horsies.Task[Label, Done, Never]
+    limited_task: horsies.Task[Label, Done, Never]
+    retry_task: horsies.Task[Label, Done, Never]
+    schedule_task: horsies.Task[Label, Done, Never]
+    hook_task: horsies.Task[horsies.RunEndHookInput[Label, Done, Any], Done, Never]
+    gate_task: horsies.Task[Label, Done, Never]
+    drain_task: horsies.Task[Label, Done, Never]
+    inline_probe: horsies.Task[InlineIn, Done, Never]
+    database_step: horsies.DatabaseStepTask[Label, Done, Never]
+    refused_send: horsies.DurableFunction[Label, Done, Any]
+    record_big: horsies.DurableFunction[Label, Done, Any]
+    publish_big: horsies.DurableFunction[Label, Done, Any]
+    paused_sleep: horsies.DurableFunction[Label, Done, Any]
+    paused_deadline: horsies.DurableFunction[Label, Done, Any]
+    limited_flow: horsies.DurableFunction[Label, Done, Any]
+    limited_holder: horsies.DurableFunction[Label, Done, Any]
+    limited_waiter: horsies.DurableFunction[Label, Done, Any]
+    limited_graph: horsies.Graph[Label, Done]
+    published_graph: horsies.Graph[Label, str]
+    graph_text: horsies.Task[Label, str, Never]
+    reused_isolated: horsies.Task[Label, Done, Never]
+    reused_warm: horsies.Task[Label, Done, Never]
+    end_hook_flow: horsies.DurableFunction[Label, Done, Any]
+    inline_flow: horsies.DurableFunction[Label, Done, Any]
+    missing_send_flow: horsies.DurableFunction[Label, Done, Any]
+    missing_hook_flow: horsies.DurableFunction[Label, Done, Any]
+    missing_retention_flow: horsies.DurableFunction[Label, Done, Any]
+    missing_segment_flow: horsies.DurableFunction[Label, Done, Any]
+    cancel_task_by_run_flow: horsies.DurableFunction[Label, Done, Any]
+    ending_step_flow: horsies.DurableFunction[Label, Done, Any]
+
+
+@dataclass(frozen=True)
+class AlternateLimitProgram:
+    definitions: horsies.Definitions
+    limited_task: horsies.Task[Label, Done, Never]
+    limited_flow: horsies.DurableFunction[Label, Done, Any]
+
+
+def _stable_async_body():
+    async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    return body
+
+
+@functools.cache
+def program() -> Program:
+    execution = horsies.Execution.SHARED
+
+    @horsies.task('surface_codes_echo', execution=execution, timeout=BODY_TIMEOUT)
+    async def echo(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('echo', value.label, facts_of(attempt))
+        await ledger.apply_effect_async('echo', value.label, facts_of(attempt))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_serialize', execution=execution, timeout=BODY_TIMEOUT, queue=SERIALIZE_QUEUE)
+    async def serialize(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_shared_task', execution=execution, timeout=BODY_TIMEOUT, queue=SHARED_QUEUE)
+    async def shared_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task(
+        'surface_codes_isolated_task', execution=horsies.Execution.ISOLATED, timeout=BODY_TIMEOUT, queue=ISOLATED_QUEUE
+    )
+    async def isolated_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_A)
+    async def limited_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.TASK_TIMEOUT,))
+
+    @horsies.task(
+        'surface_codes_retry_task', execution=horsies.Execution.ISOLATED, timeout=RETRY_TIMEOUT, retry=retry
+    )
+    async def retry_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        if attempt.number == 1:
+            await asyncio.sleep(30)
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task(
+        'surface_codes_schedule_task',
+        execution=execution,
+        timeout=BODY_TIMEOUT,
+        retention=SCHEDULE_RETENTION,
+        published=(BULK,),
+    )
+    async def schedule_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        await ledger.apply_effect_async('schedule_task', value.label, facts_of(attempt))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_hook_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def hook_task(
+        attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Done, Any]
+    ) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.input.label))
+
+    @horsies.task('surface_codes_gate_task', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def gate_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        facts = facts_of(attempt)
+        await ledger.record_start_async('gate', value.label, facts)
+        closed = await ledger.wait_gate_async(GATE)
+        if closed is not None:
+            raise RuntimeError(f'gate {value.label}: the gate {closed.gate} was never opened')
+        await ledger.apply_effect_async('gate', value.label, facts)
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_drain_task', execution=execution, timeout=timedelta(seconds=30))
+    async def drain_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        facts = facts_of(attempt)
+        await ledger.record_start_async('drain', value.label, facts)
+        end = time.monotonic() + 25
+        while time.monotonic() < end:
+            request = attempt.stop_request()
+            if isinstance(request, horsies.StopRequested):
+                await ledger.apply_effect_async('stop_cause', f'{value.label}:{request.cause.value}', facts)
+                return request
+            await asyncio.sleep(0.05)
+        raise RuntimeError(f'drain {value.label}: no stop request reached the body')
+
+    @horsies.task('surface_codes_inline_probe', execution=execution, timeout=INLINE_TIMEOUT)
+    async def inline_probe(attempt: horsies.AsyncAttempt, value: InlineIn) -> horsies.TaskResult[Done]:
+        facts = facts_of(attempt)
+        if not value.watch:
+            await asyncio.sleep(value.seconds)
+            return horsies.Ok(Done(label=value.label))
+        end = time.monotonic() + value.seconds
+        while time.monotonic() < end:
+            request = attempt.stop_request()
+            if isinstance(request, horsies.StopRequested):
+                await ledger.apply_effect_async('stop_cause', f'{value.label}:{request.cause.value}', facts)
+                return request
+            await asyncio.sleep(0.05)
+        raise RuntimeError(f'inline probe {value.label}: no stop request reached the body')
+
+    @horsies.database_step_task('surface_codes_database_step', timeout=BODY_TIMEOUT)
+    async def database_step(
+        tx: horsies.AsyncCallerTransaction, value: Label
+    ) -> horsies.TaskResult[Done]:
+        _ = tx
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function('surface_codes_refused_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def refused_send(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        refused = await ctx.send(
+            echo,
+            value,
+            delay=timedelta(seconds=5),
+            deadline=horsies.Deadline.first_attempt(timedelta(0)),
+        )
+        match refused:
+            case horsies.NotSent():
+                pass
+            case horsies.Sent():
+                raise AssertionError(f'refused_send {value.label}: the send with a deadline before its due time succeeded')
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function('surface_codes_record_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def record_big(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        horsies.ignore(await ctx.record(lambda: 'x' * OVERSIZE_BYTES))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_publish_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(BULK,)
+    )
+    async def publish_big(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        await ctx.publish(BULK, 'x' * OVERSIZE_BYTES)
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_paused_sleep', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, queue=PAUSED_QUEUE
+    )
+    async def paused_sleep(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        await ctx.sleep(timedelta(seconds=30))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_paused_deadline',
+        version=1,
+        execution=execution,
+        deadline=timedelta(seconds=2),
+        queue=PAUSED_DEADLINE_QUEUE,
+    )
+    async def paused_deadline(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_limited_flow',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        run_limit=LIMIT_A,
+    )
+    async def limited_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        _ = ctx
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_limited_holder',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        run_limit=LIMIT_WAIT,
+    )
+    async def limited_holder(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        await ctx.sleep(timedelta(seconds=30))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_limited_waiter',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        run_limit=LIMIT_WAIT,
+    )
+    async def limited_waiter(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        _ = ctx
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_graph_text', execution=execution, timeout=BODY_TIMEOUT)
+    async def graph_text(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[str]:
+        _ = attempt
+        return horsies.Ok(f'graph:{value.label}')
+
+    @horsies.task(
+        'surface_codes_reused_warm',
+        execution=horsies.Execution.ISOLATED,
+        timeout=BODY_TIMEOUT,
+        queue=REUSED_QUEUE,
+    )
+    async def reused_warm(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('reused_warm', value.label, facts_of(attempt))
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task(
+        'surface_codes_reused_isolated',
+        execution=horsies.Execution.ISOLATED,
+        timeout=GATED_BODY_TIMEOUT,
+        queue=REUSED_QUEUE,
+    )
+    async def reused_isolated(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        facts = facts_of(attempt)
+        await ledger.record_start_async('reused_isolated', value.label, facts)
+        closed = await ledger.wait_gate_async(REUSED_GATE)
+        if closed is not None:
+            raise RuntimeError(f'reused gate {value.label}: the gate {closed.gate} was never opened')
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.graph(
+        'surface_codes_limited_graph',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        check_inputs=(Label(label='check'),),
+        run_limit=GRAPH_LIMIT,
+    )
+    def limited_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+        node = g.task('gate', gate_task, value)
+        return g.end(output=node, completes_when=horsies.AllOf(node))
+
+    @horsies.graph(
+        'surface_codes_published_graph',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        check_inputs=(Label(label='check'),),
+        published=(BULK,),
+    )
+    def published_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[str]:
+        node = g.task('pub', graph_text, value, publish_as=BULK)
+        return g.end(output=node, completes_when=horsies.AllOf(node))
+
+    @horsies.durable_function(
+        'surface_codes_end_hook_flow',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        end_hooks=(horsies.EndHook.task(hook_task, deadline=HOOK_DEADLINE),),
+    )
+    async def end_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        _ = ctx
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_inline_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+    )
+    async def inline_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        match await ctx.run_inline_step(
+            inline_probe, InlineIn(label=f'{value.label}:warm', seconds=INLINE_WARM_SECONDS, watch=False)
+        ):
+            case horsies.Completed():
+                pass
+            case horsies.NotCompleted() as failure:
+                return failure
+        match await ctx.run_inline_step(
+            inline_probe, InlineIn(label=f'{value.label}:watch', seconds=INLINE_WATCH_SECONDS, watch=True)
+        ):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted(horsies.SystemFailure() as stopped):
+                return horsies.Ok(Done(label=stopped.code.value))
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.task('surface_codes_missing_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def missing_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.task('surface_codes_missing_hook_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def missing_hook_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_segment_flow', version=2, execution=execution, deadline=WORKFLOW_DEADLINE
+    )
+    async def segment_target(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        _ = ctx
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+    )
+    async def missing_send_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        ctx_alias = ctx
+        match await _send_unlisted(ctx_alias, missing_task, value):
+            case horsies.Sent():
+                return horsies.Ok(Done(label=value.label))
+            case horsies.NotSent():
+                return horsies.Ok(Done(label='refused'))
+        raise AssertionError('unreachable')
+
+    @horsies.durable_function(
+        'surface_codes_missing_hook',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        waits_on=(echo,),
+    )
+    async def missing_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        ctx_alias = ctx
+        match await _run_step_with_unlisted_hook(ctx_alias, echo, value, missing_hook_task):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function(
+        'surface_codes_missing_retention', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+    )
+    async def missing_retention_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        match await ctx.send(echo, value, retention=ABSENT_RETENTION):
+            case horsies.Sent():
+                return horsies.Ok(Done(label=value.label))
+            case horsies.NotSent():
+                return horsies.Ok(Done(label='refused'))
+        raise AssertionError('unreachable')
+
+    @horsies.durable_function(
+        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+    )
+    async def missing_segment_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        ctx_alias = ctx
+        match await _new_unlisted_segment(ctx_alias, segment_target, value):
+            case horsies.Ok(segment):
+                return segment
+            case horsies.Err() as refused:
+                raise AssertionError(f'missing_segment {value.label}: new_segment refused: {refused}')
+
+    @horsies.durable_function(
+        'surface_codes_cancel_task_by_run',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        signals=(Go,),
+        waits_on=(drain_task,),
+    )
+    async def cancel_task_by_run_flow(
+        ctx: horsies.AsyncWorkflowContext, value: Label
+    ) -> horsies.WorkflowResult[Done]:
+        sent = await ctx.send(drain_task, value)
+        match sent:
+            case horsies.NotSent() as refused:
+                raise AssertionError(f'cancel_task_by_run {value.label}: send refused: {refused}')
+            case horsies.Sent(run=target):
+                match await ctx.wait_first(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
+                    case horsies.TimeReached():
+                        raise AssertionError(f'cancel_task_by_run {value.label}: signal did not arrive')
+                    case horsies.First():
+                        pass
+                cancelled = await ctx.cancel(
+                    target, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop by run'
+                )
+                assert isinstance(cancelled, horsies.Applied), cancelled
+                ended = await ctx.wait_all(horsies.ChangeOf.end(target), until=timedelta(seconds=30))
+                match ended:
+                    case (horsies.NotCompleted(reason=horsies.Cancelled(code=code)),):
+                        return horsies.Ok(Done(label=code.value))
+                    case (other,):
+                        raise AssertionError(
+                            f'cancel_task_by_run {value.label}: unexpected task end {other}'
+                        )
+                    case horsies.TimeReached():
+                        raise AssertionError(f'cancel_task_by_run {value.label}: task end did not arrive')
+
+    @horsies.durable_function(
+        'surface_codes_ending_step',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        waits_on=(drain_task,),
+    )
+    async def ending_step_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        match await ctx.run_step(drain_task, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    definitions = horsies.Definitions(
+        tasks=(
+            echo,
+            serialize,
+            shared_task,
+            isolated_task,
+            limited_task,
+            retry_task,
+            schedule_task,
+            hook_task,
+            gate_task,
+            drain_task,
+            inline_probe,
+            database_step,
+            graph_text,
+            reused_warm,
+            reused_isolated,
+        ),
+        workflows=(
+            refused_send,
+            record_big,
+            publish_big,
+            paused_sleep,
+            paused_deadline,
+            limited_flow,
+            limited_holder,
+            limited_waiter,
+            limited_graph,
+            published_graph,
+            end_hook_flow,
+            inline_flow,
+            missing_send_flow,
+            missing_hook_flow,
+            missing_retention_flow,
+            missing_segment_flow,
+            cancel_task_by_run_flow,
+            ending_step_flow,
+        ),
+    )
+    return Program(
+        definitions=definitions,
+        echo=echo,
+        serialize=serialize,
+        shared_task=shared_task,
+        isolated_task=isolated_task,
+        limited_task=limited_task,
+        retry_task=retry_task,
+        schedule_task=schedule_task,
+        hook_task=hook_task,
+        gate_task=gate_task,
+        drain_task=drain_task,
+        inline_probe=inline_probe,
+        database_step=database_step,
+        refused_send=refused_send,
+        record_big=record_big,
+        publish_big=publish_big,
+        paused_sleep=paused_sleep,
+        paused_deadline=paused_deadline,
+        limited_flow=limited_flow,
+        limited_holder=limited_holder,
+        limited_waiter=limited_waiter,
+        limited_graph=limited_graph,
+        published_graph=published_graph,
+        graph_text=graph_text,
+        reused_warm=reused_warm,
+        reused_isolated=reused_isolated,
+        end_hook_flow=end_hook_flow,
+        inline_flow=inline_flow,
+        missing_send_flow=missing_send_flow,
+        missing_hook_flow=missing_hook_flow,
+        missing_retention_flow=missing_retention_flow,
+        missing_segment_flow=missing_segment_flow,
+        cancel_task_by_run_flow=cancel_task_by_run_flow,
+        ending_step_flow=ending_step_flow,
+    )
+
+
+@functools.cache
+def alternate_limit_program() -> AlternateLimitProgram:
+    execution = horsies.Execution.SHARED
+
+    @horsies.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_B)
+    async def limited_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        _ = attempt
+        return horsies.Ok(Done(label=value.label))
+
+    @horsies.durable_function(
+        'surface_codes_limited_flow',
+        version=1,
+        execution=execution,
+        deadline=WORKFLOW_DEADLINE,
+        run_limit=LIMIT_B,
+    )
+    async def limited_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+        _ = ctx
+        return horsies.Ok(Done(label=value.label))
+
+    definitions = horsies.Definitions(tasks=(limited_task,), workflows=(limited_flow,))
+    return AlternateLimitProgram(
+        definitions=definitions,
+        limited_task=limited_task,
+        limited_flow=limited_flow,
+    )
+
+
+def worker(
+    name: str,
+    *,
+    isolated_count: int = 2,
+    cluster: horsies.Cluster | None = None,
+    workflows: horsies.WorkflowPolicy | None = None,
+) -> horsies.Worker:
+    return horsies.Worker(
+        name,
+        isolated=horsies.IsolatedProcesses(count=isolated_count),
+        shared_async=horsies.SharedAsyncProcesses(
+            count=1, seats_per_process=6, max_drain_time=MAX_DRAIN_TIME
+        ),
+        shared_thread=horsies.SharedThreadProcesses(
+            count=1, seats_per_process=6, max_drain_time=MAX_DRAIN_TIME
+        ),
+        workflows=workflows or horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        cluster=cluster
+        or horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        claim_lease=CLAIM_LEASE,
+        beat_interval=BEAT_INTERVAL,
+        self_stop_after=SELF_STOP_AFTER,
+        liveness_margin=LIVENESS_MARGIN,
+        shutdown_wait_limit=SHUTDOWN_WAIT_LIMIT,
+    )
+
+
+def _worker_app(
+    definitions: horsies.Definitions,
+    worker: horsies.Worker,
+    *,
+    app_databases: tuple[horsies.AppDatabase, ...] = (),
+) -> horsies.AsyncHorsies:
+    created = horsies.AsyncHorsies.create(
+        definitions,
+        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        worker=worker,
+        app_databases=app_databases,
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+def cluster_settings() -> horsies.Cluster:
+    return horsies.Cluster(
+        stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES,
+        batches_at_once=7,
+        lock_entries_for_other_apps=1_000_000,
+    )
+
+
+def cluster_worker(name: str = 'surface-codes-cluster') -> horsies.Worker:
+    return worker(name, cluster=cluster_settings())
+
+
+def app_database() -> horsies.AppDatabase:
+    return horsies.AppDatabase(
+        os.environ.get(APP_DATABASE_NAME_VARIABLE, APP_DATABASE_NAME),
+        url=environment.required_variable(APP_DATABASE_URL_VARIABLE),
+        relay_wake=horsies.RelayWake.poll(OUTBOX_POLL_EVERY),
+        schema=os.environ.get(APP_DATABASE_SCHEMA_VARIABLE, 'public'),
+    )
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    prog = program()
+    match name:
+        case 'app':
+            return _worker_app(prog.definitions, worker('surface-codes'))
+        case 'app_inline':
+            policy = horsies.WorkflowPolicy(
+                wake_up_crash_limit=WAKE_UP_CRASH_LIMIT,
+                wake_up_time_limit=INLINE_WAKE_UP_LIMIT,
+                wake_up_time_slice=INLINE_WAKE_UP_SLICE,
+                linger=INLINE_WAKE_UP_LINGER,
+            )
+            return _worker_app(prog.definitions, worker('surface-codes-inline', workflows=policy))
+        case 'app_cluster':
+            return _worker_app(prog.definitions, cluster_worker())
+        case 'app_isolated_one':
+            return _worker_app(prog.definitions, worker('surface-codes-iso-one', isolated_count=1))
+        case 'app_outbox':
+            return _worker_app(
+                prog.definitions,
+                worker('surface-codes-outbox'),
+                app_databases=(app_database(),),
+            )
+        case _:
+            raise AttributeError(name)
