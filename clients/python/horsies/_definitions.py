@@ -105,23 +105,6 @@ def _epoch_micros_of(argument: Literal['start', 'end'], time: datetime) -> Ok[in
     return Ok((time - _EPOCH) // timedelta(microseconds=1))
 
 
-# SAFETY: the ignore only silences the unused-function report; the function has no caller in the package yet.
-def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> Err[InvalidCall[ParseLostInvalid]]:  # pyright: ignore[reportUnusedFunction]
-    try:
-        code = InvalidCallCode(code_text)
-    except ValueError:
-        code = InvalidCallCode.TEXT_FORM_MALFORMED
-    return Err(
-        InvalidCall(
-            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `ParseLostInvalid`.
-            code=cast('ParseLostInvalid', code),
-            field=field,
-            subject=ReasonSubject(call=call, target=None),
-            detail=detail,
-        )
-    )
-
-
 def _fire_times_code_of(code_text: str) -> FireTimesInvalid:
     """The code of a refusal of the core for `SchedulePattern.fire_times`. A text that is no code of this call is a
     defect: no refusal of the call is true for it. Pure."""

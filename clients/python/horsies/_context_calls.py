@@ -14,7 +14,7 @@ import typing
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
@@ -918,10 +918,14 @@ class AsyncWorkflowContext:
         )
         if isinstance(begin_ans, Err):
             return begin_ans
-        if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
-            # SAFETY: the recorded value decoded with the return type of `compute`.
-            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
-        slot = begin_ans.slot
+        match begin_ans:
+            case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
+                # SAFETY: the recorded value decoded with the return type of `compute`.
+                return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
+            case wc.CtxRecordBeginAnsComputeNow(slot=slot):
+                pass
+            case _:
+                assert_never(begin_ans)
         try:
             val = compute()
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
@@ -1762,10 +1766,14 @@ class WorkflowContext:
         )
         if isinstance(begin_ans, Err):
             return begin_ans
-        if isinstance(begin_ans, wc.CtxRecordBeginAnsRecorded):
-            # SAFETY: the recorded value decoded with the return type of `compute`.
-            return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(begin_ans.outcome, ret_tp)))
-        slot = begin_ans.slot
+        match begin_ans:
+            case wc.CtxRecordBeginAnsRecorded(outcome=recorded):
+                # SAFETY: the recorded value decoded with the return type of `compute`.
+                return cast('Ok[V] | Err[InvalidCall[RecordedValueInvalid]]', self._eng.reading(lambda: decode_recorded_value(recorded, ret_tp)))
+            case wc.CtxRecordBeginAnsComputeNow(slot=slot):
+                pass
+            case _:
+                assert_never(begin_ans)
         try:
             val = compute()
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
