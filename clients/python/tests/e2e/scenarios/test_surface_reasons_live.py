@@ -7,8 +7,10 @@ import asyncio
 import os
 import signal
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final, cast
+from pathlib import Path
+from typing import Any, Final, Never
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -59,7 +61,10 @@ async def test_surface_02_durable_body_quarantine_reasons(scenario: Scenario) ->
         await live_worker_id(app, worker.pid)
 
         async def quarantined_by(
-            workflow: Any, label: str, reason: horsies.QuarantineReason, detail_part: str
+            workflow: Any,  # SAFETY: a durable function of the program with the input `Label`; each has its own output type, and the code reads no output
+            label: str,
+            reason: horsies.QuarantineReason,
+            detail_part: str,
         ) -> None:
             started = await when_range_open(lambda: app.start(workflow, Label(label=label)))
             assert isinstance(started, horsies.Started), started
@@ -758,30 +763,31 @@ async def test_surface_02_version_move_refusals_for_changed_limit_and_buffered_s
 PENDING_CALL: Final = (horsies.CallNotCommittedYet, horsies.CallNotYetApplied)
 
 
-async def wait_call_answer(app: horsies.AsyncHorsies, call: horsies.DeferredCall) -> Any:
-    """Polls `app.call_answer` until it leaves the pending states, within `BOUND`."""
-    async def read() -> Any:
-        answer = await app.call_answer(cast('horsies.AnyDeferredCall', call))
-        if isinstance(answer, PENDING_CALL):
-            return None
-        return answer
+async def wait_call_answer[A](
+    read_answer: Callable[[], Awaitable[horsies.CallAnswerOutcome[A]]], *, what: str,
+) -> horsies.CallAnswerOutcome[A]:
+    """Polls `read_answer`, one `app.call_answer` of a held call, until it leaves the pending states, within `BOUND`."""
 
-    return await wait_until(read, bound=BOUND, what=f'call_answer of {call!r}')
+    async def read() -> horsies.CallAnswerOutcome[A] | None:
+        answer = await read_answer()
+        return None if isinstance(answer, PENDING_CALL) else answer
+
+    return await wait_until(read, bound=BOUND, what=f'the answer of {what}')
 
 
-async def transaction_send(
+async def transaction_send[In, T, E, Seen](
     app: horsies.AsyncHorsies,
     url: str,
-    task: Any,
-    value: Any,
+    task: horsies.Task[In, T, E],
+    value: In,
     *,
     key: horsies.Once,
     commit: bool,
-    before_commit: Any = None,
-) -> tuple[Any, Any]:
+    before_commit: Callable[[horsies.TxSendKeyedOutcome[horsies.TaskRunRef[In, T, E]]], Awaitable[Seen]] | None = None,
+) -> tuple[horsies.TxSendKeyedOutcome[horsies.TaskRunRef[In, T, E]], Seen | None]:
     """Sends with a key in a caller transaction and commits or rolls it back; `before_commit(held)` runs inside the
     transaction. Gives `(held outcome, before_commit result)`."""
-    inside: list[Any] = []
+    inside: list[Seen] = []
     async with await psycopg.AsyncConnection.connect(url) as conn:
         async with conn.transaction():
             tx = app.transaction(conn)
@@ -806,7 +812,9 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
         assert await app.wait(warm.run, max_wait=BOUND) == horsies.Completed(Done(label='call-answer-warm'))
 
         # CallNotCommittedYet: the caller transaction is still open; then CallNotCommitted after rollback.
-        async def read_while_open(held: Any) -> Any:
+        async def read_while_open(
+            held: horsies.TxSendKeyedOutcome[horsies.TaskRunRef[Label, Done, Never]],
+        ) -> horsies.CallNotCommittedYet:
             assert isinstance(held, horsies.SendHeld), held
             answer = await app.call_answer(held.call)
             assert isinstance(answer, horsies.CallNotCommittedYet), f'answer of the open transaction: {answer}'
@@ -846,7 +854,7 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
         assert isinstance(pending, horsies.CallNotYetApplied), pending
         worker2 = scenario.workers.start(LOCATOR, name='w2')
         await live_worker_id(app, worker2.pid)
-        applied = await wait_call_answer(app, held.call)
+        applied = await wait_call_answer(lambda: app.call_answer(held.call), what='the committed keyed send')
         assert isinstance(applied, horsies.Sent) and not applied.already_sent, applied
         assert applied.run.id == held.run.id, applied
         assert await app.wait(applied.run, max_wait=BOUND) == horsies.Completed(
@@ -872,7 +880,7 @@ async def open_outbox_app(definitions: horsies.Definitions, url: str, app_db_url
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
-    scenario: Scenario, tmp_path: Any
+    scenario: Scenario, tmp_path: Path
 ) -> None:
     from tests.conftest import create_temp_database, drop_temp_database
 
@@ -907,7 +915,7 @@ async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
                         prog.sr_gated, Label(label='apply-refused'), key=horsies.Once.forever('apply-refused-key')
                     )
                     assert isinstance(held, horsies.SendHeld), held
-            answer = await wait_call_answer(app, held.call)
+            answer = await wait_call_answer(lambda: app.call_answer(held.call), what='the keyed send of an unregistered task')
             assert isinstance(answer, horsies.NotSent), answer
             refused = answer.reason
             # guarantee: O16p
@@ -924,7 +932,7 @@ async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
         drop_temp_database(admin_url, app_db_name)
 
 
-async def run_exists_after_refusal(app: horsies.AsyncHorsies, run: Any) -> bool:
+async def run_exists_after_refusal(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> bool:
     state = await app.state(run)
     return isinstance(state, horsies.Found)
 
@@ -1485,6 +1493,7 @@ CALL_NAMES: Final = (
 )
 
 
+# SAFETY: `outcome` is the answer of any public call; the function checks that it holds a `Reason` before it reads the subject.
 def subject_call_of(outcome: object) -> horsies.CallName:
     """The `subject.call` of the reason of a failed outcome or of an `Err`."""
     if isinstance(outcome, horsies.Err):
@@ -1519,6 +1528,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
 
+        # SAFETY: `outcome` is the answer of any public call; it goes unchanged to `subject_call_of`, which checks it.
         def called(outcome: object, expected: horsies.CallName) -> None:
             assert subject_call_of(outcome) is expected, f'subject call of {expected.value}: {outcome}'
 

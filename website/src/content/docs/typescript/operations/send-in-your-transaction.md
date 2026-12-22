@@ -261,7 +261,13 @@ answer: SENT
 receipt for o-9 to z@example.com
 ```
 
-`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING` and an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`.
+`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING`, an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`, an app database that is the horsies database as `APP_DATABASE_IS_HORSIES_DATABASE` and one that cannot be read as `APP_DATABASE_UNREADABLE`.
+
+A worker compares the installation id of each app database with the id of the horsies database at its start. The same id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3. An app database that the worker cannot read does not stop the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger `horsies.worker`.
+
+## In a Durable Function
+
+A durable function writes your rows in a [database step](/horsies/typescript/concepts/workflows/durable-functions/#database-steps). The body of the step gets a caller transaction on the horsies database.
 
 ## Things to Avoid
 

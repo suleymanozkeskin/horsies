@@ -8,7 +8,7 @@ The file is made for `otel/opentelemetry-collector-contrib` 0.165.0. The `deploy
 
 | Job | Process | Address in the file |
 |---|---|---|
-| `horsies-worker` | each worker: the metrics port of the `Telemetry` setting of its `Worker`, on `localhost` | `127.0.0.1:9464` |
+| `horsies-worker` | each worker: the metrics port of the `Telemetry` setting of its `Worker`, on `localhost` | `localhost:9464` |
 | `horsies-fleet` | the `/metrics` route of the web handler, which serves the fleet gauges | `127.0.0.1:9465` |
 
 The worker endpoint has no default port: a `Worker` with no metrics port serves no endpoint. A worker binds its endpoint on `localhost`, so the Collector that scrapes it runs in the host or network namespace of the worker. A worker in a Kubernetes pod is reached by a Collector in that pod (a sidecar or a collector container) with the static receiver and the target `localhost:<metrics port>`. Replace the addresses with the addresses of your processes.

@@ -26,11 +26,18 @@
 //! also has the field `wake_up_generation`, so each log record of a wake-up
 //! names its turn. The events about a run or a step as a whole are listed
 //! ([`NAMES_NO_WAKE_UP`]).
+//!
+//! A fourth rule holds for the code outside the tests: a `target:` directive
+//! names a logger that the clients know ([`logger_name`]). The log bridges
+//! and the core's own line writer drop a record of any other target, so no
+//! user reads it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use horsies_core::telemetry::logs::logger_name;
 use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
 
 /// The deepest directory level under `src/` that the file walk enters.
@@ -64,11 +71,25 @@ enum Message {
     Literal { text: String, rendered: Vec<String> },
 }
 
+/// The target of an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The call has no `target:` directive: the target is its module path.
+    ModulePath,
+    /// The decoded string literal of the directive.
+    Literal(String),
+    /// The name of the constant that the directive gives, without its path.
+    Constant(String),
+    /// The token text of a directive in any other form.
+    Expression(String),
+}
+
 /// One event call site.
 #[derive(Debug)]
 struct Event {
     /// The line of the macro name.
     line: usize,
+    target: Target,
     fields: Vec<Field>,
     message: Message,
 }
@@ -199,12 +220,14 @@ fn event_of(line: usize, kind: EventMacro, arguments: TokenStream) -> Event {
         EventMacro::Level => after_directives,
         EventMacro::Event => (after_directives + 1).min(segments.len()),
     };
+    let target = target_of(&segments[..after_directives]);
     let mut fields = Vec::new();
     for (offset, segment) in segments[first_field..].iter().enumerate() {
         if let Some(text) = message_literal(segment) {
             let rendered = rendered_expressions(&text, &segments[first_field + offset + 1..]);
             return Event {
                 line,
+                target,
                 fields,
                 message: Message::Literal { text, rendered },
             };
@@ -221,8 +244,31 @@ fn event_of(line: usize, kind: EventMacro, arguments: TokenStream) -> Event {
     }
     Event {
         line,
+        target,
         fields,
         message: Message::Absent,
+    }
+}
+
+/// The target that the directives `directives` of a call give.
+fn target_of(directives: &[Vec<TokenTree>]) -> Target {
+    let given = directives
+        .iter()
+        .find_map(|directive| match directive.as_slice() {
+            [TokenTree::Ident(name), TokenTree::Punct(_), value @ ..] if *name == "target" => {
+                Some(value)
+            }
+            _ => None,
+        });
+    let Some(value) = given else {
+        return Target::ModulePath;
+    };
+    if let Some(text) = message_literal(value) {
+        return Target::Literal(text);
+    }
+    match value.last() {
+        Some(TokenTree::Ident(constant)) => Target::Constant(constant.to_string()),
+        _ => Target::Expression(token_text(value)),
     }
 }
 
@@ -932,6 +978,157 @@ fn an_entry_of_a_list_covers_its_own_event_alone() {
         entries_without_an_event(&[file("worker/children.rs")], &listed),
         vec!["worker/worker.rs: a run ended"]
     );
+}
+
+/// The texts of the string constants of some sources, by the name of the
+/// constant. Two files may give one name different texts.
+type StringConstants = BTreeMap<String, Vec<String>>;
+
+/// Adds each `const NAME: &str = "text";` of `source` to `constants`. Fails
+/// when `source` is not a stream of Rust tokens.
+fn add_string_constants(source: &str, constants: &mut StringConstants) -> Result<(), LexError> {
+    let tokens: Vec<TokenTree> = TokenStream::from_str(source)?.into_iter().collect();
+    walk_string_constants(&tokens, 0, constants);
+    Ok(())
+}
+
+/// The string constants of `tokens` and of every group in them.
+fn walk_string_constants(tokens: &[TokenTree], depth: usize, constants: &mut StringConstants) {
+    assert!(
+        depth <= MAX_TREE_DEPTH,
+        "token trees nest deeper than {MAX_TREE_DEPTH} levels"
+    );
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some((name, text)) = string_constant_at(&tokens[index..]) {
+            constants.entry(name).or_default().push(text);
+        }
+        if let TokenTree::Group(group) = token {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            walk_string_constants(&inner, depth + 1, constants);
+        }
+    }
+}
+
+/// The name and the text of the string constant that `tokens` starts with,
+/// if any.
+fn string_constant_at(tokens: &[TokenTree]) -> Option<(String, String)> {
+    let [TokenTree::Ident(keyword), TokenTree::Ident(name), ..] = tokens else {
+        return None;
+    };
+    if *keyword != "const" {
+        return None;
+    }
+    let position_of = |character: char| {
+        tokens.iter().position(
+            |token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == character),
+        )
+    };
+    let (equals, end) = (position_of('=')?, position_of(';')?);
+    let text = message_literal(tokens.get(equals + 1..end)?)?;
+    Some((name.to_string(), text))
+}
+
+/// Whether a record of `target` reaches a logger of the clients. The core
+/// routes every module path of its own. A constant passes when `constants`
+/// has a text of its name and each such text is a logger.
+fn reaches_a_logger(target: &Target, constants: &StringConstants) -> bool {
+    match target {
+        Target::ModulePath => true,
+        Target::Literal(text) => logger_name(text).is_some(),
+        Target::Constant(name) => constants
+            .get(name)
+            .is_some_and(|texts| texts.iter().all(|text| logger_name(text).is_some())),
+        Target::Expression(_) => false,
+    }
+}
+
+/// The lines and the targets of the events of `events` that reach no logger
+/// of the clients.
+fn dropped_events(events: &[Event], constants: &StringConstants) -> Vec<(usize, Target)> {
+    events
+        .iter()
+        .filter(|event| !reaches_a_logger(&event.target, constants))
+        .map(|event| (event.line, event.target.clone()))
+        .collect()
+}
+
+#[test]
+fn every_named_target_of_an_event_of_the_core_is_a_logger_of_the_clients() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let boot_step_site = src.join("worker").join("from_manifest.rs");
+    let mut files = Vec::new();
+    rust_files(&src, 0, &mut files);
+    files.retain(|path| !is_test_file(path.strip_prefix(&src).expect("a file under src/")));
+    files.sort();
+    let mut constants = StringConstants::new();
+    let mut events_of_files = Vec::new();
+    for path in &files {
+        let source = fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        add_string_constants(&source, &mut constants)
+            .unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
+        let events =
+            events_of(&source).unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
+        events_of_files.push((path, events));
+    }
+    let report: Vec<String> = events_of_files
+        .iter()
+        .flat_map(|(path, events)| {
+            let relative = path.strip_prefix(&src).expect("a file under src/");
+            dropped_events(events, &constants)
+                .into_iter()
+                .map(move |(line, target)| format!("{}:{line}: {target:?}", relative.display()))
+        })
+        .collect();
+    // A known positive: the scan reads the target of the boot step records.
+    let boot_steps_read = events_of_files.iter().any(|(path, events)| {
+        **path == boot_step_site
+            && events
+                .iter()
+                .any(|event| event.target == Target::Constant("WORKER_BOOT".to_owned()))
+    });
+    assert!(
+        boot_steps_read,
+        "the scan of {} files found no event of the target WORKER_BOOT in {}",
+        files.len(),
+        boot_step_site.display()
+    );
+    assert!(
+        report.is_empty(),
+        "no client writes a record of these targets; name a logger of `telemetry::logs`, or \
+         leave the target out:\n{}",
+        report.join("\n")
+    );
+}
+
+/// One event per line from line 5 to line 12: the first three reach a logger.
+const TARGET_FORMS: &str = r#"
+const KNOWN: &str = "horsies.worker";
+const UNKNOWN: &str = "horsies::worker::boot";
+fn forms() {
+    tracing::info!("the target is the module path");
+    tracing::info!(target: "horsies.sql", "a logger");
+    tracing::info!(target: crate::KNOWN, "a constant of a logger");
+    tracing::info!(target: "horsies.progress", "no logger has this name");
+    tracing::info!(target: UNKNOWN, "a constant of another text");
+    tracing::info!(target: names::ABSENT, "a constant with no text here");
+    tracing::info!(target: concat!("horsies", ".sql"), "a form the scan does not read");
+    tracing::event!(target: "other", tracing::Level::WARN, "no logger has this name");
+}
+"#;
+
+#[test]
+fn an_event_whose_target_is_no_logger_is_found() {
+    let events = events_of(TARGET_FORMS).expect("the fixture lexes");
+    let mut constants = StringConstants::new();
+    add_string_constants(TARGET_FORMS, &mut constants).expect("the fixture lexes");
+
+    assert_eq!(events.len(), 8, "{events:?}");
+    let lines: Vec<usize> = dropped_events(&events, &constants)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(lines, vec![8, 9, 10, 11, 12], "{events:?}");
 }
 
 #[test]

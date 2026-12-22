@@ -1,8 +1,8 @@
 """An import of ``crossclient`` makes the Python client's package ``tests`` importable.
 
 The probe runs in a new process with only the repository root on
-``PYTHONPATH``, as the parity runner starts its send process, and with
-``-P``, as the ``horsies`` script runs. It first removes ``clients/python/``
+``PYTHONPATH``, as a harness starts a process, and with ``-P``, as the
+``horsies`` script runs. It first removes ``clients/python/``
 from ``sys.path``: an editable install of the client puts that folder there
 already, and a wheel install does not, so the probe tests the package root
 alone.
@@ -33,8 +33,8 @@ from pathlib import Path
 client_project = Path(sys.argv[1]).resolve()
 sys.path[:] = [entry for entry in sys.path if Path(entry).resolve() != client_project]
 import crossclient
-import tests.sqlalchemy_url
-print(Path(tests.sqlalchemy_url.__file__).resolve())
+import tests.environment
+print(Path(tests.environment.__file__).resolve())
 print(Path(sys.path[-1]).resolve() == client_project)
 '''
 
@@ -57,7 +57,7 @@ def _probe() -> tuple[Path, bool]:
 def test_the_package_tests_of_a_harness_process_is_the_python_client_tests() -> None:
     module_file, _ = _probe()
 
-    assert module_file == PYTHON_CLIENT_PROJECT / 'tests' / 'sqlalchemy_url.py'
+    assert module_file == PYTHON_CLIENT_PROJECT / 'tests' / 'environment.py'
 
 
 def test_the_client_project_goes_last_on_the_import_path() -> None:

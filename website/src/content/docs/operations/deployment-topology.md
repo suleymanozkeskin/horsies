@@ -44,7 +44,7 @@ With no caller transaction, the send comes after the commit. If the process dies
 
 ## Connections
 
-The core of horsies opens the connections of a process. The settings are on [Database Config](/horsies/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/horsies/troubleshooting/pgbouncer/).
+The core of horsies opens the connections of a process. The settings are on [Database Config](/horsies/configuration/broker-config/). For a transaction pooler, `Database(pooler_session_url=...)` names the direct URL for the work that needs a session. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). For the rights that the role of a worker needs, see [Rights of the Database Role](/horsies/configuration/broker-config/#rights-of-the-database-role).
 
 ## Dedicated Instance and Durability
 

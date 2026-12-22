@@ -105,13 +105,35 @@ A published value shows as its JSON text, because a run publishes it for its rea
 
 An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/horsies/monitoring/web-ui-mount/).
 
+## The JSON of a Workflow Run
+
+`GET /api/workflows/{id}` answers the detail of one run of a graph or a durable function. The answer holds no input, no output and no error data: it has the size of such a value in bytes. Only a published value has its text, as [on the page](#a-value-on-the-page).
+
+| Field | Holds |
+|-------|-------|
+| `run.allowed_commands` | The commands that the state of the run allows now. |
+| `run.idempotency_key`, `run.idempotency_key_erased` | The key of a keyed start. When the codec key of the run was destroyed, the text is `null` and `idempotency_key_erased` is `true`. |
+| `run.quarantine_id`, `run.quarantine_reason`, `run.quarantine_detail`, `run.quarantined_at` | The id that an unblock names, why the run is in quarantine, and since when. For `JOURNAL_MISMATCH` the detail names the step, the recorded call and the call of this build. For `STEP_INPUT_CHANGED` it names the fields that changed. |
+| `run.wait_summary` | `waiting on a quarantined child run <id>` while an open step waits for a child run that is in quarantine. |
+| `run.limit_place_warning` | `limit place held by a quarantined run` while the run is in quarantine and holds a place of a run limit. |
+| `run.segment_fill_warning` | `segment`, `steps_used` and `step_limit`, when the current segment of a durable function holds four fifths of its step limit or more. |
+| `steps` | Each step in order: its kind, its state, its task run or child run, and its times. |
+| `graph` | The nodes of a graph and the nodes that each one waits for. `null` for a durable function, and for a graph that is not built yet. |
+| `open_waits` | Each open wait: its step, its kind, the signals that end it, and when it gives up. |
+| `signals`, `signals_truncated` | The newest 1,000 signals that the run accepted, with no payload. `signals_truncated` is `true` when the run has more. |
+| `published_values` | The latest value of each name that the run published, and how often. |
+| `end_hooks` | Each end hook: the run that it started, or why it started none. |
+| `wake_ups`, `wake_ups_truncated` | The newest 1,000 wake-ups that ended: the times, the worker, the steps recorded, how the wake-up ended and how the child process exited. `wake_ups_truncated` is `true` when the run has more. |
+
+`GET /api/run-limits/{name}/runs` has the same warning in the field `line` of a run in quarantine that holds a place.
+
 ## Live Updates
 
 The page follows the event feed through `GET /api/events`. A mark in the top bar shows the state of the stream: `starting`, `live` or `retrying`. A change of a run refreshes the views that show it. The page needs no polling interval. The stream carries ids, codes and positions only. It carries no input, output or reason text.
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(true)`). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). See [Action Semantics](/horsies/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`). The Rust handler serves the reads only: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). See [Action Semantics](/horsies/monitoring/action-semantics/).
 
 ## Refusals at the Start
 

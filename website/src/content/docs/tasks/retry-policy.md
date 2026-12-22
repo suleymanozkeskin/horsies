@@ -248,7 +248,16 @@ no_retry: ended on the first error | attempts: 1
 | `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that horsies code. |
 | `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
 
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP` and `TASK_STUCK`. A worker with an `isolated=` group must serve the queue of the task, or the retry waits. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+
+`AsyncHorsies.create` and `horsies check` also refuse these policies:
+
+- A policy that names `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+
+`BuiltInCode` also holds codes of 0.8 that 0.9.0 never writes, for example `WORKER_CRASHED`. A policy that names one is accepted, and the name never starts a retry. The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists these codes and the codes to name now.
 
 ## A Retried Body Must Be Safe to Run Again
 

@@ -24,7 +24,7 @@ class SelectionTests(unittest.TestCase):
 
     def select(self, *paths: str, quarantine: tuple[select_tests.QuarantineEntry, ...] | None = None) -> select_tests.Selection:
         entries = self.quarantine if quarantine is None else quarantine
-        return select_tests.select_groups(self.test_map, entries, list(paths))
+        return select_tests.select_groups(self.test_map, entries, list(paths), frozenset(paths))
 
     def names(self, selection: select_tests.Selection) -> list[str]:
         return [group.name for group in selection.groups]
@@ -179,6 +179,144 @@ class SelectionTests(unittest.TestCase):
                 'version = 1\n'
                 'entries = [{ test = "some::test", owner = "owner", date = "21-12-2026", evidence = "log" }]\n'
             )
+
+    def test_lint_groups_match_every_area_and_none_when_outside_all_areas(self) -> None:
+        rust = "rust-workspace-clippy"
+        typescript = {
+            "typescript-tsc-client",
+            "typescript-tsc-tests",
+            "typescript-lint",
+            "typescript-lint-client",
+        }
+        python = {"python-pyright", "python-kein-slop", "python-ruff"}
+        all_lint = {rust, "rust-e2e-clippy"} | typescript | python
+        cases = {
+            "core/src/broker/claims/take.rs": {rust},
+            "clients/rust/horsies/src/lib.rs": {rust, "rust-e2e-clippy"},
+            "clients/rust/tests/e2e/tests/ctl_07_refunds.rs": {rust, "rust-e2e-clippy"},
+            "clients/python/bridge/src/lib.rs": {rust} | python,
+            "clients/python/codegen/src/main.rs": {rust} | python,
+            "clients/python/horsies/core/run_limit_key.py": python,
+            "clients/typescript/bridge/src/attempt.rs": {rust} | typescript,
+            "clients/typescript/codegen/src/main.rs": {rust} | typescript,
+            "clients/typescript/horsies/src/api/types.ts": typescript,
+            "tools/contract-check/src/main.rs": {rust},
+            "Cargo.toml": {rust},
+            "Cargo.lock": {rust},
+            "clippy.toml": {rust},
+            "rust-toolchain.toml": {rust},
+            "tools/end-path-bench/rust/Cargo.toml": set(),
+            "spec/rust/Cargo.toml": set(),
+            "website/src/content/docs/concepts/architecture.md": set(),
+            "spec/model/catalog.toml": set(),
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                selected = set(self.names(self.select(path))) & all_lint
+                self.assertEqual(selected, expected)
+
+    def test_invalid_lint_table_is_rejected(self) -> None:
+        base = (
+            'version = 1\n'
+            '[smoke]\ngroups = ["g"]\n'
+            '[fallback]\ngroup = "g"\n'
+            '[groups.g]\ncommand = "echo ok"\ntimeout_seconds = 10\nrunner = "shell"\nlane = "static"\n'
+        )
+        for bad in (
+            '[[rules]]\npaths = ["core/**"]\ngroups = ["g"]\nextra = true\n',
+            'lint = "not-a-list"\n',
+            '[[lint]]\npaths = ["core/**"]\ngroups = ["missing"]\n',
+            '[[lint]]\npaths = ["core/**"]\ngroups = ["g"]\nextra = true\n',
+        ):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory(prefix="select-tests-") as folder:
+                path = Path(folder) / "map.toml"
+                path.write_text(base + bad, encoding="utf-8")
+                with self.assertRaises(select_tests.SelectionError):
+                    select_tests.load_test_map(path)
+
+    def load_map_text(self, text: str) -> select_tests.TestMap:
+        with tempfile.TemporaryDirectory(prefix="select-tests-") as folder:
+            path = Path(folder) / "map.toml"
+            path.write_text(text, encoding="utf-8")
+            return select_tests.load_test_map(path)
+
+    def changed_group(self, path: str, quarantine: tuple[select_tests.QuarantineEntry, ...] = ()) -> select_tests.Group:
+        selection = self.select(path, quarantine=quarantine)
+        found = [group for group in selection.groups if "-scenario-" in group.name]
+        self.assertEqual(len(found), 1, self.names(selection))
+        return found[0]
+
+    def test_a_changed_scenario_file_of_each_client_runs_itself(self) -> None:
+        cases = {
+            "clients/python/tests/e2e/scenarios/test_ctl_05_claims.py": (
+                "python-scenario-test_ctl_05_claims",
+                "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider "
+                "tests/e2e/scenarios/test_ctl_05_claims.py",
+            ),
+            "clients/typescript/tests/e2e/scenarios/test_ctl_05_claims.test.ts": (
+                "typescript-scenario-test_ctl_05_claims.test",
+                "cd clients/typescript && bun test "
+                "./tests/e2e/scenarios/test_ctl_05_claims.test.ts --timeout 300000",
+            ),
+            "clients/rust/tests/e2e/tests/ctl_07_refunds.rs": (
+                "rust-scenario-ctl_07_refunds",
+                "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml "
+                "--test ctl_07_refunds -- --test-threads 1",
+            ),
+        }
+        for path, (name, command) in cases.items():
+            with self.subTest(path=path):
+                group = self.changed_group(path)
+                self.assertEqual((group.name, group.command), (name, command))
+                self.assertEqual(group.lane, select_tests.Lane.LIVE)
+
+    def test_a_deleted_scenario_file_and_a_file_outside_the_folders_run_no_file_group(self) -> None:
+        deleted = "clients/python/tests/e2e/scenarios/test_gone.py"
+        selection = select_tests.select_groups(self.test_map, (), [deleted], frozenset())
+        self.assertFalse([name for name in self.names(selection) if "-scenario-" in name])
+        for path in (
+            "clients/python/tests/e2e/scenarios/helpers.py",
+            "clients/typescript/tests/unit/ctx_v10.test.ts",
+            "clients/rust/tests/e2e/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse([name for name in self.names(self.select(path)) if "-scenario-" in name])
+
+    def test_a_quarantined_test_is_left_out_of_a_changed_file_group(self) -> None:
+        cases = {
+            "clients/python/tests/e2e/scenarios/test_x.py": (
+                "clients/python/tests/e2e/scenarios/test_x.py::test_slow",
+                "--deselect",
+            ),
+            "clients/rust/tests/e2e/tests/ctl_07_refunds.rs": ("test_slow", "--skip test_slow"),
+        }
+        for path, (test_id, expected) in cases.items():
+            with self.subTest(path=path):
+                quarantine = self.load_quarantine_text(
+                    'version = 1\n'
+                    f'entries = [{{ test = "{test_id}", owner = "o", date = "2026-12-22", evidence = "e" }}]\n'
+                )
+                self.assertIn(expected, self.changed_group(path, quarantine).command)
+
+    def test_invalid_changed_tests_entry_or_group_lane_is_rejected(self) -> None:
+        base = (
+            'version = 1\n'
+            '[smoke]\ngroups = ["g"]\n'
+            '[fallback]\ngroup = "g"\n'
+        )
+        group = '[groups.g]\ncommand = "echo ok"\ntimeout_seconds = 10\nrunner = "shell"\n'
+        entry = (
+            '[[changed_tests]]\nclient = "python"\npaths = ["a/*"]\nroot = "."\n'
+            'runner = "pytest"\ntimeout_seconds = 10\n'
+        )
+        for name, text in {
+            "unknown placeholder": base + group + 'lane = "live"\n' + entry + 'command = "x {name}"\n',
+            "missing command": base + group + 'lane = "live"\n' + entry,
+            "missing lane": base + group,
+            "unknown lane": base + group + 'lane = "fast"\n',
+        }.items():
+            with self.subTest(name=name), self.assertRaises(select_tests.SelectionError):
+                self.load_map_text(text)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ core_dist="$webui_dir/../core/webui-dist"
 
 cd "$webui_dir"
 bun run typecheck
-bunx vite build --outDir dist --emptyOutDir
+bun x vite build --outDir dist --emptyOutDir
 
 if ! diff -rq dist "$core_dist"; then
   echo "core/webui-dist is stale; run 'cd webui && bun run build' and commit the result" >&2

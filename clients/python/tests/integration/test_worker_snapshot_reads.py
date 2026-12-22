@@ -205,7 +205,14 @@ async def test_a_profile_whose_children_need_more_connections_than_the_server_al
 async def test_a_small_profile_is_no_connection_problem_and_the_pool_size_of_the_handle_is_not_counted_for_the_worker(
     db_url: str,
 ) -> None:
+    with psycopg.connect(db_url) as conn:
+        row = conn.execute('SHOW max_connections').fetchone()
+    assert row is not None
+    # A pool that the server could not hold: it would be a problem if it counted for the worker.
+    above_the_server = int(row[0]) + 1
     async with await _open(db_url):
         small = await _connection_problems(db_url, _shared_async_worker(children=1, step_connections=0))
-        big_pool = await _connection_problems(db_url, _shared_async_worker(children=1, step_connections=0), pool_size=500)
+        big_pool = await _connection_problems(
+            db_url, _shared_async_worker(children=1, step_connections=0), pool_size=above_the_server,
+        )
     assert small == [] and big_pool == []

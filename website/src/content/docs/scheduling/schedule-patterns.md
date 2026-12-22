@@ -51,7 +51,7 @@ A pattern fires at a local time of its time zone. The time zone is an IANA name 
 
 A schedule that must fire every day takes a local time outside the hour of the change in its zone, or the pattern `interval`. The example below shows both rows for 02:30 in `Europe/Berlin`: there is no fire time on 2027-03-28, and one fire time on 2027-10-31.
 
-An `interval` pattern counts from the moment of the registration of the schedule.
+An `interval` pattern counts from the first registration of the schedule, or from the last change of its pattern or time zone. A restart of a worker does not move the fire times. See [Change of a Definition](/horsies/scheduling/scheduler-overview/#change-of-a-definition).
 
 ## Preview Fire Times
 
@@ -61,7 +61,7 @@ An `interval` pattern counts from the moment of the registration of the schedule
 - `end` before `start` gives `WINDOW_ENDS_BEFORE_START`.
 - `limit` is 1 to 10,000. A value out of range gives `COUNT_OUT_OF_RANGE`.
 - The result is `Ok(list[datetime])` in UTC, or `Err(InvalidCall)` with a closed code. A pattern that does not parse gives `TEXT_FORM_MALFORMED`.
-- For an `interval` the preview counts from `start`. A schedule counts from its registration.
+- For an `interval` the preview counts from `start`. A schedule counts from its first registration or from the last change of its pattern.
 
 `preview.py`:
 
