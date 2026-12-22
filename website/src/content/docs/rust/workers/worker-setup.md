@@ -51,9 +51,9 @@ pub fn build_worker() -> Worker {
 
 ## Pools and Timing
 
-- `Database::new(url)` sizes the general broker pool with `.pool_size(n)` (default 5) and `.max_overflow(n)` (default 10). A worker opens the pool of its worker process for its own claims and ends; the task code in a child opens the send pool of its child kind.
+- `Database::new(url)` sizes the general broker pool with `.pool_size(n)` (default 5). The other builder calls are `.acquire_timeout(duration)` (30 s), `.recycle_after(duration)` (30 minutes), `.tcp_user_timeout(duration)` (30 s), `.pooler_session_url(url)` and `.log_statements(bool)` (off). A worker opens the pool of its worker process for its own claims and ends; the task code in a child opens the send pool of its child kind.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s and `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `app.ops().drain_worker(&worker_id, reason).await` asks a running worker to finish its running work and claim nothing new. Its attempts that began are released with no failure and no retry.
+- `app.ops().drain_worker(&worker_id, reason).await` asks a running worker to finish its running work and claim nothing new. Running work finishes. An attempt is released with no failure and no retry only when its body ends with the `WorkerDraining` stop request.
 
 ## Child Start Hook
 
@@ -72,13 +72,13 @@ use std::process::ExitCode;
 async fn main() -> ExitCode {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is not set");
-        return ExitCode::from(2);
+        return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
     };
     let app = match build_app(&database_url) {
         Ok(app) => app,
         Err(invalid) => {
             eprintln!("invalid config: {:?}", invalid.problems);
-            return ExitCode::from(2);
+            return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
         }
     };
     let served = app.serve().await;
@@ -90,7 +90,7 @@ async fn main() -> ExitCode {
         }
         Err(reason) => {
             eprintln!("worker not served: {reason:?}");
-            ExitCode::from(1)
+            ExitCode::from(horsies::WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
 }

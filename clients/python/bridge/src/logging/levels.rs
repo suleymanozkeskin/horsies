@@ -6,6 +6,8 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use horsies_core::telemetry::logs::LogLevel;
+
 use super::names::LoggerName;
 
 /// The threshold before the first read of Python's levels: Python's default
@@ -44,6 +46,17 @@ impl RecordLevel {
             Self::Info => 20,
             Self::Warning => 30,
             Self::Error => 40,
+        }
+    }
+
+    /// The level of the line of the core for a record of this level. Pure.
+    pub const fn line_level(self) -> LogLevel {
+        match self {
+            Self::Trace => LogLevel::Trace,
+            Self::Debug => LogLevel::Debug,
+            Self::Info => LogLevel::Info,
+            Self::Warning => LogLevel::Warning,
+            Self::Error => LogLevel::Error,
         }
     }
 

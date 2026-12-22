@@ -1383,7 +1383,7 @@ pub mod history_row_position {
 #[cfg(feature = "fire_refused_other_code")]
 pub mod fire_refused_other_code {
     use horsies::FireRefusalCode;
-    /// A refused fire has one of five causes only (E0599).
+    /// A refused fire has one of seven causes only (E0599).
     pub fn case() -> FireRefusalCode {
         FireRefusalCode::KeyConflict
     }

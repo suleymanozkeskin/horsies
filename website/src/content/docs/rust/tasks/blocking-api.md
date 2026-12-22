@@ -70,9 +70,9 @@ pub fn send_and_wait(database_url: &str) -> Result<(), String> {
 ## On a Runtime Thread
 
 A blocking call on a thread where a tokio runtime is current (`tokio::runtime::Handle::try_current()` succeeds) would
-stall that runtime. The client refuses the call and returns the `ASYNC_CONTEXT` reason of the call's catalog; it runs
-nothing. Use the async client there. The thread of a `#[horsies::task]` body for a `BlockingTask` drives no async task,
-so a blocking send or a blocking workflow start works inside that body.
+stall that runtime. The call is a defect: it panics with `HorsiesDefect` (subject `blocking <call>`) and runs nothing.
+Use the async client there. The thread of a `#[horsies::task]` body for a `BlockingTask` drives no async task. A send or
+a workflow start from that body goes through `attempt.app()`.
 
 ## Blocking Tasks
 

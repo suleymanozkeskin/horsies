@@ -1,8 +1,8 @@
 # Monitoring and operations
 
 Every read and every command gives its outcome as a value. A read gives `FOUND` with `value` or `NOT_READ` with `reason` (or a call-specific kind such as `PUBLISHED`).
-A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`.
-No call throws. Only a defect of the program throws `HorsiesDefect`.
+A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+No call throws for an expected failure. A defect of the program throws `HorsiesDefect`.
 
 All names import from the top level: `import { ... } from "horsies"`.
 An import names each name once per page. Later blocks of a page use the names of the blocks above them.
@@ -143,17 +143,9 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
       return registered satisfies never;
   }
 
-  let after = saved;
-
-  if (after === undefined) {
-    const current = await app.feed.currentPosition();
-
-    if (current.kind !== "FOUND") {
-      return { kind: "FAILED", detail: current.reason.code };
-    }
-
-    after = current.value;
-  }
+  // A saved position resumes the reader. With none, read from the position of the registration:
+  // `read` acknowledges every event up to `after`, so the position of `currentPosition()` would skip the backlog.
+  const after = saved ?? registered.position;
 
   const window = await app.feed.read("audit", { after, maxWait: Duration.seconds(1) });
 
@@ -270,6 +262,7 @@ Logs are text by default. A task attempt runs inside a span; the `traceId` of a 
 import assert from "node:assert/strict";
 
 import { Definitions, TestRuntime, defineDurableFunction, ignore } from "horsies";
+import type { WorkflowResult } from "horsies";
 
 const CODE = { broken: true };
 
@@ -282,7 +275,7 @@ const brokenFlow = defineDurableFunction({
   deadline: Duration.hours(1),
 });
 
-const brokenFlowBody = implement(brokenFlow, async (_ctx, input) => {
+const brokenFlowBody = implement(brokenFlow, async (_ctx, input): Promise<WorkflowResult<number>> => {
   if (CODE.broken) {
     throw new Error("a bug of the body");
   }

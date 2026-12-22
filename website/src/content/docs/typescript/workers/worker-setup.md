@@ -153,6 +153,7 @@ FROM A WORKFLOW
 | `isolated` | A group of isolated child processes. |
 | `workflows` | The policy for workflow wake-ups. Required when the definitions hold a graph or a durable function. |
 | `prefetchBuffer` | Attempts claimed ahead of free seats. Absent: no prefetch. Not allowed with a `clusterCap`. |
+| `childProcessStart` | `{ run, maxDuration }`. `run` runs once in each new child process before any work. A `run` that rejects, or that runs longer than `maxDuration`, fails the child start (`CHILD_START_HOOK_FAILED`). |
 | `cluster` | The cluster settings. See [App Config](/horsies/typescript/configuration/app-config/#cluster-settings). |
 | `claimLease` | How long a claimed attempt belongs to this worker before recovery (1 second to 1 hour, default 60 seconds). |
 | `beatInterval` | How often the worker sends a heartbeat (1 second to 2 minutes, default 30 seconds). |
@@ -168,6 +169,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 | Group | Fields |
 |-------|--------|
 | `sharedAsync` | `count` (1 to 1,024), `seatsPerProcess` (1 to 1,000), `maxDrainTime`, `databaseStepConnections`, `recycleAfterCount`, `recycleAboveMemoryBytes` |
+| `sharedThread` | `count` (1 to 1,024), `seatsPerProcess` (1 to 256), `maxDrainTime`, `databaseStepConnections`, `recycleAfterCount`, `recycleAboveMemoryBytes` |
 | `isolated` | `count` (1 to 1,024), `recycleAfterCount`, `recycleAboveMemoryBytes` |
 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
@@ -196,7 +198,7 @@ A worker without `workflows` that serves definitions with a workflow is refused 
 import { Duration, Horsies } from "horsies";
 import { definitions } from "./tasks.ts";
 
-const database = { url: "postgresql://postgres@127.0.0.1:55433/hdocs_ts_d_worker" };
+const database = { url: process.env["DATABASE_URL"] ?? "" };
 const workers = [
   { name: "no-groups" },
   { name: "no-workflow-policy", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, isolated: { count: 1 } },
@@ -233,13 +235,26 @@ horsies worker app.ts
 - Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input or from a compiled executable is refused with `WORKER_ENTRY_NOT_RERUNNABLE`.
 - The first `SIGINT` or `SIGTERM` starts a stop. The worker drains its seats and ends. A later signal does not end the stop again.
 
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | The worker stopped on a signal or a drain request. |
-| 1 | `horsies check` found problems, or `horsies worker` was refused for its settings. |
-| 2 | A usage error, or no `app` export, or `WORKER_CONFIG_MISSING`. |
-| 3 | A deployment problem (a `DeployError`), for example a missing database. The refusal text goes to standard error. |
-| 4 | The database could not be reached. |
+| `horsies worker` exit code | Meaning |
+|----------------------------|---------|
+| 0 | The worker stopped on a signal or a drain request (`STOPPED`). |
+| 1 | The worker was refused for its settings (`CONFIG_INVALID`). |
+| 2 | No `app` export, or `WORKER_CONFIG_MISSING`. |
+| 3 | A deployment problem (a `DeployError`), for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). The refusal text goes to standard error. |
+| 4 | The database could not be reached (`DATABASE_UNREACHABLE`). |
+| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
+| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
+| 7 | No command gives this code (`SELF_STOPPED_BY_SCHEMA`). A running worker that the stored schema stops exits 3. |
+| 64 | The command line is wrong (`USAGE_INVALID`). |
+
+| `horsies check` exit code | Meaning |
+|---------------------------|---------|
+| 0 | The check listed nothing. |
+| 1 | The check listed findings only. |
+| 2 | The check listed a problem, or the live check was refused by the deployment. |
+| 3 | The live check did not run for a transient cause. |
+| 5 | Importing the module raised, or the module has no `definitions`. |
+| 64 | The command line is wrong. |
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.
 

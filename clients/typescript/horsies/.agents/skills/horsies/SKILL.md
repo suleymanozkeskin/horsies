@@ -26,11 +26,12 @@ Importing starts no thread and no connection.
 
 ## The model in six rules
 
-1. Every call gives its outcome as a value. A call never throws. Only a defect of the program throws `HorsiesDefect`.
+1. Every call gives its outcome as a value. No call throws for an expected failure. A defect of the program throws `HorsiesDefect`. `inTransaction` throws again an exception of your body.
+   More than 65,536 calls in flight in one process throw `HorsiesDefect`: bound the concurrency, or use `sendBatch`.
    Do not wrap horsies calls in `try`. Switch on the `kind` of the outcome, and end the `switch` with `default: return outcome satisfies never` so that the type checker proves every outcome is handled.
 2. A write has three facts: it happened (`SENT`, `STARTED`, `SIGNALED`, `RERUN`), it did not happen (`NOT_SENT`, ...: nothing was written and nothing will be),
    or it may have happened (`MAYBE_SENT`, ...: the reply was lost). A `MAYBE_...` is repaired, never repeated blind.
-3. A task and a durable body return `ok(value)`, `err(declaredError)`, or a failed outcome of a call. A declared error comes from `defineError(code, dataSchema)`. Write the return type of the body.
+3. A task and a durable body return `ok(value)`, `err(declaredError)`, or a failed outcome of a call. A declared error comes from `defineError(code, dataSchema?)`. Write the return type of the body.
 4. A reason says what to do next. `reason.code` is a closed string union. `reason.retry` says what must change before a second try works.
 5. A body that never looks at a failed outcome ends as failed. `ignore(outcome)` is the one deliberate discard. The lint rule `horsies/no-dropped-result` finds a dropped outcome in any code.
 6. The same `Definitions` object builds the sender and the worker. `horsies check ./setup.ts` validates it with no database.
@@ -147,10 +148,10 @@ export async function runFirstProgram(url: string): Promise<void> {
 |---|---|
 | `SENT`, `STARTED`, `SIGNALED`, `RERUN`, `APPLIED`, `FOUND` | The call worked. |
 | `NOT_SENT`, `NOT_STARTED`, `NOT_SIGNALED`, `NOT_RERUN`, `NOT_APPLIED`, `NOT_READ` | The call did not work. `reason` says why. |
-| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_APPLIED` | The call may have worked. Repair it. |
+| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
 | `COMPLETED` (`value`) | A run or step ended with a value. |
 | a declared error (its code is its `kind`, for example `CARD_DECLINED`) | A run or step ended with that error. It comes as itself. |
-| `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_RELEASED`. |
+| `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `SYSTEM_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_RELEASED`. |
 | `STILL_OPEN` (`state`) | `maxWait` passed, the run is open. |
 | `KEY_CONFLICT` (`run`) | A keyed call named a run of another request. |
 
@@ -171,8 +172,12 @@ Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deploym
 
 ## Deployment facts
 
+- Use PostgreSQL 16 to 18.
 - Use a dedicated PostgreSQL instance for the horsies database. Ownership, ends and workflow transitions are transactional state changes in it.
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with `h.optional`. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `database: { poolerSessionUrl }` a direct session URL.
-- The docs site has the full reference and `llms.txt`.
+- Keep the clock of each sender within 5 minutes of the database clock. A send outside that range is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
+- Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. A send before it is refused (`RETENTION_CLASS_NOT_REGISTERED` and others). The `FUTURE_ID_RANGES` check of `app.ops.health()` passes when the app is ready.
+- The docs site is https://suleymanozkeskin.github.io/horsies/ . The TypeScript section is https://suleymanozkeskin.github.io/horsies/typescript/ .
+- `npx horsies get-docs [--output DIR]` fetches the docs pages of this release. `npx horsies skills install --target DIR` copies these skill files into `DIR/horsies/`.

@@ -143,7 +143,7 @@ horsies worker app.ts
 ```
 
 ```text
-horsies check passed (3 definitions, 0 builders run)
+check passed: 3 definitions, 0 builders
 ```
 
 ## 3. Start the Run and Send the Signal

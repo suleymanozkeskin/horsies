@@ -1,6 +1,7 @@
 # horsies API v10: schedules, queues, run limits, the event feed and operations (capability rows SCH-*, QUE-*,
 # LIM-*, FED-*, OPS-*). The feed writes (feed.register, feed.unregister, feed.read) retry with SAME_CALL_AGAIN;
 # schedules, queues, limits and ops commands use the core's unkeyed command record and report ONLY_AS_REPEAT.
+# app.repeat takes none of their Maybe outcomes; `called_again` states what the same call again answers.
 
 [input_group.schedule_body]
 inputs = [
@@ -25,6 +26,7 @@ blocking = true
 inputs = ["@schedule_body"]
 outcomes = ["Created", "ScheduleNameTaken", { name = "NotCreated", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeCreated", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first create: ScheduleNameTaken (another create of the name answers the same; schedules.state reads the schedule). After a first create that wrote nothing: Created."
 codes = ["schedule_create"]
 
 [[call]]
@@ -38,6 +40,7 @@ blocking = true
 inputs = ["@schedule_body"]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first change: Applied (the call writes the same values again). After a first change that wrote nothing: Applied. Either way the schedule holds the values of the call after it."
 codes = ["schedule_change"]
 
 [[call]]
@@ -50,6 +53,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first remove: NotApplied(ScheduleWasRemoved). After a first remove that wrote nothing: Applied."
 codes = ["schedule_command"]
 
 [[call]]
@@ -62,6 +66,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["schedule_command"]
 
 [[call]]
@@ -74,6 +79,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["schedule_command"]
 rule = "The fire times that passed during the pause follow the schedule's catch_up: at the resume, the newest catch_up of them fire (once each, oldest first); the older ones are skipped and counted. Later fire times follow the pattern."
 decision = "The core differs: compute_due_slots (core/src/worker/scheduler/calculator.rs) and resume_schedule (broker/schedules.rs) skip every fire time before resumed_at; the core needs this change."
@@ -88,6 +94,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "fire_time", type = "time", bound = "a fire time of the pattern" }, { name = "reason", type = "text" }]
 outcomes = ["Fired", "AlreadyFired", { name = "NotFired", reasons = ["CommandIdReused", "FireTimeTakenByAnotherRun", "RunLimitFull", "IdRangeClosed", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeFired", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first fire: AlreadyFired with the run of the first fire (the schedule name and the fire time fix its id); NotFired(FireTimeTakenByAnotherRun) naming that run when the input or the target of the schedule changed since. After a first fire that wrote nothing: Fired."
 codes = ["schedule_fire"]
 
 [[call]]
@@ -143,6 +150,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["queue_command"]
 
 [[call]]
@@ -155,6 +163,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first resume: AlreadyInTargetState. After a first resume that wrote nothing: Applied."
 codes = ["queue_command"]
 
 [[call]]
@@ -167,6 +176,7 @@ blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "max_open", type = "count", bound = "1..10,000" }, { name = "reason", type = "text" }]
 outcomes = ["MaxOpenChanged", { name = "NotApplied", reasons = ["CommandIdReused", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first call: MaxOpenChanged with the same max_open (holders_above is read again). After a first call that wrote nothing: MaxOpenChanged. Either way the live bound is max_open after the call."
 codes = ["limit_command"]
 
 [[call]]
@@ -259,6 +269,7 @@ blocking = true
 inputs = [{ name = "worker", type = "WorkerId" }, { name = "reason", type = "text" }]
 outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["CommandIdReused", "WorkerNotFound", "WorkerAlreadyDeclaredDead", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first drain: AlreadyInTargetState; NotApplied(WorkerAlreadyDeclaredDead) once the worker is declared dead. After a first drain that wrote nothing: Applied."
 codes = ["ops_drain"]
 
 [[call]]

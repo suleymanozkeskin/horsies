@@ -14,7 +14,7 @@ A `SchedulePattern` says when a schedule fires. The pattern is read in the time 
 
 | Constructor | Fires | Bounds |
 |-------------|-------|--------|
-| `SchedulePattern.interval(every)` | Every `every`. | `every` is a `timedelta` of at least 1 second, in whole seconds. No maximum. |
+| `SchedulePattern.interval(every)` | Every `every`. | `every` is a `timedelta` of at least 1 second, in whole seconds. A part of a second is refused with `DURATION_NOT_WHOLE_SECONDS`. No maximum. |
 | `SchedulePattern.hourly(minute=, second=0)` | Once an hour. | `minute` 0 to 59. `second` 0 to 59. |
 | `SchedulePattern.daily(hour=, minute=)` | Once a day. | `hour` 0 to 23. `minute` 0 to 59. |
 | `SchedulePattern.weekly(days=, hour=, minute=)` | On each listed weekday. | `days` is a non-empty `frozenset[Weekday]`. |
@@ -37,11 +37,12 @@ Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*
 
 - When both the day of month and the weekday are restricted, a time fires when it matches either of them. This is the rule of classic cron. `0 0 13 * 5` fires on every 13th and on every Friday.
 - An expression that can never fire, such as `0 0 31 2 *`, is refused with `TEXT_FORM_MALFORMED`.
+- An expression with a wrong number of fields, an empty term, or a term that is not a number, a range or a step is refused with `CRON_EXPRESSION_MALFORMED` at `horsies check` and `AsyncHorsies.create`. A number outside its range is refused with `VALUE_OUT_OF_BOUND`.
 - A cron expression has a resolution of one minute.
 
 ## Time Zones
 
-A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`).
+A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`). A name that is not an IANA time zone name in its exact form is refused with `TIME_ZONE_UNKNOWN`.
 
 | Local time | Result |
 |------------|--------|
@@ -57,6 +58,7 @@ An `interval` pattern counts from the moment of the registration of the schedule
 `pattern.fire_times(timezone, start, end, limit)` returns the fire times in `[start, end)`. It computes and returns. It reads nothing from the database.
 
 - `start` and `end` carry a time zone. A naive `datetime` gives `TIME_ZONE_MISSING`.
+- `end` before `start` gives `WINDOW_ENDS_BEFORE_START`.
 - `limit` is 1 to 10,000. A value out of range gives `COUNT_OUT_OF_RANGE`.
 - The result is `Ok(list[datetime])` in UTC, or `Err(InvalidCall)` with a closed code. A pattern that does not parse gives `TEXT_FORM_MALFORMED`.
 - For an `interval` the preview counts from `start`. A schedule counts from its registration.

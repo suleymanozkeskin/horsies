@@ -8,7 +8,7 @@ tags: [durable function, workflow, replay, steps, signals, versions]
 
 # Durable Functions
 
-A durable function is one of the two forms of a workflow. The other form is a [graph](/horsies/concepts/workflows/graphs/). Both forms run on the same engine: they have the same run states, the same commands, the same deadlines, the same signals and the same child runs.
+A durable function is one of the two forms of a workflow. The other form is a [graph](/horsies/concepts/workflows/graphs/). Both forms run on the same engine: they have the same run states, the same deadlines and the same child runs. They take the same commands and signals, except that a graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 
 A durable function is an `async def` or `def` function. The body runs steps (tasks), waits for signals and time, and decides with `if` and `match`. The run can wait for days. While it waits it holds no worker seat and no process.
 
@@ -318,12 +318,12 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 |------|--------------|
 | `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. |
 | `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait_first`, `wait_all` or `stop_steps`. |
-| `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. |
+| `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `run_database_step(task, input)` | Runs a `@horsies.database_step_task` inside the transaction of the wake-up, once. |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
 | `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. |
 | `state(run)`, `published(run, value)` | Reads, recorded. |
-| `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. |
+| `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect. |
 | `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. |
@@ -343,7 +343,7 @@ A step that fails, is cancelled or misses its deadline comes back as `NotComplet
 
 ## Segments
 
-A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` returns a `NewSegment` value: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
+A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)` or `Err(NewSegmentWithOpenSteps)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
 
 ## Versions and Patches
 

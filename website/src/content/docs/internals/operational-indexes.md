@@ -17,12 +17,12 @@ Each fact table is partitioned in two levels:
 | Level | Relation name | Partitioned by |
 |-------|---------------|----------------|
 | Table | `horsies_<table>` | `LIST (retention_class_id)` |
-| Class partition | `horsies_<table>_c<class id>` | `RANGE` of the id column (a UUIDv7) |
+| Class partition | `horsies_<table>_c<class id>` | `RANGE` of the id column (a UUIDv7). A class that keeps data forever has one plain table here, and no leaf below it |
 | Leaf | `horsies_<table>_c<class id>_<YYYYMMDD>` | One leaf for each window of `leaf_days` days |
 
 `<YYYYMMDD>` is the first day of the window. A period class has windows of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. The class table is `horsies_retention_classes`. See [Database Schema](/horsies/internals/database-schema/#horsies_retention_classes).
 
-The default retention of a definition in the Python client is 7 days. That class has one-day leaves.
+The default retention of a definition is 7 days in all three clients (`default_retention` of `Definitions`). That class has one-day leaves.
 
 The partition manager creates each leaf as a plain table, adds its range `CHECK`, and attaches it. The attach gives the leaf the indexes of its class partition.
 
@@ -113,10 +113,11 @@ After the build, attach a new plain leaf to the class partition. The leaf gets t
 - Attach each leaf index with `ALTER INDEX ... ATTACH PARTITION`. The index of the class partition becomes valid when the last leaf index is attached.
 - A leaf that is attached later gets the index at its attach.
 - Keep each index name within the PostgreSQL limit of 63 bytes.
+- For a class that keeps data forever, the class partition is the leaf. It is a plain table. Run `CREATE INDEX CONCURRENTLY` on it directly. `CREATE INDEX ... ON ONLY` on a plain table builds the whole index and blocks writes.
 
 ## Write Cost
 
-Each fact row is inserted once. Rows of `horsies_workflow_runs`, `horsies_workflow_run_steps` and `horsies_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
+Each fact row is inserted once. The two published-value tables are written again at each publish (an upsert). Rows of `horsies_workflow_runs`, `horsies_workflow_run_steps` and `horsies_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
 
 Start from the query shape. Confirm the plan with `EXPLAIN (ANALYZE, BUFFERS)`.
 
@@ -134,4 +135,4 @@ Drop the invalid index with `DROP INDEX CONCURRENTLY`, then build it again.
 
 ## Ownership
 
-Horsies owns the indexes that its table definitions declare. Your application owns every other index. Retention drops whole leaves, and a leaf drop drops each index on it.
+Horsies owns the indexes that its table definitions declare. Your application owns every other index. The purge of a pinned range builds and drops its own indexes on a leaf, named `<leaf>_purge_*`. They are owned by horsies. Retention drops whole leaves, and a leaf drop drops each index on it.

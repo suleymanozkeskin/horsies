@@ -1,22 +1,27 @@
 ---
 title: CLI Reference
-summary: The horsies bin of the TypeScript package has two commands. horsies check validates the definitions of a module, with an optional live check of the database. horsies worker runs the worker of the app that the module exports. Each command has fixed exit codes.
+summary: The horsies bin of the TypeScript package has two commands for a module and two tool commands. horsies check validates the definitions of a module, with an optional live check of the database. horsies worker runs the worker of the app that the module exports. horsies get-docs and horsies skills install copy the docs and the agent skill. Each command has fixed exit codes.
 related: [quick-start/getting-started, quick-start/running-a-worker, configuration/app-config, ../workers/worker-architecture]
 tags: [typescript, cli, horsies bin, worker, check, live check, exit codes, child mode]
 ---
 
 # CLI Reference
 
-The `horsies` bin of the package has two commands.
+The `horsies` bin of the package has two commands for a module, and two tool commands.
 
 | Command | Does |
 |---------|------|
 | `horsies check <module> [--live]` | Validates the definitions that the module exports. With `--live`, also checks the database. |
 | `horsies worker <module>` | Runs `app.serve()` on the app that the module exports. |
+| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release. |
+| `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release to `DIR/horsies/`. |
+| `horsies --version`, `horsies -V` | Prints `horsies <version>`. |
 
 `<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
-`horsies --help` and `horsies -h` print the usage and exit with 0. No command, a missing module path, an unknown command and an unknown option print the usage and exit with 2.
+`horsies --help` and `horsies -h` print the usage and exit with 0. No command, a missing module path, an unknown command and an unknown option print the usage and exit with 64 (`USAGE_INVALID`).
+
+`get-docs`, `skills install` and `--version` load no native addon. They exit with 0 when they succeed, with 1 when they fail, and with 2 when their arguments do not parse.
 
 The scheduler, the monitoring web UI and the metrics endpoint are not commands. The scheduler and the metrics endpoint are the `Scheduler` and `Telemetry` values of the app, and the web UI is mounted from `app.ops.webUi`. See [App Config](/horsies/typescript/configuration/app-config/).
 
@@ -25,9 +30,15 @@ The scheduler, the monitoring web UI and the metrics endpoint are not commands. 
 | Export | Read by | Meaning |
 |--------|---------|---------|
 | `definitions` | `check`, each child process of a worker | The value that `Definitions({ ... })` returns |
-| `app` | `check --live`, `worker` | The `Horsies` value that `Horsies.create` returned |
+| `app` | `check --live`, `worker`, each child process of a worker | The `Horsies` value that `Horsies.create` returned |
 
-Each command reads the export of the name above, and then the `default` export. A module with none of them exits with 2 and the message `no 'definitions' export found` or `no Horsies 'app' export found`.
+Each command reads the export of the name above, and then the `default` export. A module with none of them prints a message and exits with a code that depends on the command:
+
+| Command | Missing export | Message | Exit code |
+|---------|----------------|---------|-----------|
+| `check` | `definitions` | `no 'definitions' export found` | 5 |
+| `check --live` | `app` | `no Horsies 'app' export found` | 64 |
+| `worker` | `app` | `no Horsies 'app' export found` | 2 |
 
 `tasks.ts` and `app.ts` of [Getting Started](/horsies/typescript/quick-start/getting-started/) show a module with both exports.
 
@@ -38,13 +49,13 @@ horsies check app.ts
 ```
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 ```
 
-The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when the value of the option is the default value. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
+The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 [DEFAULT] queue (task charge): default (priority 50)
 [DEFAULT] retry (task charge): none (at most one attempt)
 [DEFAULT] retention (task charge): 7 days
@@ -54,16 +65,18 @@ horsies check passed (1 definitions, 0 builders run)
 Each finding is one line on stderr:
 
 ```text
-[PROBLEM] [EXECUTION_MODE_BODY_KIND_MISMATCH] task slow: a shared thread definition needs a blocking body
+[PROBLEM] EXECUTION_MODE_BODY_KIND_MISMATCH (task slow): a shared thread definition needs a blocking body
 ```
 
-The line has the severity, the code, the subject and the detail.
+The line has the severity, the code, the subject in parentheses and the detail. A finding of the severity `FINDING` has the same form.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | No finding. |
-| 1 | The check found at least one finding. |
-| 2 | The command line is wrong, or the module has no `definitions`. |
+| 0 | The check listed nothing. |
+| 1 | The check listed findings only. |
+| 2 | The check listed at least one problem. |
+| 5 | Importing the module raised, or the module has no `definitions`. |
+| 64 | The command line is wrong. |
 
 ### `--live`
 
@@ -74,17 +87,18 @@ horsies check app.ts --live
 After a passed static check, the command calls `app.ops.checkLive()` on the exported `app`, reads the database and its server settings, and closes the app. It prints no static `check passed` or `[DEFAULT]` line when the static check passed.
 
 ```text
-horsies live check passed
+installation id: <id>
+live check passed
 ```
 
 | Result | Output | Exit code |
 |--------|--------|-----------|
-| Passed | `horsies live check passed` on stdout | 0 |
-| Findings, none of severity `PROBLEM` | one line per finding on stderr | 0 |
-| Findings with at least one `PROBLEM` | one line per finding on stderr | 1 |
-| The live check did not run, for a transient cause | `horsies live check did not run [CODE]: detail` on stderr | 3 |
-| The live check did not run, for another cause (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | the same line | 1 |
-| No `app` export | a message on stderr | 2 |
+| Passed | `installation id: <id>` and `live check passed` on stdout | 0 |
+| Findings only | the `installation id` line on stdout and one line per finding on stderr | 1 |
+| At least one problem | the `installation id` line on stdout and one line per problem on stderr | 2 |
+| The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 3 |
+| The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 2 |
+| No `app` export | a message on stderr | 64 |
 
 ## `horsies worker`
 
@@ -96,11 +110,15 @@ The command calls `app.serve()` on the exported `app`. The worker runs until it 
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | The worker stopped after a stop signal or a drain request. |
-| 1 | The worker was refused for its configuration, or the command threw. |
-| 2 | The command line is wrong, the module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). |
-| 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database. |
-| 4 | The database could not be reached (a transient refusal). |
+| 0 | The worker stopped after a stop signal or a drain request (`STOPPED`). |
+| 1 | The worker was refused for its configuration (`CONFIG_INVALID`), or the command threw. |
+| 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). |
+| 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). |
+| 4 | The database could not be reached (a transient refusal, `DATABASE_UNREACHABLE`). |
+| 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
+| 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
+| 7 | No command gives this code (`SELF_STOPPED_BY_SCHEMA`). A running worker that the stored schema stops exits 3. |
+| 64 | The command line is wrong (`USAGE_INVALID`). |
 
 A refusal is one line on stderr:
 
@@ -112,11 +130,11 @@ The refusal codes are in the [Errors Reference](/horsies/tasks/errors/).
 
 ## Child Processes
 
-A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command, reads its `definitions` and serves the child until the worker stops it. A child that cannot read these arguments writes a message and exits with 2.
+A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command, reads its `definitions` and serves the child until the worker stops it. A child that cannot read these arguments, or finds no `definitions` or `app` in the module, writes a message and exits with 2.
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 
-A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, or has an entry file that does not exist. `serve` answers with a deployment refusal.
+A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, or has an entry file that does not exist. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
 
 ## Next Steps
 

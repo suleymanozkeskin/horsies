@@ -423,6 +423,17 @@ class Scheduler:
 
 
 class LogFormat(Enum):
+    """Where the worker process and its child processes write the log records of the core (`Telemetry.logs`).
+
+    - `TEXT` (the default): each record goes to Python `logging`, on the logger of its component (`horsies.worker`,
+      `horsies.sql` and the others). Your `logging` configuration decides the levels, the handlers and the format.
+    - `JSON`: each record is one JSON line on stderr, with the keys and the value forms of the Rust and TypeScript
+      clients: `ts`, `level`, `logger`, `message`, `process`, the correlation fields (a run id as `to_text()` of the id
+      gives it) and `exc`. The records do not reach the handlers, formatters or filters of Python `logging`. Your
+      `logging` configuration still decides which records are written: the effective level of each `horsies.*` logger.
+      The records that your own code logs stay with your `logging` configuration.
+    """
+
     TEXT = 'TEXT'
     JSON = 'JSON'
 

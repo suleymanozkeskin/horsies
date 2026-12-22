@@ -104,7 +104,6 @@ export default defineConfig({
 							label: 'Tasks',
 							items: [
 								{ label: 'Errors Reference', slug: 'tasks/errors' },
-								{ label: 'Retry Policy', slug: 'tasks/retry-policy' },
 								{ label: 'Fencing Token', slug: 'concepts/fencing-token' },
 							],
 						},
@@ -119,20 +118,13 @@ export default defineConfig({
 							items: [
 								{ label: 'Worker Architecture', slug: 'workers/worker-architecture' },
 								{ label: 'Choosing an Execution Mode', slug: 'workers/execution-modes' },
-								{ label: 'Shared Async Tasks', slug: 'workers/shared-async-tasks' },
-								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Concurrency', slug: 'workers/concurrency' },
 								{ label: 'Heartbeats & Recovery', slug: 'workers/heartbeats-recovery' },
-								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
-								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
 						},
 						{
 							label: 'Configuration',
 							items: [
-								{ label: 'App Configuration', slug: 'configuration/app-config' },
-								{ label: 'Database Config', slug: 'configuration/broker-config' },
-								{ label: 'Database Connections', slug: 'configuration/broker-connections' },
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
@@ -229,12 +221,15 @@ export default defineConfig({
 							label: 'Configuration',
 							items: [
 								{ label: 'App Config', slug: 'configuration/app-config' },
+								{ label: 'Database Config', slug: 'configuration/broker-config' },
 								{ label: 'Broker Connections', slug: 'configuration/broker-connections' },
 							],
 						},
 						{
 							label: 'Workers',
 							items: [
+								{ label: 'Shared Async Tasks', slug: 'workers/shared-async-tasks' },
+								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
 								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],

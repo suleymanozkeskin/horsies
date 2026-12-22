@@ -23,7 +23,7 @@ use horsies_core::check::{
 };
 use horsies_core::client::{
     check_call_guards, CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome,
-    GuardFacts, HostLoopOnThread, ServeStopped, WorkerStopCause,
+    GuardFacts, HostLoopOnThread, LogFormat, ServeStopped, WorkerStopCause,
 };
 use horsies_core::host::AppCode;
 use horsies_core::operations::wire::refusal_record::refusal_record;
@@ -46,6 +46,7 @@ use crate::caller_tx::{
 };
 use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
+use crate::logging::{set_record_output, RecordOutput};
 use crate::parse_config::{parse_client_config, req_dict, req_list};
 use crate::parse_definitions::{
     check_defaults_to_py, check_problems_to_py, parse_blueprints, parse_body_scans,
@@ -96,6 +97,8 @@ pub struct CoreClient {
     /// web UI handler): the standalone client, or the app client of the test
     /// runtime.
     web_client: Option<Arc<ClientCore>>,
+    /// The format of the log lines that the app chose (`Telemetry.logs`).
+    log_format: LogFormat,
 }
 
 impl CoreClient {
@@ -104,10 +107,12 @@ impl CoreClient {
         web_client: Arc<ClientCore>,
         loop_slot: EventLoopSlot,
     ) -> Self {
+        let log_format = web_client.log_format();
         Self {
             target: ClientTarget::TestRuntime(slot),
             loop_slot,
             web_client: Some(web_client),
+            log_format,
         }
     }
 
@@ -218,12 +223,14 @@ impl CoreClient {
             match checked {
                 Ok(checked_client) => {
                     let core_client = Arc::new(ClientCore::create(checked_client));
+                    let log_format = core_client.log_format();
                     let py_client = Py::new(
                         py,
                         CoreClient {
                             target: ClientTarget::Standalone(Arc::clone(&core_client)),
                             loop_slot,
                             web_client: Some(core_client),
+                            log_format,
                         },
                     )?;
                     Ok((Some(py_client), None))
@@ -430,6 +437,17 @@ impl CoreClient {
         })
     }
 
+    /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`. A worker child
+    /// passes it to `serve_child_blocking`.
+    fn log_format(&self) -> &'static str {
+        match self.log_format {
+            LogFormat::Text => "TEXT",
+            LogFormat::Json => "JSON",
+        }
+    }
+
+    /// Serves the worker of the app. From here on, the core records of the
+    /// process go to the output of `Telemetry.logs` ([`RecordOutput`]).
     fn serve_async<'py>(
         &self,
         py: Python<'py>,
@@ -437,6 +455,7 @@ impl CoreClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
+        set_record_output(RecordOutput::of_format(self.log_format));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
@@ -457,6 +476,7 @@ impl CoreClient {
             Ok(())
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
+        set_record_output(RecordOutput::of_format(self.log_format));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());

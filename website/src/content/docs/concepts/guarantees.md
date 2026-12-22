@@ -2,7 +2,7 @@
 title: Guarantees
 section: shared
 summary: The guarantees of horsies 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
-related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../operations/rerun-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres]
+related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---
 
@@ -18,7 +18,7 @@ A guarantee holds only under its precondition. The section [Not Proven](#not-pro
 
 ## What the Guarantees Cover
 
-horsies has two forms of workflow on one engine: a graph, and a durable function. A durable function is an `async` function whose calls on its context are recorded. After a wait or a crash, it replays the record and continues where it stopped. Each form runs its steps as tasks on the same queues, with the same execution modes.
+horsies has two forms of workflow on one engine: a graph, and a durable function. A durable function is an async or a blocking function whose calls on its context are recorded. After a wait or a crash, it replays the record and continues where it stopped. Each form runs its steps as tasks on the same queues, with the same execution modes.
 
 | Area | What the guarantees say |
 | ---- | ----------------------- |
@@ -74,13 +74,13 @@ cd clients/python
 python -m pytest tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run -q
 ```
 
-The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_py_`). They refuse a URL with port 5432 on a local host. Use a disposable PostgreSQL server on another port.
+The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_py_`). They refuse a URL with port 5432 on any host, and a local URL with no port. Use a disposable PostgreSQL server on another port.
 
 ## Task Execution
 
 | Id | Promise ids | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | -- | --------- | ------------ | ------------ | ---------------- |
-| `attempt-lost-with-worker` | `L2`, `R10`, `RR4`, `C19` | A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last. | Another worker (or the same worker, started again) runs after the kill. No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-attempt-lost-with-worker)) | The time between the kill and the end (set by the claim lease). A network cut, a paused database and an out-of-memory kill of a child. |
+| `attempt-lost-with-worker` | `L2`, `R10`, `RR4`, `C19` | A running task whose worker is killed ends `NotCompleted` with the system failure `ATTEMPT_LOST_WITH_WORKER`, when a worker runs after the kill. When the retry policy of the task retries a lost attempt, the task completes on another worker, and the attempt rows name the first worker first and the other worker last. | Another worker (or the same worker, started again) runs after the kill. No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-attempt-lost-with-worker)) | The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child. |
 | `claim-ahead-runs-once` | `C1`, `R7` | A task that a worker claimed ahead and did not start runs once, on a live worker, after the first worker is killed. A second worker that starts while the first holds a claim ahead does not run the body again. With short leases and two workers that claim ahead, each body runs once. | No lost commit. | Partly proven. 3 tests, all passed ([index](#proof-claim-ahead-runs-once)) | A lost reply of a start. |
 | `child-crash-one-attempt` | `X1`, `R14`, `R15` | A crash of a child process in the middle of a body gives one attempt and one start. A run of tasks that each kill their own child fails each task as a crash, and the worker keeps serving. | None. | Partly proven. 2 tests, all passed ([index](#proof-child-crash-one-attempt)) | The bound of a task that crashes at each attempt, end to end. |
 | `timeout-and-containment` | `X1`, `X5`, `X6`, `R16` | A timeout in one child leaves the healthy sibling children running. A task that times out fails without a retry, and the worker then runs the next task. The kill at the timeout reaches the subprocesses that the task started. A thread task past its timeout ends when its body returns, its neighbour is not lost, and the next task runs on a new child. | None. | Partly proven. 4 tests, all passed ([index](#proof-timeout-and-containment)) | No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The blocked-loop culprit is proven by MOD-02 (`tests/e2e/scenarios/test_mod_02_noisy.py`). |
@@ -129,7 +129,7 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | -- | -- | --------- | ------------ | ------------ | ---------------- |
 | `send-and-rerun-in-caller-transaction` | `R07p`, `O15p`, `O22p` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. |
 
-| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` reports `NotCommittedYet`, `NotYetApplied`, `Applied`, `RefusedAtApply`, `OutcomeUnknowable` or `NotCommitted`. | The app declares the separate database as an app database. | Proven by scenario. TXN-02, TXN-03 and the caller-transaction live tests ([index](#proof-outbox-relay)) | None |
+| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `call_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. TXN-02, TXN-03 and the caller-transaction live tests ([index](#proof-outbox-relay)) | None |
 | `unkeyed-send-in-transaction` | `O22p` | On the horsies database, an unkeyed send runs inline in your transaction. | The horsies tables are in the database of the transaction. | Proven by scenario. TXN-01 and TXN-02 ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
 | `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. TXN-01 and the caller-transaction live tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
 
@@ -457,7 +457,7 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/workflow_engine/durable/semantics_tests.rs` |
 | Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/workflow_engine/durable/run_end_tests.rs` |
 | Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/src/broker/outbox.rs` |
-| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_unknowable_after_drop` | `core/src/broker/outbox.rs` |
+| Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/src/broker/outbox.rs` |
 | Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/src/broker/outbox.rs` |
 | Outbox | `sweep_mark_applies_to_held_calls_only_and_not_inline_calls` | `core/src/broker/outbox.rs` |
 | Outbox | `only_the_outbox_of_a_listening_relay_notifies_at_commit` | `core/src/broker/outbox/app_outbox.rs` |

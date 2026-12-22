@@ -20,7 +20,7 @@ use crate::events::{
 };
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::notices::{numbered_notice, numbers_of_encoded};
-use crate::test_support::telemetry::{series_of, worker_registry, WatchedTelemetry};
+use crate::test_support::telemetry::{counted_series_of, worker_registry, WatchedTelemetry};
 use crate::worker::executor::protocol::BoundedText;
 
 fn capacity(events: usize) -> NonZeroUsize {
@@ -51,7 +51,7 @@ async fn an_offer_to_a_full_queue_drops_the_event_and_counts_queue_full() {
         ]
     );
     assert_eq!(
-        series_of(&registry, MetricId::EventsDropped),
+        counted_series_of(&registry, MetricId::EventsDropped),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
     match queue.next_batch(capacity(8)).await {
@@ -79,7 +79,7 @@ async fn an_offer_after_the_reader_is_gone_drops_the_event_and_counts_child_down
         Emitted::Offered(Offer::Dropped(EventDropCause::ChildDown))
     );
     assert_eq!(
-        series_of(&registry, MetricId::EventsDropped),
+        counted_series_of(&registry, MetricId::EventsDropped),
         vec![(vec!["child_down".to_owned()], SampleValue::Counter(1))]
     );
 }
@@ -129,7 +129,7 @@ fn an_event_of_a_type_that_the_child_does_not_take_is_not_built() {
     assert_eq!(not_sent, Emitted::TypeNotSent);
     assert!(!built.get());
     assert!(queue.take_waiting(capacity(8)).is_empty());
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 /// A set of types holds each type that it was given, and no other.
@@ -165,7 +165,7 @@ fn with_no_handler_child_a_point_builds_no_event() {
 
     assert_eq!(emitted, Emitted::NotBuilt);
     assert!(!built.get());
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -295,9 +295,11 @@ fn failed_end(seat_end: SeatEndCode, code: &str) -> ReadEnd {
     }
 }
 
+/// The series of the counter `metric` that counted something, with their
+/// counts.
 fn counter_of(watched: &WatchedTelemetry, metric: MetricId) -> Vec<(Vec<String>, u64)> {
     watched
-        .series(metric)
+        .counted_series(metric)
         .into_iter()
         .map(|(labels, value)| match value {
             SampleValue::Counter(count) => (labels, count),
@@ -949,7 +951,9 @@ fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
         .wake_up_ended(&end, &wake_up, Instant::now());
 
     assert!(watched.series(MetricId::WorkflowWakeUps).is_empty());
-    assert!(watched.series(MetricId::WorkflowStepsRecorded).is_empty());
+    assert!(watched
+        .counted_series(MetricId::WorkflowStepsRecorded)
+        .is_empty());
 }
 
 #[test]
@@ -1253,7 +1257,7 @@ async fn an_event_that_does_not_fit_the_byte_bound_is_dropped_while_the_count_ha
     );
     assert_eq!(second, Emitted::Offered(Offer::Queued));
     assert_eq!(
-        series_of(&registry, MetricId::EventsDropped),
+        counted_series_of(&registry, MetricId::EventsDropped),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
     assert_eq!(

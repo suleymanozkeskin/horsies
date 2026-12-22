@@ -171,7 +171,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (3 definitions, 0 builders run)
+check passed: 3 definitions, 0 builders
 greet: hello, world
 checksum: 765
 attempt number: 1 | origin: SENT_BY_CALLER
@@ -193,7 +193,7 @@ operation key is text: true | fencing token is a number: true
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/typescript/tasks/retry-policy/). |
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
-| `cancelGrace` | no | 5 seconds | The time between a stop request and the end of the attempt. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
+| `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time between a stop request and the end of the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
 | `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/). |
@@ -234,7 +234,7 @@ The attempt gives the facts of this try:
 | `attempt.operationKey` | The same text in every attempt of the run. Pass it to an outside system as its equality key. |
 | `attempt.fencingToken` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
-| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal` and reads. |
+| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. |
 | `attempt.origin` | What made this run, as an `Origin` value. `attempt.rootOrigin` traces it back through parent workflows and reruns. |
 | `attempt.output` | The writer of the live output. |
 | `attempt.stopRequest()` | The stop request that reached the attempt, or none. |

@@ -382,12 +382,12 @@ The type of the answer follows the form of the child:
 
 | Child | Answer |
 |-------|--------|
-| durable function | `Completed(value)`, the declared error of the function as itself, `NotCompleted(SystemFailure \| Cancelled \| DeadlinePassed)` |
-| graph | `Completed(value)`, `NotCompleted(SystemFailure \| Cancelled \| DeadlinePassed)`, `NotCompleted(EndJoinNotMet)` |
+| durable function | `Completed(value)`, the declared error of the function as itself, `NotCompleted(SystemFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)` |
+| graph | `Completed(value)`, `NotCompleted(SystemFailure \| FailedOutcomeReturned \| Cancelled \| DeadlinePassed)`, `NotCompleted(EndJoinNotMet)` |
 
 A parent decides what a child's end means for its own run. A failed child does not end its parent by itself. A body that returns the `NotCompleted` of a child ends its own run as failed, with that child as the cause.
 
-A node of a graph that waits for a child through a join that needs it to complete is skipped when the child does not complete. A node that waits for `child.ended()` runs with the outcome, as `summary` does in the example.
+A node of a graph that waits for a child through a join that needs it to complete is skipped when the child does not complete. A node that waits for `child.ended()` runs with the outcome while `completes_when` can still hold, as `summary` does in the example.
 
 ## Reading Children
 

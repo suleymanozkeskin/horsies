@@ -93,7 +93,9 @@ Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/h
 
 Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. A drop does not scan or delete rows, so its cost does not grow with the number of retired rows.
 
-The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 2 leaves ahead. A record lives at least its period and at most its period plus the width of one leaf. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
+An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range.
+
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 2 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
 
 ## Notice Bounds
 
@@ -121,6 +123,6 @@ Source: `core/src/core/defaults.rs`.
 
 ## Deployment Consequences
 
-- Each send takes up to 11 round trips and each end takes up to 5. Run workers and producers close to PostgreSQL.
+- Each send takes up to 11 round trips (12 with a key) and each end takes up to 5. Run workers and producers close to PostgreSQL.
 - A worker listens for notices on a session URL: see [Broker Connections](/horsies/configuration/broker-connections/).
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.

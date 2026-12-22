@@ -219,10 +219,11 @@ The answer of a task run is one of these:
 | `Completed(value)` | The run completed. `value` has the output type of the task. |
 | a declared error | The run ended with `Err(error)`. The instance of the declared error is the answer itself: `case DivisionByZero(numerator=n)`. |
 | `NotCompleted(SystemFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
+| `NotCompleted(FailedOutcomeReturned)` | The body returned the failed outcome of one of its calls (`FAILED_OUTCOME_RETURNED`). `cause` holds the returned outcome. |
 | `NotCompleted(Cancelled)` | The run was cancelled. |
 | `NotCompleted(DeadlinePassed)` | The deadline passed before an attempt began. |
 | `StillOpen(state)` | `max_wait` passed and the run is open. `state` is a `TaskRunStateCode`. |
-| `NotRead(reason)` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. |
+| `NotRead(reason)` | The wait could not read: the run does not exist or retention dropped it (`RunDroppedByRetention`), its value was erased (`ValueErased`), the call is invalid, or the database failed. |
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/horsies/tasks/error-handling/).
 
@@ -247,8 +248,8 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 ## Input and Attempts
 
-- `app.input(run)` gives `Found(input)`. A run whose retention erased its values gives `NotRead(ValueErased)`.
-- `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767.
+- `app.input(run)` gives `Found(input)`. A run that retention dropped gives `NotRead(RunDroppedByRetention)`. A value whose codec key was destroyed gives `NotRead(ValueErased)`.
+- `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767. An attempt that a drain released (`AttemptReleasedAtDrain`) keeps its number, and the next claim shows the same number again.
 
 ## Run Refs Made From an Id
 

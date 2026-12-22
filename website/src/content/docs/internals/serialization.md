@@ -10,7 +10,7 @@ tags: [internals, serialization, codec, strict JSON, stored values]
 
 The database stores values. It does not store class identity. The reader declares the type, and the declared type drives each decode.
 
-- A definition declares the type of its input and of its result. `AsyncHorsies.create` returns `Err(InvalidConfig)` for a type that cannot cross the wire.
+- A definition declares the type of its input and of its result. `AsyncHorsies.create` (TypeScript `Horsies.create`, Rust `Client::create`) returns `Err(InvalidConfig)` for a type that cannot cross the wire.
 
 ## Stored Value Form
 
@@ -21,9 +21,25 @@ Every user value column is `bytea`. The bytes are:
 | Header | 1 byte | `0x00`: canonical bytes, no custom codec. `0x01`: bytes that a custom value codec produced |
 | Payload | The rest | The canonical form of the value: UTF-8 JSON text, or the bytes that the codec made from it |
 
-The engine never decodes or compares stored value bytes in SQL. An equality check compares digests. The digest is computed over the canonical plain bytes, before the codec runs. A digest is the first 16 bytes of a SHA-256 over the domain name, the part count and each part. Each of these is preceded by its length as an 8-byte big-endian integer. The domain name differs for each kind of digest.
+The engine never decodes or compares stored value bytes in SQL. An equality check compares digests. The digest is computed over the canonical plain bytes, before the codec runs. A digest is the first 16 bytes of a SHA-256 over this input: the length of the domain name as an 8-byte big-endian integer, the domain name, the part count as an 8-byte big-endian integer, then for each part its length as an 8-byte big-endian integer and its bytes. The domain name differs for each kind of digest.
 
 A header `0x00` value is readable when a custom codec is configured. This allows a rolling change from plain to custom encoding. A header `0x01` value is refused when no custom codec is configured.
+
+## Stored Form of Non-JSON Types
+
+The Python client writes these JSON forms:
+
+| Python type | JSON form |
+|-------------|-----------|
+| `bytes` | Padded base64 text |
+| `uuid.UUID` | Text of the UUID |
+| `datetime` (with a time zone) | ISO 8601 text in UTC. A `datetime` with no time zone is refused |
+| `date`, `time` | ISO 8601 text |
+| `Decimal` | Text. A value that is not finite is refused |
+| `timedelta` | An integer count of microseconds |
+| `Enum` | The form of its value |
+
+TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
 
 ## Where Results and Errors Are Stored
 
@@ -193,7 +209,7 @@ ORDER BY n.name;
 | Fact | Column | Form |
 |------|--------|------|
 | Input of a task run | `horsies_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
-| Value of a completed task run | `horsies_task_run_ends.result` | Header, then the JSON of the value |
+| Value of a completed task run that no workflow step owns | `horsies_task_run_ends.result` | Header, then the JSON of the value |
 | Outcome of a task run | `horsies_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
 | Error code | `horsies_task_run_ends.error_code_id` | A row of `horsies_error_codes`. The code is 1 to 64 bytes of `A-Z`, `0-9` and `_` |
 | Error message | `horsies_task_run_ends.error_message` | Text. It is NULL for a declared error |
@@ -201,7 +217,7 @@ ORDER BY n.name;
 | Value of a succeeded workflow step | `horsies_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
 | Input and result of a workflow run | `horsies_workflow_runs.input`, `result_or_error` | Header, then JSON |
 | Signal payload | `horsies_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
-| Published value | `horsies_task_run_published_values.value`, `horsies_workflow_run_published_values` | One stored value for each run and name |
+| Published value | `horsies_task_run_published_values.value`, `horsies_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the outcome envelope of the step that published it |
 
 A workflow run reads the same forms. For the graph example of [First Graph](/horsies/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
 
@@ -235,7 +251,7 @@ An encode above the bound is refused before the write. See [Database Schema](/ho
 
 ## Value Codec
 
-A value codec transforms stored values, for example to encrypt or to compress them. The Python client takes it in `AsyncHorsies.create(..., value_codec=)`. A codec has two methods:
+A value codec transforms stored values, for example to encrypt or to compress them. The Python client takes it in `AsyncHorsies.create(..., value_codec=)`, TypeScript in `Horsies.create(definitions, { valueCodec })`, and Rust in `Config::value_codec`. A codec has two methods:
 
 | Method | Arguments | Returns |
 |--------|-----------|---------|

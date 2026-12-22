@@ -84,10 +84,11 @@ async fn replacement_counted(watched: &WatchedTelemetry) {
     .await;
 }
 
-/// The count of each series of a histogram.
+/// The count of each series of a histogram or a counter that counted
+/// something.
 fn counts(watched: &WatchedTelemetry, metric: MetricId) -> Vec<(Vec<String>, u64)> {
     watched
-        .series(metric)
+        .counted_series(metric)
         .into_iter()
         .map(|(labels, value)| match value {
             SampleValue::Histogram { buckets, .. } => (labels, buckets.iter().sum()),
@@ -169,7 +170,7 @@ async fn with_telemetry_off_a_boot_tells_nothing() {
     let _pid = serving(&board, 0).await;
 
     assert!(watched.events().is_empty());
-    assert!(watched.series(MetricId::ChildrenStarted).is_empty());
+    assert!(watched.counted_series(MetricId::ChildrenStarted).is_empty());
     let _report = pool.stop(Duration::from_secs(5)).await;
     let _stopped = spawner.stop(SPAWNER_STOP_WAIT);
 }
@@ -314,7 +315,9 @@ async fn with_telemetry_off_a_replacement_tells_nothing() {
     let _pid = serving(&board, 0).await;
 
     assert!(watched.events().is_empty());
-    assert!(watched.series(MetricId::ChildrenReplaced).is_empty());
+    assert!(watched
+        .counted_series(MetricId::ChildrenReplaced)
+        .is_empty());
     let _report = pool.stop(Duration::from_secs(5)).await;
     let _stopped = spawner.stop(SPAWNER_STOP_WAIT);
 }

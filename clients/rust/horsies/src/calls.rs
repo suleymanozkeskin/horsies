@@ -1574,18 +1574,34 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
 // serve
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request.
-pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason> {
+/// Installs the log output of a worker process and of its child processes: standard error, in the log format of
+/// `client`. Gives `false` when the process already had a log output; that output stays.
+fn install_worker_logs(client: &Client) -> bool {
     let log_format = match client.shared.logs {
         LogFormat::Text => horsies_core::telemetry::logs::LogFormat::Text,
         LogFormat::Json => horsies_core::telemetry::logs::LogFormat::Json,
     };
-    let _installed = horsies_core::telemetry::logs::install_global_stderr(log_format);
-    let pending = client.shared.host.take_pending_child();
-    if let Some(pending) = pending {
-        let handlers = client.shared.host.take_notice_handlers();
-        crate::child::serve_child(pending, handlers);
-    }
+    horsies_core::telemetry::logs::install_global_stderr(log_format)
+}
+
+/// Serves the child of a worker when this process is one: a worker starts each child process as the same binary with
+/// child arguments, and `Client::create` keeps that child until this call. The call installs the log output, runs the
+/// child host with the notice handlers of `client`, and ends the process with the exit status of the child host, so
+/// it does not return. In a process that is no child it returns at once and does nothing.
+pub(crate) fn serve_pending_child(client: &Client) {
+    let Some(pending) = client.shared.host.take_pending_child() else {
+        return;
+    };
+    let _installed = install_worker_logs(client);
+    let handlers = client.shared.host.take_notice_handlers();
+    crate::child::serve_child(pending, handlers);
+}
+
+/// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request. In a child process of
+/// a worker it serves the child and does not return ([`serve_pending_child`]).
+pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason> {
+    serve_pending_child(client);
+    let _installed = install_worker_logs(client);
     let stop = CancellationToken::new();
     let signals = tokio::spawn(wait_for_stop_signal(stop.clone()));
     let served = crate::link::with_defects(client.shared.link.core().serve(stop)).await;

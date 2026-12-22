@@ -1332,7 +1332,7 @@ pub enum Fire {
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of five causes.
+/// Why a fire time made no run: one of seven causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
@@ -1340,6 +1340,8 @@ pub enum FireRefusalCode {
     QueueNotServedForTaskMode,
     ValueOverRegisteredLimit,
     FireTimeTakenByAnotherRun,
+    LimitKeyInvalid,
+    StoredInputUnreadable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1530,7 +1532,11 @@ pub struct RegisteredWorkflow {
     pub versions: Vec<RegisteredVersion>,
 }
 
-/// Why a worker process exited (its process exit code is the variant's place, from 0).
+/// Why a worker process exited.
+///
+/// Numeric exit codes: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
+/// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5,
+/// `ModuleImportFailed` 6, `SelfStoppedBySchema` 7, `UsageInvalid` 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
@@ -1539,6 +1545,28 @@ pub enum WorkerExitCode {
     DeploymentProblem,
     DatabaseUnreachable,
     SelfStoppedByLiveness,
+    ModuleImportFailed,
+    SelfStoppedBySchema,
+    UsageInvalid,
+}
+
+impl WorkerExitCode {
+    /// The process exit status of this code: `Stopped` 0, `ConfigInvalid` 1, `WorkerConfigMissing` 2,
+    /// `DeploymentProblem` 3, `DatabaseUnreachable` 4, `SelfStoppedByLiveness` 5, `ModuleImportFailed` 6,
+    /// `SelfStoppedBySchema` 7, `UsageInvalid` 64. The numbers are the same in the three clients.
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::ConfigInvalid => 1,
+            Self::WorkerConfigMissing => 2,
+            Self::DeploymentProblem => 3,
+            Self::DatabaseUnreachable => 4,
+            Self::SelfStoppedByLiveness => 5,
+            Self::ModuleImportFailed => 6,
+            Self::SelfStoppedBySchema => 7,
+            Self::UsageInvalid => 64,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1802,8 +1830,9 @@ pub enum IncidentSuspects {
 pub enum FeedEvent {
     TaskRun(TaskRunEvent),
     WorkflowRun(WorkflowRunEvent),
-    /// A shared child process died unexpectedly; each suspect attempt runs alone in an isolated child process to find
-    /// the cause.
+    /// A shared child process died without a known culprit. Each suspect attempt ended
+    /// `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
+    /// policy lists that code.
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,

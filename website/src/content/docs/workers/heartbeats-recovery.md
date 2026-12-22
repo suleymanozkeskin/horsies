@@ -1,6 +1,6 @@
 ---
 title: Heartbeats & Recovery
-section: python
+section: shared
 summary: How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease and the death span - which Worker settings set them, and what a lost run does with a retry policy.
 related: [worker-architecture, execution-modes, concurrency, ../tasks/retry-policy, ../concepts/fencing-token]
 tags: [workers, heartbeats, recovery, crash, reaper, lease]
@@ -9,6 +9,22 @@ tags: [workers, heartbeats, recovery, crash, reaper, lease]
 # Heartbeats & Recovery
 
 A worker that dies leaves claimed and running work behind. Three parts find that work and give it back: the heartbeat of each worker, a watchdog in each worker that stops it when it cannot beat, and a reaper that runs in every worker and declares silent workers dead.
+
+## Client Forms
+
+The beat, the watchdog, the reaper and the lease work in the same way in each client. Only the way to write the settings, the calls and the commands differs.
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Time limits | `Worker(claim_lease=, beat_interval=, self_stop_after=, liveness_margin=, shutdown_wait_limit=)` | `worker: { claimLease, beatInterval, selfStopAfter, livenessMargin, shutdownWaitLimit }` | `Worker::new(name).claim_lease(..).beat_interval(..).self_stop_after(..).liveness_margin(..).shutdown_wait_limit(..)` |
+| Wake-up time limit | `WorkflowPolicy(wake_up_time_limit=)` | `worker: { workflows: { wakeUpTimeLimit } }` | `WorkflowPolicy::new(limit).wake_up_time_limit(..)` |
+| Start a worker | `horsies worker <module:app>` | `horsies worker ./setup.ts` | `<binary> worker` (the binary calls `horsies::cli::run(client)`) |
+| Check the server settings | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| Retry on a lost process | `Retry(..., on=PROCESS_LOSS_CODES)` | `on: [...PROCESS_LOSS_CODES]` | `.on_built_in(PROCESS_LOSS_CODES)` |
+| Key for an outside system | `attempt.operation_key` | `attempt.operationKey` | `attempt.operation_key()` |
+| Fencing token | `attempt.fencing_token` | `attempt.fencingToken` | `attempt.fencing_token()` |
+
+The code examples on this page are Python.
 
 ## The Beat
 
@@ -26,13 +42,13 @@ A thread of the worker process, independent of its async runtime, watches the ti
 2. It kills every child process that holds work.
 3. It ends the process with the exit code 5.
 
-Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. An isolated-child scenario measured 7 to 9 ms in that window. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
+Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
 
 A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. `horsies check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/).
 
 ## The Reaper
 
-Every worker runs the reaper in a background pass once every 30 s. The pass is not configurable in the Python `Worker`. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. The death watch runs at every the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
@@ -54,6 +70,8 @@ Then the reaper settles the work of the dead worker:
 A claim that a worker does not renew expires after `claim_lease` (default 60 s). A lease expiry pass returns such a claim to the queue.
 
 ## Settings
+
+The Python names are in the first column. For the TypeScript and Rust forms, see [Client Forms](#client-forms).
 
 | Setting of `Worker` | Default | Bounds |
 |---------------------|---------|--------|
@@ -241,7 +259,7 @@ attempt 1: ENDED BY_HORSIES ATTEMPT_LOST_WITH_WORKER
 attempt 2: ENDED COMPLETED
 ```
 
-Worker 2 declared worker 1 dead about 65 s after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`). The rest is the 30 s of the interval between reaper passes: the first pass reads the beat counter, and the declaration comes at the first pass that is a death span later. Attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
+Worker 2 declares worker 1 dead within about one death span plus a few beats after the kill. The death span of this worker is 10 s (`3 + 1 + 5 + 1`), and `beat_interval` is 1 s, so the declaration comes after about 10 s. The death watch reads the beat counter at every beat interval, and it declares the death at the first read that is a death span later. Attempt 1 ended `ATTEMPT_LOST_WITH_WORKER`, and the retry policy started attempt 2.
 
 ## Next Steps
 

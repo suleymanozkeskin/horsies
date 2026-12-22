@@ -243,6 +243,8 @@ extern crate self as horsies;
 #[cfg(test)]
 mod golden_vector_tests;
 #[cfg(test)]
+mod panic_strategy_tests;
+#[cfg(test)]
 mod wait_edges_tests;
 #[cfg(test)]
 mod workflow_attribute_tests;

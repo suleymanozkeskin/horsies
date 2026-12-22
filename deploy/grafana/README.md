@@ -2,7 +2,7 @@
 
 `horsies-dashboard.json` (uid `horsies-overview`) shows the fleet, the tasks, the workers and the telemetry of horsies.
 
-- Grafana 12.2 or later: the file has `schemaVersion` 42. CI loads it into Grafana 13.2.6.
+- Grafana 12.2 or later: the file has `schemaVersion` 42.
 - Data source: a Prometheus that scrapes the worker endpoints and the `/metrics` route of the web handler (see `deploy/prometheus/README.md`). Select it in the `Data source` variable.
 - Variables `queue` and `task`: the queues of `horsies_task_queue_duration_seconds_count` and the tasks of `horsies_task_attempts_total`. "All" also matches the queues that have none yet. The attempt and run time panels have no `queue` label: the task names one queue.
 
@@ -24,5 +24,5 @@
 
 ## Checks
 
-- `core/src/telemetry/deploy_names_tests.rs` checks that each metric name and each label of each query names only series and labels of the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `test_observability_deploy_files.py` checks the label values and that `schemaVersion` is 42.
-- No standalone tool checks a dashboard JSON against its schema version. The `observability-stack` job of `.github/workflows/tests-full.yml` loads the file into Grafana 13.2.6 through provisioning, and runs each query against a Prometheus that scrapes a worker and the fleet collector.
+- `core/src/telemetry/deploy_names_tests.rs` checks that each metric name and each label of each query names only series and labels of the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks the label values and that `schemaVersion` is 42.
+- No standalone tool checks a dashboard JSON against its schema version, and no CI job loads the file into Grafana.

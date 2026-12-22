@@ -95,10 +95,10 @@ horsies check app.ts
 ```
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 ```
 
-`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 1 for a finding, and 2 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
+`horsies check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set. The exit code is 0 when the check lists nothing, 1 for findings only, 2 for a problem, and 64 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
 
 ## 4. Run the Worker
 

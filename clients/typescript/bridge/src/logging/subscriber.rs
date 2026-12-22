@@ -2,8 +2,9 @@
 //!
 //! It enables an event when the target has a route and the level snapshot
 //! lets the level through, reads the `message` field as the record's message
-//! and every other field as a [`RecordField`], and pushes the record into
-//! the sink. Spans are never enabled, so span context is not forwarded.
+//! and every other field as a [`RecordField`] (an id field in the text form
+//! of the API, [`field_in_api_form`]), and pushes the record into the sink.
+//! Spans are never enabled, so span context is not forwarded.
 //! A record holds at most [`MAX_RECORD_TEXT_BYTES`] of text and
 //! [`MAX_RECORD_FIELDS`] fields.
 
@@ -19,8 +20,8 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Metadata, Subscriber};
 
 use super::bridge::{
-    current_thread_name, CoreLogRecord, FieldValue, LogSink, RecordField, RecordSource, CUT_MARK,
-    MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
+    current_thread_name, field_in_api_form, CoreLogRecord, FieldValue, LogSink, RecordField,
+    RecordSource, CUT_MARK, MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
 };
 use super::levels::{RecordLevel, LEVELS};
 use super::names::route;
@@ -88,7 +89,7 @@ impl Subscriber for CoreSubscriber {
             logger,
             level: RecordLevel::from_tracing(*metadata.level()),
             message: read.message,
-            fields: read.fields,
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
             source,
             created: SystemTime::now(),
             thread_name: current_thread_name(),
@@ -113,6 +114,10 @@ impl Subscriber for CoreSubscriber {
 ///   after the bound is the mark alone. Formatting stops at the bound.
 /// - At most [`MAX_RECORD_FIELDS`] fields are kept: the first ones that the
 ///   event records.
+/// - The bound counts the value of an id field as the event gives it. Its
+///   text form of the API (at most 33 bytes) is shorter than the UUID text of
+///   a run id; a worker id given as a number stays outside the bound, as
+///   every number does.
 struct EventFields {
     message: String,
     fields: Vec<RecordField>,
@@ -315,6 +320,62 @@ mod tests {
                 text_field("cause", "connection refused"),
                 text_field("shape", "Some(1)"),
             ]
+        );
+    }
+
+    /// A log query by `run.id.toText()` finds the record: the id fields of
+    /// the core hold the text form of the API in the record, so in the
+    /// stderr line and in the record of the JavaScript sink.
+    #[test]
+    fn each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay() {
+        use horsies_core::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+
+        let task_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+        let workflow_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+        let record = record_of(|| {
+            tracing::warn!(
+                target: "horsies.worker",
+                workflow_run_id = %workflow_run,
+                task_run_id = %task_run,
+                attempt = 2_i64,
+                worker_id = 3_i32,
+                cause = "closed",
+                "a write failed"
+            );
+        });
+
+        let task_run_text = TaskRunIdText(task_run)
+            .to_text()
+            .expect("a task run id has a text form");
+        assert_eq!(
+            record.fields,
+            vec![
+                text_field(
+                    "workflow_run_id",
+                    &WorkflowRunIdText(workflow_run)
+                        .to_text()
+                        .expect("a workflow run id has a text form"),
+                ),
+                text_field("task_run_id", &task_run_text),
+                RecordField {
+                    name: "attempt",
+                    value: FieldValue::Signed(2),
+                },
+                text_field(
+                    "worker_id",
+                    &WorkerIdText(3)
+                        .to_text()
+                        .expect("a worker id has a text form"),
+                ),
+                text_field("cause", "closed"),
+            ]
+        );
+        assert!(
+            record
+                .stderr_line()
+                .contains(&format!(" task_run_id={task_run_text} ")),
+            "{}",
+            record.stderr_line()
         );
     }
 

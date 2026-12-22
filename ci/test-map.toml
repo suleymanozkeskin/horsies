@@ -276,7 +276,7 @@ groups = ["typescript-unit"]
 # end-path bench are separate crates outside the root workspace. Their rules
 # come before the generic client rules.
 [[rules]]
-paths = ["clients/rust/horsies/.agents/skills/**", "clients/rust/tests/docs-check/**"]
+paths = ["clients/rust/horsies/.agents/skills/**", "clients/rust/horsies/README.md", "clients/rust/tests/docs-check/**"]
 groups = ["docs-rust"]
 
 [[rules]]

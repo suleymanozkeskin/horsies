@@ -81,7 +81,7 @@ async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Check Without a Database
 
-`horsies::check(&definitions)` is a pure function. It runs every static rule and gives `Result<CheckPassed, InvalidConfig>`:
+`horsies::check(&definitions)` is a pure function. It runs every static rule and gives `Result<CheckPassed, InvalidConfig>`. `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 ```rust
 pub fn definitions_pass_the_check() -> Result<(), String> {
@@ -111,5 +111,5 @@ Outcomes that a body does not look at are not a check problem in Rust: the compi
 
 ## Call Directly
 
-A task body is a plain `async fn run`. A test can call `Greet::run(attempt, input).await` directly for a pure body;
-a body that uses `attempt.app()` or `attempt.publish` needs the test runtime.
+`Attempt` has no public constructor, so a test cannot call `Greet::run(attempt, input)` directly. Put the pure logic of a
+body in a plain function that `run` calls, and test that function. Run the task itself through the test runtime.

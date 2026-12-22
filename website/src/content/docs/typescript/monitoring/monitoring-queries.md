@@ -265,6 +265,8 @@ feed kinds: STEP_RECORDED_EVENT, TASK_RUN_ENDED_EVENT, TASK_RUN_SENT_EVENT, WAKE
 | `app.runForKey(definition, key)` | The run that an idempotency key names. |
 | `app.queues.state(name)` | `CLAIMING` or `PAUSED`, with the counts `waiting` and `claimed`. |
 | `app.limits.state(name)`, `app.limits.listRuns(name, ...)` | The live bound of a run limit, and the runs that hold or wait for a place. |
+| `app.endHooks(run)` | The runs that the end hooks of a workflow run started. `app.endHooks(run, { step })` and `app.endHooks(run, { node })` read one step or one node. |
+| `app.workflowRun(id)` | The ref of a workflow run of either form, from its id, with its values left encoded. |
 | `app.feed.*` | The event feed. See below. |
 
 A run declares each published value in `published`. The task body publishes with `attempt.publish`. A durable body publishes with `ctx.publish`.
@@ -301,7 +303,7 @@ A command takes the run and a `reason` text (1 to 1,024 bytes). The reason is st
 
 `runningSteps` is `STOP_RUNNING_STEPS` or `LET_RUNNING_STEPS_FINISH`. Waiting and claimed steps are always cancelled.
 
-A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again.
+A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. Three commands have their own outcome for a command that happened: `requestEnd` gives `END_REQUEST_RECORDED` (or `EARLIER_END_REQUEST_KEPT` when a request is open), `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again: the answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take a `MAYBE_APPLIED`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 `commands.ts` starts two durable runs, a graph run with two tasks of 3 seconds, and one slow task. It changes each of them:
 

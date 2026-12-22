@@ -12,7 +12,10 @@
 // - Every reason has `kind`, `code`, `retry` (what must change before a second try can work), `subject` and `detail`.
 // - A lost reply: horsies repeats a lost write inside `giveUpAfter`, always with the same run id. After that the
 //   outcome is `MAYBE_…` with the reason `LostReply`. Its `retry` follows the key of the call: `"SAME_CALL_AGAIN"` with
-//   a key (a key, a dedup key, a schedule name, a command), `"ONLY_AS_REPEAT"` without one (only `app.repeat`).
+//   a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` without one. `app.repeat` repairs the
+//   `MAYBE_…` of an unkeyed send, start, signal and rerun. A command, a schedule create and a schedule fire have no
+//   key and no repeat: each sets a state, so the same call again is safe. A `signalOrStart` with no dedup key cannot
+//   be repaired.
 // - A failed outcome that a task or durable body never looked at ends the run as failed
 //   (`UNHANDLED_FAILED_OUTCOME`; a Maybe outcome that it never looked at: `UNHANDLED_MAYBE_OUTCOME`). A task body can
 //   return a failure that its next attempt can safely repeat (a `NOT_…` outcome, or the `MAYBE_…` of a keyed call),
@@ -107,8 +110,13 @@ export declare function ignore(outcome: { readonly kind: string }): void;
  * - `AFTER_DEPLOYMENT_CHANGE`: the same call can work after a deployment change.
  * - `LATER`: nothing was written. The same call later can work with no other change.
  * - `AFTER_TARGET_STATE_CHANGE`: nothing was written. The state of the target refuses the call now.
- * - `ONLY_AS_REPEAT`: the write may have happened and the call had no key. Only `app.repeat` is safe.
- * - `SAME_CALL_AGAIN`: the write may have happened and the call had a key. The same call again is safe.
+ * - `ONLY_AS_REPEAT`: the write may have happened and the call had no key. For a send, a batch send, a start, a batch
+ *   start, a signal and a rerun, only `app.repeat` is safe: it keeps the run id. `app.repeat` takes no other
+ *   `MAYBE_…`. A command, a schedule create and a schedule fire set a state, so the same call again is safe, and its
+ *   answer shows whether the first call was applied. A `signalOrStart` with no dedup key cannot be repaired: the same
+ *   call again can deliver the signal twice.
+ * - `SAME_CALL_AGAIN`: the write may have happened and the call had a key (a key, a dedup key, a feed reader name).
+ *   The same call again is safe.
  * - `RECONCILE_BY_IDS`: no call can tell whether the first call committed. Reconcile by the run ids.
  * - `AFTER_CALLER_TRANSACTION_RESTART`: the caller transaction can only roll back. Run it again. */
 export type RetryCondition =
@@ -681,8 +689,8 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 // ── the reasons of a lost or unknowable write ────────────────────────────────────────────────────────────────────────
 
 /** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` follows the
- * key of the call: `"SAME_CALL_AGAIN"` with a key (a key, a dedup key, a schedule name, a command), `"ONLY_AS_REPEAT"`
- * with none (only `app.repeat`, which keeps the run id). */
+ * key of the call: `"SAME_CALL_AGAIN"` with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` with
+ * none. A command, a schedule create and a schedule fire have no key. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
 /** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
@@ -1184,7 +1192,8 @@ export interface TaskRunState {
 
 /** Closed reason why the engine quarantined a workflow run. */
 export type QuarantineReason =
-  /** The durable function body threw an unhandled exception. */
+  /** The durable function body or the graph builder threw at run time (a wrong call of a durable body too; the
+   * detail holds the cause). */
   | "WORKFLOW_CODE_RAISED"
   /** Replay produced a different step kind or sequence than the recorded journal. */
   | "JOURNAL_MISMATCH"
@@ -1553,7 +1562,7 @@ export interface FiredRun {
   readonly run: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
-/** A fire time made no run, and why: one of five causes. The same type is the feed event payload and the schedule fire
+/** A fire time made no run, and why: one of seven causes. The same type is the feed event payload and the schedule fire
  * history entry. */
 export interface FireRefused {
   readonly kind: "FIRE_REFUSED";
@@ -1563,7 +1572,9 @@ export interface FireRefused {
     | "RUN_LIMIT_FULL"
     | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
     | "VALUE_OVER_REGISTERED_LIMIT"
-    | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
+    | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
+    | "LIMIT_KEY_INVALID"
+    | "STORED_INPUT_UNREADABLE";
   readonly skippedBefore: number;
 }
 export type Fire = FiredRun | FireRefused;
@@ -1691,7 +1702,8 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `7` `SELF_STOPPED_BY_SCHEMA`: worker stopped itself because the database schema is newer than this build.
+ * - `7` `SELF_STOPPED_BY_SCHEMA`: no command gives it. A running worker that the stored schema stops exits `3`
+ *   (`DEPLOYMENT_PROBLEM`), as a start refusal does.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
@@ -1918,8 +1930,9 @@ export interface SuspectGroup {
 export interface DroppedByRetention {
   readonly kind: "DROPPED_BY_RETENTION";
 }
-/** A shared child process died without a known culprit; each suspect runs alone in an isolated child process to
- * identify the culprit. `suspects` is `DroppedByRetention` after the incident record window. */
+/** A shared child process died without a known culprit. Each suspect attempt ended
+ * `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry policy
+ * lists that code. `suspects` is `DroppedByRetention` after the incident record window. */
 export interface ChildProcessIncidentEvent {
   readonly kind: "CHILD_PROCESS_INCIDENT_EVENT";
   readonly incidentId: number;
@@ -1977,7 +1990,8 @@ export interface EventAtPosition<E> {
 // `Sent | NotSent | MaybeSent` takes the outcome of a send of any task.
 // =====================================================================================================================
 
-/** A `MAYBE_…` outcome of a write with no key: only `app.repeat` repairs it, because it keeps the run id. `O`: the
+/** The `MAYBE_…` of an unkeyed send, start, signal or rerun: only `app.repeat` repairs it, because it keeps the run id
+ * (`MAYBE_APPLIED`, `MAYBE_CREATED`, `MAYBE_FIRED` and `MAYBE_SIGNALED_OR_STARTED` are not `Repeatable`). `O`: the
  * outcome that the repeat gives. `toText()` stores it (it holds the input of the call: store it as private data).
  * Each repeatable `MAYBE_…` carries the outcome type of its repeat as a phantom, so one `app.repeat`
  * signature gives the exact outcome of each verb; a keyed `MAYBE_…` (`SAME_CALL_AGAIN`) is not `Repeatable`. */
@@ -2092,8 +2106,11 @@ export interface StartedWithSignal<R = AnyWorkflowRunRef, S = SignalSent> extend
 export interface NotSignaledOrStarted<Why extends Reason = SignalOrStartReason> extends Outcome<"NOT_SIGNALED_OR_STARTED"> {
   readonly reason: Why;
 }
-/** The call may have committed. `run`: the run that a start would make. The key makes the same call again safe
- * (`SAME_CALL_AGAIN`); from `app.callAnswer` the reason is `OutcomeUnknowable`. */
+/** The call may have committed. `run`: the run that a start would make. With a dedup key (`SAME_CALL_AGAIN`) the same
+ * call again is safe: a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key (`ONLY_AS_REPEAT`)
+ * no call can repair it: `app.repeat` does not take it, and the same call again signals the open run of the key once
+ * more, so the run can get the signal twice. Give a dedup key to make the call repairable. From `app.callAnswer` the
+ * reason is `OutcomeUnknowable`. */
 export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, Why extends MaybeReason = MaybeReason>
   extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
   readonly run: R;
@@ -2291,7 +2308,13 @@ export interface AlreadyInTargetState extends Outcome<"ALREADY_IN_TARGET_STATE">
 export interface NotApplied<Why extends Reason = NotAppliedReason> extends Outcome<"NOT_APPLIED"> {
   readonly reason: Why;
 }
-/** The command may have been applied. Only `app.repeat` repairs a lost command (`retry` is `"ONLY_AS_REPEAT"`). */
+/** The command may have been applied (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. A command sets a
+ * state, so the same command again is safe: after an applied first command it finds the state set and answers so
+ * (`ALREADY_IN_TARGET_STATE`, or the refusal of that state: `RUN_ALREADY_ENDED` after a cancel or a fail ended the run,
+ * `COMMAND_NOT_ALLOWED_IN_STATE` while a failed run ends, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED`
+ * after a remove; `EARLIER_END_REQUEST_KEPT` for `requestEnd`; the same `VERSION_MOVE_RECORDED` or `MAX_OPEN_CHANGED`;
+ * `APPLIED` again for a schedule change, which writes the same values); after a first command that wrote nothing it
+ * applies now. */
 export interface MaybeApplied extends Outcome<"MAYBE_APPLIED"> {
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
@@ -2327,13 +2350,15 @@ export interface ScheduleCreated {
 export interface Created extends Outcome<"CREATED"> {
   readonly schedule: ScheduleCreated;
 }
-/** A schedule with this name exists (owned by code or by data). The name acts as the key of the create. */
+/** A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule. */
 export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
 /** No schedule was created. */
 export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"NOT_CREATED"> {
   readonly reason: Why;
 }
-/** The create may have committed. Only `app.repeat` repairs a lost create (`retry` is `"ONLY_AS_REPEAT"`). */
+/** The create may have committed (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. The same call again
+ * is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
+ * same), and `CREATED` when it did not. */
 export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
@@ -2353,7 +2378,10 @@ export interface AlreadyFired extends Outcome<"ALREADY_FIRED"> {
 export interface NotFired<Why extends Reason = ScheduleFireReason> extends Outcome<"NOT_FIRED"> {
   readonly reason: Why;
 }
-/** The fire may have committed. Only `app.repeat` repairs a lost fire (`retry` is `"ONLY_AS_REPEAT"`). */
+/** The fire may have committed (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. The same call again is
+ * safe: the schedule name and the fire time fix the id of the run, so it answers `ALREADY_FIRED` with that run when
+ * the first fire committed, and `FIRED` when it did not. After a change of the input or the target of the schedule, a
+ * fired time answers `NOT_FIRED` (`FIRE_TIME_TAKEN_BY_ANOTHER_RUN`) with that run. */
 export interface MaybeFired extends Outcome<"MAYBE_FIRED"> {
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
@@ -4044,7 +4072,8 @@ interface CommandOptions {
   readonly reason: string;
 }
 /** The commands on runs, for the app (`"APP"`), `attempt.app` (`"NO_WAIT"`) and a durable body (`"RECORDED"`). A
- * command sets a state, so a lost reply is repaired by the same command again. */
+ * command sets a state, so after a lost reply (`MAYBE_APPLIED`, which `app.repeat` does not take) the same command
+ * again is safe. */
 interface RunCommands<Self extends CommandCaller> {
   cancel(
     run: AnyTaskRunRef,
@@ -4306,9 +4335,10 @@ interface WriteCalls {
   workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReason>>;
   /** One read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedOutcome<V>>;
-  /** Repairs a lost write that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first call if it committed,
-   * else it applies the same request now, with the same run id. A lost write with a key is repaired by the same call
-   * again, so the type refuses it here. */
+  /** Repairs a lost send, start, signal or rerun that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first
+   * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
+   * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
+   * a schedule fire and a `signalOrStart` (see each outcome). */
   repeat<O>(maybe: Repeatable<O>): Promise<O>;
 }
 
@@ -4798,7 +4828,9 @@ export interface WorkflowPolicy {
  * - `count` (1 to 1,024), `seatsPerProcess` (1 to 1,000 on async seats, 1 to 256 on thread seats): required (worker capacity is explicit).
  * - `maxDrainTime`: required max time a draining child process waits for stuck seats before force-killing them; work
  *   killed with a drained child process ends `NEIGHBOUR_STUCK`. If a shared child process dies without a known culprit,
- *   each attempt that was running in it runs alone in an isolated child process to identify the culprit.
+ *   each attempt that was running in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs
+ *   again only if its retry policy lists that code; the retry runs alone in an isolated child process, so a worker
+ *   with `isolated` processes must serve its queue.
  * - `databaseStepConnections`: pooled horsies connections per child for database steps (default 0: runs no database step).
  * - `recycleAfterCount`, `recycleAboveMemoryBytes`: recycle a child process after that many attempts or above that
  *   resident memory (absent: never recycled for that reason). */
@@ -5384,8 +5416,9 @@ interface PageOptions {
 }
 
 /** Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or by data (`schedules.create`). Pause,
- * resume and fire work for both owners; change and remove only for a data schedule. The name acts as the key of every
- * call here: a lost reply is repaired by the same call again. */
+ * resume and fire work for both owners; change and remove only for a data schedule. A write here has no key: its lost
+ * reply has `retry` `"ONLY_AS_REPEAT"`, and `app.repeat` does not take it. Each write sets a state, so the same call
+ * again is safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`). */
 export interface Schedules {
   /** Stores a data schedule. Its input is stored now; a fire runs no user code. */
   create<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
@@ -5702,8 +5735,8 @@ type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
 
 export declare const Horsies: {
   /** Checks the configuration and the definitions, with no I/O. `worker` absent: a process that only sends.
-   * `scheduler` absent: no scheduler. `giveUpAfter` (> 0, default 5 s): how long a call repeats a lost write and
-   * retries a passing fault, always with the same run id. `valueCodec` absent: values are stored as they are.
+   * `scheduler` absent: no scheduler. `giveUpAfter` (0 or more, default 5 s; zero is one try): how long a call
+   * repeats a lost write and retries a passing fault, always with the same run id. `valueCodec` absent: values are stored as they are.
    * `refuseSendsAndStarts`: this process refuses sends, starts, signal-or-starts and reruns
    * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). It reads no file. */
   create(
@@ -5784,8 +5817,8 @@ export interface TestRuntime {
 export declare const TestRuntime: {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on a worker in this
    * process: it needs no worker profile and runs every execution kind. `wakeUpCrashLimit`: 1 to 1,000, default 3.
-   * `giveUpAfter` (> 0, default 5 s): the bound of the app's calls. Refuses a database with a production schema
-   * (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
+   * `giveUpAfter` (0 or more, default 5 s; zero is one try): the bound of the app's calls. Refuses a database with a
+   * production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
   create(
     definitions: Definitions,
     options: {

@@ -42,6 +42,6 @@ def test_the_include_pattern_of_the_package_covers_every_skill_file_in_the_wheel
 
 
 def test_the_packaged_skill_names_no_call_that_the_specification_does_not_have() -> None:
-    removed = ('@app.task', 'TaskError', 'TaskOutcome', 'horsies get-docs')
+    removed = ('@app.task', 'TaskError', 'TaskOutcome')
     text = '\n'.join(path.read_text() for path in SKILL.glob('*.md'))
     assert [name for name in removed if name in text] == []

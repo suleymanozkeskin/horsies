@@ -194,7 +194,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (2 definitions, 0 builders run)
+check passed: 2 definitions, 0 builders
 sent echo
 delayed run completed: later
 keyed: first send
@@ -237,6 +237,7 @@ A call keeps repeating a lost write, always with the same run id, for the `giveU
 | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair. |
 | `KEY_CONFLICT` | Keyed calls only. The key names a run of another request. `run` is that run. Nothing was written. |
 | `BATCH_SENT` | Every item committed. `answers` has one `SENT` per item, in input order. |
+| `MAYBE_BATCH_SENT` | A batch call: the batch may have committed. `reason.retry` says the repair. |
 
 Switch on `kind`. End the switch with `satisfies never`, so that the type checker finds a missing case.
 
@@ -252,7 +253,7 @@ A key is the safe way to send from code that may run twice: a retried HTTP reque
 
 ## Run Limits
 
-A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its deadline. `RunLimit.perKey(key, { field })` keeps one limit per key that the input gives.
+A task that names a `runLimit` takes a place when its run is sent. With `whenFull: "REFUSE"`, a send at a full limit gives `NOT_SENT` with the code `RUN_LIMIT_FULL` and writes nothing. With `whenFull: "WAIT"`, the run waits for a place in arrival order, bounded by its deadline. `limit.perKey(key, { field })` on a `RunLimit` value keeps one limit per key that the input gives.
 
 ## When the Reply Is Lost
 

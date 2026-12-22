@@ -150,14 +150,36 @@ horsies worker app:app
 | `horsies worker <app>` | Runs the worker until a stop. |
 | `horsies installation reset <app> --current <uuid>` | Resets the installation id after a restore of a database copy. |
 
+The exit code of `horsies worker`:
+
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | Success. |
-| 1 | `check` found findings and no problem. |
-| 2 | `check` found a problem, or `worker` was refused. |
+| 0 | `STOPPED`. The worker stopped by a stop signal or a drain request. |
+| 1 | `CONFIG_INVALID`. The configuration or the call is invalid, or the object of the locator is not an app. |
+| 2 | `WORKER_CONFIG_MISSING`. The app has no `Worker`. |
+| 3 | `DEPLOYMENT_PROBLEM`. A deployment, schema, registration or child-pool problem, also a stored schema that serves only newer builds, at start or while the worker runs. Change the deployment. |
+| 4 | `DATABASE_UNREACHABLE`. A transient cause stopped the worker. The same command may succeed later. |
+| 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
+| 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
+| 7 | `SELF_STOPPED_BY_SCHEMA`. No command gives this code. A running worker that the stored schema stops exits 3. |
+| 64 | `USAGE_INVALID`. The command line is wrong. |
+
+The exit code of `horsies check`:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No problem and no finding. |
+| 1 | Findings and no problem. |
+| 2 | At least one problem, or the database refused the check. |
 | 3 | A transient error. The same command may succeed later. |
-| 4 | The command line is wrong. |
 | 5 | Importing the app raised. |
+| 64 | The command line is wrong. |
+
+See [CLI Reference](/horsies/cli/) for the output of each exit code.
+
+## Run It from Your Own Program
+
+`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path.
 
 The worker child processes import the same locator. Keep the import of `app.py` free of work that must not run in each child.
 

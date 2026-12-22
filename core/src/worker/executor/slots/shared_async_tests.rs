@@ -799,7 +799,12 @@ async fn the_timeout_json_log_line_carries_the_task_run_id() {
         .map(|text| serde_json::from_str::<serde_json::Value>(text).expect("a JSON log line"))
         .find(|value| value["message"] == "a task reached its timeout_micros")
         .expect("the timeout log line");
-    assert_eq!(line["task_run_id"], late.task_id.to_string());
+    assert_eq!(
+        line["task_run_id"],
+        crate::text_forms::TaskRunIdText(late.task_id)
+            .to_text()
+            .expect("a task run id has a text form")
+    );
     assert_eq!(line["attempt"], 1);
 }
 

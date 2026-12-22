@@ -71,7 +71,7 @@ Rules of a definition:
 - A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`.
   Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum.
   The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes.
-  A code that is the name of an outcome or a reason of horsies is a compile error. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
+  A code that is the name of an outcome or a reason of horsies is a compile error. A `BuiltInCode` name compiles, and `check` and `create` refuse it (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days).
@@ -82,8 +82,10 @@ Rules of a definition:
   Values are stored as JSON. A type that does not meet the bound does not compile.
   A value that serde cannot encode is refused at the call with `InvalidCall`.
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
+- Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
 
-List every task in `Definitions` (see `configs.md`). A task that is not listed is refused at `create`.
+List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`DEFINITION_REFERENCED_NOT_LISTED`).
+A task that is only sent: a send gives `NotSent` with `TASK_NOT_REGISTERED` when no worker registered it.
 
 ## Execution modes
 
@@ -95,8 +97,8 @@ List every task in `Definitions` (see `configs.md`). A task that is not listed i
 | `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution::Isolated` | `Task` or `BlockingTask` | A child process of its own for each attempt. |
 
-The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
-See `configs.md`, `Worker`.
+The `Worker` must have a process group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+See `configs.md`, `Worker and execution modes`.
 
 ```rust
 use std::time::Duration;
@@ -147,7 +149,9 @@ impl Task for RenderReport {
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`OnStopRequest::KillAfterGrace`, the default),
   or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`.
-- A shared child that dies without a known culprit: each attempt that ran in it runs again alone in an isolated child, to find the culprit.
+- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `IsolatedProcesses` group.
+  With the default `Retry::none()` the run ends failed.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See `configs.md`, `Worker and execution modes`.
 
 ## Retry
@@ -190,6 +194,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100).
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
+  A policy cannot list `StoredInputUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
@@ -404,17 +409,18 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 - `WaitAnswer::StillOpen` means `max_wait` passed. It is not a failure.
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.
-- Reads: `app.state(&run)`, `app.input(&run)`, `app.attempts(&run)`, `app.history(&run, page)`. A read gives `Result<value, reason>`. See `monitoring.md`.
+- Reads: `app.state(&run)`, `app.input(&run)`, `app.attempts(&run)`. `app.history(&run, page)` takes a workflow run only: a task run has no history call, read its attempts. A read gives `Result<value, reason>`. See `monitoring.md`.
 
 ## Lost replies
 
 A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun` (a command gives `MaybeApplied`).
-`maybe.reason.retry()` says the repair.
+`maybe.reason.retry()` says the repair. A command, a schedule write and a schedule fire have no key. Their maybe has `OnlyAsRepeat`, and `app.repeat` does not take it (it does not compile). They set a state, so make the same call again: its answer shows whether the first call was applied.
 
 | `reason.retry()` | Repair |
 |---|---|
 | `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again. |
-| `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::OnlyAsRepeat` | The call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::ReconcileByIds` | Only `app.repeat` gives it (`OutcomeUnknowable`): no call can tell whether the first call committed. Read the runs that `reason` names by their ids. |
 
 ```rust
 use horsies::{Client, SendOutcome};
@@ -465,7 +471,7 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 ```
 
 - `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
-- A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command has a fixed effect, so the same command again repairs `MaybeApplied`.
+- A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`.
 - `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`.
   `rerun_keyed(&run, key, reason)` takes a `Once`. A rerun keeps the run limit of its definition.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
@@ -512,9 +518,10 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
   An unkeyed send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. It gives `Ok(SendHeld { run, call })`. Read its answer with `app.call_answer(&held.call)`.
+- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. It gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.call_answer(&held.call)`.
   `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - `app.transaction_in(&mut connection, "name")` wraps a connection to a separate app database declared with `AppDatabase`.
+  Install the outbox once for each app database: `app.ops().install_outbox("name").await` (idempotent). Without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`.
   Each call then writes one outbox row, and a worker relays it. See `configs.md`.
 
 ## The blocking client

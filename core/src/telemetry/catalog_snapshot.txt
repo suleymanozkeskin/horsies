@@ -327,15 +327,15 @@ horsies.worker.info
   kind: gauge
   unit: 1
   recorder: worker
-  help: Always 1. The labels hold the version and the profile of the worker.
+  help: Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.
   label version (horsies.version): the version of the process
-  label profile (horsies.worker.profile): the profile of the process
+  label profile (horsies.worker.profile): the Worker name of the process
 horsies.task.sent
   prometheus: horsies_task_sent_total
   kind: counter
   unit: 1
   recorder: producer
-  help: Sends of tasks from this producer, by result.
+  help: Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label result (horsies.result): "ok" "KEY_CONFLICT" "RUN_LIMIT_FULL" "OUTCOME_UNKNOWN" "INVALID_CALL" "DEPLOY_ERROR" "TRANSIENT_ERROR"
@@ -409,7 +409,7 @@ horsies.fleet.workers
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workers that are alive (the reaper declared no death), by state.
+  help: Live workers at the last read, by state; a stopped worker and a worker that the reaper declared dead are not counted. serving: no slot is down, or the worker sent no snapshot yet; degraded: one or more slots are down; draining: a drain was requested. A state with no worker is 0.
   label state (horsies.worker.state): "serving" "degraded" "draining"
 horsies.fleet.workers.telemetry_down
   prometheus: horsies_fleet_workers_telemetry_down
@@ -458,7 +458,7 @@ horsies.fleet.query.duration
   kind: histogram
   unit: s
   recorder: fleet collector
-  help: Time of one query of the fleet collector, by query.
+  help: Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
   buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
   label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
 horsies.fleet.query.errors
@@ -466,12 +466,12 @@ horsies.fleet.query.errors
   kind: counter
   unit: 1
   recorder: fleet collector
-  help: Queries of the fleet collector that failed or passed their time limit, by query.
+  help: Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
   label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
 horsies.fleet.query.failed
   prometheus: horsies_fleet_query_failed
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query.
+  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
   label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"

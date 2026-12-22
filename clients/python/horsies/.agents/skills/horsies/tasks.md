@@ -55,8 +55,9 @@ Rules of a definition:
 - A task takes exactly `(attempt, input)`: one typed input value, no keyword arguments.
 - The return type is `TaskResult[T, E]`. `T` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
 - A task returns `Ok(value)` or `Err(declared_error)`. The body does not raise for an expected failure.
+  A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
-  The code uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code is not allowed. Never mark the class `@final`.
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not the name of a `BuiltInCode`, an `OutcomeKind` or a `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   `horsies check` prints every default that a definition uses.
@@ -66,7 +67,7 @@ Rules of a definition:
   A value that cannot cross the wire is refused at the call (`TYPE_CANNOT_CROSS_WIRE` at `create`).
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
 
-List every task in `Definitions` (see `configs.md`). A task that is not listed is refused at `create`.
+List every task in `Definitions` (see `configs.md`). A definition that refers to a task that is not listed is refused at `create`. A send of a task that no worker registered gives `NotSent(DeployError)` with `TASK_NOT_REGISTERED`.
 
 ## Execution modes
 
@@ -78,7 +79,7 @@ List every task in `Definitions` (see `configs.md`). A task that is not listed i
 | `Execution.SHARED` | `def` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution.ISOLATED` | `async def` or `def` | Alone in its own child process. |
 
-The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+The worker profile must have a group of the mode of each task that it serves, or isolated children. Isolated children also serve the shared modes. Workflow wake-ups count too (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 See `configs.md`, `Worker`.
 
 ```python
@@ -105,7 +106,9 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`.
-- A shared child that dies without a known culprit: each attempt that ran in it runs again alone in an isolated child, to find the culprit.
+- A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
+  The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
+  The retry waits until a worker has an isolated group.
 
 ## Retry
 
@@ -170,9 +173,9 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 |---|---|
 | `attempt.operation_key` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
+| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
 | `attempt.origin`, `attempt.root_origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
-| `attempt.app` | The calls that a body may make. They never wait for another run. |
+| `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `HorsiesDefect`. The test runtime does not show this. |
 | `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). |
 | `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). |
 | `attempt.stop_request()` | `StopRequested` or `NoStopRequest`. |
@@ -294,16 +297,17 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 - `wait` reads the end of the run. `max_wait=timedelta(0)` reads the current answer once.
 - `StillOpen(state)` means `max_wait` passed. It is not a failure.
 - Do not wait inside a task body. `attempt.app` has no waits.
-- Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`, `app.history(run, page_size=...)`. See `monitoring.md`.
+- Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`. See `monitoring.md`.
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire have no key. Their `Maybe` has `ONLY_AS_REPEAT`, and `app.repeat` does not take it. They set a state, so make the same call again: its answer shows whether the first call was applied (for example, a second `pause` answers `AlreadyInTargetState`). A `signal_or_start` with no dedup key cannot be repaired; give a dedup key.
 
 | `reason.retry` | Repair |
 |---|---|
 | `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again. |
-| `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `ONLY_AS_REPEAT` | The call had no key. After a send, a batch send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RECONCILE_BY_IDS` | `app.repeat` answered `MaybeSent`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
 
 ```python
 from horsies import Err, MaybeSent, Ok
@@ -327,6 +331,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
+  A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`. `case _:` and `case other:` do not count.
   `horsies.ignore(outcome)` is the one deliberate discard. `_ = app.send(...)` is not: `horsies check` names the line (`OUTCOME_DISCARDED_WITHOUT_IGNORE`).
 
 ## Cancel, rerun, commands
@@ -355,7 +360,7 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
 Horsies never commits or rolls back for the caller.
 
-<!-- check: skip defect -- the client's AsyncDbConnection protocol takes `str`, the spec takes `LiteralString`, so pyright refuses a psycopg connection -->
+<!-- check: skip partial -- the block needs a psycopg connection to a live database -->
 ```python
 import os
 
@@ -374,10 +379,10 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
                     raise RuntimeError(f'send refused: {reason.code}')
 ```
 
-- `AsyncCallerTransaction` and `CallerTransaction` (blocking) give `SentOnCommit`, or `NotSent(CallerTransactionFailed)`. They give no `Maybe...`.
+- `AsyncCallerTransaction` and `CallerTransaction` (blocking) give `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. They give no `Maybe...`.
 - Every call except an unkeyed send, send batch and rerun is held and applied after the commit. Read its answer with `app.call_answer(call)`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
-  Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  Each call then writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 
 ## The blocking client
 

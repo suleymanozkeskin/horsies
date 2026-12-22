@@ -1,6 +1,6 @@
 ---
 title: Deploying Code Changes
-section: python
+section: shared
 summary: What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers - and the order of a safe rolling deploy with a drain.
 related: [upgrading-the-release-line, deployment-topology, ../workers/heartbeats-recovery, ../configuration/app-config]
 tags: [operations, deploy, rolling deploy, check, versions, drain]
@@ -9,6 +9,23 @@ tags: [operations, deploy, rolling deploy, check, versions, drain]
 # Deploying Code Changes
 
 Open runs hold data that the old code wrote: task inputs, durable-function records, graph shapes, waits for signals. The new code must read that data. `horsies check app:app --live` reads the live database, compares it with the definitions of this build, and reports what the deploy would break. It reads and never writes.
+
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Check the definitions (CI) | `horsies check <module:app>` | `horsies check ./setup.ts` | `<binary> check` |
+| Check against the database | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| The live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
+| Declare a patch | `Patch("name")` | `Patch("name")` | `Patch::new("name")` |
+| Branch on a patch | `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
+| Move an open run to another version | `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` |
+| Replay the open runs | `app.ops.replay_test(max_runs=)` | `app.ops.replayTest({ maxRuns })` | `app.ops().replay_test(max_runs)` |
+| Drain a worker | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
+| Change the live bound of a run limit | `app.limits.set_max_open(name, max_open=, reason=)` | `app.limits.setMaxOpen(name, { maxOpen, reason })` | `app.limits().set_max_open(name, max_open, reason)` |
+| Refuse sends and starts | `refuse_sends_and_starts=True` | `refuseSendsAndStarts: true` in the options of `Horsies.create` | `Config::refuse_sends_and_starts()` |
+
+The codes, the severities and the exit codes of the check are the same in each client. A graph or a durable function names its `version` in each client. The text of this page names the Python forms.
 
 ## What the Live Check Compares
 
@@ -24,6 +41,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome of an open run does not fit the type that this build declares. |
 | `VERSION_DEFINITION_CONFLICT` | PROBLEM | A version that the database holds has other settings than this build declares (a field is named). |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
+| `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |

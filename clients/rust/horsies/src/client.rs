@@ -1055,9 +1055,14 @@ impl std::fmt::Display for CheckPassed {
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
-/// as a test of the app (`definitions_pass_the_check`).
+/// as a test of the app (`definitions_pass_the_check`). A test build unwinds whatever the profile sets, so a test
+/// never reports `PANIC_STRATEGY_IS_ABORT` or `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`: `Client::create` and the
+/// `check` command of the program's own binary read the panic strategy of that binary.
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
-    crate::checks::check_definitions_only(definitions.registry())
+    crate::checks::check_definitions_only(
+        definitions.registry(),
+        crate::compile::PanicStrategy::of_this_build(),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2035,9 +2040,10 @@ impl Ops {
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
         crate::surfaces::replay_test(&self.shared, max_runs).await
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         crate::surfaces::on_notice(&self.shared, handler);
     }
@@ -2140,7 +2146,12 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        Client::create_in_form(definitions, &config, horsies_core::client::CallForm::Async)
+        Client::create_in_form(
+            definitions,
+            &config,
+            horsies_core::client::CallForm::Async,
+            crate::compile::PanicStrategy::of_this_build(),
+        )
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
@@ -2581,14 +2592,16 @@ impl Client {
             app_database: app_database.to_owned(),
         }
     }
-    /// The client of `definitions` and `config`, whose calls have the form `form`.
+    /// The client of `definitions` and `config`, whose calls have the form `form`, in a build with the panic strategy
+    /// `panic_strategy`.
     pub(crate) fn create_in_form(
         definitions: Definitions,
         config: &Config,
         form: horsies_core::client::CallForm,
+        panic_strategy: crate::compile::PanicStrategy,
     ) -> Result<Client, InvalidConfig> {
         let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
-        let checked = crate::checks::check_config(definitions.registry(), config)?;
+        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));

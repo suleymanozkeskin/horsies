@@ -11,7 +11,8 @@
 //   (`v8.promiseHooks` and an `AsyncLocalStorage` that holds the task run id): a block after an `await` names the run.
 //   It starts at the first body of a `SHARED_ASYNC` task in the process (only a shared async child watches its loop).
 //   Bun has no Promise hooks (its `createHook` throws when it is called), so on Bun a block after an `await` names no
-//   culprit: the core then runs each attempt of the dead child alone, in an isolated child, to find it.
+//   culprit: the core then ends each attempt of the dead child with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, and an
+//   attempt whose retry policy lists that code runs again alone, in an isolated child.
 //
 // The core's mark has no nesting: a hold gives the holder before it, and `restore` puts that holder back.
 

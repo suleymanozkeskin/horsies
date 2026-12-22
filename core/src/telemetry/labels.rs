@@ -259,7 +259,8 @@ impl DeclaredSource {
 pub enum ProcessFact {
     /// The horsies version of the process.
     Version,
-    /// The worker profile that the process runs.
+    /// The name of the `Worker` that the process runs (the `profile`
+    /// label).
     Profile,
 }
 
@@ -268,7 +269,7 @@ impl ProcessFact {
     pub fn description(self) -> &'static str {
         match self {
             Self::Version => "version",
-            Self::Profile => "profile",
+            Self::Profile => "Worker name",
         }
     }
 }
@@ -293,6 +294,31 @@ pub enum LabelValues {
     FixedThenDeclared(&'static [ValueGroup], DeclaredSource),
     /// The one value of the process.
     OneProcessValue(ProcessFact),
+}
+
+/// Who decides the values of a label set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueSetOwner {
+    /// The core: the values are fixed in the core ([`LabelValues::Fixed`]),
+    /// or are the one value of the process
+    /// ([`LabelValues::OneProcessValue`]). No fallback value stands for
+    /// other values, and the core decides the size of the set.
+    Core,
+    /// The app: the values are names that the app declares
+    /// ([`LabelValues::Declared`], [`LabelValues::FixedThenDeclared`]), and
+    /// a fallback value stands for every other name. The app decides the
+    /// size of the set.
+    App,
+}
+
+impl LabelValues {
+    /// Who decides the values of the set. Pure.
+    pub fn owner(self) -> ValueSetOwner {
+        match self {
+            Self::Fixed(_) | Self::OneProcessValue(_) => ValueSetOwner::Core,
+            Self::Declared(_) | Self::FixedThenDeclared(_, _) => ValueSetOwner::App,
+        }
+    }
 }
 
 /// The value of the `error_code` label for an attempt with no error code

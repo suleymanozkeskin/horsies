@@ -190,7 +190,13 @@ impl TestRuntime {
         settings: TestSettings,
     ) -> Result<TestRuntime, TestRuntimeReason> {
         let cluster = Cluster::new();
-        let compiled = crate::compile::compile(definitions.registry(), &cluster, None, None);
+        let compiled = crate::compile::compile(
+            definitions.registry(),
+            &cluster,
+            None,
+            None,
+            crate::compile::PanicStrategy::of_this_build(),
+        );
         if !compiled.refusals.is_empty() {
             return Err(TestRuntimeReason::InvalidConfig(
                 crate::checks::invalid_config_of(

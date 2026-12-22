@@ -51,8 +51,8 @@ pub async fn send_with_the_order(
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-- An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
-- A send batch and a rerun are also written in the caller's transaction.
+- An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
+- An unkeyed send batch and an unkeyed rerun are also written in the caller's transaction.
 - Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 
@@ -70,8 +70,8 @@ then writes one outbox row in that transaction; a worker relays the row to the h
 
 ## Install at Startup
 
-The first operation of a client installs the schema of the horsies database, or validates the schema that is there.
-`Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
+The first worker (`serve`) installs the schema of the horsies database, or validates the schema that is there. A client
+with no worker installs nothing. `Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
 before the first outbox transaction on it. The live check reports an outbox schema that is missing or old.
 
 The reasons and their retry conditions are on [Errors Reference](/horsies/tasks/errors/). The shared behaviour of

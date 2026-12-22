@@ -8,6 +8,8 @@
 //!   exit is 0 for no line, 1 for findings only, 2 for a problem, as the lines on standard error say); a port with no
 //!   server is transient (exit 3).
 //! - `worker`: a SIGTERM stops it with exit 0 and the stop line; a client with no worker is refused (exit 2).
+//! - `worker` runs tasks: its child processes start the same binary, `cli::run` serves them, and a shared task and an
+//!   isolated task each end completed.
 //! - A command line that names no command is refused (exit 64).
 
 use std::fs::File;
@@ -15,6 +17,11 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use horsies::{NoError, SendOutcome, Task, TaskCall, TaskRunRef, WaitAnswer};
+use horsies_e2e::harness::{live_worker_id, producer, when_range_open};
+use horsies_e2e::programs::command_line::{
+    self, IsolatedPing, Ping, SHARED_AND_ISOLATED, WorkerChoice,
+};
 use horsies_program_test_support::database::ScratchDatabase;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_e2e-cli");
@@ -22,6 +29,9 @@ const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies"
 const READY_BOUND: Duration = Duration::from_secs(90);
 const STOP_BOUND: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
+/// How long a sent task may take to end once its worker is live: the worker boots its child processes, then claims and
+/// runs the task. The bound of a booting worker on a loaded machine, as for the schema install.
+const TASK_END_BOUND: Duration = READY_BOUND;
 
 /// What a run of the program gave.
 struct Ran {
@@ -239,6 +249,102 @@ fn check_live_output_matches_its_status(ran: &Ran) {
     assert_eq!(
         ran.stdout.ends_with("live check passed\n"),
         expected == 0,
+        "{}",
+        ran.stdout
+    );
+}
+
+/// Sends the task call that `call` makes, again while the id range of the fresh database is not open, and gives its
+/// outcome.
+async fn sent(
+    app: &horsies::Client,
+    call: fn(()) -> TaskCall<(), (), NoError>,
+) -> SendOutcome<TaskRunRef<(), (), NoError>> {
+    when_range_open(async || app.send(call(())).await).await
+}
+
+/// A worker process that a test started. Dropped while it runs (a check failed before the stop), it is killed and
+/// waited for, so a failed test leaves no process.
+struct WorkerProcess(Option<Child>);
+
+impl WorkerProcess {
+    fn pid(&self) -> u32 {
+        self.0.as_ref().map(Child::id).expect("a running worker")
+    }
+
+    /// Stops the worker with a SIGTERM and waits for its end within `STOP_BOUND`.
+    fn stop_with_sigterm(mut self, folder: &OutputFolder) -> Ran {
+        let worker = self.0.take().expect("a running worker");
+        let pid = i32::try_from(worker.id()).expect("a process id fits an i32");
+        // SAFETY: `kill` takes a process id and a signal number and touches no memory; the id is the id of a child
+        // that this test started and has not waited for.
+        let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+        assert_eq!(sent, 0, "the SIGTERM to the worker");
+        finish(worker, folder, STOP_BOUND)
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        if let Some(mut worker) = self.0.take() {
+            let _killed = worker.kill();
+            let _ended = worker.wait();
+        }
+    }
+}
+
+/// The worker of `cli::run` starts its child processes as the same binary with `--horsies-child <fd> <pid>`; `run`
+/// serves them, so a shared task and an isolated task end completed within `TASK_END_BOUND`.
+#[tokio::test]
+async fn a_worker_of_the_command_runs_a_shared_and_an_isolated_task_in_its_child_processes() {
+    let database = ScratchDatabase::create("cli_tasks")
+        .await
+        .expect("the scratch database");
+    let folder = OutputFolder::new("tasks");
+    let worker = WorkerProcess(Some(spawn(
+        &folder,
+        database.url(),
+        SHARED_AND_ISOLATED,
+        &["worker"],
+    )));
+    let app = producer(
+        command_line::definitions(WorkerChoice::SharedAndIsolated),
+        database.url(),
+    )
+    .expect("the producer");
+    let _worker_id = live_worker_id(&app, worker.pid()).await;
+    let shared = match sent(&app, Ping::call).await {
+        SendOutcome::Sent(accepted) => accepted.run,
+        other => panic!("send cli_e2e_ping: {other:?}"),
+    };
+    let isolated = match sent(&app, IsolatedPing::call).await {
+        SendOutcome::Sent(accepted) => accepted.run,
+        other => panic!("send cli_e2e_isolated_ping: {other:?}"),
+    };
+    let (shared_end, isolated_end) = tokio::join!(
+        app.wait(&shared, TASK_END_BOUND),
+        app.wait(&isolated, TASK_END_BOUND),
+    );
+    app.close().await;
+    let ran = worker.stop_with_sigterm(&folder);
+    assert!(
+        matches!(shared_end, Ok(WaitAnswer::Completed(()))),
+        "the shared task: {shared_end:?}; worker: {}",
+        ran.stderr
+    );
+    assert!(
+        matches!(isolated_end, Ok(WaitAnswer::Completed(()))),
+        "the isolated task: {isolated_end:?}; worker: {}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stderr.contains("unknown command"),
+        "a child process read the command line: {}",
+        ran.stderr
+    );
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout.starts_with("worker stopped (STOP_SIGNAL) at "),
         "{}",
         ran.stdout
     );

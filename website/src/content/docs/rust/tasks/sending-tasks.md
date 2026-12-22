@@ -100,7 +100,7 @@ pub async fn send_once(app: &Client, order_id: &str) -> String {
 }
 ```
 
-A call is identified by its pre-assigned run id: two calls with the same run id are the same call. A repaired same call answers `Sent` with `already_sent: false`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
+A call is identified by its pre-assigned run id: two calls with the same run id are the same call. A repeat that the library makes inside the call answers `Sent` with `already_sent: false`. A second `send_keyed` after a committed first call answers `Sent` with `already_sent: true`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
 
 ## Batches
 
@@ -121,12 +121,12 @@ pub async fn send_batch_example(app: &Client, order_ids: Vec<String>) -> String 
 
 ## Lost Replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair:
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair. A `MaybeApplied` has `OnlyAsRepeat`, and `app.repeat` does not take it: a command sets a state, so the same command again is safe, and its answer shows whether the first call was applied (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
 
 | `reason.retry()` | Repair |
 |---|---|
 | `RetryCondition::SameCallAgain` | The call had a key. Call the same call again. |
-| `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::OnlyAsRepeat` | The call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 
 ```rust
 use horsies::{Client, SendOutcome};

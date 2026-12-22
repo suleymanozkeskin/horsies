@@ -3,6 +3,7 @@
 Every read and every command gives its outcome as a value. A read gives `Result<value, reason>`: `?` passes a failure on, and never an answer.
 A read with more than one answer gives an answer enum (`PublishedAnswer::Published` or `NotPublishedYet`).
 A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`.
+After `MaybeApplied`, make the same command again: its answer shows whether the first call was applied. `app.repeat` does not take it.
 No call panics. Only a defect of the program panics, with a `HorsiesDefect` payload.
 
 All names import from the crate root: `use horsies::{...}`.
@@ -70,13 +71,13 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended` (`end`, `ended_how`, exit facts). |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. Gives the step facts and its outcome. |
-| `app.history(&run, PageRequest::first(n))` | The events of the run with UTC times, in order. |
+| `app.history(&run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. Task run events come from the feed. |
 | `app.end_hooks(&workflow_run)` | `EndHooksAnswer::Found(runs)` (the runs that the end hooks started) or `SubjectNotEnded`. |
 | `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the ref of a workflow run from its id alone (a log line, an event). |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`: the run that a `Once` key names. |
 
-States: a task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`, or `TaskRunStatus::Ended(RunEnded { end })`.
+States: a task run is `TaskRunStatus::Open(TaskRunOpen { code, .. })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`, or `TaskRunStatus::Ended(RunEnded { end, .. })`.
 A workflow run is `WorkflowRunStatus::Open` (`Active`, `Ending`), `Paused`, `Quarantined`, `QuarantinedWhilePaused` or `Ended`.
 `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form: `OPEN RUNNING`, `ENDED COMPLETED`.
 
@@ -119,7 +120,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 }
 ```
 
-- Filters: `RunFilter::task_runs()` (open task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`,
+- Filters: `RunFilter::task_runs()` (open and non-completed task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`,
   `live_task_runs()` (claimed and running), `children_of(&run)`, `steps_of(&run)`, `reruns_of(&run)`.
   Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`.
 - `.name("x")` matches every registered version of a definition. `.definition(..)` of a workflow matches one version.
@@ -167,7 +168,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 ## Queues, limits, schedules
 
-- `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on. `resume` reverses it.
+- `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed, .. })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on. `resume` reverses it.
   A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
 - `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000).
   It gives `SetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
@@ -178,7 +179,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.ops().health().await` gives `Ok(HealthReport)`: one entry per worker (`WorkerEntry::Reported(WorkerFacts)`, or `WorkerEntry::WithoutSnapshot`) and a list of named checks
   (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail.
-- Worker states: `WorkerStateCode::Live`, `DrainRequested`, `DeclaredDead`.
+- Worker states: `WorkerStateCode::Live`, `DrainRequested`, `Stopped`, `DeclaredDead`.
 - `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. Its attempts that began are released with no failure and no retry.
 - `app.ops().check_live()` runs the live checks (see `configs.md`). `app.ops().registered_workflow(name, version)` lists the registered versions of a workflow.
 

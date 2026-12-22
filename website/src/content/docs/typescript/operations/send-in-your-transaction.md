@@ -1,13 +1,13 @@
 ---
 title: Send in Your Transaction
-summary: Write a send, a start or a signal in a PostgreSQL transaction of your own with app.inTransaction, so the runs exist if and only if the transaction commits. Read the three kinds of outcome, the held calls and the outbox of a separate application database.
-related: [rerun, ../configuration/app-config, ../tasks/sending-tasks, ../testing, ../../operations/send-in-your-transaction]
+summary: Write a send, a start or a signal in a PostgreSQL transaction of your own with app.inTransaction, so a written call makes its runs if and only if the transaction commits. Read the three kinds of outcome, the held calls and the outbox of a separate application database.
+related: [rerun, ../configuration/app-config, ../tasks/sending-tasks, testing, ../../operations/send-in-your-transaction]
 tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransaction, outbox, held calls]
 ---
 
 # Send in Your Transaction
 
-`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The runs exist if and only if the transaction commits. horsies sends `BEGIN` and `COMMIT` for you.
+`app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. A written call (`tx.send`, `tx.sendBatch`, an unkeyed `tx.rerun`) makes its runs if and only if the transaction commits. A held call commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.callAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
 
@@ -160,7 +160,7 @@ A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transacti
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send. |
+| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
 
 ## A Separate Application Database
 
@@ -177,7 +177,7 @@ appDatabases: [{ name: "orders", url, relayWake: { kind: "POLL", every: Duration
 - `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with a `url` of a session-mode connection) or `POLL` (with `every`, at least 100 ms). A worker refuses to start when the listen wake does not deliver.
 - `schema` names the schema that holds the outbox table. The default is `public`.
 
-Every call in a transaction on an app database writes one outbox row in that database, in your transaction. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held.
+Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held.
 
 The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table and its queue index, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. An app-outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again). The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
 

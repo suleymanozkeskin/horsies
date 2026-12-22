@@ -8,7 +8,7 @@ tags: [web ui, monitoring, operator commands]
 
 # Web UI Overview
 
-The web UI is a page and a JSON API that read the database of a horsies cluster. It is part of the client library. It is not a separate service. An app mounts it as an ASGI app (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
+The web UI is a page and a JSON API that read the database of a horsies cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/horsies/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(method, path)` (see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
 
 ## Pages
 
@@ -31,7 +31,7 @@ The page follows the event feed through `GET /api/events`. A mark in the top bar
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True`. With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again. See [Action Semantics](/horsies/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`, Rust `web_ui(true)`). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). See [Action Semantics](/horsies/monitoring/action-semantics/).
 
 ## Refusals at the Start
 

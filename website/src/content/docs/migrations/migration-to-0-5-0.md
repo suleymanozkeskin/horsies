@@ -19,19 +19,19 @@ through the rerun API. Schema v34.
 Schema v35 shipped in 0.5.2. Later releases use a higher schema version (52 in 0.6.0). Schema v35 retains the 0.5.0
 cutover stages and adds a durable completion marker plus bounded RANGE leaves
 for the `forever` class. The v34 statements below describe the released
-0.5.0/0.5.1 database shape; the v35 notes state the current behavior.
+0.5.0/0.5.1 database shape; the v35 notes state the behavior of 0.5.2 to 0.8.x. 0.9.0 installs a new schema chain that starts at version 1.
 
 The cutover entrypoints on this page (`horsies.core.history.cutover`,
 including `validate_cutover`) are in releases 0.5.0 to 0.7.x only. Run the
 cutover stages with one of those releases.
 
 If you set `RecoveryConfig.queue_terminal_record_retention_hours` in
-0.4.x, its successor is
-[`AppConfig.retention.queue_retention`](/horsies/configuration/retention-config/#where-it-is-set):
+0.4.x, its successor in 0.5.0 to 0.8.x is
+`AppConfig.retention.queue_retention`:
 the same per-queue idea, taking a `timedelta` (or `None` for forever)
 instead of an hour count, and dropping partitions instead of deleting
-rows. Setting the old field still fails validation, now naming that
-successor.
+rows. In those releases, setting the old field fails validation and names that
+successor. 0.9.0 has no `AppConfig`; see [Retention Config](/horsies/configuration/retention-config/).
 
 horsies is pre-1.0: there is no migration contract between pre-1.0
 versions and no compatibility shim. A 0.5.0 fleet cannot share a
@@ -184,7 +184,7 @@ hardware.
 5. **Privileges:** migrations and the cutover run DDL; from 0.5.0
    onward the worker role also needs `CREATE` on the partition parents
    (workers create partitions ahead of writes). A deployment that
-   withholds it must run an external coverage cron.
+   withholds it must run an external coverage cron (0.5.0 to 0.8.x; 0.9.0 has no external coverage command).
 
 ### The stages, in order
 

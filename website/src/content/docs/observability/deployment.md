@@ -12,12 +12,12 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 
 | Process | Serves | Turn on |
 |---------|--------|---------|
-| Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on `localhost` and its own port | `Telemetry(metrics_port=...)` in the app of the worker |
-| One web process per database | `GET <mount>/metrics`: the fleet metrics | `app.ops.web_ui(allow_commands=False)` mounted in a site. See [Web UI Mount](/horsies/monitoring/web-ui-mount/) |
+| Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on `localhost` and its own port | The metrics port of `Telemetry` in the app of the worker (Python `metrics_port`, TypeScript `metricsPort`, Rust `.metrics_port(port)`) |
+| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/horsies/monitoring/web-ui-mount/) |
 
 ## Where a Worker Binds
 
-The metrics endpoint of a Python worker binds the host name `localhost`. The Python client has no setting and no `horsies worker` flag for another host. The endpoint takes the first address that `localhost` resolves to and that binds, in the order of the resolver of the host. It is not reachable from another host, from another pod, or from a container with its own network namespace.
+The metrics endpoint of a worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint takes the first address that `localhost` resolves to and that binds, in the order of the resolver of the host. It is not reachable from another host, from another pod, or from a container with its own network namespace.
 
 Condition and result: on a macOS host where `localhost` resolves to `::1` first, the endpoint listened on `[::1]:<port>` only, and a request to `http://127.0.0.1:<port>/livez` was refused. A request to `http://localhost:<port>/livez` answered 200. Write the target as `localhost:<port>`, not as `127.0.0.1:<port>`.
 
@@ -48,7 +48,7 @@ scrape_configs:
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/horsies/observability/fleet-collector/).
 - The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
-- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Their worker targets use the `--metrics-listen HOST:PORT` flag of the Rust client worker. The Python worker has no such flag: its target is `localhost:<port>`.
+- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Some of their comments name a `--metrics-listen` flag. No client has that flag. Use `localhost:<port>` as the worker target.
 
 ## Alert Rules
 

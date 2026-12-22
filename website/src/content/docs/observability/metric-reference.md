@@ -14,20 +14,21 @@ This page lists the 65 metrics of the metric catalog of the core, in catalog ord
 
 - Each metric has an OpenTelemetry name, for example `horsies.task.attempts`, and a Prometheus name, for example `horsies_task_attempts_total`.
 - The Prometheus name is the OpenTelemetry name with each `.` replaced by `_`, then the unit suffix (`_seconds` for `s`, `_bytes` for `By`), then `_total` for a counter.
-- Each label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.
+- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.
+- A producer metric has attributes only. Its attribute keys are `horsies.task.name`, `horsies.queue`, `horsies.result` and `horsies.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `horsies_task_name`. A query on a producer series uses that name, not `task`.
 - A label value that is not in the set of its label is written as the fallback value of the label. A label with no fallback value has a closed set.
 
 ## Recorders
 
 | Recorder | Process | Metrics |
 | -------- | ------- | ------- |
-| worker | The core worker of each worker process records them. Its metrics endpoint (`--metrics-listen HOST:PORT`) serves them. | 46 |
-| producer | The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. | 4 |
-| fleet collector | The fleet collector: `horsies metrics`, and `GET /metrics` of the web UI. It reads them from PostgreSQL. | 15 |
+| worker | The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them. | 46 |
+| producer | The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given. | 4 |
+| fleet collector | The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL. | 15 |
 
 ## Series Bounds
 
-A series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 270 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 38 worker metrics whose labels are all closed sets hold at most 271 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -40,7 +41,7 @@ A series exists from its first sample. The 38 worker metrics whose labels are al
 
 ## Worker Metrics
 
-The core worker of each worker process records them. Its metrics endpoint (`--metrics-listen HOST:PORT`) serves them.
+The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them.
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
@@ -756,7 +757,7 @@ No labels: one series.
 
 ### horsies.worker.info
 
-Always 1. The labels hold the version and the profile of the worker.
+Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.
 
 | Item | Value |
 | ---- | ----- |
@@ -768,22 +769,22 @@ Always 1. The labels hold the version and the profile of the worker.
 | Label and attribute | Values |
 | ------------------- | ------ |
 | `version` / `horsies.version` | The version of the process: one value |
-| `profile` / `horsies.worker.profile` | The profile of the process: one value |
+| `profile` / `horsies.worker.profile` | The Worker name of the process: one value |
 
 ## Producer Metrics
 
-The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them.
+The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
-| [`horsies.task.sent`](#horsiestasksent) | `horsies_task_sent_total` | counter | `task`, `queue`, `result` |
-| [`horsies.task.send.duration`](#horsiestasksendduration) | `horsies_task_send_duration_seconds` | histogram | `queue` |
-| [`horsies.workflow.started`](#horsiesworkflowstarted) | `horsies_workflow_started_total` | counter | `workflow`, `result` |
-| [`horsies.workflow.start.duration`](#horsiesworkflowstartduration) | `horsies_workflow_start_duration_seconds` | histogram | `workflow` |
+| [`horsies.task.sent`](#horsiestasksent) | `horsies_task_sent_total` | counter | `horsies.task.name`, `horsies.queue`, `horsies.result` |
+| [`horsies.task.send.duration`](#horsiestasksendduration) | `horsies_task_send_duration_seconds` | histogram | `horsies.queue` |
+| [`horsies.workflow.started`](#horsiesworkflowstarted) | `horsies_workflow_started_total` | counter | `horsies.workflow.name`, `horsies.result` |
+| [`horsies.workflow.start.duration`](#horsiesworkflowstartduration) | `horsies_workflow_start_duration_seconds` | histogram | `horsies.workflow.name` |
 
 ### horsies.task.sent
 
-Sends of tasks from this producer, by result.
+Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.
 
 | Item | Value |
 | ---- | ----- |
@@ -791,11 +792,11 @@ Sends of tasks from this producer, by result.
 | Kind | counter |
 | Unit | `1` (a count) |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `result` / `horsies.result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
+| Attribute key and exporter name | Values |
+| ------------------------------- | ------ |
+| `horsies.task.name` / `horsies_task_name` | the declared task names; any other value is `(unregistered)` |
+| `horsies.queue` / `horsies_queue` | the declared queue names; any other value is `(unknown)` |
+| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
 
 ### horsies.task.send.duration
 
@@ -808,9 +809,9 @@ Time of one send from this producer.
 | Unit | `s` (seconds) |
 | Lines per series | 14: 11 buckets, `+Inf`, `_sum`, `_count` |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
+| Attribute key and exporter name | Values |
+| ------------------------------- | ------ |
+| `horsies.queue` / `horsies_queue` | the declared queue names; any other value is `(unknown)` |
 
 ### horsies.workflow.started
 
@@ -822,10 +823,10 @@ Starts of workflow runs from this producer, by workflow and result.
 | Kind | counter |
 | Unit | `1` (a count) |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `workflow` / `horsies.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
-| `result` / `horsies.result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
+| Attribute key and exporter name | Values |
+| ------------------------------- | ------ |
+| `horsies.workflow.name` / `horsies_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
+| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
 
 ### horsies.workflow.start.duration
 
@@ -838,13 +839,13 @@ Time of one start of a workflow run from this producer.
 | Unit | `s` (seconds) |
 | Lines per series | 14: 11 buckets, `+Inf`, `_sum`, `_count` |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `workflow` / `horsies.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
+| Attribute key and exporter name | Values |
+| ------------------------------- | ------ |
+| `horsies.workflow.name` / `horsies_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
 
 ## Fleet Metrics
 
-The fleet collector: `horsies metrics`, and `GET /metrics` of the web UI. It reads them from PostgreSQL.
+The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL.
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
@@ -942,7 +943,7 @@ Age of the oldest due workflow wake-up that waits to be claimed, by queue and ex
 
 ### horsies.fleet.workers
 
-Workers that are alive (the reaper declared no death), by state.
+Live workers at the last read, by state; a stopped worker and a worker that the reaper declared dead are not counted. serving: no slot is down, or the worker sent no snapshot yet; degraded: one or more slots are down; draining: a drain was requested. A state with no worker is 0.
 
 | Item | Value |
 | ---- | ----- |
@@ -1044,7 +1045,7 @@ Time since the last run of a schedule, by schedule. The schedules that data owns
 
 ### horsies.fleet.query.duration
 
-Time of one query of the fleet collector, by query.
+Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
 
 | Item | Value |
 | ---- | ----- |
@@ -1060,7 +1061,7 @@ Time of one query of the fleet collector, by query.
 
 ### horsies.fleet.query.errors
 
-Queries of the fleet collector that failed or passed their time limit, by query.
+Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
 
 | Item | Value |
 | ---- | ----- |
@@ -1075,7 +1076,7 @@ Queries of the fleet collector that failed or passed their time limit, by query.
 
 ### horsies.fleet.query.failed
 
-1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query.
+1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
 
 | Item | Value |
 | ---- | ----- |

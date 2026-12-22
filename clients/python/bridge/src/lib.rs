@@ -99,8 +99,8 @@ fn panic_rule() -> &'static str {
 /// Refresh cached Python `logging` logger levels in the core log bridge.
 #[pyfunction]
 fn refresh_log_levels(py: Python<'_>) -> PyResult<()> {
-    match process_core::running_core() {
-        Some(core) => core.log().refresh_levels(py),
+    match logging::running_log() {
+        Some(log) => log.refresh_levels(py),
         None => Ok(()),
     }
 }

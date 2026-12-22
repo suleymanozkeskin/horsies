@@ -78,34 +78,82 @@ pub fn definitions() -> Definitions {
     Definitions::new().task::<Greet>()
 }
 
-pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+pub fn config(database_url: &str) -> Config {
     let processes = SharedAsyncProcesses::new(SharedProcessSpec {
         count: 1,
         seats_per_process: 16,
         max_drain_time: Duration::from_secs(30),
     });
-    let config = Config::new(Database::new(database_url)).worker(Worker::new("main-worker").shared_async(processes));
-    Client::create(definitions(), config)
+    Config::new(Database::new(database_url)).worker(Worker::new("main-worker").shared_async(processes))
+}
+
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    Client::create(definitions(), config(database_url))
 }
 ```
 
-There is no command line tool. The worker is your own binary: its `main` builds the app and calls `serve`.
-The worker starts the same binary again for each child process, so build the app first in `main`.
+`Client::create` does no I/O. It gives `Ok(client)`, or `Err(InvalidConfig)` with every problem at once.
+A worker installs the schema and registers the definitions when it starts. Start a worker with the same `Definitions` before the first send. Until the worker has made its first pass, a send is refused (`RETENTION_CLASS_NOT_REGISTERED`, `ID_RANGE_CLOSED`).
+The `FutureIdRanges` check of `app.ops().health()` passes when the app is ready.
+
+A Rust program is its own binary. Its `main` builds the app and starts it.
+A worker runs task bodies in child processes. A child process is the same binary, started again with child arguments.
+Build the app first in `main`, and start nothing else before it.
+Two forms of `main` exist.
+
+Form 1: the command line. `horsies::cli::run(client)` reads the command line of the binary and gives the exit code. It also serves the worker children: it hands a child process to the child host before it reads the command line.
+Call it from a plain `fn main` with the blocking client. It closes the client before it returns.
 
 ```rust
 use std::process::ExitCode;
+
+use horsies::WorkerExitCode;
+
+fn main() -> ExitCode {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set");
+        return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
+    };
+    match horsies::blocking::Client::create(definitions(), config(&database_url)) {
+        Ok(client) => horsies::cli::run(client),
+        Err(invalid) => {
+            eprintln!("invalid config: {:?}", invalid.problems);
+            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
+        }
+    }
+}
+```
+
+| Command | Does |
+|---|---|
+| `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag. |
+| `check` | The static check, with no database. |
+| `check --live` | The static check, then the live check against the database. |
+| `--help` | The usage, exit 0. Any other command line gives the usage and exit 64. |
+
+Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
+6 `ModuleImportFailed` (no Rust command gives it), 7 `SelfStoppedBySchema` (no command gives it: a running worker that the stored schema stops exits 3), 64 `UsageInvalid`.
+Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem, 64 usage. `check --live` adds 3 when a transient fault stopped the live check, and 2 when the deployment refused it. A CI gate must fail on every code except 0.
+
+Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.
+`WorkerExitCode::of_serve_reason(&reason)` maps a refused `serve` to its exit code.
+
+```rust
+use std::process::ExitCode;
+
+use horsies::WorkerExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is not set");
-        return ExitCode::from(2);
+        return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
     let app = match build_app(&database_url) {
         Ok(app) => app,
         Err(invalid) => {
             eprintln!("invalid config: {:?}", invalid.problems);
-            return ExitCode::from(2);
+            return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
         }
     };
     let served = app.serve().await;
@@ -113,11 +161,11 @@ async fn main() -> ExitCode {
     match served {
         Ok(stopped) => {
             println!("worker stopped: {}", stopped.cause);
-            ExitCode::SUCCESS
+            ExitCode::from(WorkerExitCode::Stopped.number())
         }
         Err(reason) => {
             eprintln!("worker not served: {reason:?}");
-            ExitCode::from(1)
+            ExitCode::from(WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
 }
@@ -171,10 +219,10 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 |---|---|
 | `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Created`, `Fired` | The call worked. |
 | `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotCreated`, `NotFired` | The call did not work. The payload is the reason set of the call. |
-| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. Repair it. |
+| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `maybe.reason.retry()` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `WaitAnswer::Completed(value)` | A run ended with a value. |
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
-| `NotCompleted { reason }` | A run or step ended with no value and no declared error: `SystemFailure`, `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet`. |
+| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `SystemFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
 | `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
 | `KeyConflict(conflict)` | A keyed call named a run of another request. |
 | `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |
@@ -184,25 +232,33 @@ A reason set is one closed enum for each call. A `match` on it has no wildcard, 
 
 ## Rust facts
 
-- Crate `horsies`, minimum Rust 1.95. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
+- Crate `horsies`, minimum Rust 1.95. The attribute macros are in the crate `horsies-derive`, which `horsies` re-exports. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
 - A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
   `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; it denies `unused_must_use` on the body `run`.
   `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`horsies::Timestamp`) and `chrono_tz::Tz`.
-- No outcome or reason enum is `#[non_exhaustive]`. `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.
-- Build with `panic = "unwind"` (the default). `panic = "abort"` is a check problem.
+- No outcome or reason enum is `#[non_exhaustive]`. A result struct can be: `NotCompleted`, `TaskRunOpen`, `RunEnded` and `QueueState` are. A pattern on a struct like that ends with `..`.
+  `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.
+- Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 
 ```toml
 [dependencies]
 horsies = { version = "0.9", features = ["tokio-postgres"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
+# A schedule names a time zone and a time. Neither crate is re-exported. Use the same minor as horsies.
+chrono = "0.4"
+chrono-tz = "0.10"
+# A caller transaction needs the driver of the feature that you chose.
+tokio-postgres = "0.7"
 
 [lints.rust]
 unused_must_use = "deny"
 unused_variables = "deny"
 ```
+
+Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a result that is dropped.
 
 ## Rules for code that you write
 
@@ -221,4 +277,4 @@ unused_variables = "deny"
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `Database::pooler_session_url(..)` a direct session URL.
-- The docs site has the full reference and `llms.txt`.
+- The docs site is https://suleymanozkeskin.github.io/horsies/ . The Rust section is https://suleymanozkeskin.github.io/horsies/rust/ .
