@@ -13,7 +13,7 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
-    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeApplied,
+    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
     MaybeStarted, NotCompleted, OutcomeKind, PublishedAnswer, Repeatable, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,

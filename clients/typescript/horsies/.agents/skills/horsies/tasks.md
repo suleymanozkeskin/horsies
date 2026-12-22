@@ -60,7 +60,7 @@ Rules of a definition:
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
-  The code uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, an outcome kind or a reason kind is not allowed. For an outcome kind or a reason kind the type check fails. For a built-in code `check` reports `ERROR_CODE_RESERVED`.
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.

@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use horsies::{AttemptFacts, Client, RunEndKind, RunId, WorkerEntry, WorkflowRef};
+use horsies::{
+    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunStatus, WorkerEntry,
+    WorkflowRef,
+};
 use horsies_e2e::flt_helpers::{
     DatabaseOutage, RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run,
     wait_body_starts,
@@ -96,6 +99,28 @@ struct Runs {
     g_in_d_task: program::SyncTaskRef,
 }
 
+fn step_has_run(step: &StepFacts) -> bool {
+    match step {
+        StepFacts::Open(open) => matches!(open.run, horsies::OpenStepRun::StepHasRun(_)),
+        StepFacts::Ended(ended) => matches!(ended.run, horsies::StepRun::StepHasRun(_)),
+        StepFacts::Skipped(_) | StepFacts::Released(_) => false,
+    }
+}
+
+fn step_run(step: &StepFacts) -> RunId {
+    match step {
+        StepFacts::Open(open) => match &open.run {
+            horsies::OpenStepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("step run: {other:?}"),
+        },
+        StepFacts::Ended(ended) => match &ended.run {
+            horsies::StepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("step run: {other:?}"),
+        },
+        other => panic!("step has no run: {other:?}"),
+    }
+}
+
 async fn region_runs(app: &Client, root: &program::RegionSyncRef) -> Runs {
     let root_id = task_id(
         wait_made(app, root, StepAddress::Node("root_sync"), "root_sync run").await,
@@ -115,18 +140,38 @@ async fn region_runs(app: &Client, root: &program::RegionSyncRef) -> Runs {
         wait_made(app, root, StepAddress::Node("d_child"), "d_child run").await,
         "d_child",
     ));
-    let region_a = program::sync_ref(task_id(
-        wait_made(app, &d_child, StepAddress::Number(1), "region-a run").await,
-        "region-a",
-    ));
-    let d_leaf = program::leaf_durable_ref(workflow_id(
-        wait_made(app, &d_child, StepAddress::Number(2), "d_leaf run").await,
-        "d_leaf",
-    ));
-    let g_in_d = program::leaf_graph_ref(workflow_id(
-        wait_made(app, &d_child, StepAddress::Number(3), "g_in_d run").await,
-        "g_in_d",
-    ));
+    wait_until(
+        async || {
+            let facts = invariants::steps(app, &d_child).await;
+            let region: Vec<StepFacts> = facts
+                .into_iter()
+                .filter(|step| matches!(step.kind(), StepKind::Task | StepKind::Child))
+                .collect();
+            (region.len() >= 3 && region.iter().all(step_has_run)).then_some(())
+        },
+        STEP_BOUND,
+        "the task step and the two child steps of the region",
+    )
+    .await;
+    let facts = invariants::steps(app, &d_child).await;
+    let tasks: Vec<StepFacts> = facts
+        .iter()
+        .filter(|step| step.kind() == StepKind::Task)
+        .cloned()
+        .collect();
+    let children: Vec<StepFacts> = facts
+        .iter()
+        .filter(|step| step.kind() == StepKind::Child)
+        .cloned()
+        .collect();
+    // guarantee: L4
+    assert!(
+        tasks.len() == 1 && children.len() == 2,
+        "region steps: {facts:?}"
+    );
+    let region_a = program::sync_ref(task_id(step_run(&tasks[0]), "region-a"));
+    let d_leaf = program::leaf_durable_ref(workflow_id(step_run(&children[0]), "d_leaf"));
+    let g_in_d = program::leaf_graph_ref(workflow_id(step_run(&children[1]), "g_in_d"));
     let d_leaf_task = program::sync_ref(task_id(
         wait_made(app, &d_leaf, StepAddress::Number(1), "d-leaf sync run").await,
         "d-leaf",
@@ -205,6 +250,15 @@ async fn scenario(mode: Mode) {
         assert!(
             matches!(facts[0], AttemptFacts::Open(_)),
             "{key} after the short outage: {facts:?}"
+        );
+        let state = app
+            .state(run)
+            .await
+            .unwrap_or_else(|reason| panic!("{key} after the short outage: {reason}"));
+        // guarantee: W8
+        assert!(
+            matches!(state.state, TaskRunStatus::Open(_)),
+            "{key} after the short outage: {state:?}"
         );
     }
     let one_each: BTreeMap<invariants::BodyKey, usize> = FIRST_WAVE_KEYS

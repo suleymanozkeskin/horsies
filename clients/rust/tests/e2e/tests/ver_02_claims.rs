@@ -146,7 +146,7 @@ async fn scenario(mode: Mode) {
     // build 2 reorders steps 2 and 3: replay_test names the three runs whose journals reach step 2, with the first
     // difference, and not R3, whose journal ends in step 1.
     match app_reordered.ops().replay_test(100).await {
-        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, report }) => {
             // guarantee: D32p
             assert_eq!(groups.len(), 1, "{groups:?}");
             let group = &groups[0];
@@ -171,8 +171,16 @@ async fn scenario(mode: Mode) {
                     group.first_difference
                 );
             }
-            // GAP: the Rust `ReplayFoundProblems` variant carries only `groups`; the Python report facts
-            // (`report.tested == 4`, `report.not_tested == 0`, `report.could_not_test == ()`) are not exposed here.
+            // guarantee: X12p
+            assert_eq!(
+                (
+                    report.tested,
+                    report.not_tested,
+                    report.could_not_test.len()
+                ),
+                (4, 0, 0),
+                "{report:?}"
+            );
         }
         other => panic!("replay_test of the reordered build: {other:?}"),
     }
@@ -627,6 +635,122 @@ async fn scenario(mode: Mode) {
     scenario.finish().expect("the scenario finishes clean");
 }
 
+async fn early_return(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_early_return")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("the build1 worker starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _w1_id = live_worker_id(&app, w1_pid).await;
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "R6".to_owned(),
+        },
+    );
+    let started = when_range_open(async || app.start(call.clone()).await).await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim R6: {other:?}"),
+    };
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "R6 waiting for its decision",
+    )
+    .await;
+    wait_body_keys(&url, "review", &["R6"], 1).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimEarlyReturn,
+            },
+            "build5",
+            &[],
+        )
+        .expect("the build5 worker starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let _w2_id = live_worker_id(&app, w2_pid).await;
+    let sent = app
+        .signal(
+            &run,
+            DECISION
+                .with(Decision {
+                    adjuster: "early".to_owned(),
+                })
+                .match_key("R6"),
+        )
+        .await;
+    assert!(
+        matches!(&sent, SignalOutcome::Signaled(_)),
+        "signal to R6: {sent:?}"
+    );
+    let held = wait_quarantined(&app, &run, "R6 quarantined by the body that returns early").await;
+    // guarantee: D37p
+    assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
+    assert!(
+        held.detail.to_lowercase().contains("returned"),
+        "{}",
+        held.detail
+    );
+    let cancelled = app
+        .cancel(&run, RunningSteps::StopRunningSteps, "scenario end")
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    match app.wait(&run, END_BOUND).await {
+        Err(WaitError::NotCompleted(_)) => {}
+        other => panic!("R6 wait after cancel: {other:?}"),
+    }
+    invariants::check_workflow_not_completed(
+        &app,
+        &run,
+        RunEndKind::Cancelled,
+        ReasonCode::CancelledByOperator,
+    )
+    .await;
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[
+            ("intake", &["R6"]),
+            ("assess", &["R6"]),
+            ("review", &["R6"]),
+        ]),
+    )
+    .await;
+    let starts = BTreeMap::from([
+        (body_key("intake", "R6"), 1),
+        (body_key("assess", "R6"), 1),
+        (body_key("review", "R6"), 1),
+    ]);
+    invariants::check_body_starts(&url, &starts).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
 scenario_per_mode!(
     scenario,
     [Isolated => ver_02_isolated, SharedAsync => ver_02_shared_async]
@@ -1015,4 +1139,9 @@ scenario_per_mode!(
         Isolated => ver_02_ending_poison_isolated,
         SharedAsync => ver_02_ending_poison_shared_async,
     ]
+);
+
+scenario_per_mode!(
+    early_return,
+    [Isolated => ver_02_early_return_isolated, SharedAsync => ver_02_early_return_shared_async]
 );

@@ -161,7 +161,6 @@ The exit code of `horsies worker`:
 | 4 | `DATABASE_UNREACHABLE`. A transient cause stopped the worker. The same command may succeed later. |
 | 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
 | 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
-| 7 | `SELF_STOPPED_BY_SCHEMA`. No command gives this code. A running worker that the stored schema stops exits 3. |
 | 64 | `USAGE_INVALID`. The command line is wrong. |
 
 The exit code of `horsies check`:

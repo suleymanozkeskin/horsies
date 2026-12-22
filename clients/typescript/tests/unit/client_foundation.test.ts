@@ -234,12 +234,12 @@ describe("definitions", () => {
   const input = h.object({ n: h.int() });
   const output = h.object({ m: h.int() });
 
-  it("a defined error with the code of an outcome kind is a defect", () => {
-    assert.throws(() => defineError("COMPLETED" as never), HorsiesDefect);
+  it("a defined error with the code of an outcome kind is made and refused by the core check", () => {
+    assert.equal(defineError("COMPLETED").code, "COMPLETED");
   });
 
-  it("a defined error with the code of a reason kind is a defect", () => {
-    assert.throws(() => defineError("INVALID_CALL" as never), HorsiesDefect);
+  it("a defined error with the code of a reason kind is made and refused by the core check", () => {
+    assert.equal(defineError("INVALID_CALL").code, "INVALID_CALL");
   });
 
   it("a defined error with its own code is made", () => {

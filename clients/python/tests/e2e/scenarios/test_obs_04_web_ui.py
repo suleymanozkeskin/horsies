@@ -214,7 +214,9 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         assert child_run['workflow_name'] == 'obs04_child', child_run
         # guarantee: E03p
         assert child_run['workflow_run_id'] == child_id, child_run
-        child_ref = prog.child.ref(horsies.WorkflowRunId(uuid.UUID(child_id)))
+        parsed_child = horsies.WorkflowRunId.parse(child_id)
+        assert isinstance(parsed_child, horsies.Ok), parsed_child
+        child_ref = prog.child.ref(parsed_child.value)
         child_state = await app.state(child_ref)
         assert isinstance(child_state, horsies.Found), child_state
         # guarantee: O17
@@ -271,7 +273,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         listed_flows = await get_json(web, '/api/workflows', query=b'workflow_name=obs04_graph')
         listed_flow_ids = [json_object(entry)['workflow_run_id'] for entry in json_list(listed_flows['entries'])]
         # guarantee: O17
-        assert str(uuid_of(run)) in listed_flow_ids, listed_flow_ids
+        assert run.to_text() in listed_flow_ids, listed_flow_ids
 
         # A quarantined run appears on /api/quarantines with the reason and detail of app.state.
         bad_started = await when_range_open(lambda: app.start(prog.bad, obs.WorkIn(label='obs04-bad')))
@@ -281,7 +283,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         async def quarantined_detail() -> JsonObject | None:
             page = await get_json(web, '/api/quarantines')
             entries = [json_object(item) for item in json_list(page['entries'])]
-            found = [entry for entry in entries if entry['workflow_run_id'] == str(uuid_of(bad_run))]
+            found = [entry for entry in entries if entry['workflow_run_id'] == bad_run.to_text()]
             return found[0] if found else None
 
         held = await wait_until(quarantined_detail, bound=STEP_BOUND, what='the quarantined run on /api/quarantines')
@@ -296,4 +298,4 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         after = await get_json(web, '/api/quarantines')
         after_ids = [json_object(entry)['workflow_run_id'] for entry in json_list(after['entries'])]
         # guarantee: O17
-        assert str(uuid_of(bad_run)) not in after_ids, after_ids
+        assert bad_run.to_text() not in after_ids, after_ids

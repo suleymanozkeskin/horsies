@@ -122,6 +122,7 @@ export interface WorkerProfileOptions {
   readonly storedValueLimitBytes?: number;
   readonly clusterCap?: number | undefined;
   readonly shutdownWaitLimit?: Duration | undefined;
+  readonly prefetchBuffer?: number | undefined;
 }
 
 export function mixedWorker(name: string, options: WorkerProfileOptions): Worker {
@@ -158,6 +159,7 @@ export function mixedWorker(name: string, options: WorkerProfileOptions): Worker
           },
         }),
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
+    ...(options.prefetchBuffer === undefined ? {} : { prefetchBuffer: options.prefetchBuffer }),
     ...cluster,
     claimLease: CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,

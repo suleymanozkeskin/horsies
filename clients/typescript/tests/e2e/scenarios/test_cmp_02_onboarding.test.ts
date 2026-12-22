@@ -15,6 +15,7 @@ import {
 } from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -22,6 +23,7 @@ import { MODES } from "./programs/common.ts";
 import {
   PHASE,
   PHASE_PROVISIONED,
+  MIGRATE_GATE,
   SERVICE_GATE,
   hostOf,
   installTenantRows,
@@ -164,6 +166,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
 
           await harness.liveWorkerId(app, second.pid);
           await ledger.openGate(url, SERVICE_GATE);
+          await ledger.openGate(url, MIGRATE_GATE);
           const end = await invariants.waitWorkflow(app, root, END_BOUND);
 
           // guarantee: D02p
@@ -522,6 +525,325 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             }
 
             await invariants.checkOrigin(app, taskRun, origin);
+          }
+
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 300_000);
+  }
+});
+
+async function waitWorkflowStatus(
+  app: import("../../../horsies/src/index.ts").Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  wanted: (status: import("../../../horsies/src/index.ts").WorkflowRunStatus) => boolean,
+  what: string,
+): Promise<void> {
+  await harness.waitUntil(
+    async () => {
+      const found = await app.state(run);
+
+      return found.kind === "FOUND" && wanted(found.value.state) ? true : undefined;
+    },
+    { bound: harness.STEP_BOUND, what },
+  );
+}
+
+async function waitEffects(url: string, effect: string, keys: ReadonlySet<string>, what: string): Promise<void> {
+  await harness.waitUntil(
+    async () => {
+      const applied = new Set((await ledger.effects(url)).filter((item) => item.effect === effect).map((item) => item.key));
+
+      return [...keys].every((key) => applied.has(key)) ? true : undefined;
+    },
+    { bound: harness.STEP_BOUND, what },
+  );
+}
+
+describe("CMP-02 pause and cancel at depth three", () => {
+  for (const mode of MODES) {
+    test(`cmp_02_a_pause_at_depth_three_parks_the_tree_and_its_running_steps_finish_while_paused [${mode}]`, async () => {
+      await harness.withScenario("cmp02_pause_depth3", async ({ url, workers }) => {
+        const prog = program(mode);
+        const tenant: Tenant = { tenantId: "t2", services: ["db", "cache"] };
+        const keys = new Set(["t2:db", "t2:cache"]);
+
+        await installTenantRows(url);
+        const worker = workers.start(`onboarding:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const started = await harness.whenRangeOpen(() => app.start(prog.onboardTenant, tenant));
+
+          assert.equal(started.kind, "STARTED");
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+
+          await helpers.waitBodyKeys(url, "schema", keys);
+          await helpers.waitBodyKeys(url, "seed", keys);
+
+          const provision = await helpers.childRun(app, root, 3, prog.provision, {
+            what: "the run of the child graph provision",
+          });
+
+          const services = new Map<string, DurableRunRef<any, any, any>>();
+
+          for (const name of tenant.services) {
+            services.set(name, await helpers.childRun(app, provision, `svc_${name}`, prog.configureService, {
+              what: `the run of svc_${name}`,
+            }));
+          }
+
+          await ledger.openGate(url, SERVICE_GATE);
+          await helpers.waitBodyKeys(url, "migrate_up", keys);
+          const migrates = new Map<string, GraphRunRef<any, any>>();
+
+          for (const [name, run] of services) {
+            migrates.set(name, await helpers.childRun(app, run, 4, prog.migrate, {
+              what: `the run of the migrate graph of ${name}`,
+            }));
+          }
+
+          const paused = await app.pause(root, { reason: "pause at depth 3" });
+
+          // guarantee: W4
+          assert.equal(paused.kind, "APPLIED");
+          await waitWorkflowStatus(
+            app, root,
+            (status) => status.kind === "PAUSED" && status.pauseReason === "OPERATOR",
+            "root paused",
+          );
+
+          for (const [label, run] of [["provision", provision], ...services, ...migrates] as const) {
+            await waitWorkflowStatus(
+              app, run,
+              (status) => status.kind === "PAUSED" && status.pauseReason === "PARENT",
+              `${label} paused by its parent`,
+            );
+          }
+
+          await ledger.openGate(url, MIGRATE_GATE);
+          await waitEffects(url, "migrate_up", keys, "migrate_up effects applied while paused");
+
+          for (const [name, run] of migrates) {
+            await harness.waitUntil(
+              async () => {
+                const found = await app.step(run, "migrate_up", prog.migrateUp);
+
+                return found.kind === "FOUND" && found.value.facts.state === "ENDED" ? true : undefined;
+              },
+              { bound: harness.STEP_BOUND, what: `the migrate_up node of ${name} ended while paused` },
+            );
+          }
+
+          // guarantee: G20
+          assert.ok(
+            !(await ledger.bodyStarts(url)).some((start) => start.body === "verify"),
+            "verify started while the tree was paused",
+          );
+          const state = await app.state(root);
+
+          assert.ok(
+            state.kind === "FOUND" && state.value.state.kind === "PAUSED" && state.value.state.pauseReason === "OPERATOR",
+            JSON.stringify(state),
+          );
+          const resumed = await app.resume(root, { reason: "resume at depth 3" });
+
+          assert.equal(resumed.kind, "APPLIED");
+          const rootEnd = await helpers.waitForEnd(app, root, { bound: END_BOUND });
+
+          assert.deepEqual(
+            rootEnd,
+            { kind: "COMPLETED", value: { tenantId: "t2", services: ["db", "cache"] } },
+            JSON.stringify(rootEnd),
+          );
+          const provisionEnd = await helpers.waitForEnd(app, provision, { bound: END_BOUND });
+
+          assert.deepEqual(
+            provisionEnd,
+            { kind: "COMPLETED", value: { tenantId: "t2", services: ["db", "cache"] } },
+            JSON.stringify(provisionEnd),
+          );
+          await invariants.checkWorkflowEnd(app, root, "COMPLETED", rootEnd);
+          await invariants.checkWorkflowEnd(app, provision, "COMPLETED", provisionEnd);
+
+          for (const name of tenant.services) {
+            const serviceEnd = await helpers.waitForEnd(app, helpersH.must(services.get(name), name), { bound: END_BOUND });
+
+            assert.deepEqual(
+              serviceEnd,
+              { kind: "COMPLETED", value: { tenantId: "t2", name, host: hostOf("t2") } },
+              JSON.stringify(serviceEnd),
+            );
+            const migrateEnd = await helpers.waitForEnd(app, helpersH.must(migrates.get(name), name), { bound: END_BOUND });
+
+            assert.deepEqual(migrateEnd, { kind: "COMPLETED", value: { tenantId: "t2", name } }, JSON.stringify(migrateEnd));
+          }
+
+          await invariants.checkEffectsOnce(url, {
+            validate: new Set(["t2"]), dns: new Set(["t2"]), schema: keys, seed: keys, migrate_up: keys,
+            verify: keys, smoke: new Set(["t2"]), notify: new Set(["t2"]),
+          });
+
+          const starts: Record<string, number> = {
+            [invariants.pairKey("validate", "t2")]: 1, [invariants.pairKey("dns", "t2")]: 1,
+            [invariants.pairKey("smoke", "t2")]: 1, [invariants.pairKey("notify", "t2")]: 1,
+          };
+
+          for (const key of keys) {
+            for (const body of ["schema", "seed", "migrate_up", "verify"]) {
+              starts[invariants.pairKey(body, key)] = 1;
+            }
+          }
+
+          await invariants.checkBodyStarts(url, starts);
+          await helpers.checkFreshAppReads(prog.definitions, url, [[root, rootEnd]]);
+          await invariants.checkNoStuckRun(app);
+          void worker;
+        });
+      });
+    }, 300_000);
+
+    test(`cmp_02_root_cancel_at_depth_three_during_the_drain_survives_a_kill_during_unwind [${mode}]`, async () => {
+      await harness.withScenario("cmp02_cancel_depth3", async ({ url, workers }) => {
+        const prog = program(mode);
+        const tenant: Tenant = { tenantId: "t3", services: ["db", "cache"] };
+        const keys = new Set(["t3:db", "t3:cache"]);
+
+        await installTenantRows(url);
+        const first = workers.start(`onboarding:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const killedWorker = await harness.liveWorkerId(app, first.pid);
+          const started = await harness.whenRangeOpen(() => app.start(prog.onboardTenant, tenant));
+
+          assert.equal(started.kind, "STARTED");
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+
+          await helpers.waitBodyKeys(url, "schema", keys);
+          await helpers.waitBodyKeys(url, "seed", keys);
+
+          const provision = await helpers.childRun(app, root, 3, prog.provision, {
+            what: "the run of the child graph provision",
+          });
+
+          const services = new Map<string, DurableRunRef<any, any, any>>();
+
+          for (const name of tenant.services) {
+            services.set(name, await helpers.childRun(app, provision, `svc_${name}`, prog.configureService, {
+              what: `the run of svc_${name}`,
+            }));
+          }
+
+          await ledger.openGate(url, SERVICE_GATE);
+          await helpers.waitBodyKeys(url, "migrate_up", keys);
+          const migrates = new Map<string, GraphRunRef<any, any>>();
+
+          for (const [name, run] of services) {
+            migrates.set(name, await helpers.childRun(app, run, 4, prog.migrate, {
+              what: `the run of the migrate graph of ${name}`,
+            }));
+          }
+
+          const cancelled = await app.cancel(root, {
+            runningSteps: "LET_RUNNING_STEPS_FINISH",
+            reason: "cancel at depth 3",
+          });
+
+          assert.equal(cancelled.kind, "APPLIED");
+
+          const ending = (status: import("../../../horsies/src/index.ts").WorkflowRunStatus): boolean =>
+            status.kind === "OPEN" && status.code === "ENDING";
+
+          await waitWorkflowStatus(app, root, ending, "root ENDING while the depth-3 work runs");
+
+          for (const [label, run] of [["provision", provision], ...services, ...migrates] as const) {
+            await waitWorkflowStatus(app, run, ending, `${label} ENDING by parent cancel before the kill`);
+          }
+
+          await first.killTree();
+          const second = workers.start(`onboarding:${mode}`, { name: "w2" });
+
+          await harness.liveWorkerId(app, second.pid);
+          await ledger.openGate(url, MIGRATE_GATE);
+          const rootEnd = await helpers.waitForEnd(app, root, { bound: END_BOUND });
+
+          assert.equal(rootEnd.kind, "NOT_COMPLETED", JSON.stringify(rootEnd));
+          await invariants.checkWorkflowNotCompleted(app, root, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+
+          for (const [name, run] of [["provision", provision], ...services, ...migrates] as const) {
+            const childEnd = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+            // guarantee: W3
+            assert.equal(childEnd.kind, "NOT_COMPLETED", `${name}: ${JSON.stringify(childEnd)}`);
+            await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_PARENT");
+          }
+
+          // guarantee: G9
+          assert.ok(
+            !(await ledger.bodyStarts(url)).some((start) => start.body === "verify"),
+            "verify started after the root cancel",
+          );
+          await invariants.checkEffectsOnce(url, {
+            validate: new Set(["t3"]), dns: new Set(["t3"]), schema: keys, seed: keys,
+          });
+
+          const starts: Record<string, number> = {
+            [invariants.pairKey("validate", "t3")]: 1, [invariants.pairKey("dns", "t3")]: 1,
+          };
+
+          for (const key of keys) {
+            for (const body of ["schema", "seed", "migrate_up"]) {
+              starts[invariants.pairKey(body, key)] = 1;
+            }
+          }
+
+          await invariants.checkBodyStarts(url, starts);
+
+          for (const run of [root, provision, ...services.values(), ...migrates.values()]) {
+            await invariants.checkLostWakeUps(app, run, killedWorker, { requireLoss: false });
+          }
+
+          let lostSteps = 0;
+
+          for (const [name, run] of migrates) {
+            const made = await invariants.stepRunId(app, run, "migrate_up", prog.migrateUp);
+
+            assert.notEqual(made, undefined, `the migrate_up node of ${name} made no run`);
+            const facts = await invariants.attempts(app, prog.migrateUp.ref(made as TaskRunId));
+
+            assert.equal(facts.length, 1, `${name}: ${JSON.stringify(facts)}`);
+            const ended = facts[0];
+
+            assert.ok(ended !== undefined && ended.kind === "ENDED", `${name}: ${JSON.stringify(facts)}`);
+
+            if (ended.kind === "ENDED" && ended.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && ended.end.code === "ATTEMPT_LOST_WITH_WORKER") {
+              assert.ok(invariants.isSameId(ended.worker, killedWorker), `${name}: ${JSON.stringify(ended)}`);
+              assert.equal(ended.end.endedBy, "RECOVERY", `${name}: ${JSON.stringify(ended)}`);
+              lostSteps += 1;
+            }
+          }
+
+          // guarantee: RR4
+          assert.equal(lostSteps, migrates.size, `the killed migrate_up attempts read ${String(lostSteps)} losses`);
+
+          for (const run of [root, provision, ...services.values(), ...migrates.values()]) {
+            const events = await invariants.history(app, run);
+
+            assert.ok(
+              !events.some((entry) => entry.event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT"),
+              `${run.id.toText()}: a run of the cancelled tree was quarantined`,
+            );
           }
 
           await invariants.checkNoStuckRun(app);

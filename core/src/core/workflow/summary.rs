@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use crate::core::codec::{check_json_text, object_members, JsonText, StrictJsonError};
 use crate::core::workflow::status::RunState;
@@ -73,7 +72,7 @@ impl SubWorkflowSummary {
             object_members(text).map_err(|_not_an_object| SummaryRefused::NotAnObject {
                 python_type: python_type_of_text(text),
             })?;
-        let status = match member(&members, "status").map(RawValue::get) {
+        let status = match member(&members, "status") {
             Some(status) if status.starts_with('"') => {
                 let status = string_of_checked(status);
                 RunState::try_from(status.as_str())
@@ -85,7 +84,7 @@ impl SubWorkflowSummary {
                 })
             }
         };
-        let error_summary = match member(&members, "error_summary").map(RawValue::get) {
+        let error_summary = match member(&members, "error_summary") {
             None | Some("null") => None,
             Some(summary) if summary.starts_with('"') => Some(string_of_checked(summary)),
             other => {
@@ -96,7 +95,7 @@ impl SubWorkflowSummary {
         };
         let output = match member(&members, "output") {
             None => None,
-            Some(output) if output.get() == "null" => None,
+            Some(output) if output == "null" => None,
             Some(output) => Some(JsonText::of_checked_part(output)),
         };
         Ok(Self {
@@ -112,7 +111,7 @@ impl SubWorkflowSummary {
 }
 
 /// The text of the member `key`, or `None` when the object has no such member. Pure.
-fn member<'a>(members: &[(String, &'a RawValue)], key: &str) -> Option<&'a RawValue> {
+fn member<'a>(members: &[(String, &'a str)], key: &str) -> Option<&'a str> {
     members
         .iter()
         .find(|(name, _value)| name.as_str() == key)
@@ -127,15 +126,12 @@ fn string_of_checked(text: &str) -> String {
 
 /// One count of a stored summary: a JSON integer from 0 to `i32::MAX`. Python refuses a missing, boolean,
 /// non-integer or negative count; the core also refuses one above the `i32` range of its count fields. Pure.
-fn stored_count(
-    members: &[(String, &RawValue)],
-    field: &'static str,
-) -> Result<i32, SummaryRefused> {
+fn stored_count(members: &[(String, &str)], field: &'static str) -> Result<i32, SummaryRefused> {
     let refused = |found: &str| SummaryRefused::BadCount {
         field,
         found: found.to_owned(),
     };
-    let Some(text) = member(members, field).map(RawValue::get) else {
+    let Some(text) = member(members, field) else {
         return Err(refused("None"));
     };
     let digits = text.strip_prefix('-').unwrap_or(text);

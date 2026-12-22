@@ -52,8 +52,15 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         );
     }
     let items: Vec<TokenTree> = body.stream().into_iter().collect();
+    let item_span = head.first().map_or(Span::call_site(), |token| token.span());
     let mut inner = items_with_denied_must_use(&items, BODY_FUNCTION);
-    inner.extend(quote::quote!(
+    inner.extend(quote::quote_spanned!(item_span=>
+        #[doc(hidden)]
+        const SITE_FILE: &'static str = ::core::file!();
+        #[doc(hidden)]
+        const SITE_LINE: u32 = ::core::line!();
+        #[doc(hidden)]
+        const SITE_COLUMN: u32 = ::core::column!();
         #[doc(hidden)]
         const TASK_ATTRIBUTE: () = ();
     ));

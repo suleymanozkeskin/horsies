@@ -27,7 +27,7 @@ from faults.runner.model import (
 )
 
 SUPPORTED_MANIFEST_VERSION: Final = 1
-_HARNESS_ROW_ID_RE: Final = re.compile(r'L\d+(?:[A-Z]|(?:-[a-zA-Z0-9]+)+)?')
+_HARNESS_ROW_ID_RE: Final = re.compile(r'[LB]\d+(?:[A-Z]|(?:-[a-zA-Z0-9]+)+)?')
 # The judge policy keys of a harness row (read by .github/scripts/group_verify.py
 # fault-plan): the verdict reasons of an INCONCLUSIVE on fast that a
 # default-bounds row declares, and the documented limit of a row whose AMBER passes.
@@ -114,8 +114,8 @@ def _validate_id_format(
         case RunnerKind.HARNESS_ROW:
             if _HARNESS_ROW_ID_RE.fullmatch(entry_id) is None:
                 return (
-                    f'{context}: harness-row id must be L<number>[A-Z] or '
-                    f'L<number>-<segment>..., got {entry_id!r}'
+                    f'{context}: harness-row id must be L<number> or B<number> '
+                    f'with optional suffix or segments, got {entry_id!r}'
                 )
         case RunnerKind.PYTEST:
             if '::' not in entry_id:

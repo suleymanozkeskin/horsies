@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, TypeI
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
+from horsies._sites import SourceSite, caller_site
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
@@ -201,6 +202,7 @@ class GraphBuildState:
         'nodes',
         'step_by_node_id',
         'node_targets',
+        'node_sites',
         'final_end',
     )
     builder_id: int
@@ -209,6 +211,7 @@ class GraphBuildState:
     nodes: list[BridgeDict]
     step_by_node_id: dict[str, int]
     node_targets: list[NodeTarget]
+    node_sites: dict[int, SourceSite | None]
     final_end: BridgeDict | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
@@ -218,6 +221,7 @@ class GraphBuildState:
         self.nodes = []
         self.step_by_node_id = {}
         self.node_targets = []
+        self.node_sites = {}
         self.final_end = None
 
     def _next_step_seq(self) -> int:
@@ -349,6 +353,7 @@ class GraphBuildState:
             input_val, task._run_limit
         )
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -403,6 +408,7 @@ class GraphBuildState:
             input_val, workflow._run_limit
         )
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -456,6 +462,7 @@ class GraphBuildState:
             raise HorsiesDefect('GraphBuilder', f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -484,6 +491,7 @@ class GraphBuildState:
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -499,6 +507,7 @@ class GraphBuildState:
     def add_join(self, node_id: str, join: Join) -> int:
         join_tree = self._compile_join_tree(join)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(

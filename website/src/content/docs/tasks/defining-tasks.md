@@ -266,7 +266,7 @@ The body takes the attempt and one input value and returns a `TaskResult`.
 
 - The input is a dataclass or another value type that horsies encodes. Its type and the result type are the contract of the task. horsies holds every stored value to them.
 - `Ok(value)` ends the run as completed with the value.
-- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code uses the characters `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that equals a built-in code, or `WORKFLOW_STOPPED`, is refused with `ERROR_CODE_RESERVED`.
+- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 
 The attempt gives the facts of this try:

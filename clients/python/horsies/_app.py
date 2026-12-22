@@ -54,6 +54,7 @@ from horsies.core.compile import (
     host_findings,
     host_problems_that_block,
 )
+from horsies._sites import SourceSite, caller_site
 from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
 from horsies.core.wire_fields import required_field
@@ -80,6 +81,7 @@ class Database:
         '_tcp_user_timeout',
         '_pooler_session_url',
         '_log_statements',
+        '_site',
     )
     _url: str
     _pool_size: int
@@ -88,6 +90,7 @@ class Database:
     _tcp_user_timeout: timedelta
     _pooler_session_url: str | None
     _log_statements: bool
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -107,6 +110,7 @@ class Database:
         self._tcp_user_timeout = tcp_user_timeout
         self._pooler_session_url = pooler_session_url
         self._log_statements = log_statements
+        self._site = caller_site()
 
 
 @final
@@ -146,17 +150,19 @@ class RelayWake:
 class AppDatabase:
     """A separate application database; caller transactions on it defer every call into its outbox table."""
 
-    __slots__ = ('_name', '_url', '_relay_wake', '_schema')
+    __slots__ = ('_name', '_url', '_relay_wake', '_schema', '_site')
     _name: str
     _url: str
     _relay_wake: RelayWake
     _schema: str
+    _site: SourceSite | None
 
     def __init__(self, name: str, *, url: str, relay_wake: RelayWake, schema: str = 'public') -> None:
         self._name = name
         self._url = url
         self._relay_wake = relay_wake
         self._schema = schema
+        self._site = caller_site()
 
 
 @final
@@ -171,6 +177,7 @@ class Cluster:
         '_batches_at_once',
         '_lock_entries_for_other_apps',
         '_cluster_cap',
+        '_site',
     )
     _stored_value_limit_bytes: int
     _repeat_records: timedelta
@@ -179,6 +186,7 @@ class Cluster:
     _batches_at_once: int
     _lock_entries_for_other_apps: int
     _cluster_cap: Cap
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -198,9 +206,11 @@ class Cluster:
         self._batches_at_once = batches_at_once
         self._lock_entries_for_other_apps = lock_entries_for_other_apps
         self._cluster_cap = cluster_cap
+        self._site = caller_site()
 
 
 _DEFAULT_CLUSTER: Final[Cluster] = Cluster()
+_DEFAULT_CLUSTER._site = None
 
 
 @final
@@ -361,6 +371,7 @@ class Worker:
         '_liveness_margin',
         '_shutdown_wait_limit',
         '_parent_cpu',
+        '_site',
     )
     _name: str
     _shared_async: SharedAsyncProcesses | None
@@ -376,6 +387,7 @@ class Worker:
     _liveness_margin: timedelta
     _shutdown_wait_limit: timedelta
     _parent_cpu: ParentCpu
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -409,17 +421,20 @@ class Worker:
         self._liveness_margin = liveness_margin
         self._shutdown_wait_limit = shutdown_wait_limit
         self._parent_cpu = parent_cpu
+        self._site = caller_site()
 
 
 @final
 class Scheduler:
     """In-process schedule runner; multiple schedulers never fire the same slot twice."""
 
-    __slots__ = ('_check_interval',)
+    __slots__ = ('_check_interval', '_site')
     _check_interval: timedelta
+    _site: SourceSite | None
 
     def __init__(self, *, check_interval: timedelta = _defaults.SCHEDULER_CHECK_INTERVAL) -> None:
         self._check_interval = check_interval
+        self._site = caller_site()
 
 
 class LogFormat(Enum):
@@ -442,10 +457,11 @@ class LogFormat(Enum):
 class Telemetry:
     """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export."""
 
-    __slots__ = ('_logs', '_metrics_port', '_otlp_trace_endpoint')
+    __slots__ = ('_logs', '_metrics_port', '_otlp_trace_endpoint', '_site')
     _logs: LogFormat
     _metrics_port: int | None
     _otlp_trace_endpoint: str | None
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -457,9 +473,11 @@ class Telemetry:
         self._logs = logs
         self._metrics_port = metrics_port
         self._otlp_trace_endpoint = otlp_trace_endpoint
+        self._site = caller_site()
 
 
 _DEFAULT_TELEMETRY: Final[Telemetry] = Telemetry()
+_DEFAULT_TELEMETRY._site = None
 
 
 class CodecRole(Enum):

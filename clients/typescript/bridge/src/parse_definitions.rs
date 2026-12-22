@@ -23,7 +23,7 @@ use horsies_core::check::{
     DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
     DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
-    RetryCodeDeclaration, ScannedCall,
+    RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -98,6 +98,39 @@ pub struct ParsedDefinitionsBundle {
     pub host_problems: Vec<ClientCheckProblem>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDto {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+fn convert_site(site: Option<SiteDto>) -> Result<DefinitionSite, String> {
+    let Some(site) = site else {
+        return Ok(DefinitionSite::NotCaptured);
+    };
+    let source = SourceLocation::new(&site.file, site.line, site.column)
+        .map_err(|err| format!("invalid source location: {err}"))?;
+    Ok(DefinitionSite::Captured(source))
+}
+
+fn convert_sites(
+    sites: Option<Vec<Option<SiteDto>>>,
+    expected: usize,
+) -> Result<Vec<DefinitionSite>, String> {
+    let Some(sites) = sites else {
+        return Ok(vec![DefinitionSite::NotCaptured; expected]);
+    };
+    if sites.len() != expected {
+        return Err(format!(
+            "a site list has {} sites for {expected} entries",
+            sites.len()
+        ));
+    }
+    sites.into_iter().map(convert_site).collect()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeclaredDefinitionsDto {
@@ -105,12 +138,22 @@ pub struct DeclaredDefinitionsDto {
     pub retention_classes: Vec<RetentionClassDto>,
     pub default_retention: Option<RetentionDto>,
     pub error_codes: Vec<String>,
+    #[serde(default)]
+    pub error_code_sites: Option<Vec<Option<SiteDto>>>,
     pub run_limits: Vec<RunLimitDto>,
     pub tasks: Vec<TaskDto>,
     pub workflows: Vec<WorkflowDto>,
+    #[serde(default)]
+    pub workflow_sites: Option<Vec<Option<SiteDto>>>,
+    #[serde(default)]
+    pub workflow_signal_sites: Option<Vec<Option<Vec<Option<SiteDto>>>>>,
+    #[serde(default)]
+    pub workflow_published_value_sites: Option<Vec<Option<Vec<Option<SiteDto>>>>>,
     pub workflow_versions: Vec<WorkflowVersionDto>,
     pub code_schedules: Vec<CodeScheduleDto>,
     pub cluster_settings: ClusterSettingsDto,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 /// A cap of running tasks, of a queue or of the cluster.
@@ -133,6 +176,8 @@ pub struct QueueDto {
     pub name: String,
     pub priority: WideNumber,
     pub cap: CapDto,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +194,8 @@ pub enum RetentionDto {
 pub struct RetentionClassDto {
     pub family: String,
     pub retention: RetentionDto,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +207,8 @@ pub struct RunLimitDto {
     pub when_full: String,
     pub key_field: Option<String>,
     pub scope: String,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -234,7 +283,13 @@ pub struct TaskDto {
     pub timeout_micros: WideNumber,
     pub retry: TaskRetryDto,
     pub declared_error_codes: Vec<String>,
+    #[serde(default)]
+    pub declared_error_code_sites: Option<Vec<Option<SiteDto>>>,
     pub published_value_names: Vec<String>,
+    #[serde(default)]
+    pub published_value_sites: Option<Vec<Option<SiteDto>>>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,6 +297,8 @@ pub struct TaskDto {
 pub struct SignalDto {
     pub name: String,
     pub buffer_limit: WideNumber,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +308,8 @@ pub struct WorkflowDto {
     pub form: String,
     pub signals: Vec<SignalDto>,
     pub published_value_names: Vec<String>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 /// The form of a workflow version, with what only that form carries.
@@ -282,6 +341,8 @@ pub struct WorkflowVersionDto {
     pub run_hooks: Vec<HookTargetDto>,
     pub step_definitions: Vec<WaitTargetDto>,
     pub signals: Vec<String>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,6 +379,8 @@ pub struct CodeScheduleDto {
     pub catch_up: WideNumber,
     /// UTF-8 JSON bytes of the schedule's stored plain input.
     pub input_utf8: String,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 /// `priority`: `null` for the priority of the task's queue.
@@ -349,6 +412,8 @@ pub struct ClusterSettingsDto {
     pub request_record_days: WideNumber,
     pub batches_at_once: WideNumber,
     pub lock_entries_for_other_apps: WideNumber,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,6 +436,8 @@ pub struct BlueprintDto {
     /// UTF-8 JSON text of the check input.
     pub check_input_utf8: String,
     pub blueprint_json: String,
+    #[serde(default)]
+    pub node_sites: BTreeMap<String, SiteDto>,
 }
 
 /// The typed subject of a host problem, as the wire carries it.
@@ -404,6 +471,8 @@ pub struct RecordUnionDto {
     pub subject: String,
     pub location: String,
     pub members: Vec<RecordMemberDto>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -445,7 +514,7 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         .record_unions
         .into_iter()
         .map(convert_record_union)
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let blueprints = dto
         .blueprints
         .into_iter()
@@ -482,11 +551,37 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
         .into_iter()
         .map(convert_task)
         .collect::<Result<Vec<_>, _>>()?;
-    let workflows = dto
-        .workflows
-        .into_iter()
-        .map(convert_workflow)
-        .collect::<Result<Vec<_>, _>>()?;
+    let workflow_sites = dto
+        .workflow_sites
+        .unwrap_or_else(|| vec![None; dto.workflows.len()]);
+    if workflow_sites.len() != dto.workflows.len() {
+        return Err(format!(
+            "workflow_sites has {} sites for {} workflows",
+            workflow_sites.len(),
+            dto.workflows.len()
+        ));
+    }
+    let workflow_signal_sites = dto.workflow_signal_sites.unwrap_or_default();
+    let workflow_published_sites = dto.workflow_published_value_sites.unwrap_or_default();
+    let mut workflows = Vec::with_capacity(dto.workflows.len());
+    for (index, workflow) in dto.workflows.into_iter().enumerate() {
+        let signal_sites = workflow_signal_sites
+            .get(index)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        let published_sites = workflow_published_sites
+            .get(index)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        workflows.push(convert_workflow(
+            workflow,
+            workflow_sites[index].clone(),
+            signal_sites,
+            published_sites,
+        )?);
+    }
     let workflow_versions = dto
         .workflow_versions
         .into_iter()
@@ -497,30 +592,33 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
         .into_iter()
         .map(convert_code_schedule)
         .collect::<Result<Vec<_>, _>>()?;
+    let error_code_sites = convert_sites(dto.error_code_sites, dto.error_codes.len())?;
     Ok(DeclaredDefinitions {
-        queues: dto.queues.into_iter().map(convert_queue).collect(),
+        queues: dto
+            .queues
+            .into_iter()
+            .map(convert_queue)
+            .collect::<Result<Vec<_>, _>>()?,
         retention_classes,
         default_retention: dto.default_retention.map(convert_retention),
         error_codes: dto
             .error_codes
             .into_iter()
-            .map(|code| DeclaredErrorCode {
-                code,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(error_code_sites)
+            .map(|(code, site)| DeclaredErrorCode { code, site })
             .collect(),
         run_limits,
         tasks,
         workflows,
         workflow_versions,
         code_schedules,
-        cluster_settings: convert_cluster_settings(dto.cluster_settings),
-        site: DefinitionSite::NotCaptured,
+        cluster_settings: convert_cluster_settings(dto.cluster_settings)?,
+        site: convert_site(dto.site)?,
     })
 }
 
-fn convert_queue(dto: QueueDto) -> DeclaredQueue {
-    DeclaredQueue {
+fn convert_queue(dto: QueueDto) -> Result<DeclaredQueue, String> {
+    Ok(DeclaredQueue {
         name: dto.name,
         priority: dto.priority.declared(),
         cap: match convert_cap(dto.cap) {
@@ -529,8 +627,8 @@ fn convert_queue(dto: QueueDto) -> DeclaredQueue {
                 DeclaredQueueCap::AtMost { limit, stripes }
             }
         },
-        site: DefinitionSite::NotCaptured,
-    }
+        site: convert_site(dto.site)?,
+    })
 }
 
 /// The cap of the wire, in the form of the cluster cap (a queue cap has the
@@ -564,7 +662,7 @@ fn convert_retention_class(dto: RetentionClassDto) -> Result<DeclaredRetentionCl
     Ok(DeclaredRetentionClass {
         family,
         retention: convert_retention(dto.retention),
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(dto.site)?,
     })
 }
 
@@ -582,7 +680,7 @@ fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
         when_full,
         key_field: dto.key_field,
         scope,
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(dto.site)?,
     })
 }
 
@@ -647,6 +745,12 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
         },
         TaskPlacementDto::DatabaseStep => DeclaredTaskPlacement::DatabaseStep,
     };
+    let error_code_sites = convert_sites(
+        dto.declared_error_code_sites,
+        dto.declared_error_codes.len(),
+    )?;
+    let published_sites =
+        convert_sites(dto.published_value_sites, dto.published_value_names.len())?;
     Ok(DeclaredTask {
         name: dto.name,
         placement,
@@ -655,20 +759,16 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
         declared_error_codes: dto
             .declared_error_codes
             .into_iter()
-            .map(|code| DeclaredErrorCode {
-                code,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(error_code_sites)
+            .map(|(code, site)| DeclaredErrorCode { code, site })
             .collect(),
         published_values: dto
             .published_value_names
             .into_iter()
-            .map(|name| DeclaredPublishedValue {
-                name,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(published_sites)
+            .map(|(name, site)| DeclaredPublishedValue { name, site })
             .collect(),
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(dto.site)?,
     })
 }
 
@@ -741,28 +841,44 @@ fn convert_retry_code(dto: RetryCodeDto) -> Result<RetryCodeDeclaration, String>
     }
 }
 
-fn convert_workflow(dto: WorkflowDto) -> Result<DeclaredWorkflow, String> {
+fn convert_workflow(
+    dto: WorkflowDto,
+    site: Option<SiteDto>,
+    signal_sites: Vec<Option<SiteDto>>,
+    published_sites: Vec<Option<SiteDto>>,
+) -> Result<DeclaredWorkflow, String> {
+    if !signal_sites.is_empty() && signal_sites.len() != dto.signals.len() {
+        return Err(format!(
+            "a workflow has {} signal sites for {} signals",
+            signal_sites.len(),
+            dto.signals.len()
+        ));
+    }
+    let signals = dto
+        .signals
+        .into_iter()
+        .enumerate()
+        .map(|(index, signal)| {
+            let aligned = signal_sites.get(index).cloned().flatten();
+            Ok(DeclaredSignal {
+                name: signal.name,
+                buffer_limit: signal.buffer_limit.declared(),
+                site: convert_site(aligned.or(signal.site))?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let published_sites = convert_sites(Some(published_sites), dto.published_value_names.len())?;
     Ok(DeclaredWorkflow {
         name: dto.name,
         form: parse_workflow_form(&dto.form)?,
-        signals: dto
-            .signals
-            .into_iter()
-            .map(|signal| DeclaredSignal {
-                name: signal.name,
-                buffer_limit: signal.buffer_limit.declared(),
-                site: DefinitionSite::NotCaptured,
-            })
-            .collect(),
+        signals,
         published_values: dto
             .published_value_names
             .into_iter()
-            .map(|name| DeclaredPublishedValue {
-                name,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(published_sites)
+            .map(|(name, site)| DeclaredPublishedValue { name, site })
             .collect(),
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(site.or(dto.site))?,
     })
 }
 
@@ -804,7 +920,7 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowV
         run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),
         step_definitions: convert_wait_targets(dto.step_definitions),
         signals: dto.signals,
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(dto.site)?,
     })
 }
 
@@ -871,12 +987,12 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
         time_zone: dto.time_zone,
         catch_up: dto.catch_up.declared(),
         input: dto.input_utf8.into_bytes(),
-        site: DefinitionSite::NotCaptured,
+        site: convert_site(dto.site)?,
     })
 }
 
-fn convert_record_union(dto: RecordUnionDto) -> RecordUnionDeclaration {
-    RecordUnionDeclaration {
+fn convert_record_union(dto: RecordUnionDto) -> Result<RecordUnionDeclaration, String> {
+    Ok(RecordUnionDeclaration {
         subject: dto.subject,
         location: dto.location,
         members: dto
@@ -896,12 +1012,12 @@ fn convert_record_union(dto: RecordUnionDto) -> RecordUnionDeclaration {
                     .collect(),
             })
             .collect(),
-        site: DefinitionSite::NotCaptured,
-    }
+        site: convert_site(dto.site)?,
+    })
 }
 
-fn convert_cluster_settings(dto: ClusterSettingsDto) -> DeclaredClusterSettings {
-    DeclaredClusterSettings {
+fn convert_cluster_settings(dto: ClusterSettingsDto) -> Result<DeclaredClusterSettings, String> {
+    Ok(DeclaredClusterSettings {
         stored_value_limit: dto.stored_value_limit.declared(),
         cluster_cap: convert_cap(dto.cluster_cap),
         worker_snapshot_days: dto.worker_snapshot_days.declared(),
@@ -909,8 +1025,8 @@ fn convert_cluster_settings(dto: ClusterSettingsDto) -> DeclaredClusterSettings 
         request_record_days: dto.request_record_days.declared(),
         batches_at_once: dto.batches_at_once.declared(),
         lock_entries_for_other_apps: dto.lock_entries_for_other_apps.declared(),
-        site: DefinitionSite::NotCaptured,
-    }
+        site: convert_site(dto.site)?,
+    })
 }
 
 fn convert_body_scan(dto: BodyScanDto) -> Result<DurableBodyScan, String> {
@@ -952,12 +1068,19 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
             dto.workflow_name
         )
     })?;
+    let mut node_sites = BTreeMap::new();
+    for (key, site) in dto.node_sites {
+        let step_seq: i32 = key
+            .parse()
+            .map_err(|_| format!("a node site key is not an int: {key:?}"))?;
+        let _ = node_sites.insert(step_seq, convert_site(Some(site))?);
+    }
     Ok(BuiltBlueprint {
         workflow_name: dto.workflow_name,
         version,
         check_input: dto.check_input_utf8.into_bytes(),
         blueprint,
-        node_sites: BTreeMap::new(),
+        node_sites,
     })
 }
 

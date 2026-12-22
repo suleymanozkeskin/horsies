@@ -19,7 +19,7 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::price_watch::{
     self as watch, PERSIST_GATE, QUOTE, QUOTE_COUNT, QuotesDone, WATCH, WatchIn, quote_gate,
 };
-use horsies_e2e::programs::web_ui::{self as obs, Go, WorkOut};
+use horsies_e2e::programs::web_ui::{self as obs, Go, WorkIn, WorkOut};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use serde_json::{Value, json};
 
@@ -59,12 +59,8 @@ fn task_uuid(id: &TaskRunId) -> uuid::Uuid {
 }
 
 fn workflow_id_of_json(text: &str) -> WorkflowRunId {
-    let raw = uuid::Uuid::parse_str(text).unwrap_or_else(|cause| panic!("{text:?}: {cause}"));
-    WorkflowRunIdText(raw)
-        .to_text()
-        .unwrap_or_else(|cause| panic!("workflow run id text: {cause}"))
-        .parse::<WorkflowRunId>()
-        .unwrap_or_else(|cause| panic!("workflow run id: {cause}"))
+    text.parse::<WorkflowRunId>()
+        .unwrap_or_else(|cause| panic!("workflow run id {text:?}: {cause}"))
 }
 
 fn web_state_name(state: &WorkflowRunStatus) -> &'static str {
@@ -329,12 +325,19 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(false);
     let label = "obs04-order-1";
-    let started = when_range_open(async || app.start(obs::graph_call(label)).await).await;
+    let started = when_range_open(async || {
+        app.start(obs::graph_call(WorkIn {
+            label: label.to_owned(),
+        }))
+        .await
+    })
+    .await;
     let run = match started {
         StartOutcome::Started(started) => started.run,
         other => panic!("start obs04_graph: {other:?}"),
     };
     let run_uuid = workflow_uuid(run.id()).to_string();
+    let run_text = run.id().to_string();
 
     let active = wait_until(
         async || {
@@ -612,23 +615,29 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         .collect();
     // guarantee: O17
     assert!(
-        listed_flow_ids.contains(&run_uuid.as_str()),
+        listed_flow_ids.contains(&run_text.as_str()),
         "{listed_flow_ids:?}"
     );
 
-    let bad_started = when_range_open(async || app.start(obs::bad_call("obs04-bad")).await).await;
+    let bad_started = when_range_open(async || {
+        app.start(obs::bad_call(WorkIn {
+            label: "obs04-bad".to_owned(),
+        }))
+        .await
+    })
+    .await;
     let bad_run = match bad_started {
         StartOutcome::Started(started) => started.run,
         other => panic!("start obs04_bad: {other:?}"),
     };
-    let bad_uuid = workflow_uuid(bad_run.id()).to_string();
+    let bad_text = bad_run.id().to_string();
     let held = wait_until(
         async || {
             let page = try_get_json(&web, "/api/quarantines").await?;
             page["entries"]
                 .as_array()?
                 .iter()
-                .find(|entry| entry["workflow_run_id"].as_str() == Some(bad_uuid.as_str()))
+                .find(|entry| entry["workflow_run_id"].as_str() == Some(bad_text.as_str()))
                 .cloned()
         },
         STEP_BOUND,
@@ -678,7 +687,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         })
         .collect();
     // guarantee: O17
-    assert!(!after_ids.contains(&bad_uuid.as_str()), "{after_ids:?}");
+    assert!(!after_ids.contains(&bad_text.as_str()), "{after_ids:?}");
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

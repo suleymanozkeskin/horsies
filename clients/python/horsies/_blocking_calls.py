@@ -288,14 +288,14 @@ def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
     if isinstance(cast('object', task), DatabaseStepTask):
         return '(unknown)'
     # SAFETY: `_execution` holds the resolved queue of the task definition; no public property exposes it.
-    return task._execution.queue.name  # pyright: ignore[reportPrivateUsage]
+    return task._execution.queue.name
 
 
 def _queue_name_for_batch(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> str:
     if not items:
         return _queue_name_for_task(task, None)
     # SAFETY: `_queue` holds the optional queue override of a send item.
-    names = {_queue_name_for_task(task, item._queue) for item in items}  # pyright: ignore[reportPrivateUsage]
+    names = {_queue_name_for_task(task, item._queue) for item in items}
     return next(iter(names)) if len(names) == 1 else '(unknown)'
 
 
@@ -336,6 +336,17 @@ def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
         w.name: (RunForm.GRAPH if isinstance(w, _Graph) else RunForm.DURABLE_FUNCTION)
         for w in definitions._workflows
     }
+
+
+def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
+    """The declared step limit of each durable function version: `(name, version, max_steps_per_segment)`."""
+    from horsies._definitions import DurableFunction as _DurableFunction
+
+    return [
+        (w.name, w.version, w._max_steps_per_segment)
+        for w in definitions._workflows
+        if isinstance(w, _DurableFunction)
+    ]
 
 
 def _repeat_verb(maybe: object) -> WriteVerb:
@@ -714,9 +725,10 @@ class Horsies(NoWaitApp):
         self._schedules = Schedules(wire)
         self._queues = Queues(wire)
         forms = _workflow_forms(definitions)
+        segment_limits = _workflow_segment_limits(definitions)
         self._limits = Limits(wire, forms)
         self._feed = Feed(wire)
-        self._ops = Ops(wire, worker, self._notice_handlers, forms)
+        self._ops = Ops(wire, worker, self._notice_handlers, forms, segment_limits)
 
     @staticmethod
     def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
@@ -1951,7 +1963,7 @@ class Ops:
     """Operator, deployment and monitoring calls."""
 
 
-    __slots__ = ('_core', '_worker', '_notice_handlers', '_forms')
+    __slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
 
     def __init__(
         self,
@@ -1959,11 +1971,13 @@ class Ops:
         worker: Worker | None,
         notice_handlers: list[tuple[str, Callable[[object], None]]],
         forms: Mapping[str, RunForm],
+        segment_limits: list[tuple[str, int, int]],
     ) -> None:
         self._core = core_client
         self._worker = worker
         self._notice_handlers = notice_handlers
         self._forms = forms
+        self._segment_limits = segment_limits
 
     def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
@@ -2040,7 +2054,7 @@ class Ops:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only)."""
         from horsies.core.web import AsgiWebUi
 
-        return AsgiWebUi(self._core.client, allow_commands=allow_commands)
+        return AsgiWebUi(self._core.client, allow_commands=allow_commands, segment_limits=self._segment_limits)
 
 
 

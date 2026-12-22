@@ -1,10 +1,15 @@
 //! A JSON value kept as the text that it was read or written with.
 
 use serde::de::{DeserializeOwned, Error as _};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use super::strict_read::{check_json_text, StrictJsonError};
+
+/// The struct name and field name that `serde_json` writes as the raw text of
+/// one JSON value (`serde_json::raw::TOKEN`).
+const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// A JSON value as the text that it was read or written with: a value that
 /// user code built, such as the output of a child workflow.
@@ -19,15 +24,19 @@ use super::strict_read::{check_json_text, StrictJsonError};
 /// no repeated key, no non-finite number. Two values are equal when they are
 /// the same text.
 #[derive(Debug, Clone)]
-pub struct JsonText(Box<RawValue>);
+pub struct JsonText(Box<str>);
 
 impl JsonText {
     /// The value of the JSON text `text`, without the whitespace around it.
     ///
+    /// The strict read rule is the only reader of the text: its bytes are kept
+    /// as checked, so an object key that names a serde_json private token stays
+    /// an ordinary key.
+    ///
     /// Errors: the refusal of the strict read rule. Pure.
     pub fn parse(text: &str) -> Result<Self, StrictJsonError> {
         check_json_text(text)?;
-        Ok(Self(raw_value_of_checked(text)))
+        Ok(Self(trimmed(text).into()))
     }
 
     /// The text of `value`, written by the core's strict writer
@@ -52,13 +61,13 @@ impl JsonText {
 
     /// A member or an element of a text that passed the strict read rule:
     /// the part passes the rule too. Pure.
-    pub(crate) fn of_checked_part(part: &RawValue) -> Self {
-        Self(part.to_owned())
+    pub(crate) fn of_checked_part(part: &str) -> Self {
+        Self(part.into())
     }
 
     /// The text of the value.
     pub fn get(&self) -> &str {
-        self.0.get()
+        &self.0
     }
 
     /// Decode the value as `T` from its text. The strict read rule bounds the
@@ -100,10 +109,12 @@ impl std::fmt::Display for JsonText {
     }
 }
 
-/// Writes the text as it is.
+/// Writes the text as it is, as the raw JSON value it holds.
 impl Serialize for JsonText {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        let mut raw = serializer.serialize_struct(RAW_VALUE_TOKEN, 1)?;
+        raw.serialize_field(RAW_VALUE_TOKEN, &self.0)?;
+        raw.end()
     }
 }
 
@@ -116,24 +127,13 @@ impl<'de> Deserialize<'de> for JsonText {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = Box::<RawValue>::deserialize(deserializer)?;
         check_json_text(raw.get()).map_err(D::Error::custom)?;
-        Ok(Self(raw))
+        Ok(Self(trimmed(raw.get()).into()))
     }
 }
 
-/// The raw value of a text that passed the strict read rule. Its depth is
-/// bounded, so serde_json's own recursion limit is off.
-///
-/// Panics: when serde_json does not read the text as one value, a defect of
-/// one of the two readers.
-fn raw_value_of_checked(text: &str) -> Box<RawValue> {
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    deserializer.disable_recursion_limit();
-    let raw = Box::<RawValue>::deserialize(&mut deserializer)
-        .expect("a text that passed the strict read rule reads as one JSON value");
-    deserializer
-        .end()
-        .expect("a text that passed the strict read rule holds one JSON value");
-    raw
+/// `text` without the JSON whitespace around it. Pure.
+fn trimmed(text: &str) -> &str {
+    text.trim_matches([' ', '\t', '\n', '\r'])
 }
 
 #[cfg(test)]
@@ -187,6 +187,17 @@ mod tests {
             JsonText::of(&deep),
             Err(JsonTextRefused::NotStrictJson(_))
         ));
+    }
+
+    #[test]
+    fn a_strict_value_whose_object_key_names_a_serde_json_private_token_reads() {
+        let text = concat!(
+            r#"{"euue":{"__buintin_ta*+s,EdSSSSSde":{"$serde_json::private::RawValue":"RUN_EXPIRED"},"#,
+            r#""ook*************ode__nds":86400.0},"message":"pausoped_w"}"#
+        );
+        let value = JsonText::parse(text).expect("strict JSON reads as one value");
+        assert_eq!(value.get(), text);
+        assert_eq!(serde_json::to_string(&value).unwrap(), text);
     }
 
     #[test]

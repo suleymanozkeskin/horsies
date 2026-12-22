@@ -75,7 +75,7 @@ body = "a builder from the input of the run to GraphEnd[T]"
 capability = ["DEF-2"]
 required = ["code"]
 form = "Python: a subclass of horsies.Error with the class keyword `code` (a frozen dataclass); TypeScript: defineError; Rust: #[derive(HorsiesError)]"
-inputs = [{ name = "code", type = "text", bound = "A-Z, 0-9, _; 1..64 bytes; not a built-in code, an outcome kind (OutcomeKind) or a reason code (ReasonCode): ERROR_CODE_RESERVED, refused at the definition" }]
+inputs = [{ name = "code", type = "text", bound = "A-Z first, then A-Z, 0-9, _; 1..64 bytes; not a built-in code, WORKFLOW_STOPPED, an outcome kind (OutcomeKind), a reason name or a reason code (ReasonCode): ERROR_CODE_RESERVED, refused at the definition" }]
 decision = "A Python declared error is a subclass of horsies.Error (replacing @horsies.error); TaskResult[T, E] bounds E to horsies.Error; Retry.on takes only declared errors and built-in codes. The code is the class keyword `code=` (explicit, so a rename of the class never changes a stored code)"
 
 [definition.signal]

@@ -17,16 +17,13 @@
 //!
 //! Does no I/O and logs nothing.
 
-use std::collections::HashMap;
 use std::fmt;
-
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
-use serde_json::value::RawValue;
 
 use super::{
     Backoff, DelayCap, RetryRule, MAX_JITTER_PERCENT, MAX_RETRY_ATTEMPTS,
     MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
 };
+use crate::core::codec::{array_items, object_members};
 use crate::core::task::error::check_error_code_text;
 
 /// `max_retries` of a stored policy that leaves the key out.
@@ -81,8 +78,14 @@ pub(super) enum PolicyRead {
 /// string is UTF-8. Each read below decodes a part of that text, so none of
 /// them can fail; a failed one is a defect and panics. Pure.
 pub(super) fn read_retry_policy(options_text: &str) -> PolicyRead {
-    let options: RawMembers<'_> = serde_json::from_str(options_text)
-        .expect("a text that reads as a JSON object parses with its members kept raw");
+    let options = match RawMembers::parse(options_text) {
+        Ok(options) => options,
+        Err(error) => {
+            return PolicyRead::Refused {
+                detail: format!("the stored options do not read as an object: {error}"),
+            };
+        }
+    };
     let Some(raw) = options.get("retry_policy") else {
         return PolicyRead::Absent;
     };
@@ -103,9 +106,15 @@ pub(super) fn read_retry_policy(options_text: &str) -> PolicyRead {
 }
 
 /// Validate a policy object: the fields first, then the model validators.
-fn policy_from_object(raw: &RawValue) -> PolicyRead {
-    let members: RawMembers<'_> = serde_json::from_str(raw.get())
-        .expect("a raw JSON object parses with its members kept raw");
+fn policy_from_object(raw: &str) -> PolicyRead {
+    let members = match RawMembers::parse(raw) {
+        Ok(members) => members,
+        Err(error) => {
+            return PolicyRead::Refused {
+                detail: format!("the stored retry policy does not read as an object: {error}"),
+            };
+        }
+    };
     let fields = match read_fields(&members) {
         Ok(fields) => fields,
         Err(entries) => {
@@ -129,54 +138,21 @@ fn policy_from_object(raw: &RawValue) -> PolicyRead {
 /// The members of a JSON object, each value as its raw text. A key is kept
 /// once, at its first place, with its last value.
 pub(super) struct RawMembers<'a> {
-    members: Vec<(String, &'a RawValue)>,
+    members: Vec<(String, &'a str)>,
 }
 
 impl<'a> RawMembers<'a> {
-    pub(super) fn get(&self, key: &str) -> Option<&'a RawValue> {
+    pub(super) fn parse(text: &'a str) -> Result<Self, crate::core::codec::StrictJsonError> {
+        Ok(RawMembers {
+            members: object_members(text)?,
+        })
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&'a str> {
         self.members
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| *value)
-    }
-}
-
-impl<'de> Deserialize<'de> for RawMembers<'de> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_map(RawMembersVisitor)
-    }
-}
-
-struct RawMembersVisitor;
-
-impl<'de> Visitor<'de> for RawMembersVisitor {
-    type Value = RawMembers<'de>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object")
-    }
-
-    /// One pass over the members; the text bounds their count.
-    fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut members: Vec<(String, &'de RawValue)> = Vec::new();
-        let mut places: HashMap<String, usize> = HashMap::new();
-        while let Some(key) = access.next_key::<String>()? {
-            let value: &'de RawValue = access.next_value()?;
-            match places.get(&key) {
-                Some(&place) => members[place].1 = value,
-                None => {
-                    places.insert(key.clone(), members.len());
-                    members.push((key, value));
-                }
-            }
-        }
-        Ok(RawMembers { members })
     }
 }
 
@@ -199,7 +175,7 @@ pub(super) enum PythonValue<'a> {
     Int(JsonInt),
     Float,
     Str(String),
-    List(Vec<&'a RawValue>),
+    List(Vec<&'a str>),
     Dict,
 }
 
@@ -220,18 +196,17 @@ impl PythonValue<'_> {
 
 /// The value that a raw JSON text holds. The first byte names the kind; a
 /// number is an int when its text has no `.`, `e` or `E`.
-pub(super) fn python_value(raw: &RawValue) -> PythonValue<'_> {
-    let text = raw.get();
+pub(super) fn python_value(text: &str) -> PythonValue<'_> {
     match text.as_bytes().first() {
         Some(b'n') => PythonValue::None,
         Some(b't') => PythonValue::Bool(true),
         Some(b'f') => PythonValue::Bool(false),
         Some(b'"') => PythonValue::Str(
-            serde_json::from_str(text).expect("a raw JSON string decodes as it did in the options"),
+            serde_json::from_str(text).expect("a checked JSON string decodes as its text"),
         ),
-        Some(b'[') => PythonValue::List(
-            serde_json::from_str(text).expect("a raw JSON array parses with its items kept raw"),
-        ),
+        Some(b'[') => {
+            PythonValue::List(array_items(text).expect("a checked JSON array has its item text"))
+        }
         Some(b'{') => PythonValue::Dict,
         Some(b'-' | b'0'..=b'9') => {
             match text.bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E')) {
@@ -581,7 +556,7 @@ fn bounded_u64(value: &PythonValue<'_>, minimum: u64, maximum: u64) -> Result<u6
 }
 
 /// `max_retries`: an int from 1 to [`MAX_RETRY_ATTEMPTS`].
-fn read_max_retries(raw: Option<&RawValue>) -> Result<u32, Vec<Entry>> {
+fn read_max_retries(raw: Option<&str>) -> Result<u32, Vec<Entry>> {
     match raw {
         None => Ok(DEFAULT_POLICY_MAX_RETRIES),
         Some(raw) => bounded_int(
@@ -595,7 +570,7 @@ fn read_max_retries(raw: Option<&RawValue>) -> Result<u32, Vec<Entry>> {
 
 /// `intervals_micros`: a list of 1 to [`MAX_POLICY_INTERVALS`] ints, each from
 /// [`MIN_RETRY_INTERVAL_MICROS`] (1 s) to [`MAX_RETRY_DURATION_MICROS`].
-fn read_intervals(raw: Option<&RawValue>) -> Result<Vec<u64>, Vec<Entry>> {
+fn read_intervals(raw: Option<&str>) -> Result<Vec<u64>, Vec<Entry>> {
     let items = match raw.map(python_value) {
         None => return Ok(DEFAULT_POLICY_INTERVALS_MICROS.to_vec()),
         Some(PythonValue::List(items)) => items,
@@ -653,7 +628,7 @@ fn list_or_entries<T>(
 }
 
 /// `backoff_strategy`: the text `fixed` or `exponential`.
-fn read_backoff(raw: Option<&RawValue>) -> Result<Backoff, Vec<Entry>> {
+fn read_backoff(raw: Option<&str>) -> Result<Backoff, Vec<Entry>> {
     match raw.map(python_value) {
         None => Ok(Backoff::Fixed),
         Some(PythonValue::Str(text)) => match text.as_str() {
@@ -679,7 +654,7 @@ fn read_backoff(raw: Option<&RawValue>) -> Result<Backoff, Vec<Entry>> {
 }
 
 /// `jitter_percent`: a strict int from `0` to [`MAX_JITTER_PERCENT`] (`100`).
-fn read_jitter_percent(raw: Option<&RawValue>) -> Result<u8, Vec<Entry>> {
+fn read_jitter_percent(raw: Option<&str>) -> Result<u8, Vec<Entry>> {
     match raw {
         None => Ok(DEFAULT_POLICY_JITTER_PERCENT),
         Some(raw) => bounded_u64(&python_value(raw), 0, u64::from(MAX_JITTER_PERCENT))
@@ -689,7 +664,7 @@ fn read_jitter_percent(raw: Option<&RawValue>) -> Result<u8, Vec<Entry>> {
 }
 
 /// `max_delay_micros`: `null`, or an int from 1 with no upper bound.
-fn read_delay_cap(raw: Option<&RawValue>) -> Result<DelayCap, Vec<Entry>> {
+fn read_delay_cap(raw: Option<&str>) -> Result<DelayCap, Vec<Entry>> {
     let value = match raw.map(python_value) {
         None | Some(PythonValue::None) => return Ok(DelayCap::Uncapped),
         Some(value) => value,
@@ -705,7 +680,7 @@ fn read_delay_cap(raw: Option<&RawValue>) -> Result<DelayCap, Vec<Entry>> {
 /// item that is not a text fails each member of `Union[str,
 /// BuiltInTaskCode]`: one entry for `str`, one per built-in code family (a
 /// stored value is never an enum instance). The text bounds the item count.
-fn read_codes(raw: Option<&RawValue>) -> Result<Vec<String>, Vec<Entry>> {
+fn read_codes(raw: Option<&str>) -> Result<Vec<String>, Vec<Entry>> {
     let items = match raw.map(python_value) {
         None => return Err(vec![Entry::at("retry_for", EntryError::Missing)]),
         Some(PythonValue::List(items)) => items,

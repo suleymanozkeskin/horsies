@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, KeyedStartOutcome, KeyedStartReason,
-    SendOutcome, SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason,
-    SignalOrStartTransient, StartKeyedTransient, StartOutcome, StartReason, StartTransient,
+    BatchSendOutcome, BatchStartOutcome, BatchStartReason, Client, Config, Database, Definitions,
+    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedStartOutcome,
+    KeyedStartReason, SendBatchKeyedTransient, SendOutcome, SendReason, SendTransient,
+    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartBatchKeyedTransient,
+    StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason, StartTransient,
     WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
@@ -779,6 +781,45 @@ impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
             | SignalOrStartOutcome::StartedWithSignal(_)
             | SignalOrStartOutcome::KeyConflict(_)
             | SignalOrStartOutcome::MaybeSignaledOrStarted(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchSendOutcome<R, KeyedBatchSendReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchSendOutcome::NotSent(KeyedBatchSendReason::TransientError(reason)) => {
+                reason.code == SendBatchKeyedTransient::IdRangeNotOpen
+            }
+            BatchSendOutcome::NotSent(_)
+            | BatchSendOutcome::BatchSent(_)
+            | BatchSendOutcome::MaybeBatchSent(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchStartOutcome<R, BatchStartReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchStartOutcome::NotStarted(BatchStartReason::TransientError(reason)) => {
+                reason.code == StartBatchTransient::IdRangeNotOpen
+            }
+            BatchStartOutcome::NotStarted(_)
+            | BatchStartOutcome::BatchStarted(_)
+            | BatchStartOutcome::MaybeBatchStarted(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchStartOutcome<R, KeyedBatchStartReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchStartOutcome::NotStarted(KeyedBatchStartReason::TransientError(reason)) => {
+                reason.code == StartBatchKeyedTransient::IdRangeNotOpen
+            }
+            BatchStartOutcome::NotStarted(_)
+            | BatchStartOutcome::BatchStarted(_)
+            | BatchStartOutcome::MaybeBatchStarted(_) => false,
         }
     }
 }

@@ -11,7 +11,7 @@ A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error en
 
 ## The Code Type
 
-Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
+Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
 
 ```rust
 use horsies::HorsiesError;
@@ -30,8 +30,9 @@ These are compile errors:
 
 - a variant without `#[horsies(code = "CODE")]`;
 - a code that is not `A-Z` first, then `A-Z`, `0-9` or `_`, or a code longer than 64 bytes;
-- two variants with one code;
-- a code with the name of an outcome or a reason of horsies.
+- two variants with one code.
+
+A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`.
 
 For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `HorsiesError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
 

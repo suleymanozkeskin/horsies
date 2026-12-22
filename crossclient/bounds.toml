@@ -877,6 +877,13 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[structural]]
+language = "python"
+file = "clients/python/horsies/_sites.py"
+scopes = ["caller_site"]
+values = [2]
+reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
+
+[[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/body_end.ts"
 scopes = ["reasonExtraDataText", "endedAtMicros"]
@@ -922,8 +929,8 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/horsies/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5, 6, 7, 64]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 7, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
+values = [2, 3, 4, 5, 6, 64]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
 
 [[structural]]
 language = "python"

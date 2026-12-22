@@ -1124,11 +1124,11 @@ cell = "worker-fails-closed/exit-codes"
 guarantee = "worker-fails-closed"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact worker::liveness::tests::a_schema_stop_has_its_own_self_stopped_by_schema_exit_code"
+id = "horsies-core --exact worker::run_end::tests::worker_exit_codes_match_public_contract"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "Replaces retired release-line exit code 82 test: 0.9.0 uses SCHEMA_STOPPED_EXIT_CODE (7)."
+note = "0.9.0 has no schema-stop exit code: a schema stop answers the schema refusal (DeployError, exit 3). This test pins the closed worker exit-code table with DEPLOYMENT_PROBLEM (3) and no code 7."
 
 [[entry]]
 cell = "worker-fails-closed/exit-codes"
@@ -3536,11 +3536,11 @@ note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 
 cell = "sync-replication-no-loss/under-load"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "B1"
-requires = ["docker-toxiproxy", "profile=default-bounds"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row B1 (lab host) not built yet"
+note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call deadline 1 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
 
 [[entry]]
 cell = "async-failover-loss-bounded/negative"
@@ -3996,11 +3996,11 @@ note = "Revoked CREATE and database clock past the leaf horizon (test_l12_partit
 cell = "partition-coverage/days"
 guarantee = "partition-coverage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "B6"
-requires = ["docker-toxiproxy", "profile=default-bounds"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row B6 (lab host) not built yet"
+note = "libfaketime steps PostgreSQL across UTC leaf boundaries, close skew and retention drop horizons with daily and two-day classes (test_partition_lifetimes.py): proves schedule fires across a boundary are unique, deterministic and never lost or doubled, a due fire in a range held closed defers then fires once after coverage opens the range, a range with an open graph run and open child is not closed or dropped while a closed class range drops and its rows disappear, and the held run completes once with workers alive"
 
 [[entry]]
 cell = "retention-horizons/key-after-history"

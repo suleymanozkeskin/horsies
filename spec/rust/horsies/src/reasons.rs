@@ -726,9 +726,10 @@ impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 /// follows the key: `SameCallAgain` when the call had a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat`
 /// when it had none. A command, a schedule create and a schedule fire have no key.
 ///
-/// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key, a command, a schedule
-/// write) or [`RepairBySameCall`] (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a
-/// maybe with `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
+/// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key), [`RepairByCallingAgain`]
+/// (`OnlyAsRepeat`: a command, a schedule create, a schedule fire; the same call again) or [`RepairBySameCall`]
+/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a maybe with
+/// `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
 // The marker `K` types repeat per maybe kind; a keyed maybe has no repeat.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -740,22 +741,28 @@ pub struct LostReply<K = RepairByRepeat> {
 }
 
 /// The marker of a lost write with no key (`OnlyAsRepeat`). `app.repeat(maybe)` repairs the maybe of a send, a batch
-/// send, a start, a batch start, a signal and a rerun, with the same run id. A command, a schedule create and a
-/// schedule fire carry this marker too: `app.repeat` does not take their maybe, and the same call again is safe, as
-/// each sets a state. A `signal_or_start` with no dedup key carries it and cannot be repaired.
+/// send, a start, a batch start, a signal and a rerun, with the same run id. A `signal_or_start` with no dedup key
+/// carries it and cannot be repaired.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairByRepeat;
+
+/// The marker of a lost command, schedule create or schedule fire (`OnlyAsRepeat`): the same call again is safe, as
+/// each sets a state. `app.repeat` does not take their maybe.
+#[derive(Debug, Clone, Copy)]
+pub struct RepairByCallingAgain;
 
 /// The repair of a lost keyed write (a signal or a `signal_or_start` with a dedup key too) or feed write: the same
 /// call again.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairBySameCall;
 
-/// The two repairs of a lost write: [`RepairByRepeat`] and [`RepairBySameCall`]. Sealed.
+/// The three repairs of a lost write: [`RepairByRepeat`], [`RepairByCallingAgain`] and [`RepairBySameCall`]. Sealed.
 pub trait LostReplyRepair: fmt::Debug + crate::sealed::Sealed {}
 impl crate::sealed::Sealed for RepairByRepeat {}
+impl crate::sealed::Sealed for RepairByCallingAgain {}
 impl crate::sealed::Sealed for RepairBySameCall {}
 impl LostReplyRepair for RepairByRepeat {}
+impl LostReplyRepair for RepairByCallingAgain {}
 impl LostReplyRepair for RepairBySameCall {}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {

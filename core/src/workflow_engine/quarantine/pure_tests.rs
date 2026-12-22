@@ -147,12 +147,26 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
 }
 
 #[test]
-#[should_panic(expected = "cannot stop a run in state Paused")]
-fn a_reason_of_an_active_run_that_meets_a_paused_run_fails_loud() {
+fn a_reason_of_an_active_run_that_meets_a_paused_or_ending_run_keeps_the_state() {
+    for (state, state_code) in [(WorkflowRunState::Paused, 2), (WorkflowRunState::Ending, 4)] {
+        let req = request(QuarantineReason::JournalMismatch);
+        assert_eq!(
+            decode_quarantine_answer(
+                &req,
+                &answer("REASON_NOT_ALLOWED_IN_STATE", Some(state_code), None, None),
+            ),
+            QuarantineWrite::StateKept(state)
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "only a paused or an ending run refuses a reason of an active run")]
+fn a_reason_not_allowed_in_an_active_run_fails_loud() {
     let req = request(QuarantineReason::JournalMismatch);
     let _write = decode_quarantine_answer(
         &req,
-        &answer("REASON_NOT_ALLOWED_IN_STATE", Some(2), None, None),
+        &answer("REASON_NOT_ALLOWED_IN_STATE", Some(1), None, None),
     );
 }
 

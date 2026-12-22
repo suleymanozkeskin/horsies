@@ -338,6 +338,7 @@ mod tests {
             assert_eq!(variant.as_str(), expected_label);
             assert_eq!(WorkerExitCode::from_code(expected_code), Some(variant));
         }
+        assert_eq!(WorkerExitCode::from_code(7), None);
         assert_eq!(WorkerExitCode::from_code(99), None);
     }
 

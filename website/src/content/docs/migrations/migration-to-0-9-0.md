@@ -46,7 +46,7 @@ tags: [migration, 0.9.0, breaking-changes, renames, database]
 | `horsies web <app>` | `app.ops.web_ui(allow_commands=False)` gives an ASGI app that you mount. |
 | `horsies metrics` | `Telemetry(metrics_port=)` serves the metrics from the worker. |
 | `horsies check <app>` | `horsies check <app>` and `horsies check <app> --live`. Exit codes: 0, 1 findings, 2 problems, 3 transient, 5 import raised, 64 bad arguments. |
-| Worker exit codes | 0 stopped, 1 configuration or definition check failed, 2 no worker profile, 3 incompatible schema, registration or permissions, 4 database unreachable at start, 5 stopped itself before its lease expired, 6 module import failed, 7 a running worker stopped itself because the stored schema serves only newer builds, 64 wrong command line. A start that a newer schema refuses exits 3. |
+| Worker exit codes | 0 stopped, 1 configuration or definition check failed, 2 no worker profile, 3 incompatible schema, registration or permissions, 4 database unreachable at start, 5 stopped itself before its lease expired, 6 module import failed, 64 wrong command line. A newer schema that refuses a start or stops a running worker exits 3. |
 
 The first worker of a build installs the schema. There is no `upgrade` command.
 
@@ -69,7 +69,7 @@ The first worker of a build installs the schema. There is no `upgrade` command.
 5. Send the exact type that each task declares. The encode refuses a member that the type does not name, and the reader refuses `7.0` for an integer and a repeated key in stored JSON.
 6. Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit (60 s by default). A frozen worker holds its locks until the server ends its session.
 7. Run `horsies check <app>` and fix each refusal. Run `horsies check <app> --live` and fix each PROBLEM, for example `IDLE_TRANSACTION_TIMEOUT_OFF`.
-8. Update each supervisor that reads worker exit codes. Do not restart on 1, 2, 3, 6, 7 or 64 until the configuration, the code, the schema or the build changes.
+8. Update each supervisor that reads worker exit codes. Do not restart on 1, 2, 3, 6 or 64 until the configuration, the code, the schema or the build changes.
 9. Start the 0.9.0 workers. The first one installs the schema.
 10. Start the 0.9.0 producers.
 

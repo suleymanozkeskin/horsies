@@ -117,7 +117,6 @@ The command calls `app.serve()` on the exported `app`. The worker runs until it 
 | 4 | The database could not be reached (a transient refusal, `DATABASE_UNREACHABLE`). |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
-| 7 | No command gives this code (`SELF_STOPPED_BY_SCHEMA`). A running worker that the stored schema stops exits 3. |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
 
 A refusal is one line on stderr:

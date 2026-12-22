@@ -13,6 +13,14 @@ import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES, RETRY_DELAY } from "./programs/common.ts";
 import {
+  AFTER_GATE,
+  NODE_VALUE,
+  PUBLISH_GATE,
+  PUBLISHED_VALUE,
+  program as publishNodeProgram,
+  type NodeIn,
+} from "./programs/publish_node.ts";
+import {
   INVOICE_GATE,
   RATE_ATTEMPTS,
   RATE_BUSY,
@@ -604,6 +612,82 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
             [soloRun, soloEnd],
             [chainRun, chainEnd],
           ]);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+  }
+});
+
+describe("GRF-01 publish_as writes the node value with the node completion", () => {
+  for (const mode of MODES) {
+    test(`grf_01_publish_as_writes_the_node_value_with_the_node_completion [${mode}]`, async () => {
+      await harness.withScenario(`grf01_publish_${mode}`, async ({ url, workers }) => {
+        const prog = publishNodeProgram(mode);
+        const locator = `publish_node:${mode}`;
+        const first = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, first.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.publishGraph, { label: "P1" } satisfies NodeIn)
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const run = started.run;
+
+          await harness.waitUntil(
+            async () =>
+              (await ledger.bodyStarts(url, "publish_produce")).some((start) => start.key === "P1") ? true : undefined,
+            { bound: STEP_BOUND, what: "the publish node body at its gate" },
+          );
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "NOT_PUBLISHED_YET" });
+          await ledger.openGate(url, PUBLISH_GATE);
+          await harness.waitUntil(
+            async () => {
+              const found = await app.step(run, "publish", prog.produce);
+
+              return found.kind === "FOUND" && found.value.facts.state === "ENDED" ? true : undefined;
+            },
+            { bound: STEP_BOUND, what: "the publish node ended" },
+          );
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+
+          await harness.waitUntil(
+            async () =>
+              (await ledger.bodyStarts(url, "publish_after")).some((start) => start.key === "P1") ? true : undefined,
+            { bound: STEP_BOUND, what: "the next node body at its gate" },
+          );
+          await first.killTree();
+          const second = workers.start(locator, { name: "w2" });
+
+          await helpersH.liveWorkerId(app, second.pid);
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+          await ledger.openGate(url, AFTER_GATE);
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: 0 }, JSON.stringify(end));
+          await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+          await invariants.checkEffectsOnce(url, {
+            publish_produce: new Set(["P1"]),
+            publish_after: new Set(["P1"]),
+          });
+          await invariants.checkBodyStarts(url, {
+            [invariants.pairKey("publish_produce", "P1")]: 1,
+            [invariants.pairKey("publish_after", "P1")]: 2,
+          });
           await invariants.checkNoStuckRun(app);
         });
       });

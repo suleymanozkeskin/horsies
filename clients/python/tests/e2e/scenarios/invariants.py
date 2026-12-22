@@ -7,6 +7,7 @@ the difference. Expected values come from the scenario's own specification, neve
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections import Counter
@@ -16,6 +17,7 @@ from enum import Enum
 from typing import Any, Final, cast, overload
 
 import horsies
+from horsies._class_markers import error_code_of
 from tests.e2e.scenarios import ledger
 
 type HistoryEvents = list[tuple[datetime, horsies.WorkflowRunEvent]]
@@ -367,7 +369,11 @@ async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
             app, horsies.RunFilter.task_runs(state=task_code), subject=f'task runs in {task_code.value}'
         )
         assert waiting == [], f'task runs still {task_code.value}: {waiting}'
+    deadline = time.monotonic() + FEED_END_BOUND.total_seconds()
     running_wake_ups = await open_wake_up_count(app)
+    while running_wake_ups > 0 and time.monotonic() < deadline:
+        await asyncio.sleep(FEED_READ_WAIT.total_seconds())
+        running_wake_ups = await open_wake_up_count(app)
     assert running_wake_ups == 0, f'{running_wake_ups} wake-ups still open on live workers'
 
 
@@ -503,6 +509,10 @@ def expected_workflow_end_cause(waited: object) -> object:  # SAFETY: `waited` i
             return horsies.WorkflowFailureCause.END_JOIN_NOT_MET
         case horsies.NotCompleted(reason):
             return reason.code
+        case other if isinstance(other, horsies.Error):
+            code = error_code_of(type(other))
+            assert code is not None, f'declared error without a code: {other!r}'
+            return horsies.DeclaredErrorCode(code=code)
         case _ as other:
             raise AssertionError(f'not an ended workflow outcome: {other!r}')
 

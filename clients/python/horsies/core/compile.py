@@ -58,6 +58,7 @@ if TYPE_CHECKING:
         Database,
         DefinitionDefaults,
         InvalidConfig,
+        ProblemLocation,
         Scheduler,
         Telemetry,
         ValueCodec,
@@ -112,6 +113,18 @@ def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | 
     return {'limit_name': rl._limit._name, 'scope': rl._scope}
 
 
+def _site_of(value: object) -> dict[str, object] | None:
+    from horsies._sites import site_dict, source_site_of
+
+    return site_dict(source_site_of(value))
+
+
+def _class_site_of(cls: object) -> dict[str, object] | None:
+    from horsies._sites import class_site, site_dict
+
+    return site_dict(class_site(cls)) if isinstance(cls, type) else None
+
+
 def _hook_target_dict(hook: EndHook) -> BridgeDict:
     if hook._kind == 'TASK':
         return {
@@ -138,6 +151,7 @@ def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
     from horsies._app import Cluster
 
     c = cluster if cluster is not None else Cluster()
+    site = None if cluster is None else _site_of(cluster)
     cap_dict = None if c._cluster_cap._limit is None else {'limit': c._cluster_cap._limit, 'stripes': None}
     return {
         'stored_value_limit': c._stored_value_limit_bytes,
@@ -147,6 +161,7 @@ def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
         'request_record_days': _td_days(c._repeat_records),
         'batches_at_once': c._batches_at_once,
         'lock_entries_for_other_apps': c._lock_entries_for_other_apps,
+        'site': site,
     }
 
 
@@ -158,6 +173,7 @@ def _queue_declaration(queue: Queue) -> BridgeDict:
         'name': queue.name,
         'priority': queue._priority,
         'cap': None if limit is None else {'limit': limit, 'stripes': None},
+        'site': _site_of(queue),
     }
 
 
@@ -171,14 +187,13 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         queues.append(cast('WorkflowDefinition', wf)._execution.queue)
-    return _distinct([_queue_declaration(queue) for queue in queues])
-
-
-def _distinct(declarations: list[BridgeDict]) -> list[BridgeDict]:
-    """`declarations` without a later entry equal to an earlier one, in their order. Pure."""
     distinct: list[BridgeDict] = []
-    for declaration in declarations:
-        if declaration not in distinct:
+    seen: list[dict[str, object]] = []
+    for queue in queues:
+        declaration = _queue_declaration(queue)
+        key = {k: v for k, v in declaration.items() if k != 'site'}
+        if key not in seen:
+            seen.append(key)
             distinct.append(declaration)
     return distinct
 
@@ -234,6 +249,7 @@ def compile_app_definitions(
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
+    error_code_sites: list[dict[str, object] | None] = []
     error_class_of_code: dict[str, type] = {}
     run_limits: list[BridgeDict] = []
     tasks_list: list[BridgeDict] = []
@@ -247,6 +263,7 @@ def compile_app_definitions(
             ret_seen.add(key)
             entry = _retention_dict(ret)
             entry['family'] = family
+            entry['site'] = _site_of(ret)
             retention_classes.append(entry)
 
     # SAFETY: `err_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
@@ -259,8 +276,10 @@ def compile_app_definitions(
             if known is None:
                 error_class_of_code[code] = cls
                 error_codes.append(code)
+                error_code_sites.append(_class_site_of(cls))
             elif known is not cls:
                 error_codes.append(code)
+                error_code_sites.append(_class_site_of(cls))
 
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
         """Lists the run limit declaration of `rl` once: two identical declarations are one entry; two declarations of
@@ -279,14 +298,18 @@ def compile_app_definitions(
             'when_full': base._when_full.value,
             'key_field': key_field,
             'scope': scope,
+            'site': _site_of(base),
         }
-        if declaration not in run_limits:
+        if {k: v for k, v in declaration.items() if k != 'site'} not in [
+            {k: v for k, v in existing.items() if k != 'site'} for existing in run_limits
+        ]:
             run_limits.append(declaration)
 
     for t in definitions._tasks:
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
-            _add_ret('TASK', retention_of(cast('Task[Any, Any, Any]', t)))
+            typed_task = cast('Task[Any, Any, Any]', t)
+            _add_ret('TASK', retention_of(typed_task))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             _add_error_codes(t._err_type)
@@ -309,10 +332,18 @@ def compile_app_definitions(
                     ),
                     'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
+                    'declared_error_code_sites': [
+                        _class_site_of(t._error_map[code]) if code in t._error_map else None
+                        for code in decl_codes
+                    ],
                     'published_value_names': [p.name for p in t._published],
+                    'published_value_sites': [_site_of(p) for p in t._published],
+                    'site': _site_of(typed_task),
                 }
             )
         elif isinstance(t, DatabaseStepTask):
+            # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
+            typed_database_step = cast('DatabaseStepTask[Any, Any, Any]', t)
             decl_codes = sorted(t._error_map.keys())
             _add_error_codes(t._err_type)
             tasks_list.append(
@@ -322,7 +353,13 @@ def compile_app_definitions(
                     'timeout_micros': td_us(t._timeout),
                     'retry': _declared_retry(t._retry, t._retry_is_set),
                     'declared_error_codes': decl_codes,
+                    'declared_error_code_sites': [
+                        _class_site_of(t._error_map[code]) if code in t._error_map else None
+                        for code in decl_codes
+                    ],
                     'published_value_names': [],
+                    'published_value_sites': [],
+                    'site': _site_of(typed_database_step),
                 }
             )
 
@@ -334,10 +371,15 @@ def compile_app_definitions(
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
         sig_names = [_declared_signal_name(s, 'compile.signal') for s in wf_impl._signals]
-        declaration = workflows_by_name.setdefault(wf.name, _WorkflowDeclaration(name=wf.name, form=form))
+        declaration = workflows_by_name.setdefault(
+            wf.name, _WorkflowDeclaration(name=wf.name, form=form, site=_site_of(wf_impl))
+        )
         declaration.merge_version(
-            [(name, _declared_buffer_limit(s)) for name, s in zip(sig_names, wf_impl._signals, strict=True)],
-            [p.name for p in wf_impl._published],
+            [
+                (name, _declared_buffer_limit(s), _class_site_of(s))
+                for name, s in zip(sig_names, wf_impl._signals, strict=True)
+            ],
+            [(p.name, p) for p in wf_impl._published],
         )
 
         ver_entry: BridgeDict = {
@@ -353,6 +395,7 @@ def compile_app_definitions(
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
             'step_definitions': [_wait_target_dict(w) for w in wf_impl._waits_on],
             'signals': sig_names,
+            'site': _site_of(wf_impl),
         }
         if isinstance(wf, DurableFunction):
             ver_entry['max_steps_per_segment'] = wf._max_steps_per_segment
@@ -365,6 +408,7 @@ def compile_app_definitions(
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
+    ordered_errors = sorted(zip(error_codes, error_code_sites, strict=True), key=lambda entry: entry[0])
     app_defs: BridgeDict = {
         'queues': _queue_declarations(definitions),
         'retention_classes': retention_classes,
@@ -373,13 +417,15 @@ def compile_app_definitions(
             if isinstance(definitions._default_retention, Retention)
             else None
         ),
-        'error_codes': sorted(error_codes),
+        'error_codes': [code for code, _ in ordered_errors],
+        'error_code_sites': [site for _, site in ordered_errors],
         'run_limits': run_limits,
         'tasks': tasks_list,
         'workflows': [declaration.bridge_dict() for declaration in workflows_by_name.values()],
         'workflow_versions': workflow_versions,
         'code_schedules': code_schedules,
         'cluster_settings': _compile_cluster_settings(cluster),
+        'site': _site_of(definitions),
     }
     return app_defs
 
@@ -391,35 +437,46 @@ class _WorkflowDeclaration:
 
     name: str
     form: str
-    signals: list[tuple[str, int]] = dataclasses.field(default_factory=list[tuple[str, int]])
-    published_value_names: list[str] = dataclasses.field(default_factory=list[str])
+    site: dict[str, object] | None = None
+    signals: list[tuple[str, int, dict[str, object] | None]] = dataclasses.field(
+        default_factory=list[tuple[str, int, dict[str, object] | None]]
+    )
+    published_values: list[tuple[str, object]] = dataclasses.field(default_factory=list[tuple[str, object]])
 
-    def merge_version(self, signals: list[tuple[str, int]], published_names: list[str]) -> None:
-        """Merges the signals and the published value names of one version.
+    def merge_version(
+        self,
+        signals: list[tuple[str, int, dict[str, object] | None]],
+        published: list[tuple[str, object]],
+    ) -> None:
+        """Merges the signals and the published values of one version.
 
         - `signals`: each distinct `(name, buffer_limit)` pair once, in the order of the versions. A name with two
           limits is two entries, and the core reports `SIGNAL_BUFFER_LIMIT_CONFLICT`.
-        - `published_names`: a name is appended until the list holds it as many times as this version lists it. A
+        - `published`: a name is appended until the list holds it as many times as this version lists it. A
           version that lists a name twice gives two entries, and the core reports `PUBLISHED_VALUE_NAME_REPEATED`;
           two versions that list it once each give one entry.
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
         for pair in signals:
-            if pair not in self.signals:
+            if all((pair[0], pair[1]) != (existing[0], existing[1]) for existing in self.signals):
                 self.signals.append(pair)
-        for index, value_name in enumerate(published_names):
-            times_in_version = published_names[: index + 1].count(value_name)
-            if self.published_value_names.count(value_name) < times_in_version:
-                self.published_value_names.append(value_name)
+        for index, entry in enumerate(published):
+            value_name = entry[0]
+            times_in_version = sum(1 for name, _ in published[: index + 1] if name == value_name)
+            if sum(1 for name, _ in self.published_values if name == value_name) < times_in_version:
+                self.published_values.append(entry)
 
     def bridge_dict(self) -> BridgeDict:
         """The declaration as the bridge reads it (`parse_workflow`). Pure."""
         return {
             'name': self.name,
             'form': self.form,
-            'signals': [{'name': name, 'buffer_limit': limit} for name, limit in self.signals],
-            'published_value_names': list(self.published_value_names),
+            'signals': [{'name': name, 'buffer_limit': limit} for name, limit, _ in self.signals],
+            'signal_sites': [site for _, _, site in self.signals],
+            'published_value_names': [name for name, _ in self.published_values],
+            'published_value_sites': [_site_of(value) for _, value in self.published_values],
+            'site': self.site,
         }
 
 
@@ -480,6 +537,7 @@ def _compile_code_schedule(
         'time_zone': sched._timezone.key,
         'catch_up': sched._catch_up,
         'input': input_bytes,
+        'site': _site_of(sched),
     }
 
 
@@ -916,6 +974,14 @@ def compile_client_config(
         'telemetry': tel_dict,
         'sends_and_starts_allowed': not refuse_sends_and_starts,
         'give_up_after_micros': None if give_up_after is None else td_us(give_up_after),
+        'sites': {
+            'database': _site_of(database),
+            'worker': None if worker is None else _site_of(worker),
+            'scheduler': None if scheduler is None else _site_of(scheduler),
+            'telemetry': _site_of(telemetry),
+            'codec': None,
+            'app_databases': {adb._name: _site_of(adb) for adb in app_databases},
+        },
     }
 
 
@@ -1120,20 +1186,36 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     }
 
 
+def _public_problem_location(raw: object) -> ProblemLocation:
+    from horsies._app import NoSourceCause, NoSourceLocation, SourceLocation
+
+    if isinstance(raw, Mapping):
+        if 'file' in raw:
+            return SourceLocation(
+                file=cast('str', raw['file']),
+                line=cast('int', raw['line']),
+                column=cast('int', raw['column']),
+            )
+        if 'cause' in raw:
+            return NoSourceLocation(cause=NoSourceCause(cast('str', raw['cause'])))
+    return NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)
+
+
 # SAFETY: `raw_problems` is the `findings` or `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     """The problems of a core check answer, as public problems. A passed check sends its findings here. Pure."""
-    from horsies._app import CheckSubject, ConfigProblem, NoSourceCause, NoSourceLocation
+    from horsies._app import CheckSubject, ConfigProblem
 
     # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
-    items = cast('list[dict[str, str]]', raw_problems)
+    items = cast('list[dict[str, object]]', raw_problems)
     return tuple(
         ConfigProblem(
-            code=CheckProblemCode(p['code']),
+            code=CheckProblemCode(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
-            subject=CheckSubject(text=p['subject']),
-            detail=p['detail'],
-            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+            subject=CheckSubject(text=cast('str', p['subject'])),
+            detail=cast('str', p['detail']),
+            # SAFETY: the core answer gives a location dict (`file,line,column` or `cause`).
+            location=_public_problem_location(p.get('location')),
         )
         for p in items
     )
@@ -1160,14 +1242,15 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     from horsies._app import CheckSubject, ConfigProblem, InvalidConfig, NoSourceCause, NoSourceLocation
 
     # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
-    items = cast('list[dict[str, str]]', raw_problems)
+    items = cast('list[dict[str, object]]', raw_problems)
     parsed: list[ConfigProblem] = [
         ConfigProblem(
-            code=CheckProblemCode(p['code']),
+            code=CheckProblemCode(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
-            subject=CheckSubject(text=p['subject']),
-            detail=p['detail'],
-            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+            subject=CheckSubject(text=cast('str', p['subject'])),
+            detail=cast('str', p['detail']),
+            # SAFETY: the core answer gives a location dict (`file,line,column` or `cause`).
+            location=_public_problem_location(p.get('location')),
         )
         for p in items
     ]

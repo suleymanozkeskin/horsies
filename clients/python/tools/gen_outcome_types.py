@@ -41,6 +41,9 @@ def collect_failure_names(tree: ast.Module) -> None:
                     FAILURE_NAMES.add(part.id)
     FAILURE_NAMES.discard('EndRunCancelled')
     FAILURE_NAMES.discard('NewSegment')
+    # `MaybeApplied` is made by a body call (it is not in the return aliases: a body may not return it), and a
+    # forgotten one still ends `UNHANDLED_MAYBE_OUTCOME`.
+    FAILURE_NAMES.add('MaybeApplied')
 
 
 def quote_docstring(doc: str) -> str:
@@ -184,9 +187,12 @@ RETRY_BASES: dict[str, str] = {
 REASON_FIELDS = ('code', 'retry', 'subject', 'detail')
 
 
+REASON_BASES = frozenset({'Reason', '_ReasonWithDetail', '_RetryNeverNoMessage', *RETRY_BASES})
+
+
 def is_reason_class(cls: ast.ClassDef) -> bool:
     names = [b.id for b in cls.bases if isinstance(b, ast.Name)]
-    return bool(names) and all(n == 'Reason' or n in RETRY_BASES for n in names)
+    return bool(names) and all(n in REASON_BASES for n in names)
 
 
 def fixed_code_of(function: ast.FunctionDef) -> str | None:
@@ -226,7 +232,8 @@ def render_reason_class(cls: ast.ClassDef) -> str:
         arguments.append(f'retry: {unparse_required(retry_property.returns, "retry")}')
     for name in extras:
         arguments.append(f'{name}: {unparse_or(properties[name].returns, "Any")}')
-    arguments += ['subject: ReasonSubject', 'detail: str']
+    detail_type = 'str | None' if base_name == '_RetryNeverNoMessage' else 'str'
+    arguments += ['subject: ReasonSubject', f'detail: {detail_type}']
     lines.append(f"    def __init__(self, *, {', '.join(arguments)}) -> None:")
     code_value = fixed if fixed is not None else 'code'
     if retry_property is not None:

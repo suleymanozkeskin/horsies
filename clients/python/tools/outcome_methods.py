@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 EXTRA_FIELDS_OF_A_LOST_WRITE: tuple[str, ...] = (
-    "_text: str = field(default='', repr=False, compare=False)",
+    '_text: str | None = field(default=None, repr=False, compare=False)',
     '_decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)',
 )
 
 TO_TEXT = """\
     def to_text(self) -> str:
+        if self._text is None:
+            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text"""
 
 SENT_TYPE_MARKER = """\
@@ -143,7 +145,7 @@ class Reason:
 
     __slots__ = ('_code', '_retry', '_subject', '_detail')
 
-    def __init__(self, *, code: AnyCode, retry: RetryCondition, subject: ReasonSubject, detail: str) -> None:
+    def __init__(self, *, code: AnyCode, retry: RetryCondition, subject: ReasonSubject, detail: str | None) -> None:
         self._code = code
         self._retry = retry
         self._subject = subject
@@ -162,7 +164,8 @@ class Reason:
         return self._subject
 
     @property
-    def detail(self) -> str:
+    def detail(self) -> str | None:
+        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
         return self._detail
 
     def _values(self) -> tuple[object, ...]:
@@ -182,6 +185,32 @@ class Reason:
 
     def __repr__(self) -> str:
         return f'{type(self).__name__}(code={self._code!r}, detail={self._detail!r})'
+'''
+
+REASON_WITH_DETAIL = '''\
+class _ReasonWithDetail(Reason):
+    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+
+    __slots__ = ()
+
+    @property
+    def detail(self) -> str:
+        detail = self._detail
+        if detail is None:
+            raise HorsiesDefect('reason.detail', f'the reason {type(self).__name__} was built with no detail text')
+        return detail
+'''
+
+RETRY_NEVER_NO_MESSAGE = '''\
+class _RetryNeverNoMessage(Reason):
+    __slots__ = ()
+
+    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str | None) -> None:
+        super().__init__(code=code, retry=RetryCondition.NEVER, subject=subject, detail=detail)
+
+    @property
+    def retry(self) -> Literal[RetryCondition.NEVER]:
+        return RetryCondition.NEVER
 '''
 
 DEFECT = '''\
@@ -212,7 +241,7 @@ RETRY_BASE_NAMES: dict[str, str] = {
 
 def _retry_base(name: str, member: str) -> str:
     return (
-        f'class {name}(Reason):\n'
+        f'class {name}(_ReasonWithDetail):\n'
         '    __slots__ = ()\n\n'
         '    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:\n'
         f'        super().__init__(code=code, retry=RetryCondition.{member}, subject=subject, detail=detail)\n\n'
@@ -223,6 +252,8 @@ def _retry_base(name: str, member: str) -> str:
 
 
 WHOLE_CLASSES['Reason'] = REASON_BASE
+WHOLE_CLASSES['_ReasonWithDetail'] = REASON_WITH_DETAIL.rstrip('\n')
+WHOLE_CLASSES['_RetryNeverNoMessage'] = RETRY_NEVER_NO_MESSAGE.rstrip('\n')
 WHOLE_CLASSES['HorsiesDefect'] = DEFECT
 for _name, _member in RETRY_BASE_NAMES.items():
     WHOLE_CLASSES[_name] = _retry_base(_name, _member)

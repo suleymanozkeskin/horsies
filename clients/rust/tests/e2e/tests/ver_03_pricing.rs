@@ -346,6 +346,21 @@ async fn scenario() {
         "the child of F waiting for Go",
     )
     .await;
+    let child_wake_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &child_ref)
+        .await
+        .iter()
+        .filter_map(|row| match &row.event {
+            WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !child_wake_workers.is_empty()
+            && child_wake_workers
+                .iter()
+                .all(|worker| *worker == b_id || *worker == a2_id),
+        "the v2 child wake-ups ran on {child_wake_workers:?}, expected workers serving v2: B {b_id:?} or A2 {a2_id:?}"
+    );
     let child_state = app.state(&child_ref).await.expect("state of the child");
     let f_state = app.state(&f_run).await.expect("state of F");
     assert_eq!(
@@ -376,7 +391,13 @@ async fn scenario() {
     );
 
     // Version 3 is registered by worker B's replacement: the move of Q is recorded, and the replay on version 3
-    // (another first step) refuses it; Q goes on and ends on version 1. Worker A2 keeps running with B2.
+    // (another first step) refuses it; Q goes on and ends on version 1. Worker A2 is stopped first: it also serves
+    // version 1 and could claim Q's continuation, while the assertion expects worker B2 only.
+    let _exit_a2 = scenario
+        .workers
+        .get(worker_a2)
+        .terminate()
+        .expect("worker A2 stops");
     let _exit = scenario
         .workers
         .get(worker_b)

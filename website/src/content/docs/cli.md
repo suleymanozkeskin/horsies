@@ -62,7 +62,6 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
-| 7 | `SELF_STOPPED_BY_SCHEMA` | No command gives this code. A running worker that the stored schema stops exits 3. | None. |
 | 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
 
 An example of exit 3:

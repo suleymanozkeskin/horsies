@@ -4202,6 +4202,28 @@ async fn quarantine_run(
             })
         }
         QuarantineWrite::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
+        QuarantineWrite::StateKept(_state) => {
+            // An active-run reason met a paused or ending run: nothing was
+            // quarantined. Release the wake-up; the run's policy goes on
+            // (a paused run suspends its next wake-up, an ending run drains).
+            let rel = yield_wake_up(
+                pool,
+                log,
+                &YieldWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
+            }
+            outcome_of_release(begun, rel, GraphWakeUpOutcome::Yielded)
+        }
         QuarantineWrite::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
         QuarantineWrite::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),
     }

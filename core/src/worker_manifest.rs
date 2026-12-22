@@ -285,8 +285,8 @@ pub struct WorkerManifest {
     pub profiles: BTreeMap<String, WorkerProfileManifest>,
     /// The profile that the start asks for (`horsies worker --profile`).
     pub profile: ProfileRequest,
-    /// The metrics endpoint that the start asks for (`horsies worker
-    /// --metrics-listen HOST:PORT`): a field of the process, not of the
+    /// The metrics endpoint that the start asks for (the `Telemetry` metrics
+    /// port of the selected Worker): a field of the process, not of the
     /// app's config.
     pub metrics_endpoint: MetricsEndpoint,
     pub claim: WorkerClaimManifest,
@@ -504,7 +504,8 @@ pub enum WorkerEndedSpans {
 }
 
 /// The metrics endpoint of a worker process. There is no default address:
-/// `--metrics-listen HOST:PORT` turns it on and names its address.
+/// the `Telemetry` metrics port of its Worker turns it on and names its
+/// address.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]

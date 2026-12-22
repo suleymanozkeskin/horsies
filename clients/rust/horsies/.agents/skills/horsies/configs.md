@@ -147,7 +147,7 @@ fn main() -> ExitCode {
 ```
 
 Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
-7 `SelfStoppedBySchema` (no command gives it: a running worker that the stored schema stops exits 3), 64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
+64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
 Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem. `check --live` adds 3 for a transient fault, and 2 when the deployment refused the live check. `worker` takes no flag.
 
 The `main` of form 2:

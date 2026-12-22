@@ -54,8 +54,18 @@ class AsgiWebUi:
     _handler: _core.WebHandler
     _allow_commands: bool
 
-    def __init__(self, core_client: _core.CoreClient, *, allow_commands: bool) -> None:
-        self._handler = _core.WebHandler(core_client, allow_commands=allow_commands)
+    def __init__(
+        self,
+        core_client: _core.CoreClient,
+        *,
+        allow_commands: bool,
+        segment_limits: Sequence[tuple[str, int, int]] = (),
+    ) -> None:
+        self._handler = _core.WebHandler(
+            core_client,
+            allow_commands=allow_commands,
+            segment_limits=list(segment_limits),
+        )
         self._allow_commands = allow_commands
 
     async def __call__(

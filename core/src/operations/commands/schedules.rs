@@ -173,7 +173,7 @@ impl RefusalOf for ScheduleError {
                 CallField::FireTime,
                 &detail,
             ),
-            ScheduleError::FireTimeHeldByAnotherRun { existing_run, .. } => Failure::refused(
+            ScheduleError::FireTimeTakenByAnotherRun { existing_run, .. } => Failure::refused(
                 RefusalKind::FireTimeTakenByAnotherRun {
                     run: run_of(existing_run),
                 },
@@ -182,6 +182,10 @@ impl RefusalOf for ScheduleError {
             ScheduleError::IdRangeClosed { .. } => {
                 Failure::refused(RefusalKind::IdRangeClosed, &detail)
             }
+            ScheduleError::IdRangeNotOpen { .. } => Failure::refused(
+                RefusalKind::Transient(crate::catalog::TransientCode::IdRangeNotOpen),
+                &detail,
+            ),
             ScheduleError::RunLimitFull {
                 ref limit_name,
                 max_open,
@@ -640,7 +644,7 @@ impl CoreOperation for FireSchedule {
     const CALL: CallName = CallName::FireSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(
         INFRASTRUCTURE_CODES;
-        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, OutcomeUnknown,
+        FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, IdRangeNotOpen, ScheduleWasRemoved, OutcomeUnknown,
         CommandIdReused
     );
     type Answer = ScheduleFired;

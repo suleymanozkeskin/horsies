@@ -1708,6 +1708,7 @@ function decodeCtxSignalOrStartRefusal(
 function decodeCtxWorkflowCommandRefusal(
   ref: CtxCommandWorkflowRunAnsRefusedRefusal,
   call: CallName,
+  workflowRunUuid?: string,
 ):
   | CommandNotAllowedInState
   | RunAlreadyEnded
@@ -1755,7 +1756,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "NEVER",
         subject,
         detail: "quarantine id is not current",
-        current: makeQuarantineIdFromParts(ref.current),
+        current: makeQuarantineIdFromParts(ref.current, workflowRunUuid),
       };
     case "command_on_own_run":
       return {
@@ -3346,7 +3347,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "absent":
         return this.#notApplied(makeAbsentRefusal(typedAns.reason, callName), subject);
       case "refused":
-        return this.#notApplied(decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName), subject);
+        return this.#notApplied(
+          decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName, workflowRunIdToUuid(run.id)),
+          subject,
+        );
     }
   }
 

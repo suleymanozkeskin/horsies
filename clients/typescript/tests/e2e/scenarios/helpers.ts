@@ -60,11 +60,15 @@ export function refOfDefinition<T>(
   switch (definition.kind) {
     case "TASK":
       assert.equal(made.kind, "TASK_RUN_ID", `${subject}: ${JSON.stringify(made)} is not a task run id`);
+
       return (definition as { ref(id: H.TaskRunId): T }).ref(made as H.TaskRunId);
     case "DURABLE_FUNCTION":
     case "GRAPH":
       assert.equal(made.kind, "WORKFLOW_RUN_ID", `${subject}: ${JSON.stringify(made)} is not a workflow run id`);
+
       return (definition as { ref(id: H.WorkflowRunId): T }).ref(made as H.WorkflowRunId);
+    case undefined:
+      assert.fail(`${subject}: definition without a kind makes no run`);
     default:
       assert.fail(`${subject}: definition ${JSON.stringify(definition.kind)} makes no run`);
   }
@@ -247,6 +251,7 @@ export async function checkAttemptsMatchLedger(
       (attempt): attempt is Extract<H.AttemptFacts, { readonly kind: "ENDED" }> =>
         attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
     );
+
     const effect = effectOfBody?.get(body) ?? body;
     const applied = effects.get(invariants.pairKey(effect, key));
 

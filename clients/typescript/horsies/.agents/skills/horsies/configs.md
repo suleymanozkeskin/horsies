@@ -203,7 +203,6 @@ The CLI has no installation reset.
 | 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
-| 7 | `SELF_STOPPED_BY_SCHEMA` | No command gives this code. A running worker that the stored schema stops exits 3. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
 
 `horsies worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.

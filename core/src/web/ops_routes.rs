@@ -175,7 +175,7 @@ pub(crate) struct QuarantineMarkView {
 #[derive(Debug, Serialize)]
 pub(crate) struct RunSummaryView {
     kind: RunKindView,
-    run_id: Uuid,
+    run_id: String,
     retention_class_id: i16,
     name: String,
     /// The workflow version; `None` for a task run.
@@ -198,8 +198,14 @@ enum StateView {
 impl From<&PublicRunSummary> for RunSummaryView {
     fn from(run: &PublicRunSummary) -> Self {
         let (kind, run_id) = match run.subject {
-            RunSubject::TaskRun(id) => (RunKindView::TaskRun, id),
-            RunSubject::WorkflowRun(id) => (RunKindView::WorkflowRun, id),
+            RunSubject::TaskRun(id) => (
+                RunKindView::TaskRun,
+                super::time_text::task_run_text(id).unwrap_or_else(|_| id.to_string()),
+            ),
+            RunSubject::WorkflowRun(id) => (
+                RunKindView::WorkflowRun,
+                super::time_text::workflow_run_text(id).unwrap_or_else(|_| id.to_string()),
+            ),
         };
         Self {
             kind,
@@ -292,10 +298,17 @@ pub(crate) struct LimitedRunView {
     run: RunSummaryView,
     key_digest: Uuid,
     standing: StandingView,
+    /// The warning line of a limit place that a quarantined run still holds.
+    line: Option<&'static str>,
 }
 
 impl From<&PublicLimitedRun> for LimitedRunView {
     fn from(limited: &PublicLimitedRun) -> Self {
+        let holds = matches!(limited.standing, LimitStanding::HoldsPlace { .. });
+        let line = match holds && limited.summary.quarantine.is_some() {
+            true => Some("limit place held by a quarantined run"),
+            false => None,
+        };
         Self {
             run: RunSummaryView::from(&limited.summary),
             key_digest: limited.key_digest,
@@ -305,6 +318,7 @@ impl From<&PublicLimitedRun> for LimitedRunView {
                     StandingView::WaitsForPlace { arrival_seq }
                 }
             },
+            line,
         }
     }
 }

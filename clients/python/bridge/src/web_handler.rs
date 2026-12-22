@@ -13,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use horsies_core::web::{
@@ -189,6 +190,18 @@ impl WebResponse {
     }
 }
 
+/// The declared step limits of the durable function versions of the app:
+/// `(workflow_name, version, max_steps_per_segment)` triples.
+fn parse_segment_limits(value: &Bound<'_, PyAny>) -> PyResult<BTreeMap<(String, i16), u32>> {
+    let mut limits = BTreeMap::new();
+    for item in value.try_iter()? {
+        let item = item?;
+        let (name, version, limit): (String, i16, u32) = item.extract()?;
+        let _prev = limits.insert((name, version), limit);
+    }
+    Ok(limits)
+}
+
 /// Framework-neutral web UI handler backed by one `CoreClient`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct WebHandler {
@@ -198,15 +211,27 @@ pub struct WebHandler {
 #[pymethods]
 impl WebHandler {
     #[new]
-    #[pyo3(signature = (client, *, allow_commands))]
-    fn new(client: &Bound<'_, CoreClient>, allow_commands: bool) -> PyResult<Self> {
+    #[pyo3(signature = (client, *, allow_commands, segment_limits=None))]
+    fn new(
+        client: &Bound<'_, CoreClient>,
+        allow_commands: bool,
+        segment_limits: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let arc = client.get().standalone_arc().ok_or_else(|| {
             PyValueError::new_err(
                 "WebHandler requires a standalone CoreClient (not a TestRuntime client)",
             )
         })?;
+        let limits = match segment_limits {
+            None => BTreeMap::new(),
+            Some(value) => parse_segment_limits(value)?,
+        };
         Ok(Self {
-            inner: Arc::new(CoreWebHandler::from_client(arc, allow_commands)),
+            inner: Arc::new(CoreWebHandler::from_client_with_segment_limits(
+                arc,
+                allow_commands,
+                limits,
+            )),
         })
     }
 

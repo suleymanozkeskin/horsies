@@ -1214,6 +1214,44 @@ pub fn check_limits_definition()
     isolated::CheckLimits::definition()
 }
 
+pub fn compute_fee_definition()
+-> horsies::DefinitionRef<TaskRunRef<PostingRef, Fee, FeeServiceBusy>> {
+    isolated::ComputeFee::definition()
+}
+
+pub fn quote_fx_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, FxQuote, FxQuoteBusy>>
+{
+    isolated::QuoteFx::definition()
+}
+
+pub fn sign_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, Signed, NoError>> {
+    isolated::Sign::definition()
+}
+
+pub fn stamp_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, Stamped, NoError>> {
+    isolated::Stamp::definition()
+}
+
+pub fn post_entry_definition()
+-> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>> {
+    isolated::PostEntry::definition()
+}
+
+pub fn reject_entry_definition()
+-> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, EntryRejected>> {
+    isolated::RejectEntry::definition()
+}
+
+pub fn flaky_entry_definition()
+-> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryFlaked, FlakyEntry>> {
+    isolated::FlakyEntryTask::definition()
+}
+
+pub fn bad_entry_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>>
+{
+    isolated::BadEntry::definition()
+}
+
 pub fn reconcile_definition() -> horsies::DefinitionRef<ReconcileRef> {
     isolated::Reconcile::definition()
 }

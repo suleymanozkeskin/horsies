@@ -43,7 +43,7 @@ use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::quarantine::{
-    quarantine_run_in, QuarantineDetail, QuarantineRequest, WakeUpFence,
+    quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
 use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome};
 
@@ -435,7 +435,10 @@ async fn commit_new_segment_in_tx(
                     },
                     steps_recorded: req.steps_recorded,
                 };
-                let _written = quarantine_run_in(tx, log, &request, deadline).await?;
+                let written = quarantine_run_in(tx, log, &request, deadline).await?;
+                if let QuarantineWrite::StateKept(state) = written {
+                    panic!("new segment version {ver_num}: the active run kept state {state:?}");
+                }
                 return Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
                     requested_version: ver_num,
                 });

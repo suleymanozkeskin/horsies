@@ -157,7 +157,7 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
 fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy) -> ReadEnd {
     match read_task_result_text(text) {
         Ok(TaskResultText::Ok(ok_json)) => {
-            let ok_bytes = ok_json.get().as_bytes();
+            let ok_bytes = ok_json.as_bytes();
             if let Some(exceeded) =
                 enforce_payload_policy(policy, &task.task_name, PayloadKind::Result, ok_bytes.len())
             {

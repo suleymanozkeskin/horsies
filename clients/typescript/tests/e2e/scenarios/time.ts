@@ -18,5 +18,6 @@ export function microsText(micros: Micros): string {
   const below = Math.trunc(micros - millis * 1_000);
   const iso = new Date(millis).toISOString();
   const micro = String(Math.abs(below)).padStart(3, "0");
+
   return `${iso.slice(0, -1)}${below >= 0 ? "" : "-"}${micro}Z`;
 }

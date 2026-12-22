@@ -3,6 +3,7 @@
 import {
   ChangeOf,
   Duration,
+  Once,
   Retry,
   defineDurableFunction,
   defineError,
@@ -67,6 +68,7 @@ export interface Program {
   readonly definitions: DefinitionsType;
   readonly seller: DurableFunctionDefinition<SellerIn, Sold, never>;
   readonly buyer: DurableFunctionDefinition<Label, Offer, ReturnType<typeof NoOffer>>;
+  readonly buyerOrStart: DurableFunctionDefinition<Label, Offer, ReturnType<typeof NoOffer>>;
   readonly price: TaskDefinition<Label, Done, never>;
   readonly hold: TaskDefinition<Label, Done, never>;
 }
@@ -101,6 +103,18 @@ export function program(mode: Mode): Program {
 
   const buyer = defineDurableFunction({
     name: "sig04_buyer",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ item: h.string(), cents: h.int() }),
+    errors: [NoOffer],
+    execution,
+    deadline: SELLER_DEADLINE,
+    retention: RETENTION,
+    waitsOn: [seller],
+  });
+
+  const buyerOrStart = defineDurableFunction({
+    name: "sig04_buyer_or_start",
     version: 1,
     input: h.object({ label: h.string() }),
     output: h.object({ item: h.string(), cents: h.int() }),
@@ -181,9 +195,31 @@ export function program(mode: Mode): Program {
     return err(NoOffer({ item: value.label }));
   });
 
+  const buyerOrStartBody = implement(buyerOrStart, async (ctx, value) => {
+    const started = await ctx.signalOrStart(
+      seller,
+      { item: value.label, plan: "normal" },
+      Quote,
+      { item: value.label },
+      { key: Once.forever(`sig04-${value.label}`) },
+    );
+
+    if (started.kind !== "STARTED_WITH_SIGNAL" && started.kind !== "SIGNALED_OPEN_RUN") {
+      return err(NoOffer({ item: value.label }));
+    }
+
+    const reply = await ctx.waitFirst([ChangeOf.reply(started.sent)], { until: QUOTE_WINDOW });
+
+    if (reply.kind === "FIRST" && reply.value.kind === "REPLIED") {
+      return ok(reply.value.value as Offer);
+    }
+
+    return err(NoOffer({ item: value.label }));
+  });
+
   const definitions = scenarioDefinitions({
     tasks: [price.body, hold.body],
-    workflows: [sellerBody, buyerBody],
+    workflows: [sellerBody, buyerBody, buyerOrStartBody],
   });
 
   const result: Program = {
@@ -191,6 +227,7 @@ export function program(mode: Mode): Program {
     definitions,
     seller,
     buyer,
+    buyerOrStart,
     price: price.definition,
     hold: hold.definition,
   };

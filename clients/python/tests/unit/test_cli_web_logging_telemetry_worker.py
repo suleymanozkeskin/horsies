@@ -239,6 +239,7 @@ def test_cli_worker_exit_codes(
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
     assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
     assert len(set(WORKER_EXIT_CODE_NUMBERS.values())) == len(WorkerExitCode)
+    assert 7 not in WORKER_EXIT_CODE_NUMBERS.values()
 
 
 @pytest.mark.parametrize(

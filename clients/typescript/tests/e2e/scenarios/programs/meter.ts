@@ -44,6 +44,9 @@ export const ROLL_BELOW = 5;
 /** Version 1 rolls when fewer than this many steps are left before the record of the value: after 3 usages (9 steps)
  * 3 are left; the record takes 1, the checkpoint 1 and a repeat of it 1, so the segment ends exactly full. */
 export const GREEDY_SEGMENT_STEPS = 5;
+export const RAISED_GREEDY_SEGMENT_STEPS = 10;
+/** The greedy segment limit of the build that completes the greedy run. */
+
 export const GREEDY_STEPS = 8;
 export const DEFAULT_SEGMENT_STEPS = 1_000;
 
@@ -130,10 +133,11 @@ export interface Program {
   readonly checkpoint: TaskDefinition<CheckpointIn, CheckpointDone, never>;
 }
 
-const programs = new Map<Mode, Program>();
+const programs = new Map<string, Program>();
 
-export function program(mode: Mode): Program {
-  const existing = programs.get(mode);
+export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS): Program {
+  const cacheKey = `${mode}:${String(greedyLimit)}`;
+  const existing = programs.get(cacheKey);
 
   if (existing !== undefined) {
     return existing;
@@ -193,7 +197,7 @@ export function program(mode: Mode): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
-    maxStepsPerSegment: GREEDY_SEGMENT_STEPS,
+    maxStepsPerSegment: greedyLimit,
   });
 
   const stepsLeftProbe = defineDurableFunction({
@@ -372,7 +376,7 @@ export function program(mode: Mode): Program {
     checkpoint,
   };
 
-  programs.set(mode, result);
+  programs.set(cacheKey, result);
 
   return result;
 }

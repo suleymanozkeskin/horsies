@@ -282,6 +282,8 @@ export interface RefusalIdMakers {
   taskRunId(text: string): TaskRunId;
   workflowRunId(text: string): WorkflowRunId;
   quarantineId(text: string): QuarantineId;
+  quarantineIdFromParts(eventSeq: bigint, workflowRunUuid?: string): QuarantineId;
+  workflowRunUuid(id: WorkflowRunId): string;
 }
 
 let idMakers: RefusalIdMakers | null = null;
@@ -770,9 +772,14 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       let current: QuarantineId | undefined;
 
       switch (currentKind) {
-        case "quarantine":
-          current = makers.quarantineId(recordText(rawCurrent, "quarantine_id"));
+        case "quarantine": {
+          const workflowTarget =
+            subject.target !== undefined && "kind" in subject.target && subject.target.kind === "WORKFLOW_RUN_ID"
+              ? makers.workflowRunUuid(subject.target as WorkflowRunId)
+              : undefined;
+          current = makers.quarantineIdFromParts(BigInt(recordText(rawCurrent, "quarantine_id")), workflowTarget);
           break;
+        }
         case "no_quarantine":
           current = undefined;
           break;

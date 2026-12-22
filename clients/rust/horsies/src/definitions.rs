@@ -12,6 +12,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use chrono_tz::Tz;
+use horsies_core::check::{DefinitionSite, SourceLocation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -42,6 +43,16 @@ use crate::sealed::Sealed;
 pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
 
 impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
+
+fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
+    if file.is_empty() || line == 0 || column == 0 {
+        return DefinitionSite::NotCaptured;
+    }
+    match SourceLocation::new(file, line, column) {
+        Ok(source) => DefinitionSite::Captured(source),
+        Err(_) => DefinitionSite::NotCaptured,
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Values that definitions use
@@ -1135,6 +1146,12 @@ pub trait Task: Sized + Send + Sync + 'static {
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
     const TASK_ATTRIBUTE: ();
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> TaskSpec<Self>;
     fn run(
         attempt: Attempt,
@@ -1175,6 +1192,12 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     /// Written by `#[horsies::task]`.
     #[doc(hidden)]
     const TASK_ATTRIBUTE: ();
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> BlockingTaskSpec<Self>;
     fn run(
         attempt: blocking_forms::Attempt,
@@ -1381,6 +1404,12 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> DatabaseStepSpec<Self>;
     fn run(
         tx: &mut CallerTransaction<'_>,
@@ -1400,6 +1429,12 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> BlockingDatabaseStepSpec<Self>;
     fn run(
         tx: &mut blocking_forms::CallerTransaction<'_>,
@@ -1485,6 +1520,12 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     /// Written by `#[horsies::workflow]`.
     #[doc(hidden)]
     const BODY_FACTS: BodyFacts;
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> DurableFunctionSpec<Self>;
     fn run(
         ctx: WorkflowContext,
@@ -1520,6 +1561,12 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     /// Written by `#[horsies::workflow]`.
     #[doc(hidden)]
     const BODY_FACTS: BodyFacts;
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> BlockingDurableFunctionSpec<Self>;
     fn run(
         ctx: blocking_forms::WorkflowContext,
@@ -1821,6 +1868,12 @@ pub trait Graph: Sized + Send + Sync + 'static {
     /// Written by `#[horsies::workflow]`.
     #[doc(hidden)]
     const BODY_FACTS: BodyFacts;
+    #[doc(hidden)]
+    const SITE_FILE: &'static str = "";
+    #[doc(hidden)]
+    const SITE_LINE: u32 = 0;
+    #[doc(hidden)]
+    const SITE_COLUMN: u32 = 0;
     fn spec() -> GraphSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
     fn call(input: Self::Input) -> GraphCall<Self::Input, Self::Output> {
@@ -2010,6 +2063,7 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    #[track_caller]
     pub fn new(
         name: impl Into<String>,
         target: impl ScheduleTarget,
@@ -2018,6 +2072,7 @@ impl Schedule {
         catch_up: u32,
     ) -> Schedule {
         let target = crate::sealed::ScheduleTargetSource::schedule_target(&target);
+        let location = std::panic::Location::caller();
         Schedule {
             entry: CodeScheduleEntry {
                 name: name.into(),
@@ -2028,6 +2083,7 @@ impl Schedule {
                 retention: None,
                 deadline_after: None,
                 priority: None,
+                site: site_of(location.file(), location.line(), location.column()),
             },
         }
     }
@@ -2078,6 +2134,7 @@ impl Definitions {
                 blocking: false,
                 spec: resolved.data,
                 error_codes: <D::Error as HorsiesError>::CODES,
+                site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2098,6 +2155,7 @@ impl Definitions {
                 blocking: true,
                 spec: resolved.data,
                 error_codes: <D::Error as HorsiesError>::CODES,
+                site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2114,6 +2172,7 @@ impl Definitions {
             blocking: false,
             spec: D::spec().into_data(),
             error_codes: <D::Error as HorsiesError>::CODES,
+            site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
             body: std::sync::Arc::new(crate::bodies::database_step_body::<D>),
             input_type_check: crate::bodies::json_type_check::<D::Input>(),
             outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2128,6 +2187,7 @@ impl Definitions {
             blocking: true,
             spec: D::spec().into_data(),
             error_codes: <D::Error as HorsiesError>::CODES,
+            site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
             body: std::sync::Arc::new(crate::bodies::blocking_database_step_body::<D>),
             input_type_check: crate::bodies::json_type_check::<D::Input>(),
             outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2154,6 +2214,7 @@ impl Definitions {
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+                site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
             },
             resolved.retention_is_default,
         );
@@ -2181,6 +2242,7 @@ impl Definitions {
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+                site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
             },
             resolved.retention_is_default,
         );
@@ -2201,6 +2263,7 @@ impl Definitions {
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+                site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
             },
             resolved.retention_is_default,
         );
@@ -3338,6 +3401,7 @@ mod tests {
             },
             input_type_check: crate::bodies::json_type_check::<Order>(),
             outcome_type_check: crate::bodies::json_type_check::<Order>(),
+            site: DefinitionSite::NotCaptured,
         };
         (entry, resolved.retention_is_default)
     }

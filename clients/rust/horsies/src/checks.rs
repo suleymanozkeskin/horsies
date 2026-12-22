@@ -360,4 +360,41 @@ mod tests {
         });
         assert!(union_problems(vec![left, right]).is_empty());
     }
+
+    const CAPTURED_TASK_LINE: u32 = line!() + 5;
+
+    struct CapturedTimeoutTask;
+
+    #[crate::task]
+    impl crate::Task for CapturedTimeoutTask {
+        const NAME: &'static str = "captured_timeout";
+        type Input = ();
+        type Output = ();
+        type Error = crate::NoError;
+        fn spec() -> crate::TaskSpec<Self> {
+            crate::TaskSpec::new(crate::Execution::Shared, std::time::Duration::from_secs(0))
+        }
+        async fn run(
+            _attempt: crate::Attempt,
+            _input: (),
+        ) -> Result<(), crate::AttemptStop<crate::NoError>> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_definition_problem_carries_the_task_impl_file_and_line() {
+        let definitions = crate::Definitions::new().task::<CapturedTimeoutTask>();
+        let invalid = crate::check(&definitions).expect_err("the timeout is out of bound");
+        let problem = &invalid.problems[0];
+        assert_eq!(problem.code, crate::CheckProblemCode::DurationNotAboveZero);
+        match &problem.location {
+            crate::ProblemLocation::AtSource(source) => {
+                assert_eq!(source.file.as_str(), file!());
+                assert_eq!(source.line, CAPTURED_TASK_LINE);
+                assert!(source.column >= 1);
+            }
+            other => panic!("expected a source location, got {other:?}"),
+        }
+    }
 }

@@ -1335,7 +1335,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         .await
         .unwrap();
 
-    // --- Cause 5: FireTimeHeldByAnotherRun ---
+    // --- Cause 5: FireTimeTakenByAnotherRun ---
     // Next slot `slot_c5`: fire manually with input A, then update schedule input to B
     // (same pattern so next_fire_at stays slot_c5), then let scheduler hit slot_c5!
     let rec_before_c5 = get_schedule(&fx.core, StatementLog::Off, "refusal.multi")
@@ -1379,7 +1379,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     .await
     .unwrap();
 
-    // Manual fire_schedule_now on slot_c5 now returns Err(FireTimeHeldByAnotherRun).
+    // Manual fire_schedule_now on slot_c5 now returns Err(FireTimeTakenByAnotherRun).
     let bad_manual_c5 = fx.mint_id_at_db_now().await;
     assert!(matches!(
         fire_schedule_now(
@@ -1395,10 +1395,10 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             },
         )
         .await,
-        Err(ScheduleError::FireTimeHeldByAnotherRun { .. })
+        Err(ScheduleError::FireTimeTakenByAnotherRun { .. })
     ));
 
-    // Automatic scheduler fire on slot_c5 records refusal cause 5 (FireTimeHeldByAnotherRun)!
+    // Automatic scheduler fire on slot_c5 records refusal cause 5 (FireTimeTakenByAnotherRun)!
     fx.advance_clock(Duration::from_secs(60)).await;
     let out_c5 = fire_schedule_slot(&fx.core, StatementLog::Off, None, sched_id, 32)
         .await
@@ -1409,12 +1409,12 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
             assert!(matches!(
                 slots[0],
                 FireSlotOutcome::Refused {
-                    cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                    cause: ScheduleRefusalCause::FireTimeTakenByAnotherRun,
                     ..
                 }
             ));
         }
-        other => panic!("expected FireTimeHeldByAnotherRun, got {other:?}"),
+        other => panic!("expected FireTimeTakenByAnotherRun, got {other:?}"),
     }
 
     // --- Deferred: IdRangeClosed ---
@@ -1543,7 +1543,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         ScheduleRefusalCause::RunLimitFull,
         ScheduleRefusalCause::QueueNotServedForTaskMode,
         ScheduleRefusalCause::ValueOverRegisteredLimit,
-        ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+        ScheduleRefusalCause::FireTimeTakenByAnotherRun,
     ] {
         assert!(
             listed_causes.contains(&expected),

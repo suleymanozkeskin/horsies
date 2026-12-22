@@ -360,6 +360,7 @@ describe("CTL-07 the refund desk", () => {
           .sort();
 
         assert.equal(origins.length, 3, JSON.stringify(origins));
+
         const expectedOrigins: readonly (readonly [string, string])[] = [
           [`${GRAPH}:0:`, attemptOrigins.get("graph_source") ?? ""],
           [`${GRAPH}:1:`, attemptOrigins.get("graph_rerun1") ?? ""],
@@ -376,6 +377,7 @@ describe("CTL-07 the refund desk", () => {
             subject: `graph pay attempt ${prefix}`,
           });
         }
+
         await invariants.checkEffectsOnce(url, {
           refund: new Set([GRAPH]),
           flow: new Set([FLOW]),

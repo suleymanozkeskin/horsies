@@ -183,7 +183,7 @@ fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
         AnyRefusal::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
         AnyRefusal::LostReplyRepeatable { reply, .. } => {
             ScheduleCreateOutcome::MaybeCreated(MaybeCreated {
-                reason: reply.only_as_repeat("schedules.create"),
+                reason: reply.calling_again("schedules.create"),
             })
         }
         AnyRefusal::LostReplySameCall(_) => crate::link::defect(
@@ -365,7 +365,7 @@ fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
 fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
     match any {
         AnyRefusal::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
-            reason: reply.only_as_repeat("schedules.fire"),
+            reason: reply.calling_again("schedules.fire"),
         }),
         AnyRefusal::LostReplySameCall(_) => crate::link::defect(
             "schedules.fire".to_owned(),
@@ -477,7 +477,7 @@ pub(crate) async fn schedule_fires(
                                 ScheduleRefusalCause::ValueOverRegisteredLimit => {
                                     FireRefusalCode::ValueOverRegisteredLimit
                                 }
-                                ScheduleRefusalCause::FireTimeHeldByAnotherRun => {
+                                ScheduleRefusalCause::FireTimeTakenByAnotherRun => {
                                     FireRefusalCode::FireTimeTakenByAnotherRun
                                 }
                                 ScheduleRefusalCause::LimitKeyInvalid => {
@@ -1534,12 +1534,16 @@ pub(crate) fn on_notice(
     });
 }
 
-/// The handler of the web UI of a shared.
+/// The handler of the web UI of a shared, with the declared segment step limit of each durable function version.
 pub(crate) fn web_ui_handler(
     shared: &ClientShared,
     allow_commands: bool,
 ) -> horsies_core::web::WebHandler {
-    horsies_core::web::WebHandler::from_client(shared.link.core_arc(), allow_commands)
+    horsies_core::web::WebHandler::from_client_with_segment_limits(
+        shared.link.core_arc(),
+        allow_commands,
+        shared.registry.segment_limits(),
+    )
 }
 
 /// `WebUi::handle`.

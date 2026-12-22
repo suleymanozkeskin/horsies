@@ -151,31 +151,26 @@ fn parse_record_output(log_format: &str) -> PyResult<RecordOutput> {
 
 /// The log of a worker child, set before the child host starts.
 ///
-/// - Python `logging` (`TEXT`): nothing starts. A record of a bridged call
-///   reaches Python `logging`, as in every process.
-/// - JSON lines (`JSON`): the log bridge of the process starts, and its
-///   subscriber becomes the process-global default of this extension, so
-///   the records of every thread of the child host are JSON lines on
-///   stderr. A global default set earlier stays. A forwarder that cannot
-///   start gives one stderr line, and the child runs with no log: the setup
-///   never stops the child.
+/// The log bridge of the process starts, and its subscriber becomes the
+/// process-global default of this extension, so the records of every thread
+/// of the child host reach the output of the child: Python `logging` for
+/// `TEXT`, or JSON lines on stderr for `JSON`. A global default set earlier
+/// stays. A forwarder that cannot start gives one stderr line, and the child
+/// runs with no log: the setup never stops the child.
 fn start_child_log(output: RecordOutput) {
     set_record_output(output);
-    match output {
-        RecordOutput::PythonLogging => {}
-        RecordOutput::JsonLines => match logging::started_log() {
-            Ok(log) => {
-                let _earlier_default_kept =
-                    tracing::dispatcher::set_global_default(log.dispatch().clone());
-            }
-            Err(failure) => {
-                let _write_failure_ignored = writeln!(
-                    std::io::stderr(),
-                    "horsies: the log forwarder of this child could not start: {}",
-                    failure.cause
-                );
-            }
-        },
+    match logging::started_log() {
+        Ok(log) => {
+            let _earlier_default_kept =
+                tracing::dispatcher::set_global_default(log.dispatch().clone());
+        }
+        Err(failure) => {
+            let _write_failure_ignored = writeln!(
+                std::io::stderr(),
+                "horsies: the log forwarder of this child could not start: {}",
+                failure.cause
+            );
+        }
     }
 }
 
@@ -310,5 +305,56 @@ mod tests {
             Some(RecordOutput::JsonLines)
         );
         assert!(parse_record_output("json").is_err());
+    }
+
+    /// The environment variable that marks the TEXT child log test in its
+    /// own process.
+    const TEXT_CHILD_ENV: &str = "HORSIES_TEST_TEXT_CHILD_LOG";
+
+    /// A worker child with TEXT logging writes the record of a thread of the
+    /// child host through its bridge (here to stderr when no Python
+    /// interpreter owns the forwarder), as a Python logging line and not as
+    /// JSON.
+    #[test]
+    fn a_text_child_writes_the_record_of_a_thread_with_no_dispatcher_through_its_log_bridge() {
+        const TEST_NAME: &str = "child::tests::a_text_child_writes_the_record_of_a_thread_with_no_dispatcher_through_its_log_bridge";
+        if std::env::var_os(TEXT_CHILD_ENV).is_some() {
+            start_child_log(RecordOutput::PythonLogging);
+            std::thread::spawn(move || {
+                tracing::warn!(
+                    target: "horsies.worker",
+                    "a thread of the TEXT child host logs"
+                );
+            })
+            .join()
+            .expect("the logging thread ends");
+            let log = logging::running_log().expect("the log of the child started");
+            assert_eq!(
+                log.wait_for_drain(Duration::from_secs(5)),
+                DrainOutcome::Drained
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .env(TEXT_CHILD_ENV, "1")
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .output()
+            .expect("the test binary runs again");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the run in its own process failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("a thread of the TEXT child host logs"),
+            "the record of the child-host thread reached no stderr output: {stderr}"
+        );
+        assert!(
+            !stderr.contains("{\"level\":"),
+            "the TEXT child wrote a JSON line: {stderr}"
+        );
     }
 }

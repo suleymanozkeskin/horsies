@@ -28,6 +28,7 @@ use crate::selection::Mode;
 
 /// The gate that the bodies of `create_schema` and `seed_data` wait at.
 pub const SERVICE_GATE: &str = "svc";
+pub const MIGRATE_GATE: &str = "migrate";
 
 /// The sleep of the root between the provision and the notification.
 pub const NOTIFY_SLEEP: Duration = Duration::from_secs(2);
@@ -235,7 +236,7 @@ macro_rules! async_program {
                     tenant_id: input.tenant_id,
                     name: input.name
                 },
-                gate = None,
+                gate = Some(MIGRATE_GATE),
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
             );
             async_effect_task!(
@@ -249,7 +250,7 @@ macro_rules! async_program {
                     tenant_id: input.tenant_id,
                     name: input.name
                 },
-                gate = None,
+                gate = Some(MIGRATE_GATE),
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
             );
             async_effect_task!(
@@ -581,7 +582,7 @@ pub mod shared_thread {
             tenant_id: input.tenant_id,
             name: input.name
         },
-        gate = None,
+        gate = Some(MIGRATE_GATE),
         spec = BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT),
     );
     blocking_effect_task!(
@@ -595,7 +596,7 @@ pub mod shared_thread {
             tenant_id: input.tenant_id,
             name: input.name
         },
-        gate = None,
+        gate = Some(MIGRATE_GATE),
         spec = BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT),
     );
     blocking_effect_task!(

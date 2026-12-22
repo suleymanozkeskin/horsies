@@ -739,14 +739,15 @@ async def cancel(
 '''
 
 
-def _command(call: str, action: str) -> str:
+def _command(call: str, action: str, *, target_run: bool = False) -> str:
+    target = ', target_run=run.id' if target_run else ''
     return f"""\
 meta, values = _encode_cmd_wf(run, {action}, reason)
 return await self._eng._call_async(
     meta,
     values,
     lambda m, v: self._eng.decode_command_wf_answer(
-        wc.decode_ctx_command_workflow_run_answer(m, v), CallName.{call}
+        wc.decode_ctx_command_workflow_run_answer(m, v), CallName.{call}{target}
     ),
     call=CallName.{call},
     invalid_as=NotApplied,
@@ -757,7 +758,9 @@ return await self._eng._call_async(
 BODIES[(_CTX, 'pause')] = _command('PAUSE_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionPause()')
 BODIES[(_CTX, 'resume')] = _command('RESUME_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionResume()')
 BODIES[(_CTX, 'unblock')] = _command(
-    'UNBLOCK_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq)'
+    'UNBLOCK_WORKFLOW_RUN',
+    'wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq)',
+    target_run=True,
 )
 BODIES[(_CTX, 'fail')] = _command(
     'FAIL_WORKFLOW_RUN', 'wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps))'

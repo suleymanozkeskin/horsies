@@ -314,6 +314,13 @@ def _decode_payload_refusal_part2(
             return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
         case 'BatchItemRefused':
             return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
+        case 'BatchItemKeyConflict':
+            return BatchItemKeyConflict(
+                item=_req_int(payload['item']),
+                existing=_parse_run_id(payload['existing']),
+                subject=subject,
+                detail=detail,
+            )
         case 'BatchItemRunLimitFull':
             return BatchItemRunLimitFull(
                 item=_req_int(payload['item']),
@@ -322,7 +329,8 @@ def _decode_payload_refusal_part2(
                 detail=detail,
             )
         case 'QuarantineNotCurrent':
-            return QuarantineNotCurrent(current=_parse_current_quarantine(payload['current']), subject=subject, detail=detail)
+            run_id = subject.target if isinstance(subject.target, WorkflowRunId) else None
+            return QuarantineNotCurrent(current=_parse_current_quarantine(payload['current'], run_id), subject=subject, detail=detail)
         case 'FeedGap':
             return FeedGap(lowest_position=_parse_feed_gap_pos(payload['lowest_position']), subject=subject, detail=detail)
         case 'WorkerAlreadyDeclaredDead':
@@ -511,14 +519,14 @@ def _parse_runs_to_reconcile(raw: object) -> tuple[TaskRunId | WorkflowRunId, ..
 
 
 # SAFETY: `raw` is a parsed JSON value of unknown shape; `_req_dict` checks that it is an object, and `_req_str` checks `kind` and `quarantine_id`.
-def _parse_current_quarantine(raw: object) -> QuarantineId | None:
+def _parse_current_quarantine(raw: object, workflow_run_id: WorkflowRunId | None = None) -> QuarantineId | None:
     d = _req_dict(raw)
     kind = _req_str(d.get('kind'))
     if kind == 'no_quarantine':
         return None
     if kind == 'quarantine':
         seq = int(_req_str(d.get('quarantine_id')))
-        return QuarantineId._from_parts(seq, None)
+        return QuarantineId._from_parts(seq, None if workflow_run_id is None else workflow_run_id._uuid)
     raise WireDecodeError(f'unknown current quarantine kind {kind!r}')
 
 

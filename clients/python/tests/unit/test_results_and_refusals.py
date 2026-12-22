@@ -13,6 +13,7 @@ import pytest
 import horsies
 from horsies import (
     ApplyRefused,
+    BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
     CallName,
@@ -303,6 +304,11 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             id='BatchItemRefused',
         ),
         pytest.param(
+            {'class': 'BatchItemKeyConflict', 'code': 'BATCH_ITEM_KEY_CONFLICT', 'retry': 'NEVER', 'subject': {'call': 'SEND_BATCH', 'target': None}, 'detail': 'key conflict', 'item': 0, 'existing': {'kind': 'task', 'id': str(_UID)}},
+            BatchItemKeyConflict,
+            id='BatchItemKeyConflict',
+        ),
+        pytest.param(
             {'class': 'BatchItemRunLimitFull', 'code': 'BATCH_ITEM_RUN_LIMIT_FULL', 'retry': 'LATER', 'subject': {'call': 'SEND_BATCH', 'target': None}, 'detail': 'limit', 'item': 0, 'limit': 'per_customer'},
             BatchItemRunLimitFull,
             id='BatchItemRunLimitFull',
@@ -311,6 +317,11 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             {'class': 'QuarantineNotCurrent', 'code': 'QUARANTINE_NOT_CURRENT', 'retry': 'NEVER', 'subject': {'call': 'UNBLOCK_WORKFLOW_RUN', 'target': None}, 'detail': 'stale', 'current': {'kind': 'no_quarantine'}},
             QuarantineNotCurrent,
             id='QuarantineNotCurrent_none',
+        ),
+        pytest.param(
+            {'class': 'QuarantineNotCurrent', 'code': 'QUARANTINE_NOT_CURRENT', 'retry': 'NEVER', 'subject': {'call': 'UNBLOCK_WORKFLOW_RUN', 'target': {'kind': 'run', 'run': {'kind': 'workflow', 'id': str(_UID)}}}, 'detail': 'stale', 'current': {'kind': 'quarantine', 'quarantine_id': '7'}},
+            QuarantineNotCurrent,
+            id='QuarantineNotCurrent_current',
         ),
         pytest.param(
             {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': horsies.FeedPosition('EVENT', 1, 5).to_text()}},
@@ -344,6 +355,21 @@ def test_decode_refusal_every_payload_class(rec: dict[str, object], expected_cls
     """Every payload-bearing wire refusal class decodes cleanly to its typed v9 `Refusal` subclass."""
     decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
     assert isinstance(decoded, expected_cls), (rec['class'], type(decoded))
+
+
+def test_quarantine_not_current_current_carries_the_run_id_of_the_subject() -> None:
+    rec = {
+        'class': 'QuarantineNotCurrent',
+        'code': 'QUARANTINE_NOT_CURRENT',
+        'retry': 'NEVER',
+        'subject': {'call': 'UNBLOCK_WORKFLOW_RUN', 'target': {'kind': 'run', 'run': {'kind': 'workflow', 'id': str(_UID)}}},
+        'detail': 'stale',
+        'current': {'kind': 'quarantine', 'quarantine_id': '7'},
+    }
+    decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
+    assert isinstance(decoded, QuarantineNotCurrent)
+    assert decoded.current == QuarantineId(7, _UID)
+    assert decoded.current is not None and decoded.current.to_text() == QuarantineId(7, _UID).to_text()
 
 
 @pytest.mark.parametrize(
@@ -522,3 +548,10 @@ def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_d
     assert required_dedup_digest(with_digest, 'test') == digest
     with pytest.raises(HorsiesDefect, match='no dedup digest'):
         required_dedup_digest(without_digest, 'test')
+
+
+def test_maybe_outcomes_carry_the_calling_again_lost_reply() -> None:
+    assert horsies.LostReplyCallingAgain is not None
+    assert horsies.MaybeApplied.__annotations__['reason'] == 'LostReplyCallingAgain'
+    assert horsies.MaybeCreated.__annotations__['reason'] == 'LostReplyCallingAgain'
+    assert horsies.MaybeFired.__annotations__['reason'] == 'LostReplyCallingAgain'

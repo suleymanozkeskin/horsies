@@ -17,6 +17,11 @@ export interface NativeCheckProblem {
   readonly severity: string;
   readonly subject: string;
   readonly detail: string;
+  readonly locationKind?: string | null | undefined;
+  readonly locationFile?: string | null | undefined;
+  readonly locationLine?: number | null | undefined;
+  readonly locationColumn?: number | null | undefined;
+  readonly locationCause?: string | null | undefined;
 }
 
 /** The name of a code schedule and the text of its pattern, as the core parses it. */
@@ -493,6 +498,12 @@ export interface NativeRouteAccess {
   readonly kind: string;
 }
 
+export interface NativeSegmentLimit {
+  readonly name: string;
+  readonly version: number;
+  readonly stepLimit: number;
+}
+
 export interface NativeCoreWebHandler {
   maxRequestBodyBytes(): NativeEnvelope<number>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
@@ -560,6 +571,7 @@ export interface BridgeAddon {
   createWebHandler(
     client: NativeCoreClient,
     allowCommands: boolean,
+    segmentLimits: ReadonlyArray<NativeSegmentLimit>,
   ): NativeEnvelope<NativeCoreWebHandler>;
   parseTaskRunId(text: string): NativeEnvelope<NativeTextOutcome>;
   formatTaskRunId(uuidText: string): NativeEnvelope<NativeTextOutcome>;
