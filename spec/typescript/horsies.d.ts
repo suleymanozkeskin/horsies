@@ -4762,7 +4762,7 @@ export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReaso
 
 /** The horsies database. horsies never writes `url` to a log.
  * - `url`: required PostgreSQL connection URL.
- * - `poolSize`: max pooled connections (default 5).
+ * - `poolSize`: the most connections of the pool of the process (default 15).
  * - `acquireTimeout`: max wait to acquire a connection from the pool (default 30 s).
  * - `recycleAfter`: max age before a pooled connection is recycled (default 30 minutes).
  * - `tcpUserTimeout`: TCP retransmit timeout on database sockets (default 30 s).

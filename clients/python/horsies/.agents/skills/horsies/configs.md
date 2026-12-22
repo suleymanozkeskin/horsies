@@ -60,7 +60,7 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
-- `Database(url=..., pool_size=5, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
+- `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.

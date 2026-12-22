@@ -60,12 +60,12 @@ from ._runs import (
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
     30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
     logger."""
     def __init__(
-        self, *, url: str, pool_size: int = 5, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
+        self, *, url: str, pool_size: int = 15, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
         tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
     ) -> None: ...
 

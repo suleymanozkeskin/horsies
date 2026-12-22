@@ -18,7 +18,7 @@ use std::time::Duration;
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::open_pools_for_test_url;
+use crate::broker::pools::{main_pool_plan, open_pools_for_test_url};
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
@@ -40,7 +40,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 
 /// The defaults that the three v9 files state, one literal for each.
 ///
-/// `Database`: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after` 30 min;
+/// `Database`: `pool_size` 15; `acquire_timeout` 30 s; `recycle_after` 30 min;
 /// `tcp_user_timeout` 30 s. `Cluster`: `stored_value_limit_bytes` 8,388,608;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30
 /// days; `batches_at_once` 4; `lock_entries_for_other_apps` 1,000.
@@ -55,7 +55,7 @@ fn the_defaults_table_equals_the_defaults_that_the_specification_states() {
     assert_eq!(
         defaults.database,
         DatabaseDefaults {
-            pool_size: 5,
+            pool_size: 15,
             acquire_timeout: 30 * SECOND,
             recycle_after: 30 * MINUTE,
             tcp_user_timeout: 30 * SECOND,
@@ -160,6 +160,23 @@ fn a_session_url_that_the_statement_layer_refuses_is_refused_with_the_session_ro
             ..
         }
     ));
+}
+
+/// The pool of a client never opens more connections than the program says:
+/// the operator of a shared database counts on the number.
+#[test]
+fn the_pool_size_of_a_client_is_the_most_connections_of_its_pool() {
+    for pool_size in [1, 5, CLIENT_DEFAULTS.database.pool_size] {
+        let settings = DatabaseSettings {
+            pool_size,
+            ..default_database_settings()
+        };
+        let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer)
+            .expect("the settings are accepted");
+        let plan =
+            main_pool_plan(inputs.config(), PoolProfile::Producer).expect("the pool has a size");
+        assert_eq!(plan.sizing.size(), pool_size, "pool_size {pool_size}");
+    }
 }
 
 #[test]

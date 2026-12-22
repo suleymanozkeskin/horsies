@@ -39,7 +39,7 @@ use crate::runs::{
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
 #[derive(Debug, Clone)]
 pub struct Database {
