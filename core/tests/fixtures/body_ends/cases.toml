@@ -327,11 +327,21 @@ then = "NEXT_WAKE_UP"
 child = "REPLACED"
 not_in = { rust = "the engine drops the future of the body at the suspend, and the body is over" }
 
+# A wake-up gives its body 5 s after the time limit. A body that ends in that time ends its wake-up with the limit.
 [[case]]
 id = "durable_body_goes_on_after_the_time_limit_of_its_wake_up"
 body = "DURABLE_BODY"
 stop = "WAKE_UP_TIME_LIMIT"
 does = "GOES_ON_FOR_A_TIME"
+end = "TIME_LIMIT_ON_SHARED_SEAT"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_never_ends_after_the_time_limit_of_its_wake_up"
+body = "DURABLE_BODY"
+stop = "WAKE_UP_TIME_LIMIT"
+does = "NEVER_ENDS"
 end = "STUCK_CHILD_KILLED"
 then = "NEXT_WAKE_UP"
 child = "REPLACED"
