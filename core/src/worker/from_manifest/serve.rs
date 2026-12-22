@@ -1495,7 +1495,7 @@ fn offer_decided_span(
 
 /// Logs a settlement that left the row to recovery or wrote nothing that
 /// the attempt owed.
-pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
+pub(crate) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
     match settlement {
         Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => {}
         Settlement::LeftToRecovery

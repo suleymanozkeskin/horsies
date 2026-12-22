@@ -1,5 +1,12 @@
-//! What a recovery turn of a test runtime did, and the recovery of a lost
-//! worker.
+//! What a recovery turn of a test runtime did, the recovery of a lost worker,
+//! and the claims that a step left.
+//!
+//! The runtime runs one step at a time, and a step ends each attempt and each
+//! wake-up that it began. So between two steps the worker holds no work, and an
+//! entry that is still begun was left by a step that failed or that its caller
+//! dropped. No other worker of a test takes such an entry, so the next step
+//! gives it back ([`end_left_attempts`], [`release_left_wake_ups`]), as the
+//! loops of a served worker do.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,6 +17,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN};
@@ -95,6 +103,38 @@ pub(crate) async fn recover_dead_peers(worker: &Worker) -> Result<(), WorkerCoor
     // The reap of a worker declared dead runs in the pass after its declaration.
     let _reaped =
         recovery_turn_without_failed_step(worker, first + OWNER_DEATH_SPAN, &never_stopped).await?;
+    Ok(())
+}
+
+/// Ends the attempts that a step left begun, as lost with their worker, and
+/// gives how many it ended. The worker runs no body between two steps, so no
+/// death span has to pass, as in [`recover_dead_peers`].
+///
+/// Errors: as [`WorkerCoordinator::end_unsettled_attempts`]; the attempts stay
+/// for the next step.
+///
+/// [`WorkerCoordinator::end_unsettled_attempts`]: crate::worker::worker::WorkerCoordinator::end_unsettled_attempts
+pub(crate) async fn end_left_attempts(worker: &Worker) -> Result<u64, WorkerCoordinatorError> {
+    let after_the_span = Instant::now() + OWNER_DEATH_SPAN;
+    worker
+        .coordinator
+        .end_unsettled_attempts(after_the_span)
+        .await
+}
+
+/// Releases the wake-ups that a step left claimed or begun: each run is due
+/// again at once.
+///
+/// Errors: as [`WorkerCoordinator::reconcile_claimed_wake_ups`]; the wake-ups
+/// stay for the next step.
+///
+/// [`WorkerCoordinator::reconcile_claimed_wake_ups`]: crate::worker::worker::WorkerCoordinator::reconcile_claimed_wake_ups
+pub(crate) async fn release_left_wake_ups(worker: &Worker) -> Result<(), WorkerCoordinatorError> {
+    let held_between_steps = HashSet::new();
+    let _released = worker
+        .coordinator
+        .reconcile_claimed_wake_ups(&held_between_steps)
+        .await?;
     Ok(())
 }
 

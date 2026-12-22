@@ -288,7 +288,7 @@ pub(super) fn workflow_class() -> RetentionClassDeclaration {
 }
 
 /// The future of a durable body of the fixture, over its context.
-type ContextFuture<'a> =
+pub(super) type ContextFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
 
 /// The future of a durable body of the host contract.
@@ -296,7 +296,7 @@ type HostBodyFuture =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send>>;
 
 /// A durable body that drives the context of the wake-up directly.
-fn durable(
+pub(super) fn durable(
     body: impl for<'a> Fn(&'a mut DurableContext) -> ContextFuture<'a> + Send + Sync + 'static,
 ) -> Arc<dyn DurableBody> {
     let body = Arc::new(body);
@@ -584,6 +584,13 @@ fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc
     };
     code.register_durable(key, body)
         .expect("the durable function registers");
+}
+
+/// The workflow code of the durable function `name` alone, with the body `body`.
+pub(super) fn code_of(name: &str, body: Arc<dyn DurableBody>) -> WorkflowCode {
+    let mut code = WorkflowCode::new();
+    register(&mut code, name, body);
+    code
 }
 
 pub(super) fn code_with_hooks(
@@ -1352,9 +1359,7 @@ fn inline_echo_flow() -> Arc<dyn DurableBody> {
 async fn the_stand_in_of_a_task_runs_where_a_workflow_runs_the_task_inline() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    let mut code = WorkflowCode::new();
-    register(&mut code, TASK_FLOW, inline_echo_flow());
-    runtime.deploy(code);
+    runtime.deploy(code_of(TASK_FLOW, inline_echo_flow()));
     let views = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&views);
     runtime

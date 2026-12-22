@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -40,7 +40,9 @@ use crate::core::history::commands::CoverageOptions;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, CorePool, LoopWork};
 use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::claim_pass::{
+    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
+};
 use crate::worker::executor::slots::in_process::InProcessSlots;
 use crate::worker::executor::slots::OutcomeWriter;
 use crate::worker::from_manifest::claimed::QueueNames;
@@ -129,6 +131,7 @@ pub(crate) struct Worker {
     pub(crate) queue_names: QueueNames,
     /// The slots whose children run the bodies of the attempts.
     pub(crate) slots: InProcessSlots,
+    unanswered_begins: Mutex<Vec<ClaimedAheadAttempt>>,
     pub(crate) stop: CancellationToken,
 }
 
@@ -170,12 +173,32 @@ impl Worker {
             ids,
             queue_names,
             slots: InProcessSlots::default(),
+            unanswered_begins: Mutex::default(),
             stop: CancellationToken::new(),
         })
     }
 }
 
 impl Worker {
+    fn unanswered_begins(&self) -> MutexGuard<'_, Vec<ClaimedAheadAttempt>> {
+        // A poisoned lock means a panic while it was held; the list is still a
+        // valid value.
+        self.unanswered_begins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps `attempts`, whose begin got no reply and may have committed, for
+    /// the next claim turn: the same begin tells.
+    pub(crate) fn keep_unanswered_begins(&self, attempts: Vec<ClaimedAheadAttempt>) {
+        self.unanswered_begins().extend(attempts);
+    }
+
+    /// Takes out the attempts whose begin got no reply.
+    pub(crate) fn take_unanswered_begins(&self) -> Vec<ClaimedAheadAttempt> {
+        std::mem::take(&mut *self.unanswered_begins())
+    }
+
     /// Stops the worker as a worker stops: ends its children, waits for the
     /// ends in flight, closes the end batcher, then closes the pools.
     pub(crate) async fn stop(&self) {

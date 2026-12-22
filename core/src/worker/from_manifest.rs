@@ -162,6 +162,7 @@ mod worker_telemetry;
 mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
+pub(crate) use serve::log_settlement;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;

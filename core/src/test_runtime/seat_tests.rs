@@ -46,14 +46,15 @@ const ONE_SECOND: &str = r#"{"timeout_micros": 1000000, "cancel_grace_micros": 5
 const ONE_SECOND_LONG_GRACE: &str =
     r#"{"timeout_micros": 1000000, "cancel_grace_micros": 10000000}"#;
 /// A timeout that no body of these tests reaches, and a grace of one second.
-const LONG_TIMEOUT: &str = r#"{"timeout_micros": 60000000, "cancel_grace_micros": 1000000}"#;
+pub(super) const LONG_TIMEOUT: &str =
+    r#"{"timeout_micros": 60000000, "cancel_grace_micros": 1000000}"#;
 /// The longest wait of a test for what it expects.
 const WAIT: Duration = Duration::from_secs(20);
 /// The input of each run, and the output of a body that returns.
 const INPUT: &[u8] = b"1";
 
 /// An async body made of a function.
-struct AsyncBody<F>(F);
+pub(super) struct AsyncBody<F>(pub(super) F);
 
 impl<F, Fut> AsyncTaskFn for AsyncBody<F>
 where
@@ -105,14 +106,14 @@ impl ThreadGate {
 
 /// How a task run ended.
 #[derive(Debug, PartialEq, Eq)]
-struct End {
+pub(super) struct End {
     outcome: i16,
     ended_how: Option<i16>,
     code: Option<String>,
 }
 
 impl End {
-    fn failed(ended_how: SeatEndCode, code: &str) -> Self {
+    pub(super) fn failed(ended_how: SeatEndCode, code: &str) -> Self {
         Self {
             outcome: RunEndKind::Failed.to_db_code(),
             ended_how: Some(ended_how.to_db_code()),
@@ -120,7 +121,7 @@ impl End {
         }
     }
 
-    fn completed() -> Self {
+    pub(super) fn completed() -> Self {
         Self {
             outcome: RunEndKind::Completed.to_db_code(),
             ended_how: Some(SeatEndCode::BodyEnded.to_db_code()),
@@ -130,7 +131,7 @@ impl End {
 }
 
 /// The stored end of the task run `run`.
-async fn end_of(database: &TestDatabase, run: Uuid) -> End {
+pub(super) async fn end_of(database: &TestDatabase, run: Uuid) -> End {
     let row = database
         .client()
         .query_opt(

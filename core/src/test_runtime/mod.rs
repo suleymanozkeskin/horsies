@@ -38,6 +38,8 @@ mod clock;
 mod connection;
 mod crash;
 mod engine;
+#[cfg(test)]
+mod failed_step_tests;
 mod faults;
 #[cfg(test)]
 mod feed_tests;

@@ -11,6 +11,11 @@
 //!    engine);
 //! 5. the due attempt of a task (claim, begin, its run on a child in this
 //!    process, the end: [`Stepper::run_attempt`]).
+//!
+//! A failure that an attempt or a wake-up owns is no error of the step: the
+//! attempt or the wake-up ends as on a worker, or the next step gives it back
+//! ([`super::recovery`]). A claim turn that failed gives back what it claimed
+//! before the step answers its error.
 
 #![deny(
     clippy::too_many_lines,
@@ -27,10 +32,10 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::attempts::checked;
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::client::connect_stage::value_codec_of;
 use crate::client::AttemptAppFacts;
@@ -41,14 +46,18 @@ use crate::worker::claim_pass::{
     BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
 };
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{ConfirmationBeginError, WorkerCoordinatorError};
+use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
 };
+use crate::workflow_engine::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::workflow_engine::wake_up::{BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
+use crate::workflow_engine::wake_up::{
+    record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -84,14 +93,6 @@ pub enum StepError {
     /// A wake-up is of a durable function version that has no body.
     #[error("the durable function `{name}` version {version} has no body in this runtime")]
     NoWorkflowCode { name: String, version: i16 },
-    /// The end of an attempt was not written, and no later pass of this
-    /// worker writes it: the attempt waits for the reaper. `settlement`
-    /// says what the end path settled.
-    #[error("the end of task run {task_run_id} was not written ({settlement})")]
-    EndNotWritten {
-        task_run_id: Uuid,
-        settlement: &'static str,
-    },
     /// The durable engine reached the wake-up time limit of the runtime.
     #[error("the wake-up of workflow run {workflow_run_id} reached the time limit of {limit:?}")]
     WakeUpOverranTimeLimit {
@@ -105,9 +106,7 @@ impl StepError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Engine { retryable, .. } => *retryable,
-            Self::NoWorkflowCode { .. }
-            | Self::EndNotWritten { .. }
-            | Self::WakeUpOverranTimeLimit { .. } => false,
+            Self::NoWorkflowCode { .. } | Self::WakeUpOverranTimeLimit { .. } => false,
         }
     }
 }
@@ -133,7 +132,7 @@ fn confirmation_error(error: &ConfirmationBeginError) -> StepError {
     }
 }
 
-fn broker_error(stage: &'static str, error: &crate::broker::error::BrokerError) -> StepError {
+fn broker_error(stage: &'static str, error: &BrokerError) -> StepError {
     StepError::Engine {
         stage,
         cause: error.to_string(),
@@ -175,7 +174,8 @@ pub(crate) struct Stepper<'a> {
 impl Stepper<'_> {
     /// Runs one step.
     ///
-    /// Errors: [`StepError`]; what the failed stage committed stays.
+    /// Errors: [`StepError`]; what the failed stage committed stays, and the
+    /// next step gives back what it left claimed or begun.
     pub(crate) async fn step(&self) -> Result<StepWork, StepError> {
         if self.recovery_turn().await? == StepWork::Ran {
             return Ok(StepWork::Ran);
@@ -251,6 +251,8 @@ impl Stepper<'_> {
         })
     }
 
+    /// One recovery turn of the worker, and the end of the attempts that a step
+    /// left.
     async fn recovery_turn(&self) -> Result<StepWork, StepError> {
         let never_stopped = tokio_util::sync::CancellationToken::new();
         let report = super::recovery::recovery_turn_without_failed_step(
@@ -260,13 +262,25 @@ impl Stepper<'_> {
         )
         .await
         .map_err(|error| coordinator_error("recovery turn", &error))?;
-        Ok(match super::recovery::report_did_work(&report) {
-            true => StepWork::Ran,
-            false => StepWork::NothingDue,
-        })
+        let ended = super::recovery::end_left_attempts(self.worker)
+            .await
+            .map_err(|error| coordinator_error("end of the attempts that a step left", &error))?;
+        Ok(
+            match super::recovery::report_did_work(&report) || ended > 0 {
+                true => StepWork::Ran,
+                false => StepWork::NothingDue,
+            },
+        )
     }
 
+    /// The release of the wake-ups that a step left, then the due wake-up of a
+    /// workflow run.
     async fn wake_up_turn(&self) -> Result<StepWork, StepError> {
+        super::recovery::release_left_wake_ups(self.worker)
+            .await
+            .map_err(|error| {
+                coordinator_error("release of the wake-ups that a step left", &error)
+            })?;
         let coordinator = &self.worker.coordinator;
         let modes = [
             ExecutionMode::Isolated,
@@ -301,23 +315,23 @@ impl Stepper<'_> {
     async fn run_wake_up(&self, wake_up: PreparedBegunWakeUp) -> Result<(), StepError> {
         let begun = begun_of(&wake_up);
         match wake_up.form {
-            WorkflowForm::Graph => self.run_graph_wake_up(&wake_up, &begun).await,
+            WorkflowForm::Graph => {
+                self.run_graph_wake_up(&begun).await;
+                Ok(())
+            }
             WorkflowForm::DurableFunction => self.run_durable_wake_up(&wake_up, &begun).await,
         }
     }
 
-    async fn run_graph_wake_up(
-        &self,
-        wake_up: &PreparedBegunWakeUp,
-        begun: &BegunWakeUp,
-    ) -> Result<(), StepError> {
+    /// Runs the graph engine for the wake-up `begun`, which writes its end.
+    async fn run_graph_wake_up(&self, begun: &BegunWakeUp) {
         let options = GraphWakeUpOptions {
             hook_targets: Arc::new(HookTargetCache::new()),
             ..GraphWakeUpOptions::default()
         };
         let graphs = graph_registry_of(self.code);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot for it.
-        let outcome = Box::pin(execute_graph_wake_up(
+        let ended = Box::pin(execute_graph_wake_up(
             &self.worker.pool,
             crate::broker::core_rows::StatementLog::Off,
             Some(value_codec_of(self.code.codec()).as_ref()),
@@ -327,14 +341,15 @@ impl Stepper<'_> {
             Some(&self.worker.pools),
         ))
         .await;
-        outcome
-            .map(|_outcome| ())
-            .map_err(|error| broker_error("graph wake-up", &error))
-            .inspect_err(
-                |_| tracing::debug!(workflow_run_id = %wake_up.workflow_run_id, "graph wake-up failed"),
-            )
+        if let Err(error) = ended {
+            Box::pin(self.end_failed_engine(begun, &error)).await;
+        }
     }
 
+    /// Runs the durable engine for the wake-up `begun`, which writes its end.
+    ///
+    /// Errors: [`StepError::NoWorkflowCode`] and
+    /// [`StepError::WakeUpOverranTimeLimit`].
     async fn run_durable_wake_up(
         &self,
         wake_up: &PreparedBegunWakeUp,
@@ -373,13 +388,57 @@ impl Stepper<'_> {
             hosted,
             durable.body.as_ref(),
         ));
-        let report = run_until_stuck(wake_up.workflow_run_id, run)
-            .await?
-            .map_err(|error| broker_error("durable wake-up", &error))?;
+        let report = match run_until_stuck(wake_up.workflow_run_id, run).await? {
+            Ok(report) => report,
+            Err(error) => {
+                Box::pin(self.end_failed_engine(begun, &error)).await;
+                return Ok(());
+            }
+        };
         if let DurableTurnOutcome::WakeUpTimeLimit { .. } = report.outcome {
             return Err(overran_time_limit(wake_up.workflow_run_id));
         }
         Ok(())
+    }
+
+    /// Ends the wake-up `begun`, whose engine stopped with `error`, as the seat
+    /// of a worker's child does ([`end_failed_wake_up`]): the run is due again,
+    /// or it is quarantined. An end that is not written is logged, and the next
+    /// step releases the wake-up.
+    async fn end_failed_engine(&self, begun: &BegunWakeUp, error: &BrokerError) {
+        let worker = self.worker;
+        let crash_limit = self.shared.boot.wake_up_crash_limit;
+        let failed = FailedWakeUp {
+            pool: &worker.pool,
+            log: StatementLog::Off,
+            begun,
+            crash_limit,
+            notice_pump: &worker.pools,
+        };
+        match end_failed_wake_up(&failed, error).await {
+            FailedWakeUpEnd::Settled => return,
+            FailedWakeUpEnd::DueAgain => {}
+        }
+        let release = WakeUpCrashRecordRequest {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+            worker_id: begun.worker_id,
+            claim_generation: begun.claim_generation,
+            crash_limit,
+            failure: WakeUpFailureKind::TransientDatabaseError {
+                steps_recorded: StepsRecorded::CountFromJournal,
+            },
+        };
+        if let Err(unwritten) =
+            record_wake_up_crash_or_quarantine(&worker.pool, StatementLog::Off, &release).await
+        {
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                claim_generation = begun.claim_generation,
+                error = %unwritten,
+                "the end of a failed wake-up was not written ({unwritten}); the next step releases it"
+            );
+        }
     }
 
     fn durable_options(&self, max_steps_per_segment: i32) -> DurableRunOptions {
@@ -400,28 +459,40 @@ impl Stepper<'_> {
         }
     }
 
-    async fn attempt_turn(&self) -> Result<StepWork, StepError> {
-        let coordinator = &self.worker.coordinator;
-        let room = BeginRoom::for_direct_modes(1, 1, 1);
-        let turn = coordinator
-            .run_claim_turn(&self.worker.stop, NonZeroUsize::MIN, room)
-            .await
-            .map_err(|error| coordinator_error("attempt claim", &error))?;
-        if let ClaimPassEnd::Failed(failure) = turn.end {
-            return Err(StepError::Engine {
-                stage: "attempt claim",
-                cause: failure.cause,
-                retryable: failure.retryable,
-            });
+    /// The claim turn of the worker. An attempt whose begin got no reply comes
+    /// first, with the same begin: it may have committed.
+    ///
+    /// Errors: [`StepError::Engine`] when the claim itself failed.
+    async fn claim_turn(&self) -> Result<WorkerClaimTurn, StepError> {
+        let worker = self.worker;
+        let unanswered = worker.take_unanswered_begins();
+        if !unanswered.is_empty() {
+            return Ok(worker
+                .coordinator
+                .begin_claimed_ahead(&unanswered, &worker.stop)
+                .await);
         }
+        let room = BeginRoom::for_direct_modes(1, 1, 1);
+        worker
+            .coordinator
+            .run_claim_turn(&worker.stop, NonZeroUsize::MIN, room)
+            .await
+            .map_err(|error| coordinator_error("attempt claim", &error))
+    }
+
+    /// The due attempt of a task: its claim, its begin, its run and its end.
+    ///
+    /// Errors: [`StepError::Engine`] of the claim turn, after the step ran what
+    /// the turn began and gave back what it did not begin.
+    pub(super) async fn attempt_turn(&self) -> Result<StepWork, StepError> {
+        let coordinator = &self.worker.coordinator;
+        let turn = self.claim_turn().await?;
+        self.worker.keep_unanswered_begins(turn.begin_unanswered);
         for unbegun in &turn.unbegun {
-            self.release_unbegun(unbegun).await?;
+            self.release_unbegun(unbegun).await;
         }
         for owed in &turn.ends_before_launch {
-            let _written = coordinator
-                .settle_before_launch(owed)
-                .await
-                .map_err(|error| coordinator_error("attempt end before launch", &error))?;
+            self.end_before_launch(owed).await;
         }
         let mut begun: Vec<PreparedBegunAttempt> = turn
             .ready_to_dispatch
@@ -446,21 +517,26 @@ impl Stepper<'_> {
         for attempt in begun {
             Box::pin(self.run_attempt(attempt)).await?;
         }
-        Ok(match did_work {
-            true => StepWork::Ran,
-            false => StepWork::NothingDue,
-        })
+        match (turn.end, did_work) {
+            (ClaimPassEnd::Failed(failure), _) => Err(StepError::Engine {
+                stage: "attempt claim",
+                cause: failure.cause,
+                retryable: failure.retryable,
+            }),
+            (ClaimPassEnd::Complete | ClaimPassEnd::CutAtStop, true) => Ok(StepWork::Ran),
+            (ClaimPassEnd::Complete | ClaimPassEnd::CutAtStop, false) => Ok(StepWork::NothingDue),
+        }
     }
 
-    /// Releases the claim `unbegun`, which the claim turn did not begin.
-    async fn release_unbegun(&self, unbegun: &UnbegunClaim) -> Result<(), StepError> {
+    /// Releases the claim `unbegun`, which the claim turn did not begin. The
+    /// writer logs a release that is not written.
+    async fn release_unbegun(&self, unbegun: &UnbegunClaim) {
         let settlement = self
             .worker
             .writer
             .release_unreached(&unbegun.claimed, unbegun.due)
             .await;
         unbegun.hold.settled_as(settlement);
-        checked(unbegun.claimed.task_run_id, settlement)
     }
 }
 

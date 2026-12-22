@@ -6,6 +6,9 @@
 //! The runtime gives its own only to the calls of the body: the lost reply that
 //! a test armed. A stand-in of a test is behind the registered body
 //! ([`super::bodies::overridable_task`]).
+//!
+//! An end that is not written is no error of the step: it is logged, and the
+//! next step ends the attempt ([`super::recovery::end_left_attempts`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -18,11 +21,9 @@
 
 use std::sync::Arc;
 
-use uuid::Uuid;
-
 use super::crash::{crash_pending, crash_site};
 use super::faults::AttemptFaults;
-use super::stepping::{coordinator_error, StepError, Stepper};
+use super::stepping::{StepError, Stepper};
 use super::CrashPoint;
 use crate::broker::core_rows::StatementLog;
 use crate::client::connect_stage::value_codec_of;
@@ -40,18 +41,25 @@ use crate::worker::executor::slots::{
 use crate::worker::executor::supervisor::{AttemptCalls, WorkerAttemptCalls};
 use crate::worker::from_manifest::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use crate::worker::from_manifest::claimed::{child_run_of, ChildRun};
+use crate::worker::from_manifest::log_settlement;
 use crate::worker::worker::{EndBeforeLaunch, NoLaunchCause};
 
 impl Stepper<'_> {
     /// Runs the begun attempt `attempt` to its end, and writes the end.
     ///
-    /// Errors: [`StepError::Engine`] when no child started, and
-    /// [`StepError::EndNotWritten`].
+    /// Errors: [`StepError::Engine`] when no child started.
     pub(super) async fn run_attempt(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
         let task_run_id = attempt.task_run_id;
         let claimed = match child_run_of(&attempt, input_of(&attempt), &self.worker.queue_names) {
             ChildRun::Ready(claimed) => *claimed,
-            ChildRun::InputNotText => return self.end_unreadable_input(attempt).await,
+            ChildRun::InputNotText => {
+                self.end_before_launch(&EndBeforeLaunch {
+                    attempt,
+                    cause: NoLaunchCause::InputNotText,
+                })
+                .await;
+                return Ok(());
+            }
         };
         let task = claimed.task.clone();
         let dispatched = Dispatched::default();
@@ -80,23 +88,24 @@ impl Stepper<'_> {
             | AttemptEnd::NotBegun) => self.worker.writer.settle(&task, own).await,
         };
         dispatched.attempts.forget(task_run_id, settlement);
-        checked(task_run_id, settlement)?;
-        crash_site(CrashPoint::AfterEndCommit);
+        log_settlement(&task, settlement);
+        if has_ended(settlement) {
+            crash_site(CrashPoint::AfterEndCommit);
+        }
         Ok(())
     }
 
-    /// Writes the end of `attempt`, whose decoded input no child can take.
-    async fn end_unreadable_input(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
-        let owed = EndBeforeLaunch {
-            attempt,
-            cause: NoLaunchCause::InputNotText,
-        };
-        self.worker
-            .coordinator
-            .settle_before_launch(&owed)
-            .await
-            .map(|_written| ())
-            .map_err(|error| coordinator_error("attempt end before launch", &error))
+    /// Writes the end of `owed`, a begun attempt that no child runs.
+    pub(super) async fn end_before_launch(&self, owed: &EndBeforeLaunch) {
+        if let Err(error) = self.worker.coordinator.settle_before_launch(owed).await {
+            tracing::error!(
+                task_run_id = %owed.attempt.task_run_id,
+                attempt = i64::from(owed.attempt.attempt),
+                cause = ?owed.cause,
+                %error,
+                "the end of an attempt that no child runs was not written: {error}"
+            );
+        }
     }
 
     /// Runs the body of `attempt` on a child, and gives the end of the attempt.
@@ -212,23 +221,14 @@ fn end_of_dead_child(task: &ClaimedTask) -> AttemptEnd {
     AttemptEnd::LostWithChild(ChildExitReport::share_of(&exit, task.task_id))
 }
 
-/// Checks that `settlement` settled the end of `task_run_id`.
-///
-/// Errors: [`StepError::EndNotWritten`]: the end is not written, and no later
-/// pass of this worker writes it.
-pub(super) fn checked(task_run_id: Uuid, settlement: Settlement) -> Result<(), StepError> {
-    let settlement = match settlement {
-        Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => {
-            return Ok(())
-        }
-        Settlement::LeftToRecovery => "left to recovery",
-        Settlement::EndWriteSpanEnded(_) => "the end was held past the self-stop bound",
-        Settlement::EndBatcherClosed(_) => "the end batcher is closed",
-        Settlement::HeldEndsAtBound => "the held end store is full",
-        Settlement::WriteFailed => "the database refused the end",
-    };
-    Err(StepError::EndNotWritten {
-        task_run_id,
-        settlement,
-    })
+/// Whether `settlement` says that nothing more is owed for the attempt. Pure.
+fn has_ended(settlement: Settlement) -> bool {
+    match settlement {
+        Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => true,
+        Settlement::LeftToRecovery
+        | Settlement::EndWriteSpanEnded(_)
+        | Settlement::EndBatcherClosed(_)
+        | Settlement::HeldEndsAtBound
+        | Settlement::WriteFailed => false,
+    }
 }
