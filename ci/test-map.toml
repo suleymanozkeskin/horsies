@@ -497,7 +497,9 @@ targets = ["operations::wire::"]
 
 [groups.core-operations]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations:: -- --test-threads 4"
-timeout_seconds = 420
+# 881 tests: 282 s at a load of 40 to 48 on 16 cores; 786 of them took 420 s beside the other rows of a check.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 900
 runner = "cargo"
 targets = ["operations::"]
 
@@ -569,7 +571,9 @@ targets = ["worker::worker::"]
 
 [groups.core-worker]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker:: -- --test-threads 4"
-timeout_seconds = 480
+# 2,061 tests: 392 s at a load of 28 to 48 on 16 cores; 1,809 of them took 480 s beside the other rows of a check.
+# The bound is about twice the longest time: it ends a hang, not a slow host.
+timeout_seconds = 1080
 runner = "cargo"
 targets = ["worker::"]
 
@@ -713,7 +717,8 @@ targets = ["clients/typescript/eslint-plugin/tests"]
 
 [groups.typescript-integration]
 command = "cd clients/typescript && bun test tests/integration --timeout 120000"
-timeout_seconds = 480
+# 382 tests: 666 s at a load of 12 to 40 on 16 cores. The bound is about twice that time: it ends a hang, not a slow host.
+timeout_seconds = 1320
 runner = "bun"
 targets = ["clients/typescript/tests/integration"]
 
