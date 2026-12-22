@@ -191,7 +191,7 @@ pub async fn ensure_partition_coverage(
 /// Unlike [`ensure_partition_coverage`], when another worker holds the DDL
 /// lock of a class partition, leaf or feed table, this pass waits up to
 /// `pool.worker_parent_work_deadline()` (one `beat_interval` on the worker's
-/// `session_work` pool, or `pool_timeout_seconds` on a pool with no loops),
+/// `session_work` pool, or the caller bound on a pool with no loops),
 /// then re-reads the relation's attach state. A window's range row is written
 /// once every leaf of the window is attached, by this worker or another.
 ///

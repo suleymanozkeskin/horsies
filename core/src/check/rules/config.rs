@@ -47,6 +47,7 @@ pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProb
         ConnectInputsRefused::Duration { cause, .. } => match cause {
             DurationSettingRefused::NotWholeUnits => CheckProblemCode::DurationNotWholeMicroseconds,
             DurationSettingRefused::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
+            DurationSettingRefused::NotAboveZero => CheckProblemCode::DurationNotAboveZero,
         },
         ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
         ConnectInputsRefused::Config(cause) => match cause {

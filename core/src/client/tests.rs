@@ -606,6 +606,23 @@ fn a_database_length_with_a_part_below_one_microsecond_is_refused_with_its_field
 }
 
 #[test]
+fn a_wait_of_zero_for_a_connection_is_refused_with_its_field() {
+    let settings = DatabaseSettings {
+        acquire_timeout: Duration::ZERO,
+        ..default_database_settings()
+    };
+    let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
+        .expect_err("no call could get a connection");
+    assert!(matches!(
+        refused,
+        ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::AcquireTimeout,
+            cause: DurationSettingRefused::NotAboveZero,
+        }
+    ));
+}
+
+#[test]
 fn a_database_length_above_64_bits_of_microseconds_is_refused_with_its_field() {
     let settings = DatabaseSettings {
         tcp_user_timeout: Duration::from_secs(u64::MAX),

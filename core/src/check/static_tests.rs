@@ -3781,6 +3781,20 @@ fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_micro
     );
 }
 
+/// A wait of zero for a connection would refuse every call of the app, so the
+/// check refuses the setting.
+#[test]
+fn a_wait_of_zero_for_a_connection_is_duration_not_above_zero() {
+    let refusal = crate::client::ConnectInputsRefused::Duration {
+        field: crate::client::config::DatabaseDurationField::AcquireTimeout,
+        cause: crate::client::DurationSettingRefused::NotAboveZero,
+    };
+    assert_eq!(
+        super::rules::database_problem_code_for_test(&refusal),
+        CheckProblemCode::DurationNotAboveZero
+    );
+}
+
 /// A cancel grace on a blocking task of the shared mode is the core's
 /// `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, from both entries of the check:
 /// the core reads the mode and the grace, so no client has to report it.

@@ -227,6 +227,7 @@ impl BrokerPools {
             &socket,
             purpose,
         )?
+        .with_unit_bound(caller_unit_bound(config))
         .with_loop_work(loop_work)
         .counting_evictions_in(Arc::clone(evictions));
         let session_url = config.effective_session_database_url();
@@ -249,6 +250,7 @@ impl BrokerPools {
                     &socket,
                     purpose,
                 )?
+                .with_unit_bound(caller_unit_bound(config))
                 .with_loop_work(loop_work)
                 .counting_evictions_in(Arc::clone(evictions));
                 SessionPool::Separate {
@@ -484,7 +486,7 @@ impl CoreHandle {
     /// other settings are those of the main pool of the child. A step may wait
     /// for its connection until its wake-up stops
     /// ([`DATABASE_STEP_CHECKOUT_WAIT`]), and each unit of work after that has
-    /// the declared `pool_timeout_seconds`. Connects to nothing until the first
+    /// the bound of [`caller_unit_bound`]. Connects to nothing until the first
     /// checkout.
     ///
     /// Errors: [`PoolSettingsError`]; nothing was built.
@@ -513,7 +515,7 @@ impl CoreHandle {
             profile.connect_purpose(),
         )?;
         Ok(pool
-            .with_unit_bound(plan.checkout_wait)
+            .with_unit_bound(caller_unit_bound(&config))
             .counting_evictions_in(Arc::clone(&self.evictions)))
     }
 
@@ -730,6 +732,20 @@ pub(crate) fn pool_plan(
     })
 }
 
+/// The bound of a unit of work for a caller (a send, a read, a page of a list),
+/// its wait for a connection included. The released library gave a unit the
+/// time of the default `pool_timeout_seconds`, and this is the same time. A
+/// caller that sets a short wait for a connection keeps it for the work: the
+/// two answer different questions.
+const CALLER_WORK_BOUND: Duration = Duration::from_secs(30);
+
+/// The bound of a unit of work for a caller on a pool of `config`:
+/// [`CALLER_WORK_BOUND`], or the declared wait for a connection when that is
+/// longer, because the unit holds that wait too. Pure.
+fn caller_unit_bound(config: &PostgresConfig) -> Duration {
+    config.pool_timeout.as_duration().max(CALLER_WORK_BOUND)
+}
+
 /// The age at which a pool replaces a connection: never, or after the
 /// recycle microseconds. Pure.
 fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
@@ -779,7 +795,9 @@ pub(crate) fn app_outbox_relay_pool(
         &config.socket_settings(),
         ConnectPurpose::Writes,
     )?;
-    Ok(pool.with_loop_work(loops))
+    Ok(pool
+        .with_unit_bound(caller_unit_bound(config))
+        .with_loop_work(loops))
 }
 
 /// Parses one URL, loads its connection plan with `socket` for connections
@@ -1290,13 +1308,35 @@ mod tests {
         assert_eq!(pools.session_work().role(), PoolRole::Session);
     }
 
+    /// The declared `pool_timeout_seconds` bounds the wait for a connection
+    /// only: a short one cuts no work after it, and a longer one still fits
+    /// into the unit that holds it.
+    #[test]
+    fn a_short_wait_for_a_connection_cuts_no_unit_of_work() {
+        for (declared, unit) in [(1, CALLER_WORK_BOUND), (90, Duration::from_secs(90))] {
+            let mut config = config();
+            config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(declared);
+            let pools = BrokerPools::open_with_environment(
+                &config,
+                PoolProfile::Producer,
+                &ConnectionEnvironment::isolated(),
+            )
+            .expect("pools build without I/O");
+            let pool = pools.main();
+            assert_eq!(
+                pool.checkout_wait_bound(),
+                Duration::from_secs(u64::from(declared))
+            );
+            assert_eq!(pool.caller_work_deadline().bound(), unit);
+        }
+    }
+
     /// A worker's session pool carries the loops of the worker parent as its
     /// main pool does: partition maintenance on the session URL gets the
     /// same deadline as on the main URL. A producer's session pool has none.
     #[test]
     fn a_worker_session_pool_carries_the_worker_loops() {
         let interval = Duration::from_secs(2);
-        let pool_timeout = Duration::from_secs(7);
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
             url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
@@ -1306,7 +1346,7 @@ mod tests {
         };
         for (profile, parent_work) in [
             (PoolProfile::Worker, interval),
-            (PoolProfile::Producer, pool_timeout),
+            (PoolProfile::Producer, CALLER_WORK_BOUND),
         ] {
             let pools = BrokerPools::open_with_loops(
                 &config,

@@ -50,14 +50,15 @@ pub(crate) enum DeadlineClass {
     /// finalizing marker): its declared bound, with a cap on each checkout
     /// and each statement.
     ChildWrite,
-    /// Work for a caller (a send, a start, a read, a web action): the
-    /// declared `pool_timeout_seconds` over the whole unit.
+    /// Work for a caller (a send, a start, a read, a web action): the caller
+    /// bound of the pool over the whole unit, its checkout included. The
+    /// declared `pool_timeout_seconds` bounds the checkout only.
     CallerWork,
     /// Work for a caller whose statement waits for a lock under a server
-    /// `lock_timeout`: that lock wait, then the declared
-    /// `pool_timeout_seconds` for the rest of the unit (`BEGIN`, the work
-    /// after the lock, `COMMIT` or `ROLLBACK`). The server ends the lock
-    /// wait (55P03) one `pool_timeout_seconds` before the client deadline,
+    /// `lock_timeout`: that lock wait, then the caller bound of the pool for
+    /// the rest of the unit (`BEGIN`, the work after the lock, `COMMIT` or
+    /// `ROLLBACK`). The server ends the lock wait (55P03) one caller bound
+    /// before the client deadline,
     /// so the unit rolls back on its own session; the client deadline only
     /// ends a unit whose server does not answer.
     CallerWorkAfterLockWait,
@@ -230,26 +231,23 @@ impl WorkDeadline {
         WorkDeadline::child_write(FINALIZING_MARKER_BOUND)
     }
 
-    /// A unit of work for a caller that starts now: the declared
-    /// `pool_timeout_seconds`.
-    pub fn caller_work(pool_timeout: Duration) -> WorkDeadline {
-        WorkDeadline::after(DeadlineClass::CallerWork, pool_timeout)
+    /// A unit of work of `bound` for a caller that starts now.
+    pub fn caller_work(bound: Duration) -> WorkDeadline {
+        WorkDeadline::after(DeadlineClass::CallerWork, bound)
     }
 
     /// A unit of work for a caller that starts now and whose statement
     /// waits at most `lock_wait` for a lock (its `lock_timeout`):
-    /// `lock_wait`, then the declared `pool_timeout_seconds` for the rest
-    /// of the unit ([`DeadlineClass::CallerWorkAfterLockWait`]). It ends
-    /// after the lock wait by `pool_timeout`; a pool whose
-    /// `pool_timeout_seconds` is 0 checks out no connection, so no unit
-    /// runs with a zero margin. Reads the monotonic clock.
+    /// `lock_wait`, then `bound` for the rest of the unit
+    /// ([`DeadlineClass::CallerWorkAfterLockWait`]). Reads the monotonic
+    /// clock.
     pub(crate) fn caller_work_after_lock_wait(
         lock_wait: Duration,
-        pool_timeout: Duration,
+        bound: Duration,
     ) -> WorkDeadline {
         WorkDeadline::after(
             DeadlineClass::CallerWorkAfterLockWait,
-            lock_wait.saturating_add(pool_timeout),
+            lock_wait.saturating_add(bound),
         )
     }
 

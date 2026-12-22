@@ -28,7 +28,7 @@ database = Database(
 |-------|---------|---------|
 | `url` | required | The PostgreSQL URL of the horsies database. It starts with `postgresql://` or `postgres://`. horsies never logs it. |
 | `pool_size` | 5 | The size of the connection pool of the process. |
-| `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. |
+| `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |

@@ -400,7 +400,7 @@ pub(super) struct ScanBounds {
 
 impl ScanBounds {
     /// The bounds of a live check on `pool`. A scan starts pages for half of the
-    /// time that a caller gives one unit of work (`pool_timeout_seconds`), so
+    /// time that a caller gives one unit of work, so
     /// that the last page has the other half to end.
     pub(super) fn of_check(pool: &CorePool) -> Self {
         Self {
