@@ -866,11 +866,12 @@ fn version_body(
             ..
         } => {
             push_unique_error_codes(out.error_codes, error_codes);
-            if let Some(key) = key {
+            if let Some(key) = &key {
                 // A second body of one version is not registered: the core reports the version listed twice.
-                let _listed_twice = out
-                    .workflow_code
-                    .register_durable(key, body(Arc::clone(out.specs), Arc::clone(out.core_codec)));
+                let _listed_twice = out.workflow_code.register_durable(
+                    key.clone(),
+                    body(Arc::clone(out.specs), Arc::clone(out.core_codec)),
+                );
             }
             let declared = DeclaredVersionBody::DurableFunction {
                 segment_limit: DeclaredNumber::from(spec.max_steps_per_segment),
@@ -884,7 +885,33 @@ fn version_body(
             };
             out.client_problems
                 .extend(wait_targets_not_declared_problem(entry));
-            (declared, durable_step_targets(entry))
+            let step_definitions = durable_step_targets(entry);
+            if let Some(key) = &key {
+                for target in &step_definitions {
+                    let WaitTarget::Task(step) = target else {
+                        continue;
+                    };
+                    let Ok(step) = RegisteredName::new(step.clone()) else {
+                        continue;
+                    };
+                    let Some(check) = out
+                        .value_types
+                        .get(&StoredValueOwner::TaskOutcome(step.clone()))
+                        .map(Arc::clone)
+                    else {
+                        continue;
+                    };
+                    let _prev = out.value_types.insert(
+                        StoredValueOwner::DurableStepOutcome {
+                            function: key.name.clone(),
+                            version: key.version,
+                            step,
+                        },
+                        check,
+                    );
+                }
+            }
+            (declared, step_definitions)
         }
         WorkflowKindEntry::Graph {
             spec,

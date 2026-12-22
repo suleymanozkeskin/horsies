@@ -24,6 +24,20 @@ pub(crate) fn defect(subject: String, cause: String) -> ! {
     std::panic::panic_any(HorsiesDefect { subject, cause })
 }
 
+/// Panics with the unreadable-record payload. The wake-up ends as `RECORD_UNREADABLE` with `record`, the declared
+/// type and the decode cause; it is never a code raise of the body.
+pub(crate) fn unreadable_record(
+    record: horsies_core::host::UnreadableRecord,
+    declared_type: &str,
+    cause: String,
+) -> ! {
+    std::panic::panic_any(crate::panics::UnreadableRecordDefect {
+        record,
+        declared_type: declared_type.to_owned(),
+        cause,
+    })
+}
+
 /// `value` as the narrower type `B`. A value that does not fit is a defect: it is never cut or replaced.
 pub(crate) fn narrowed<A, B>(subject: &str, value: A) -> B
 where

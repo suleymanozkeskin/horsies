@@ -139,6 +139,65 @@ export function unionSchema<T>(variants: readonly Schema<unknown>[]): Schema<T> 
   return makeSchema<T>({ tag: "union", variants: variants.map((variant) => asSchemaInternal(variant)) });
 }
 
+/** A text of the declared type of `schema` for a subject: the schema kinds and their fields. Pure. */
+export function schemaTypeText(schema: Schema<unknown>): string {
+  return schemaKindText(asSchemaInternal(schema)._kind, 0);
+}
+
+/** The text of a reply schema, or of an untyped reply (`EncodedValue`). Pure. */
+export function replySchemaTypeText(schema: Schema<unknown> | undefined): string {
+  if (schema === undefined) {
+    return "EncodedValue";
+  }
+
+  return schemaTypeText(schema);
+}
+
+function schemaKindText(kind: SchemaKind, depth: number): string {
+  if (depth >= 12) {
+    return "...";
+  }
+
+  switch (kind.tag) {
+    case "string":
+    case "int":
+    case "int64":
+    case "float":
+    case "bool":
+    case "instant":
+    case "plainDate":
+    case "plainTime":
+    case "plainDateTime":
+    case "bytes":
+    case "uuid":
+    case "decimal":
+    case "json":
+    case "none":
+      return kind.tag;
+    case "map":
+      return `map<${schemaKindText(kind.value._kind, depth + 1)}>`;
+    case "intEnum":
+      return `intEnum(${kind.values.join("|")})`;
+    case "enum":
+      return `enum(${kind.values.join("|")})`;
+    case "array":
+      return `array<${schemaKindText(kind.item._kind, depth + 1)}>`;
+    case "optional":
+      return `${schemaKindText(kind.inner._kind, depth + 1)} | null`;
+    case "union":
+      return kind.variants.map((variant) => schemaKindText(variant._kind, depth + 1)).join(" | ");
+    case "object":
+      return `object {${Object.entries(kind.fields)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([name, field]) => `${name}: ${schemaKindText(field._kind, depth + 1)}`)
+        .join(", ")}}`;
+    case "nodeOutcome":
+    case "runEndHookInput":
+    case "stepEndHookInput":
+      return kind.tag;
+  }
+}
+
 export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = schema as unknown as Partial<SchemaInternal<T>>;
