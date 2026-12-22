@@ -289,15 +289,14 @@ async function run(): Promise<number | CommandEnd> {
 
     const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");
     const child = { socketFd: childMode.socketFd, workerPid: childMode.workerPid };
-    let mod: Record<string, unknown>;
+    let served: AppExport | undefined;
 
     try {
-      mod = await importUserModule(modulePath);
+      // The look at the export reads the definitions, and code of the user can throw there too.
+      served = appExportOf(await importUserModule(modulePath));
     } catch (error) {
       return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
-
-    const served = appExportOf(mod);
 
     if (served === undefined) {
       return reportRefusedAtBoot(child, "MissingExport", `no 'app' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;

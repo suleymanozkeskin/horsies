@@ -1253,7 +1253,8 @@ class Horsies(NoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+                worker as a stop signal does, waits for its end, and then raises the cancel."""
         from horsies._app import decode_serve_outcome
         from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process

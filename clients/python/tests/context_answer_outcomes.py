@@ -88,6 +88,13 @@ _COMMAND_STATES: Final[Mapping[str, frozenset[str]]] = {
 """The states that a refusal of a command can name."""
 
 
+_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
+    'start_step': {'kind': ('QUEUED_TASK',)},
+    'start_child': {'kind': ('CHILD_WORKFLOW',)},
+}
+"""The members of an answer that hold fewer options for one operation than their shape has."""
+
+
 def _sample_values(operation: str) -> SampleValues:
     framed = operation in ('wait_first', 'wait_all', 'read_other_run')
     return SampleValues(
@@ -108,7 +115,7 @@ def _sample_values(operation: str) -> SampleValues:
             'carry': (b'1',),
         },
         documents={},
-        options={},
+        options=_OPTIONS.get(operation, {}),
         same_fact={},
         # The answer of a call on a run names the run that the call named.
         ids_of_the_call={'workflow_run_id': WORKFLOW_UUID} if framed or operation == 'signal' else {},
@@ -205,13 +212,12 @@ def _step_outcomes_in(operation: str, answer: JsonObject) -> Iterator[JsonObject
 
 
 def _started_step_fits(operation: str, answer: JsonObject) -> bool:
-    """A started step has the kind of its call and the run of that kind. A member with no value is left out."""
+    """A started step has the run of its kind. A member with no value is left out."""
     if operation not in ('start_step', 'start_child'):
         return True
     of_child = operation == 'start_child'
     return (
-        answer['kind'] == ('CHILD_WORKFLOW' if of_child else 'QUEUED_TASK')
-        and (answer.get('child_workflow_run_id') is not None) == of_child
+        (answer.get('child_workflow_run_id') is not None) == of_child
         and (answer.get('task_run_id') is None) == of_child
     )
 
@@ -489,12 +495,6 @@ _NOT_GIVEN: Final[Mapping[str, str]] = {
     ),
     r'workflow_context\.new_segment ERR NEW_SEGMENT_WITH_OPEN_STEPS': IN_ANOTHER_REPLY,
     r'workflow_context\.cancel\.task NOT_APPLIED COMMAND_ON_OWN_RUN': 'the own run of a body is a workflow run',
-    r'workflow_context\.cancel\.task NOT_APPLIED (RUN_DROPPED_BY_RETENTION|RUN_NOT_FOUND_MAY_STILL_COMMIT)': (
-        'the core records an absent task run with no reason, and the call gives `RUN_NOT_FOUND`'
-    ),
-    r'workflow_context\.(cancel\S*|pause|resume|unblock|fail) \w+ RUN_OF_ANOTHER_DEFINITION': (
-        'the request of the call names no definition, so the core compares none'
-    ),
 }
 """The outcomes of the spec that no answer gives, with the cause. Each pattern names whole outcomes."""
 
