@@ -127,8 +127,8 @@ child 83774 is ready
 A hook that raises stops the worker at the start:
 
 ```text
-Worker cannot start a child: an on_child_start hook failed
-worker refused (CHILD_START_HOOK_FAILED): an on_child_start hook failed
+Worker cannot start a child: the child_process_start hook failed
+worker refused (CHILD_START_HOOK_FAILED): the child_process_start hook failed
 ```
 
 The exit code of that command is 3 (`DEPLOYMENT_PROBLEM`).
