@@ -10,14 +10,28 @@
     clippy::unused_result_ok
 )]
 
-use serde_json::json;
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use futures::FutureExt;
+use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::test_support::{
     call, client_on, invalid_call_of, quarantine, shape_refused_path, workflow_harness, REASON,
 };
-use crate::client::IdClock;
+use crate::client::client_core::tests::empty_definitions;
+use crate::client::{ClientCore, IdClock};
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::operations::commands::test_kit::defect_of;
+use crate::operations::wire::families::sends::test_support::client_with_definitions_and_codec;
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
+use crate::refusal::DefectCause;
+use crate::test_support::sql;
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// Microseconds in one minute.
 const MINUTE_MICROS: i64 = 60_000_000;
@@ -150,6 +164,80 @@ async fn an_end_request_of_a_durable_function_run_answers_the_end_of_its_window(
     assert_eq!(recorded["effect"], "APPLIED");
     assert_eq!(recorded["earlier_request_kept"], false);
     assert!(recorded["window_ends_at"].is_i64(), "{recorded}");
+}
+
+/// The codec of an app whose key service does not answer.
+struct CodecWithNoKeyService;
+
+impl ValueCodec for CodecWithNoKeyService {
+    fn encode(&self, _data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        panic!("the key service does not answer");
+    }
+
+    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        panic!("the key service does not answer");
+    }
+}
+
+/// The code of the refusal of an end request of `run` with `reason` by
+/// `client`, or the cause of the defect that the call raised.
+async fn code_of_refused_end_request(
+    client: &ClientCore,
+    run: Uuid,
+    reason: &str,
+) -> Result<Value, DefectCause> {
+    let args = json!({"run": run.to_string(), "window": MINUTE_MICROS, "reason": reason});
+    let reply = AssertUnwindSafe(call(client, "request_workflow_end", args, &[]))
+        .catch_unwind()
+        .await;
+    reply
+        .map(|reply| refused(reply)["code"].clone())
+        .map_err(|payload| defect_of(payload).cause)
+}
+
+/// The runs that hold an end window.
+async fn runs_with_an_end_window(harness: &GraphTestHarness) -> i64 {
+    sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE end_window_ends_at IS NOT NULL",
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .expect("count the runs with an end window")
+}
+
+#[tokio::test]
+async fn an_end_request_that_the_value_codec_does_not_encode_is_refused_and_writes_nothing() {
+    let harness = workflow_harness().await;
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    let client = client_with_definitions_and_codec(
+        harness.db.url(),
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set"),
+        empty_definitions(),
+        Arc::new(CodecWithNoKeyService),
+    );
+
+    let code = code_of_refused_end_request(&client, run, REASON).await;
+
+    assert_eq!(code, Ok(json!("VALUE_CODEC_REFUSED")));
+    assert_eq!(runs_with_an_end_window(&harness).await, 0);
+}
+
+#[tokio::test]
+async fn an_end_request_whose_reason_passes_the_stored_value_limit_is_refused_and_writes_nothing() {
+    let harness = workflow_harness().await;
+    let run = harness.start_graph("dur.wire", 1, b"{}").await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let _changed =
+        sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+            .execute(&harness.pool)
+            .await
+            .expect("register the smallest stored value limit");
+    let reason = "x".repeat(OPERATOR_REASON_MAXIMUM);
+
+    let code = code_of_refused_end_request(&client, run, &reason).await;
+
+    assert_eq!(code, Ok(json!("VALUE_OVER_REGISTERED_LIMIT")));
+    assert_eq!(runs_with_an_end_window(&harness).await, 0);
 }
 
 #[tokio::test]
