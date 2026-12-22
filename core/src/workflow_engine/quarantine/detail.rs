@@ -729,12 +729,21 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             statement,
             sqlstate,
             message,
-        } => format!(
-            "the database refused the statement `{}` of horsies with {sqlstate}: {}",
-            statement.as_str(),
-            message.as_str()
-        ),
+        } => render_refused_statement(statement, sqlstate, message),
     }
+}
+
+/// The text of a statement that the server refused. Pure.
+fn render_refused_statement(
+    statement: &DetailText,
+    sqlstate: &SqlStateCode,
+    message: &DetailText,
+) -> String {
+    format!(
+        "the database refused the statement `{}` of horsies with {sqlstate}: {}",
+        statement.as_str(),
+        message.as_str()
+    )
 }
 
 /// The text of a refused build: the count and each kept problem. Pure.

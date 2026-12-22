@@ -824,12 +824,9 @@ pub(crate) async fn run_signal_or_start(
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?,
     };
-    let run = item_id_from(
-        ids,
-        request.call.item.run.map(|run| run.uuid()),
-        contract.call,
-    )
-    .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
+    let given = request.call.item.run.map(|run| run.uuid());
+    let run = item_id_from(ids, given, contract.call)
+        .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
         request.call.trace.as_ref(),

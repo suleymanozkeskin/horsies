@@ -6106,6 +6106,7 @@ fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
 }
 
 /// The declared error that ends a durable run as failed: its code, message and plain error data.
+#[derive(Clone, Copy)]
 struct DeclaredEndError<'a> {
     code: &'a str,
     message: Option<&'a str>,

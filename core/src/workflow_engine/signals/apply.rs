@@ -126,6 +126,25 @@ struct LockedTarget {
     facts: TargetRunFacts,
 }
 
+/// The count of buffered signals that the row of a signal stores: only a buffered
+/// signal has one. Pure.
+///
+/// Errors: a count that the column does not hold.
+fn stored_buffered_count(
+    delivery: SignalDelivery,
+    buffered: u32,
+) -> Result<Option<i16>, BrokerError> {
+    match delivery {
+        SignalDelivery::Delivered => Ok(None),
+        SignalDelivery::Buffered => i16::try_from(buffered).map(Some).map_err(|_| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "signals_insert_signal_with_feed",
+                reason: format!("buffered signal count {buffered} does not fit smallint"),
+            })
+        }),
+    }
+}
+
 /// Applies one prepared signal. The caller holds the target's lock X and owns
 /// the transaction: it commits a [`SignalApplyOutcome::Written`] and rolls back
 /// every other outcome (this function wrote nothing for them).
@@ -174,20 +193,11 @@ pub(crate) async fn apply_signal_locked_in_tx(
             Ok(decided) => decided,
             Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
         };
-    let buffered_count = match delivery {
-        SignalDelivery::Buffered => Some(i16::try_from(buffered).map_err(|_| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: "signals_insert_signal_with_feed",
-                reason: format!("buffered signal count {buffered} does not fit smallint"),
-            })
-        })?),
-        SignalDelivery::Delivered => None,
-    };
     let row = NewSignalRow {
         prepared,
         signal_name_id: name.signal_name_id,
         delivery,
-        buffered_count,
+        buffered_count: stored_buffered_count(delivery, buffered)?,
         encoded: &encoded,
         end_window: target.facts.end_window,
     };
