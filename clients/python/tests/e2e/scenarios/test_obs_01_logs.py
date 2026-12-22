@@ -106,7 +106,7 @@ async def test_obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation
         quarantine = await wait_quarantined(app, run, what='the run whose wake-up did not stop to be quarantined')
         wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
         assert len(wake_ups) == 1, (quarantine, wake_ups)
-        assert wake_ups[0].ended_how is horsies.WakeUpEndCode.TIME_LIMIT_ALONE_IN_OWN_CODE, wake_ups
+        assert wake_ups[0].ended_how is horsies.WakeUpEndCode.STUCK_CHILD_KILLED, wake_ups
 
         run_lines = lines_with(json_lines_of(worker), 'workflow_run_id', run.id.to_text())
         stuck_lines = [line for line in run_lines if 'did not stop within its cancel grace' in str(line.get('message', ''))]

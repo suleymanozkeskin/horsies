@@ -502,14 +502,6 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         Some(child_id.as_str()),
         "{child_run_json}"
     );
-    let child_ref = obs::child_ref(workflow_id_of_json(&child_id));
-    let child_state = app.state(&child_ref).await.expect("state of obs04_child");
-    // guarantee: O17
-    assert_eq!(
-        child_run_json["state"].as_str(),
-        Some(web_state_name(&child_state.state)),
-        "{child_run_json:?}"
-    );
 
     let end = wait_for_end(&app, &run, STEP_BOUND + Duration::from_secs(10)).await;
     assert_eq!(
@@ -518,6 +510,16 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
             label: label.to_owned()
         }),
         "obs04_graph end"
+    );
+    // The child ended before its parent: its state is the same in two reads one after the other.
+    let ended_child = get_json(&web, &format!("/api/workflows/{child_id}")).await;
+    let child_ref = obs::child_ref(workflow_id_of_json(&child_id));
+    let child_state = app.state(&child_ref).await.expect("state of obs04_child");
+    // guarantee: O17
+    assert_eq!(
+        ended_child["run"]["state"].as_str(),
+        Some(web_state_name(&child_state.state)),
+        "{ended_child:?}"
     );
     let final_detail = get_json(&web, &format!("/api/workflows/{run_uuid}")).await;
     let final_run = &final_detail["run"];

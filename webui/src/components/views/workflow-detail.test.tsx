@@ -114,7 +114,7 @@ describe('the parts of a run', () => {
     expect(screen.getByRole('list', { name: 'End hooks' }).textContent).toContain('notify_owner');
   });
 
-  it('speaks of a signal that no wait took as never taken once the run ended', () => {
+  it('says that a signal was never taken once the run ended with no wait for it', () => {
     renderDetail(failedRun);
     expect(screen.getByRole('img', { name: /^note, .*: never taken$/ })).toBeTruthy();
   });

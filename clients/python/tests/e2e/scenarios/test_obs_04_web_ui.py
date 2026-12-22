@@ -60,8 +60,9 @@ async def assert_worker_load(app: horsies.AsyncHorsies, asgi: horsies.AsgiApp, p
     listed = [json_object(item) for item in json_list((await get_json(asgi, '/api/workers'))['workers'])]
     [number] = [item['worker_id'] for item in listed if json_object(item['snapshot'])['pid'] == pid]
     load = await get_json(asgi, f'/api/workers/{number}/history', query=b'window=HOUR')
+    seats = [json_object(point)['seats'] for point in json_list(load['points'])]
     # guarantee: O17
-    assert {json_object(point)['seats'] for point in json_list(load['points'])} == {facts.seats_total}, (load, facts)
+    assert seats and seats == [facts.seats_total] * len(seats), (load, facts)
 
 
 def web_state_name(state: horsies.WorkflowRunStatus) -> str:
@@ -228,14 +229,15 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         assert child_run['workflow_run_id'] == child_id, child_run
         parsed_child = horsies.WorkflowRunId.parse(child_id)
         assert isinstance(parsed_child, horsies.Ok), parsed_child
-        child_ref = prog.child.ref(parsed_child.value)
-        child_state = await app.state(child_ref)
-        assert isinstance(child_state, horsies.Found), child_state
-        # guarantee: O17
-        assert child_run['state'] == web_state_name(child_state.value.state), (child_run, child_state.value)
 
         end = await wait_for_end(app, run, bound=STEP_BOUND + timedelta(seconds=10))
         assert end == horsies.Completed(obs.WorkOut(label=label)), end
+        # The child ended before its parent: its state is the same in two reads one after the other.
+        ended_child = json_object((await get_json(web, f'/api/workflows/{child_id}'))['run'])
+        child_state = await app.state(prog.child.ref(parsed_child.value))
+        assert isinstance(child_state, horsies.Found), child_state
+        # guarantee: O17
+        assert ended_child['state'] == web_state_name(child_state.value.state), (ended_child, child_state.value)
         final = await get_json(web, f'/api/workflows/{uuid_of(run)}')
         final_run = json_object(final['run'])
         final_state = await app.state(run)

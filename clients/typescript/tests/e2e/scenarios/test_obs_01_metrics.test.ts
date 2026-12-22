@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { createServer as createNetServer } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { test } from "bun:test";
 import { Client } from "pg";
 
@@ -162,7 +163,8 @@ async function scrape(port: number): Promise<Metrics> {
   return parsed;
 }
 
-/** The open waits by kind that the metrics route of the web UI gives. */
+/** The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
+ * request, and then at most once in 15 seconds. */
 async function openWaits(web: WebUi): Promise<Record<string, number>> {
   const response = await web.handle({
     method: "GET",
@@ -402,10 +404,6 @@ test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a
       await helpersH.liveWorkerId(app, worker.pid);
       const web = app.ops.webUi({ allowCommands: false });
       const noWait = { SLEEP: 0, SIGNAL_WAIT: 0, WAIT_FOR_FIRST: 0, WAIT_FOR_ALL: 0, STOP_STEPS: 0 };
-
-      // guarantee: E10p
-      assert.deepEqual(await openWaits(web), noWait);
-
       const started = await harness.whenRangeOpen(() => app.start(prog.receiver, { awaited: "second" }));
 
       assert.equal(started.kind, "STARTED", JSON.stringify(started));
@@ -473,7 +471,10 @@ test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a
       // guarantee: E10p
       assert.equal(metricTotal(metrics, "horsies_workflow_hooks_not_started_total"), 0);
       // guarantee: E10p
-      assert.deepEqual(await openWaits(web), noWait);
+      await harness.waitUntil(
+        async () => (isDeepStrictEqual(await openWaits(web), noWait) ? true : undefined),
+        { bound: harness.STEP_BOUND, what: "the metrics route giving no open wait of any kind" },
+      );
 
       const exitCode = await worker.terminate();
 

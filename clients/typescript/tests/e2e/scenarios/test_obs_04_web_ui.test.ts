@@ -390,21 +390,23 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
         return;
       }
 
-      const childRef = prog.child.ref(parsedChild.value);
-      const childState = await app.state(childRef);
-
-      assert.equal(childState.kind, "FOUND", JSON.stringify(childState));
-
-      if (childState.kind === "FOUND") {
-        // guarantee: O17
-        assert.equal(childRunJson["state"], webStateName(childState.value.state), JSON.stringify(childRunJson));
-      }
-
       const end = await helpers.waitForEnd(app, run, {
         bound: H.Duration.milliseconds(harness.durationMs(harness.STEP_BOUND) + 10_000),
       });
 
       assert.deepEqual(end, { kind: "COMPLETED", value: { label } }, JSON.stringify(end));
+
+      // The child ended before its parent: its state is the same in two reads one after the other.
+      const endedChild = jsonObject((await getJson(web, `/api/workflows/${childId}`))["run"], "ended child run");
+      const childState = await app.state(prog.child.ref(parsedChild.value));
+
+      assert.equal(childState.kind, "FOUND", JSON.stringify(childState));
+
+      if (childState.kind === "FOUND") {
+        // guarantee: O17
+        assert.equal(endedChild["state"], webStateName(childState.value.state), JSON.stringify(endedChild));
+      }
+
       const final = await getJson(web, `/api/workflows/${runUuid}`);
       const finalRun = jsonObject(final["run"], "final run");
       const finalState = await app.state(run);

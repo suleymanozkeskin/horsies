@@ -184,16 +184,14 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
         web = app.ops.web_ui(allow_commands=False)
 
         async def open_waits() -> dict[str, float]:
-            """The open waits by kind that the metrics route of the web UI gives."""
+            """The open waits by kind that the metrics route of the web UI gives. The route reads the database at the
+            first request, and then at most once in 15 seconds."""
             status, _, body = await _asgi_get(web, '/metrics')
             assert status == 200, (status, body[:500])
             samples = parse_metrics(body.decode()).get('horsies_workflow_open_waits', [])
             return {labels['kind']: value for labels, value in samples}
 
         no_wait = {'SLEEP': 0, 'SIGNAL_WAIT': 0, 'WAIT_FOR_FIRST': 0, 'WAIT_FOR_ALL': 0, 'STOP_STEPS': 0}
-        # guarantee: E10p
-        assert await open_waits() == no_wait
-
         started = await when_range_open(lambda: app.start(prog.receiver, observed_metrics.ReceiverIn(awaited='second')))
         assert isinstance(started, horsies.Started), started
         run = started.run
@@ -231,8 +229,12 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
         assert metric_total(metrics, 'horsies_workflow_hooks_started_total', family='workflow') == 0, hooks
         # guarantee: E10p
         assert metric_total(metrics, 'horsies_workflow_hooks_not_started_total') == 0, metrics.get('horsies_workflow_hooks_not_started_total')
+
+        async def no_wait_open() -> bool | None:
+            return True if await open_waits() == no_wait else None
+
         # guarantee: E10p
-        assert await open_waits() == no_wait
+        await wait_until(no_wait_open, bound=STEP_BOUND, what='the metrics route giving no open wait of any kind')
 
         exit_code = worker.terminate()
         assert exit_code == 0, (exit_code, worker.log_tail())

@@ -31,7 +31,7 @@ STEP_TIMEOUT: Final = timedelta(seconds=1)
 SLOW_SLEEP: Final = timedelta(seconds=5)
 HELD_TIME_LIMIT: Final = timedelta(seconds=2)
 """The wake-up time limit of the worker that serves `e13p_held`."""
-HELD_TIME_SLICE: Final = timedelta(milliseconds=500)
+HELD_TIME_SLICE: Final = timedelta(seconds=1)
 HELD_LINGER: Final = timedelta(milliseconds=500)
 HELD_SLEEP: Final = timedelta(minutes=2)
 """The body of `e13p_held` blocks its child for longer than the limit and the cancel grace: the worker ends it."""

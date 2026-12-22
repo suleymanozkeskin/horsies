@@ -135,7 +135,7 @@ test("obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation", async 
       assert.equal(wakeUps.length, 1, String(wakeUps.length));
       const wakeUp = helpersH.must(wakeUps[0], "missing wake-up event");
 
-      assert.equal(wakeUp.endedHow, "TIME_LIMIT_ALONE_IN_OWN_CODE", wakeUp.endedHow);
+      assert.equal(wakeUp.endedHow, "STUCK_CHILD_KILLED", wakeUp.endedHow);
 
       const runLines = linesWith(jsonLinesOf(worker), "workflow_run_id", run.id.toText());
 

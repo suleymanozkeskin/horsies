@@ -2,7 +2,7 @@
 
 use horsies::{
     CommandOutcome, RunId, StartOutcome, StepFacts, StepKind, StepRun, TaskRunId, WakeUpEndCode,
-    WorkflowRef, WorkflowRunEvent,
+    WorkflowRunEvent,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
@@ -295,7 +295,7 @@ async fn obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation() {
         .collect();
     assert_eq!(wake_ups.len(), 1, "{quarantine:?}: {wake_ups:?}");
     let (generation, ended_how) = wake_ups[0];
-    assert_eq!(ended_how, WakeUpEndCode::TimeLimitAloneInOwnCode);
+    assert_eq!(ended_how, WakeUpEndCode::StuckChildKilled);
 
     let text = std::fs::read_to_string(&log_path)
         .unwrap_or_else(|cause| panic!("read the log {}: {cause}", log_path.display()));

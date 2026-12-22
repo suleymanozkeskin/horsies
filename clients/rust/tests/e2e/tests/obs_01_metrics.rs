@@ -165,7 +165,8 @@ fn scrape(port: u16) -> Option<Series> {
     parsed.contains_key("horsies_worker_info").then_some(parsed)
 }
 
-/// The open waits by kind that the metrics route of the web UI gives.
+/// The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
+/// request, and then at most once in 15 seconds.
 async fn open_waits(web: &WebUi) -> BTreeMap<String, f64> {
     let (status, body) = web.handle("GET", "/metrics").await;
     assert_eq!(status, 200, "{body}");
@@ -495,8 +496,6 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     let app = producer(observed_metrics::receiver_definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(false);
-    // guarantee: E10p
-    assert_eq!(open_waits(&web).await, waits_for_first(0.0));
 
     let started = when_range_open(async || {
         app.start(observed_metrics::receiver_call(ReceiverIn {
@@ -590,7 +589,12 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
         0.0
     );
     // guarantee: E10p
-    assert_eq!(open_waits(&web).await, waits_for_first(0.0));
+    wait_until(
+        async || (open_waits(&web).await == waits_for_first(0.0)).then_some(()),
+        STEP_BOUND,
+        "the metrics route giving no open wait of any kind",
+    )
+    .await;
 
     let exit = scenario
         .workers

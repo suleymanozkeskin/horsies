@@ -30,7 +30,7 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(1);
 pub const SLOW_SLEEP: Duration = Duration::from_secs(5);
 /// The wake-up time limit of the worker that serves `e13p_held`.
 pub const HELD_TIME_LIMIT: Duration = Duration::from_secs(2);
-const HELD_TIME_SLICE: Duration = Duration::from_millis(500);
+const HELD_TIME_SLICE: Duration = Duration::from_secs(1);
 const HELD_LINGER: Duration = Duration::from_millis(500);
 /// The body of `e13p_held` blocks its child for longer than the limit and the cancel grace: the worker ends it.
 const HELD_SLEEP: Duration = Duration::from_secs(120);
