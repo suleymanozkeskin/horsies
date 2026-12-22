@@ -12,8 +12,8 @@
 //!   the loop for the occupant, as each step of the first coroutine does
 //!   ([`LoopOccupant::steps_of`]). So the core names the occupant that blocks
 //!   the loop.
-//! - The default executor of that loop: a call that the body of a shared async
-//!   task makes there is work of its run ([`LoopOccupant::hold_call`]).
+//! - The default executor of that loop: a call that the occupant makes there is
+//!   work of its run or of its wake-up ([`LoopOccupant::hold_call`]).
 //! - [`RunTasks::adopt_alive`]: the asyncio tasks that a body left are the
 //!   live tasks that carry the mark of its run.
 
@@ -115,53 +115,26 @@ impl LoopHolder {
     }
 }
 
-/// What a call that an occupant makes in the default executor of the loop is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExecutorCalls {
-    /// Work of its run: the run ends after the call. The body of a shared
-    /// async task.
-    WorkOfTheRun,
-    /// No concern of its run. An isolated run has its process alone, and the
-    /// worker ends the process of a run that does not stop.
-    OutsideTheRun,
-}
-
 /// Whose code a context of the loop runs. The bridge makes one for each
 /// coroutine that it starts for a run or a wake-up.
 #[pyclass(module = "horsies._core", name = "LoopOccupant", frozen)]
 pub struct LoopOccupant {
     holder: LoopHolder,
     watch: LoopWatch,
-    executor_calls: ExecutorCalls,
-    /// The work of the run on the loop; no work for a wake-up.
+    /// The work of the code on the loop. No work for code outside a scope of
+    /// the core.
     run: Weak<RunTasks>,
 }
 
 impl LoopOccupant {
-    /// The body of an async task, held as `holder`, whose work on the loop is
-    /// `run`.
-    pub(crate) fn body_of_task(
-        holder: LoopHolder,
-        watch: LoopWatch,
-        executor_calls: ExecutorCalls,
-        run: Option<&Arc<RunTasks>>,
-    ) -> Self {
+    /// The code that holds the loop as `holder`, and whose work on the loop is
+    /// `run`: the body of an async task, or the durable body or a database step
+    /// of a wake-up.
+    pub(crate) fn new(holder: LoopHolder, watch: LoopWatch, run: Option<&Arc<RunTasks>>) -> Self {
         Self {
             holder,
             watch,
-            executor_calls,
             run: run.map_or_else(Weak::new, Arc::downgrade),
-        }
-    }
-
-    /// The durable body, or a database step, of the wake-up of the workflow
-    /// run `workflow_run_id`.
-    pub(crate) fn code_of_wake_up(workflow_run_id: Uuid, watch: LoopWatch) -> Self {
-        Self {
-            holder: LoopHolder::WakeUp(workflow_run_id),
-            watch,
-            executor_calls: ExecutorCalls::OutsideTheRun,
-            run: Weak::new(),
         }
     }
 
@@ -199,11 +172,12 @@ impl LoopOccupant {
     /// Hold `call`, the `concurrent.futures.Future` of a call that the
     /// occupant made in the default executor of the loop, as work of its run
     /// named `name` until the call ended ([`RunTasks::hold_call`]). Holds
-    /// nothing for a call that is no work of a run.
+    /// nothing when nothing of that work is alive any more, and for code
+    /// outside a scope of the core.
     fn hold_call(&self, call: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
-        match (self.executor_calls, self.run.upgrade()) {
-            (ExecutorCalls::WorkOfTheRun, Some(run)) => run.hold_call(call, name),
-            (ExecutorCalls::WorkOfTheRun, None) | (ExecutorCalls::OutsideTheRun, _) => Ok(()),
+        match self.run.upgrade() {
+            Some(run) => run.hold_call(call, name),
+            None => Ok(()),
         }
     }
 }

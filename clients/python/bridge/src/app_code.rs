@@ -29,17 +29,17 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts,
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
-    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
-    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
-    GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
-    HostBodyEnd, HostWork, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
-    ResultBlocks, ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    current_attempt, current_run, run_cancel_signal, run_task_attempt, with_host_callback_mark,
+    AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
+    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
+    HandlerError, HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
+    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
+    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
+    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -55,7 +55,7 @@ use uuid::Uuid;
 
 use crate::attempt::CoreAttempt;
 use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::loop_occupant::{mark_context, ExecutorCalls, LoopHolder, LoopOccupant, LoopWatch};
+use crate::loop_occupant::{mark_context, LoopHolder, LoopOccupant, LoopWatch};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
 use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
@@ -333,16 +333,11 @@ fn parse_task_bodies(
                 metadata: TaskMetadata::default(),
             }
         } else {
-            let executor_calls = match req_bool(entry, "executor_calls_are_work")? {
-                true => ExecutorCalls::WorkOfTheRun,
-                false => ExecutorCalls::OutsideTheRun,
-            };
             RegisteredTask::Async {
                 task: Arc::new(PyAsyncTask {
                     task_name: name.clone(),
                     callable: body,
                     loop_slot: loop_slot.clone(),
-                    executor_calls,
                 }),
                 metadata: TaskMetadata::default(),
             }
@@ -527,7 +522,6 @@ struct PyAsyncTask {
     task_name: String,
     callable: Py<PyAny>,
     loop_slot: EventLoopSlot,
-    executor_calls: ExecutorCalls,
 }
 
 impl PyAsyncTask {
@@ -547,12 +541,7 @@ impl PyAsyncTask {
             HeldFence::Here(CallOrigin::Attempt(_) | CallOrigin::App)
             | HeldFence::InWorkerParent => LoopHolder::Run(task_run_id?),
         };
-        Some(LoopOccupant::body_of_task(
-            holder,
-            self.loop_slot.watch(),
-            self.executor_calls,
-            run_tasks,
-        ))
+        Some(LoopOccupant::new(holder, self.loop_slot.watch(), run_tasks))
     }
 }
 
@@ -683,6 +672,7 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                     Box::pin(run_wake_up_code_on_loop(
                         &loop_slot,
                         workflow_run_id,
+                        DATABASE_STEP_BODY,
                         move |py| {
                             let py_tx = Py::new(py, step_tx)?;
                             let py_input = PyBytes::new(py, &plain_input);
@@ -741,62 +731,111 @@ impl DurableBody for PyDurableBody {
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
-            let Some(callable) = callable else {
-                return context
-                    .settle_body_end(HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new("Python interpreter shutting down"),
-                    })
-                    .await;
-            };
             let py_ctx = CoreDurableContext::new(context.clone());
-            let end = if is_blocking {
-                let joined = tokio::task::spawn_blocking(move || {
-                    Python::try_attach(|py| {
-                        let Ok(ctx_obj) = Py::new(py, py_ctx) else {
-                            return HostBodyEnd::Raised {
-                                error_type: BoundedText::new("RuntimeError"),
-                                message: BoundedText::new("failed to allocate CoreDurableContext"),
-                            };
-                        };
-                        match callable.bind(py).call1((ctx_obj,)) {
-                            Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
-                            Err(err) => classify_durable_py_err(py, &err),
-                        }
-                    })
-                    .unwrap_or_else(|| HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new("Python interpreter shutting down"),
-                    })
-                })
-                .await;
-                match joined {
-                    Ok(end) => end,
-                    Err(e) => HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new(&e.to_string()),
-                    },
+            let end = match (callable, is_blocking) {
+                (None, _) => {
+                    durable_body_not_run("RuntimeError", "Python interpreter shutting down")
                 }
-            } else {
-                match run_wake_up_code_on_loop(&loop_slot, context.workflow_run_id(), move |py| {
-                    let ctx_obj = Py::new(py, py_ctx)?;
-                    callable.bind(py).call1((ctx_obj,))
-                })
-                .await
-                {
-                    Ok(obj) => Python::try_attach(|py| decode_durable_body_end(py, &obj))
-                        .unwrap_or_else(|| HostBodyEnd::Raised {
-                            error_type: BoundedText::new("RuntimeError"),
-                            message: BoundedText::new("Python interpreter shutting down"),
-                        }),
-                    Err(msg) => HostBodyEnd::Raised {
-                        error_type: BoundedText::new("Exception"),
-                        message: BoundedText::new(&msg),
-                    },
+                (Some(callable), true) => end_of_blocking_durable_body(callable, py_ctx).await,
+                (Some(callable), false) => {
+                    end_of_async_durable_body(
+                        callable,
+                        py_ctx,
+                        &loop_slot,
+                        context.workflow_run_id(),
+                    )
+                    .await
                 }
             };
             context.settle_body_end(end).await
         })
+    }
+}
+
+/// The name of a durable body in the reports of the work of its wake-up.
+const DURABLE_BODY: &str = "durable body";
+/// The name of the body of a database step in the same reports.
+const DATABASE_STEP_BODY: &str = "database step body";
+
+/// Runs the blocking durable body `callable` on a thread of the runtime, and
+/// gives its end. The thread is work of the wake-up until the body returned:
+/// nothing can stop it, and a drop of this future leaves it running.
+async fn end_of_blocking_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+) -> HostBodyEnd {
+    let held = match hold_blocking_code(DURABLE_BODY) {
+        Ok(held) => held,
+        Err(refused) => {
+            return durable_body_not_run(
+                "RuntimeError",
+                &format!("the durable body did not start: {refused}"),
+            )
+        }
+    };
+    let joined = tokio::task::spawn_blocking(move || {
+        // Ends with the body, also when its call panics.
+        let _held = held;
+        Python::try_attach(|py| {
+            let Ok(ctx_obj) = Py::new(py, py_ctx) else {
+                return durable_body_not_run(
+                    "RuntimeError",
+                    "failed to allocate CoreDurableContext",
+                );
+            };
+            match callable.bind(py).call1((ctx_obj,)) {
+                Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
+                Err(err) => classify_durable_py_err(py, &err),
+            }
+        })
+        .unwrap_or_else(|| durable_body_not_run("RuntimeError", "Python interpreter shutting down"))
+    })
+    .await;
+    joined.unwrap_or_else(|failed| durable_body_not_run("RuntimeError", &failed.to_string()))
+}
+
+/// Runs the async durable body `callable` on the event loop of the child, in
+/// the wake-up of the workflow run `workflow_run_id`, and gives its end.
+async fn end_of_async_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+    loop_slot: &EventLoopSlot,
+    workflow_run_id: Uuid,
+) -> HostBodyEnd {
+    let answer = run_wake_up_code_on_loop(loop_slot, workflow_run_id, DURABLE_BODY, move |py| {
+        let ctx_obj = Py::new(py, py_ctx)?;
+        callable.bind(py).call1((ctx_obj,))
+    })
+    .await;
+    match answer {
+        Ok(obj) => {
+            Python::try_attach(|py| decode_durable_body_end(py, &obj)).unwrap_or_else(|| {
+                durable_body_not_run("RuntimeError", "Python interpreter shutting down")
+            })
+        }
+        Err(msg) => durable_body_not_run("Exception", &msg),
+    }
+}
+
+/// The end of a durable body that gave none: its call failed with the error
+/// `error_type` and the text `message`. Pure.
+fn durable_body_not_run(error_type: &str, message: &str) -> HostBodyEnd {
+    HostBodyEnd::Raised {
+        error_type: BoundedText::new(error_type),
+        message: BoundedText::new(message),
+    }
+}
+
+/// Enters blocking code that starts now into the work of the scope around it,
+/// named `name` in the reports: the scope is over only when the returned piece
+/// is dropped. `None` outside a scope of the core (a test runtime).
+///
+/// Errors: the refusal of the core; nothing is entered, and the code must not
+/// start.
+fn hold_blocking_code(name: &str) -> Result<Option<HostWork>, HostWorkRefused> {
+    match current_run() {
+        Ok(scope) => scope.register_host_work(name).map(Some),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
     }
 }
 
@@ -1204,25 +1243,32 @@ where
     run_on_loop(loop_slot, Box::new(make_coro), None, None).await
 }
 
-/// [`run_py_coro_on_loop`] for code that runs inside the wake-up of the
-/// workflow run `workflow_run_id`: its durable body, or a database step. The
-/// core names the wake-up when the code blocks the loop.
+/// [`run_body_on_loop`] for code that runs inside the wake-up of the workflow
+/// run `workflow_run_id`: its durable body, or the body of a database step. The
+/// core names the wake-up when the code blocks the loop. The code is work of
+/// the wake-up when the core polls this future in the scope of the wake-up.
 async fn run_wake_up_code_on_loop<F>(
     loop_slot: &EventLoopSlot,
     workflow_run_id: Uuid,
+    code_name: &str,
     make_coro: F,
 ) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
-    let occupant = LoopOccupant::code_of_wake_up(workflow_run_id, loop_slot.watch());
-    run_on_loop(loop_slot, Box::new(make_coro), Some(occupant), None).await
+    let run_tasks = RunTasks::of_current_run();
+    let occupant = LoopOccupant::new(
+        LoopHolder::WakeUp(workflow_run_id),
+        loop_slot.watch(),
+        run_tasks.as_ref(),
+    );
+    run_body_on_loop(loop_slot, make_coro, Some(occupant), run_tasks, code_name).await
 }
 
-/// [`run_py_coro_on_loop`] for the body of an async run named `body_name`,
-/// which is the code of `occupant`: with `run_tasks`, the coroutine is work of
-/// its run from before its start to its end, and the asyncio tasks that it
-/// leaves are registered with the core when it ends.
+/// [`run_py_coro_on_loop`] for the body of an async run, or of a wake-up, named
+/// `body_name`, which is the code of `occupant`: with `run_tasks`, the coroutine
+/// is work of its run from before its start to its end, and the asyncio tasks
+/// that it leaves are registered with the core when it ends.
 async fn run_body_on_loop<F>(
     loop_slot: &EventLoopSlot,
     make_coro: F,

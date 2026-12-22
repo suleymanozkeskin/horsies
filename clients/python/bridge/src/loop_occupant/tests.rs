@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use uuid::Uuid;
 
-use super::{LoopOccupant, LoopWatch, HOLDER_OF_THE_STEP};
+use super::{LoopHolder, LoopOccupant, LoopWatch, HOLDER_OF_THE_STEP};
 
 /// Whether this thread runs a step of a held coroutine now.
 #[pyfunction]
@@ -172,7 +172,7 @@ fn a_held_coroutine_does_what_the_coroutine_does_alone_and_each_step_holds_the_l
     Python::initialize();
     Python::attach(|py| -> PyResult<()> {
         let watch = LoopWatch::Watched(Arc::new(HostLoop::new()));
-        let occupant = LoopOccupant::code_of_wake_up(Uuid::from_u128(1), watch);
+        let occupant = LoopOccupant::new(LoopHolder::WakeUp(Uuid::from_u128(1)), watch, None);
         let globals = PyDict::new(py);
         globals.set_item("hold", Bound::new(py, occupant)?.getattr("steps_of")?)?;
         globals.set_item("is_held", wrap_pyfunction!(is_held, py)?)?;

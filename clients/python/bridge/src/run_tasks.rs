@@ -1,10 +1,11 @@
-//! The work of an async task body on the event loop: the asyncio task of the
-//! body itself, the tasks that it leaves behind, and its calls in the default
-//! executor of the loop.
+//! The work of an async body on the event loop: the asyncio task of the body
+//! itself, the tasks that it leaves behind, and its calls in the default
+//! executor of the loop. The body is an attempt of a task, or a durable body in
+//! its wake-up; the wake-up is then the run of this text.
 //!
-//! An async attempt ends only when its coroutine and all the work that it
-//! started have ended. The core child host owns that rule: it waits for
-//! the work of the run, then asks it to stop in cancel rounds, and reports
+//! An async attempt, and a wake-up, end only when the coroutine and all the
+//! work that it started have ended. The core child host owns that rule: it waits
+//! for the work of the run, then asks it to stop in cancel rounds, and reports
 //! what stays alive. Work that runs on the host's event loop is known to the
 //! core only when the host registers it as host-held work of the run
 //! (`RunHandle::register_host_work`). This module does that registration for
@@ -31,7 +32,7 @@
 //!   or a left task, leaves then stays under the piece of the task that
 //!   ended: it is cancelled at once and at each later round, and that piece
 //!   ends with the last task under it.
-//! - A call that the body of a shared async task makes in the default
+//! - A call that the body, or a task that it started, makes in the default
 //!   executor of the loop is one piece until the call ended
 //!   ([`RunTasks::hold_call`]). A thread cannot be cancelled: a call that
 //!   goes on after the cancel rounds keeps the seat of its run.
@@ -86,9 +87,9 @@ pub(crate) struct RunTasks {
 }
 
 impl RunTasks {
-    /// The tracker of the run that the calling code is the async body of, or
-    /// `None` outside such a run (a test runtime). Call it inside the body's
-    /// future, on a tokio runtime.
+    /// The tracker of the run, or of the wake-up, that the calling code is the
+    /// async body of, or `None` outside a scope of the core (a test runtime).
+    /// Call it inside the body's future, on a tokio runtime.
     pub(crate) fn of_current_run() -> Option<Arc<Self>> {
         let handle = current_run().ok()?;
         let runtime = tokio::runtime::Handle::try_current().ok()?;

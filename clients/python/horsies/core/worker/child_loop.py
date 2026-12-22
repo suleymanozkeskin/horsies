@@ -6,10 +6,10 @@ task copies the context of the code that creates it, so the mark reaches all tha
 
 - Each step of a marked asyncio task marks its run or its wake-up as the holder of the loop, as each step of the body does.
   The worker blames the holder of a blocked loop, and not the runs beside it.
-- A call that the body of a shared async task makes in the default executor (`asyncio.to_thread`,
-  `loop.run_in_executor(None, ...)`, a host name lookup) is work of its run until the call ended: the run keeps its seat, and
-  a retry never starts beside a call of the earlier attempt. A thread cannot be cancelled, so a call that goes on after the
-  cancel of its run makes the run stuck, and the worker ends the child.
+- A call that this code makes in the default executor (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`, a host name
+  lookup) is work of the run or of the wake-up until the call ended: the seat stays held, and no retry and no later wake-up
+  starts beside a call of the body before it. A thread cannot be cancelled, so a call that goes on after the cancel of its run
+  makes the run stuck, and the worker ends the child.
 
 Not seen: a thread or an executor that a body makes itself, `anyio.to_thread`, which has threads of its own, and the steps of
 a task that `asyncio.Task(...)` makes and not the loop.

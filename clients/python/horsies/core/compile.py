@@ -807,7 +807,7 @@ def compile_app_code(
     value checks of the name, and a later one of the same kind and name gives none. The check of the core reports the
     repeated name (`TASK_NAME_REPEATED`), and each declaration of the name has a body of its kind, so the repeat is its
     one problem."""
-    from horsies._definitions import AnyWorkflow, DatabaseStepTask, DurableFunction, ExecutionKind, Graph, Task
+    from horsies._definitions import AnyWorkflow, DatabaseStepTask, DurableFunction, Graph, Task
     from horsies.core.client_checks.durable_scan import scan_durable_body
 
     tasks_map: dict[str, BridgeDict] = {}
@@ -826,13 +826,7 @@ def compile_app_code(
             if t_impl.name in tasks_map:
                 continue
             runner, is_blocking = wrap_task_body(t_impl)
-            tasks_map[t_impl.name] = {
-                'is_blocking': is_blocking,
-                'body': runner,
-                # The runs of a shared child live side by side, so a call that outlives its run must hold the seat. The
-                # worker ends the process of an isolated run that does not stop, and its threads with it.
-                'executor_calls_are_work': t_impl._execution.kind is ExecutionKind.SHARED_ASYNC,
-            }
+            tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': t_impl.name, 'check': _make_value_checker(t_impl._ok_type)})
         elif isinstance(t, DatabaseStepTask):
