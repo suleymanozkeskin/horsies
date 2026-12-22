@@ -385,6 +385,38 @@ pub(super) fn period_entries(
     Ok(entries)
 }
 
+/// The forever classes of `class_kinds`. Pure.
+pub(super) fn forever_classes(class_kinds: &ClassKinds) -> BTreeSet<i16> {
+    class_kinds
+        .iter()
+        .filter(|(_class, kind)| **kind == (WORKFLOW_FAMILY, FOREVER_KIND))
+        .map(|(class, _kind)| *class)
+        .collect()
+}
+
+/// Refuses the first item whose class is in `unopened`, the forever classes
+/// whose partitions do not exist yet. A forever class has no range, so the
+/// refusal names none: the next coverage pass opens the class. Pure.
+///
+/// Errors: [`StartWorkflowError::IdRangeNotOpen`].
+pub(super) fn refuse_unopened_classes(
+    items: &[PreparedWorkflowStart],
+    unopened: &BTreeSet<i16>,
+) -> Result<(), StartWorkflowError> {
+    let refused = items
+        .iter()
+        .enumerate()
+        .find(|(_index, item)| unopened.contains(&item.retention_class_id));
+    match refused {
+        Some((item_index, item)) => Err(StartWorkflowError::IdRangeNotOpen {
+            item_index,
+            retention_class_id: item.retention_class_id,
+            range_id: None,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The period range of each item that has one, and the distinct ranges, sorted.
 pub(super) struct RangeAssignments {
     pub(super) of_item: HashMap<usize, i32>,

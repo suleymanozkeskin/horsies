@@ -28,6 +28,10 @@
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.
+//! - The purge turn, at the start and then at each purge interval, in a loop
+//!   of its own beside the recovery turns ([`purge_turns`]): the deletes of the
+//!   ended runs of pinned ranges, with the index builds that they need. The
+//!   serve stop cancels its running statement.
 //! - The registry refresh, every `REGISTRY_REFRESH_INTERVAL`: the takeover
 //!   of the task name rows and the cluster settings row of dead registrants
 //!   ([`run_registry_refresh`]).
@@ -114,6 +118,7 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::own_stop::OwnStopWrite;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
+use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::worker::{
     ClaimedModes, DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator,
 };
@@ -345,9 +350,10 @@ async fn run_services(
             ServiceLoop::ClaimLoop,
             claim_loop(&serving, claim_wakes, &serve_stop)
         )),
-        Box::pin(supervision.run(
-            ServiceLoop::RecoveryTurns,
-            recovery_loop(&parts.coordinator, parts.recovery, &serve_stop)
+        Box::pin(recovery_and_purge_loops(
+            &parts.coordinator,
+            parts.recovery,
+            &supervision
         )),
         Box::pin(supervision.run(
             ServiceLoop::ClaimRenewal,
@@ -1527,6 +1533,34 @@ async fn wait_for_work(
         }
     }
     TakenWakes { rung, gap }
+}
+
+/// Runs the recovery turns and the purge turns beside each other, each under
+/// `supervision`, until the serve stop. A purge turn can take long: the
+/// recovery turns keep their interval beside it, and the stop does not wait
+/// for its end.
+///
+/// Each loop is boxed: a debug build keeps a stack slot for each loop future
+/// that the serve holds.
+async fn recovery_and_purge_loops(
+    coordinator: &Arc<WorkerCoordinator>,
+    cadence: RecoveryCadence,
+    supervision: &Supervision<'_>,
+) {
+    let stop = supervision.serve_stop;
+    let (_recovery, _purge) = tokio::join!(
+        supervision.run(
+            ServiceLoop::RecoveryTurns,
+            Box::pin(recovery_loop(coordinator, cadence, stop)),
+        ),
+        supervision.run(
+            ServiceLoop::PurgeTurns,
+            Box::pin(on_own_task(purge_turns(
+                Arc::clone(coordinator),
+                stop.clone(),
+            ))),
+        ),
+    );
 }
 
 /// Wakes every tick of `cadence` until `stop` is cancelled and runs the

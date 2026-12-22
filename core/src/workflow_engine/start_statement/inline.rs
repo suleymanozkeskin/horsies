@@ -18,16 +18,16 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 
 use super::engine::form_of;
 use super::insert::{insert_statements, owe_arrival_statement, owe_notices_statement, started_of};
 use super::resolve::{
-    closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
-    resolve_timings, stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta,
-    ResolvedWorkflowItem, VersionRow,
+    closed_range_refusal, period_entries, range_assignments, refuse_unopened_classes,
+    registered_limit_of, resolve_items, resolve_timings, stored_limit_of, ClassKinds,
+    PreparedInsertRow, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
 use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
@@ -69,6 +69,7 @@ const CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
     column("kind", CallerType::Int2),
+    column("missing_partitions", CallerType::Int4),
 ];
 const RANGE_COLUMNS: &[CallerColumn] = &[
     column("item_index", CallerType::Int4),
@@ -130,8 +131,9 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     let (db_now, registered_limit) = read_clock(run).await?;
     let limit = stored_limit_of(registered_limit)?;
     let timings = resolve_timings(items, db_now, limit, StartMode::Fresh)?;
-    let classes = read_classes(run, item).await?;
+    let (classes, unopened) = read_classes(run, item).await?;
     let entries = period_entries(items, &classes)?;
+    refuse_unopened_classes(items, &unopened)?;
     let ranges = match entries.indexes.is_empty() {
         true => range_assignments(items, &[])?,
         false => read_ranges(run, items, &entries).await?,
@@ -179,26 +181,36 @@ async fn read_clock<T: CallerTransaction>(
     ))
 }
 
+/// The class of `item`, and the forever classes whose partitions do not exist
+/// yet (that class, or none).
 async fn read_classes<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     item: &PreparedWorkflowStart,
-) -> Result<ClassKinds, InlineStartError> {
+) -> Result<(ClassKinds, BTreeSet<i16>), InlineStartError> {
+    let tables = crate::core::history::partitions::forever::fact_table_names(
+        crate::broker::registries::RetentionFamily::Workflow,
+    );
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
-        vec![param(vec![item.retention_class_id])],
+        vec![param(vec![item.retention_class_id]), param(tables)],
         CLASS_COLUMNS,
         one_row_bound(),
     )
     .map_err(CallerTxError::from)?;
     let rows = run.rows(&statement).await?;
     let mut kinds: ClassKinds = HashMap::new();
+    let mut unopened = BTreeSet::new();
     for row in rows.rows() {
         let id: i16 = read(row, &statement, "retention_class_id")?;
         let family: i16 = read(row, &statement, "family")?;
         let kind: i16 = read(row, &statement, "kind")?;
         kinds.insert(id, (family, kind));
+        let missing_partitions: i32 = read(row, &statement, "missing_partitions")?;
+        if missing_partitions > 0 {
+            unopened.insert(id);
+        }
     }
-    Ok(kinds)
+    Ok((kinds, unopened))
 }
 
 async fn read_ranges<T: CallerTransaction>(

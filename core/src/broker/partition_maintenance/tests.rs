@@ -257,20 +257,20 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     // 2 workflow classes * 14 tables = 28
     // Total = 52
     assert_eq!(report.class_partitions_created, 52);
-    // Period leaves attached (3 windows each: current + 2 lead leaves):
-    // 3 task period classes * 6 tables * 3 windows = 54
-    // 1 workflow period class * 14 tables * 3 windows = 42
-    // Total = 96
-    assert_eq!(report.leaves_attached, 96);
-    // 4 period classes * 3 windows = 12 ranges
-    assert_eq!(report.ranges_recorded, 12);
+    // Period leaves attached (4 windows each: current + 3 lead leaves):
+    // 3 task period classes * 6 tables * 4 windows = 72
+    // 1 workflow period class * 14 tables * 4 windows = 56
+    // Total = 128
+    assert_eq!(report.leaves_attached, 128);
+    // 4 period classes * 4 windows = 16 ranges
+    assert_eq!(report.ranges_recorded, 16);
 
     let today = db_today_utc(&pool).await;
 
     // Verify exact aligned windows, validated range CHECKs, and reloptions.
     for (class_id, leaf_days) in [(1_i16, 1_u16), (2, 23), (3, 1_141)] {
-        let windows = aligned_ranges_ahead(today, leaf_days, 2);
-        assert_eq!(windows.len(), 3);
+        let windows = aligned_ranges_ahead(today, leaf_days, 3);
+        assert_eq!(windows.len(), 4);
         for (lower_date, upper_date) in windows {
             let expected_lower = boundary_uuid(lower_date);
             let expected_upper = boundary_uuid(upper_date);
@@ -1149,7 +1149,7 @@ use crate::core::defaults::LOCK_NS_PARTITION_DDL;
 use crate::core::history::names::FEED_EVENTS;
 use crate::core::history::periods::uuid_utc_date;
 use crate::core::history::purge::test_fixture::purged_class_of;
-use crate::core::history::purge::{run_purge_pass, PurgeOptions};
+use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePlaces};
 use crate::db::CorePool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1364,16 +1364,22 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
                     &AnalyzeOptions::default(),
                 )
                 .await?;
-                let purge =
-                    run_purge_pass(&pool, StatementLog::Off, &PurgeOptions::default()).await?;
+                let purge = run_purge_pass(
+                    &pool,
+                    StatementLog::Off,
+                    &PurgeOptions::default(),
+                    &mut PurgePlaces::default(),
+                )
+                .await?;
                 Ok::<_, crate::core::history::errors::HistoryError>((report, purge))
             }));
         }
         for turn in turns {
-            let (report, _purge) = turn
+            let (report, purge) = turn
                 .await
                 .expect("the turn task")
                 .expect("a turn of every pass beside another worker's");
+            assert!(purge.failures.is_empty(), "{:?}", purge.failures);
             assert!(report
                 .drop
                 .expect_done()
@@ -1507,9 +1513,14 @@ async fn forever_class_never_pruned() {
     for years in 0..3_u64 {
         fx.advance_clock(400 * DAY).await;
         // The purge first: it sees the planted row while it is open.
-        let purge = run_purge_pass(&fx.core, StatementLog::Off, &PurgeOptions::default())
-            .await
-            .expect("a purge pass");
+        let purge = run_purge_pass(
+            &fx.core,
+            StatementLog::Off,
+            &PurgeOptions::default(),
+            &mut PurgePlaces::default(),
+        )
+        .await
+        .expect("a purge pass");
         assert!(
             purge
                 .ranges

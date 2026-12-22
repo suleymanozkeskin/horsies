@@ -31,14 +31,16 @@ use super::{
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
+use crate::broker::registries::RetentionFamily;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
 };
 use crate::core::history::enqueue::resolve::{
-    bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
-    stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
+    bind_registrations, bind_routes, period_requests, range_not_open, refuse_unopened_classes,
+    resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
+use crate::core::history::partitions::forever::fact_table_names;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowShape,
@@ -66,6 +68,7 @@ static CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
     column("kind", CallerType::Int2),
+    column("missing_partitions", CallerType::Int4),
 ];
 static RANGE_COLUMNS: &[CallerColumn] = &[
     column("item_index", CallerType::Int4),
@@ -272,25 +275,44 @@ pub(crate) async fn read_clock<T: CallerTransaction>(
     ))
 }
 
+/// The retention classes that the items name, as one read gave them.
+struct ReadClasses {
+    /// The kind of each class: `(family, kind)`.
+    kinds: HashMap<i16, (i16, i16)>,
+    /// The forever classes whose partitions do not exist yet.
+    unopened: BTreeSet<i16>,
+}
+
 /// The kind of each retention class that `items` name: `(family, kind)`.
 pub(crate) async fn load_class_kinds<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedTaskSend],
 ) -> Result<HashMap<i16, (i16, i16)>, CallerCallError> {
+    let classes = load_classes(run, items).await?;
+    Ok(classes.kinds)
+}
+
+/// Reads the retention classes that `items` name.
+async fn load_classes<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    items: &[PreparedTaskSend],
+) -> Result<ReadClasses, CallerCallError> {
     let classes: Vec<i16> = items
         .iter()
         .map(|item| item.retention_class_id)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let tables = fact_table_names(RetentionFamily::Task);
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
-        vec![param(classes)],
+        vec![param(classes), param(tables)],
         CLASS_COLUMNS,
         at_most_batch()?,
     )?;
     let rows = run.rows(&statement).await?;
     let mut kinds = HashMap::with_capacity(rows.rows().len());
+    let mut unopened = BTreeSet::new();
     for row in rows.rows() {
         let class: i16 = read(row, &statement, "retention_class_id")?;
         kinds.insert(
@@ -300,8 +322,12 @@ pub(crate) async fn load_class_kinds<T: CallerTransaction>(
                 read(row, &statement, "kind")?,
             ),
         );
+        let missing_partitions: i32 = read(row, &statement, "missing_partitions")?;
+        if missing_partitions > 0 {
+            unopened.insert(class);
+        }
     }
-    Ok(kinds)
+    Ok(ReadClasses { kinds, unopened })
 }
 
 /// The open period range of each period item, and the distinct ranges.
@@ -777,8 +803,10 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     }
     let (db_now, limit) = read_clock(run).await?;
     let timings = resolve_item_timings(items, mode, db_now, stored_limit_of(limit)?)?;
-    let class_kinds = load_class_kinds(run, items).await?;
-    admit_period_ranges(run, items, period_requests(items, &class_kinds)?).await?;
+    let classes = load_classes(run, items).await?;
+    let requests = period_requests(items, &classes.kinds)?;
+    refuse_unopened_classes(items, &classes.unopened)?;
+    admit_period_ranges(run, items, requests).await?;
     let task_map = load_task_map(run, items).await?;
     let queue_map = load_queue_map(run, items).await?;
     let (prelim, pairs) = bind_registrations(items, &task_map, &queue_map)?;

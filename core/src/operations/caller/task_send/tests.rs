@@ -136,6 +136,50 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
     }
 }
 
+/// A class that is kept for ever takes no inline send before its partitions
+/// exist: the call is refused as not open, before a write that would fail the
+/// caller's transaction, so the caller goes on with it.
+#[tokio::test]
+async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_not_open() {
+    let fixture = TaskSendFixture::new().await;
+    let class = fixture.forever_class;
+    sql::query(&format!("DROP TABLE horsies.horsies_task_runs_c{class}"))
+        .execute(&fixture.pool)
+        .await
+        .expect("drop a partition of the class");
+    let on = connected(&fixture).await;
+    let mut kept = item(&fixture, "plain_task", b"{\"a\":1}");
+    kept.retention_class_id = class;
+    let send = SendTask::prepare(&kept, &config()).expect("prepares");
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+
+    let refused = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(send, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert_eq!(
+        refused_kind(refused),
+        RefusalKind::Transient(TransientCode::IdRangeNotOpen)
+    );
+
+    let other = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let id = other.task_run_id().uuid();
+    let written = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(other, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert!(written.is_ok(), "the transaction goes on: {written:?}");
+    caller.commit().await;
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
 #[tokio::test]
 async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lock() {
     let fixture = TaskSendFixture::new().await;

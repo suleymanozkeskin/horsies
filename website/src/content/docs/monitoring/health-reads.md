@@ -240,7 +240,7 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | Check | Fails when |
 |-------|------------|
 | `SCHEMA` | The schema of the database is not the schema of this build. |
-| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. A run sent into a closed range is refused. This is the readiness check for sends. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. A run sent into a closed range is refused. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |

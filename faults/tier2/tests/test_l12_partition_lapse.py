@@ -34,6 +34,9 @@ from faults.tier1.harness.public_api import (
 )
 from faults.tier1.harness.report import RowRecord
 from faults.tier2.harness.faketime import (
+    LEAVES_AHEAD,
+    LEAVES_AHEAD_REQUIRED,
+    ONE_DAY_S,
     REINIT_FAKETIME_MARKER,
     fetch_pg_clock_epoch,
     fetch_pg_postmaster_start_time,
@@ -63,8 +66,10 @@ DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
     'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
     '?application_name=fault_faketime_admin'
 )
-ALARM_OFFSET_S: Final = 86400
-LAPSE_OFFSET_S: Final = 259200
+# With daily leaves and no coverage, one leaf fewer than required is ahead after this time.
+ALARM_OFFSET_S: Final = (LEAVES_AHEAD - LEAVES_AHEAD_REQUIRED + 1) * ONE_DAY_S
+# With daily leaves and no coverage, no leaf holds the current day after this time.
+LAPSE_OFFSET_S: Final = (LEAVES_AHEAD + 1) * ONE_DAY_S
 TASK_TIMEOUT_S: Final = 45.0
 CLOCK_JUMP_TIMEOUT_S: Final = 5.0
 WORKER_READY_TIMEOUT_S: Final = 45.0

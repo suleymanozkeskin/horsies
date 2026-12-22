@@ -170,7 +170,7 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
         .fetch_one(&fx.pool)
         .await
         .expect("count the ranges");
-        assert_eq!(leaves, 3, "today and two leaves ahead of class {class}");
+        assert_eq!(leaves, 4, "today and three leaves ahead of class {class}");
     }
     let declared: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_retention_classes")
         .fetch_one(&fx.pool)

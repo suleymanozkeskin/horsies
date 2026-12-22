@@ -43,7 +43,7 @@ fn days(count: i64) -> ChronoDuration {
 
 /// Moves the clock to noon (UTC) of the next day, so that no step of a test
 /// comes near the end of a day, and makes the id ranges of that day and of the
-/// two days after it.
+/// three days after it.
 async fn at_noon(fx: &TaskSendFixture) {
     let now = fx.db_now().await;
     let noon = (now.date_naive() + chrono::Days::new(1))

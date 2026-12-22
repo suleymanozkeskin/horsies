@@ -164,10 +164,17 @@ pub enum PartitionUnit {
     },
     /// The creation of the event feed leaves.
     FeedLeaves,
-    /// The close or the drop of one range.
+    /// The close, the drop or the purge of one range.
     Range {
         range_id: i32,
         retention_class_id: i16,
+    },
+    /// The purge of one ended run of a range: a root workflow run with its
+    /// tree, or a plain task run.
+    EndedRun {
+        range_id: i32,
+        retention_class_id: i16,
+        run_id: Uuid,
     },
     /// The detach and the drop of one event feed leaf.
     FeedLeaf { lower_position: i64 },
@@ -218,6 +225,8 @@ pub struct CoveragePassReport {
     pub leaves_already_attached: usize,
     /// Number of new `horsies_partition_ranges` catalog rows recorded.
     pub ranges_recorded: usize,
+    /// Number of closed ranges opened again: their end was still ahead.
+    pub ranges_reopened: usize,
     /// Lower positions of `horsies_feed_events` leaves created during this pass.
     pub feed_leaves_created: Vec<i64>,
     /// Number of DDL units (a class partition, a leaf, the feed leaves) that the

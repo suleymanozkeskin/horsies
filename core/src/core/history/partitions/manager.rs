@@ -3,11 +3,13 @@
 //!
 //! - Period classes (`kind = 1`): ensures `<table_name>_c<class_id>` RANGE
 //!   class partitions exist, then creates aligned `[lower, upper)` plain tables
-//!   with exact storage profiles and pre-validated range CHECK constraints and
-//!   attaches them via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE` — never
-//!   blocks concurrent writers holding `ROW EXCLUSIVE`).
+//!   with exact storage profiles and pre-validated range CHECK constraints.
 //! - Forever classes (`kind = 2`): ensures one `<table_name>_c<class_id>` leaf
 //!   per family fact table with that table's storage profile.
+//! - Every class partition and every leaf is created as a plain table and then
+//!   attached via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE` — never blocks
+//!   concurrent writers holding `ROW EXCLUSIVE`).
+//! - A closed range whose end is still ahead is opened again ([`super::reopen`]).
 //! - Feed leaves: invokes `horsies_feed_make_leaf` (one transaction per leaf)
 //!   until `NULL` when `horsies_feed_counter` is initialized.
 //! - Open-leaf `ANALYZE`: never analyzes an empty leaf; analyzes each attached
@@ -15,6 +17,7 @@
 //!   both `last_analyze` and `last_autoanalyze` are `NULL`.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use tokio_postgres::error::SqlState;
@@ -23,11 +26,13 @@ use uuid::Uuid;
 use crate::broker::core_rows::{
     column, one_row, query_in, query_on, run_ddl_in, run_ddl_on, StatementLog,
 };
+use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 #[cfg(test)]
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::commands::{AnalyzeOptions, CoverageOptions};
 use crate::core::history::ddl::classes::{
-    class_partition_name, create_forever_class_partition_ddl, create_period_class_partition_ddl,
+    class_partition_name, forever_class_partition_plan, period_class_partition_plan,
+    ClassPartitionPlan,
 };
 use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
 use crate::core::history::errors::HistoryError;
@@ -35,7 +40,7 @@ use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_C
 use crate::core::history::names::{fact_tables_for_family, FactTableSpec, FEED_EVENTS};
 use crate::core::history::outcomes::{
     contain_unit, AnalyzePassReport, CoveragePassReport, FeedLeavesEnsured, LeafCreation,
-    PartitionUnit, RangeState,
+    PartitionRangeRow, PartitionUnit, RangeState,
 };
 use crate::core::history::partitions::catalog::{
     checkout_maintenance, current_utc_date, decode_family, ensure_partition_range_row,
@@ -46,11 +51,13 @@ use crate::core::history::partitions::catalog::{
 use crate::core::history::partitions::ddl_lock::{
     try_ddl_lock_in, wait_ddl_lock_in, DdlLockAnswer, DdlLockWaitAnswer,
 };
+use crate::core::history::partitions::reopen::{reopen_range_before_its_end, RangeReopening};
 #[cfg(test)]
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::history::periods::{
     aligned_ranges_ahead, aligned_ranges_spanning, boundary_uuid, uuid_utc_date,
 };
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, SqlIdentifier, StatementFailure,
     Transaction, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
@@ -94,6 +101,13 @@ async fn acquire_ddl_lock_in(
         },
     }
 }
+
+/// The longest wait for one lock of the creation of a class partition: all the
+/// lock waits that its unit has time for, because only the lock on the fact
+/// table can be held by others for long (a maintenance statement of an
+/// operator).
+const CLASS_PARTITION_LOCK_WAIT: Duration =
+    LEAF_CREATE_LOCK_WAIT.saturating_mul(LEAF_CREATE_LOCK_STEPS.get());
 
 /// Safety ceiling on feed leaf creation iterations in a single pass.
 const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
@@ -359,12 +373,56 @@ async fn cover_class(
     }
 }
 
+/// What a coverage pass does with a window whose range is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedWindow {
+    /// The range is open, pinned, or open again: a missing leaf is created.
+    TakesLeaves,
+    /// The range is closed, detaching or dropped: nothing is created in it.
+    LeftAsItIs,
+}
+
+/// Decides on the window of the recorded range `row`. A closed range whose end
+/// is still ahead is opened again first ([`reopen_range_before_its_end`]). A
+/// failure of that is recorded in `report` for `unit`.
+///
+/// Errors: the pool is closed ([`HistoryError::Statement`]).
+async fn window_of_range(
+    pool: &CorePool,
+    log: StatementLog,
+    row: PartitionRangeRow,
+    unit: &PartitionUnit,
+    report: &mut CoveragePassReport,
+) -> Result<RecordedWindow, HistoryError> {
+    match row.state {
+        RangeState::Open | RangeState::Pinned { .. } => Ok(RecordedWindow::TakesLeaves),
+        RangeState::Closed {
+            purged_at: None, ..
+        } => {
+            let reopened = reopen_range_before_its_end(pool, log, row.range_id).await;
+            match contain_unit(&mut report.failures, unit.clone(), reopened)? {
+                Some(RangeReopening::Reopened) => {
+                    report.ranges_reopened += 1;
+                    Ok(RecordedWindow::TakesLeaves)
+                }
+                Some(RangeReopening::StaysClosed | RangeReopening::LockHeldByAnotherSession)
+                | None => Ok(RecordedWindow::LeftAsItIs),
+            }
+        }
+        RangeState::Closed {
+            purged_at: Some(_), ..
+        }
+        | RangeState::Detaching { .. }
+        | RangeState::Dropped { .. } => Ok(RecordedWindow::LeftAsItIs),
+    }
+}
+
 /// Covers one aligned window of a period class: its leaves, then its catalog
-/// row. A closed, detaching or dropped range is never covered again. The
-/// catalog row is written only when every leaf of the window is attached, so
-/// a window with a leaf that another worker is still creating, or whose
-/// creation failed, gets its row at a later pass. Each failure is recorded in
-/// `report`.
+/// row. The window of a recorded range that is closed, detaching or dropped is
+/// left as it is ([`window_of_range`]). The catalog row is written only when
+/// every leaf of the window is attached, so a window with a leaf that another
+/// worker is still creating, or whose creation failed, gets its row at a later
+/// pass. Each failure is recorded in `report`.
 #[allow(
     clippy::too_many_arguments,
     reason = "window bounds plus report and lock mode match existing helper shape"
@@ -398,13 +456,9 @@ async fn cover_window(
         return Ok(());
     };
     if let Some(row) = existing {
-        match row.state {
-            RangeState::Closed { .. }
-            | RangeState::Detaching { .. }
-            | RangeState::Dropped { .. } => {
-                return Ok(());
-            }
-            RangeState::Open | RangeState::Pinned { .. } => {}
+        match window_of_range(pool, log, row, &row_unit, report).await? {
+            RecordedWindow::TakesLeaves => {}
+            RecordedWindow::LeftAsItIs => return Ok(()),
         }
     }
 
@@ -535,17 +589,8 @@ async fn ensure_forever_class_leaf(
     class_id: i16,
     lock_mode: CoverageLockMode,
 ) -> Result<LeafCreation, HistoryError> {
-    let class_partition = class_partition_name(spec.table_name, class_id)?;
-    let ddl = create_forever_class_partition_ddl(spec, class_id)?;
-    ensure_class_partition_ddl(
-        pool,
-        log,
-        spec.table_name,
-        &class_partition,
-        &ddl,
-        lock_mode,
-    )
-    .await
+    let plan = forever_class_partition_plan(spec, class_id)?;
+    ensure_class_partition(pool, log, &plan, lock_mode).await
 }
 
 async fn ensure_period_class_parent(
@@ -555,100 +600,73 @@ async fn ensure_period_class_parent(
     class_id: i16,
     lock_mode: CoverageLockMode,
 ) -> Result<LeafCreation, HistoryError> {
-    let class_partition = class_partition_name(spec.table_name, class_id)?;
-    let ddl = create_period_class_partition_ddl(spec, class_id)?;
-    ensure_class_partition_ddl(
-        pool,
-        log,
-        spec.table_name,
-        &class_partition,
-        &ddl,
-        lock_mode,
-    )
-    .await
+    let plan = period_class_partition_plan(spec, class_id)?;
+    ensure_class_partition(pool, log, &plan, lock_mode).await
 }
 
-async fn ensure_class_partition_ddl(
+/// Whether `state` is the state of an attached class partition of `plan`;
+/// `false`: the relation does not exist.
+///
+/// Errors: the relation exists, and is attached to another table or to none
+/// ([`HistoryError::Contract`]).
+fn is_attached_as_planned(
+    state: LeafAttachState,
+    plan: &ClassPartitionPlan,
+) -> Result<bool, HistoryError> {
+    match state {
+        LeafAttachState::Attached { parent_name, .. } if parent_name == plan.parent.as_str() => {
+            Ok(true)
+        }
+        LeafAttachState::Attached { parent_name, .. } => Err(HistoryError::contract(format!(
+            "class partition {} is attached to unexpected parent {} (expected {})",
+            plan.class_partition, parent_name, plan.parent
+        ))),
+        LeafAttachState::Detached => Err(HistoryError::contract(format!(
+            "relation {} already exists as an unattached table",
+            plan.class_partition
+        ))),
+        LeafAttachState::Absent => Ok(false),
+    }
+}
+
+/// Ensures the class partition of `plan` exists and is attached to its fact
+/// table. The creation holds the DDL lock of the class partition
+/// ([`acquire_ddl_lock_in`]), and creates and attaches the table in one
+/// transaction.
+async fn ensure_class_partition(
     pool: &CorePool,
     log: StatementLog,
-    expected_parent: &str,
-    class_partition: &SqlIdentifier,
-    ddl: &PartitionDdl,
+    plan: &ClassPartitionPlan,
     lock_mode: CoverageLockMode,
 ) -> Result<LeafCreation, HistoryError> {
+    let name = plan.class_partition.as_str();
     let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
-    let mut conn = checkout_maintenance(pool, ddl.name(), deadline).await?;
-    match inspect_leaf_attachment_on(&mut conn, log, class_partition.as_str(), deadline).await? {
-        LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
-            return Ok(LeafCreation::AlreadyAttached);
-        }
-        LeafAttachState::Attached { parent_name, .. } => {
-            return Err(HistoryError::contract(format!(
-                "class partition {} is attached to unexpected parent {} (expected {})",
-                class_partition, parent_name, expected_parent
-            )));
-        }
-        LeafAttachState::Detached => {
-            return Err(HistoryError::contract(format!(
-                "relation {} already exists as an unattached table",
-                class_partition
-            )));
-        }
-        LeafAttachState::Absent => {}
+    let mut conn = checkout_maintenance(pool, plan.attach.name(), deadline).await?;
+    let state = inspect_leaf_attachment_on(&mut conn, log, name, deadline).await?;
+    if is_attached_as_planned(state, plan)? {
+        return Ok(LeafCreation::AlreadyAttached);
     }
 
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    match acquire_ddl_lock_in(&mut tx, log, class_partition.as_str(), lock_mode, deadline).await {
-        Ok(AcquiredDdlLock::Held) => {}
-        Ok(AcquiredDdlLock::HeldByAnotherWorker) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Ok(LeafCreation::HeldByAnotherWorker);
-        }
-        Ok(AcquiredDdlLock::WaitTimedOut) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Ok(LeafCreation::WaitTimedOut);
-        }
-        Err(error) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Err(error);
-        }
-    }
-    match inspect_leaf_attachment_in(&mut tx, log, class_partition.as_str(), deadline).await {
-        Ok(LeafAttachState::Attached { parent_name, .. }) if parent_name == expected_parent => {
-            let _rolled = tx.rollback(deadline).await;
-            return Ok(LeafCreation::AlreadyAttached);
-        }
-        Ok(LeafAttachState::Attached { parent_name, .. }) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Err(HistoryError::contract(format!(
-                "class partition {} is attached to unexpected parent {} (expected {})",
-                class_partition, parent_name, expected_parent
-            )));
-        }
-        Ok(LeafAttachState::Detached) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Err(HistoryError::contract(format!(
-                "relation {} already exists as an unattached table",
-                class_partition
-            )));
-        }
-        Ok(LeafAttachState::Absent) => {}
-        Err(error) => {
-            let _rolled = tx.rollback(deadline).await;
-            return Err(error);
-        }
-    }
-    match run_ddl_in(&mut tx, log, ddl, deadline).await {
-        Ok(()) => {
+    match create_class_partition_in(&mut tx, log, plan, lock_mode, deadline).await {
+        Ok(LeafCreation::Created) => {
             tx.commit(deadline).await?;
             Ok(LeafCreation::Created)
         }
-        Err(failure) if is_concurrent_create_race(&failure) => {
+        Ok(
+            nothing_written @ (LeafCreation::AlreadyAttached
+            | LeafCreation::HeldByAnotherWorker
+            | LeafCreation::WaitTimedOut),
+        ) => {
             let _rolled = tx.rollback(deadline).await;
-            match inspect_leaf_attachment_on(&mut conn, log, class_partition.as_str(), deadline)
-                .await?
-            {
-                LeafAttachState::Attached { parent_name, .. } if parent_name == expected_parent => {
+            Ok(nothing_written)
+        }
+        Err(HistoryError::Statement(failure)) if is_concurrent_create_race(&failure) => {
+            let _rolled = tx.rollback(deadline).await;
+            match inspect_leaf_attachment_on(&mut conn, log, name, deadline).await? {
+                LeafAttachState::Attached { parent_name, .. }
+                    if parent_name == plan.parent.as_str() =>
+                {
                     Ok(LeafCreation::AlreadyAttached)
                 }
                 LeafAttachState::Attached { .. }
@@ -656,11 +674,43 @@ async fn ensure_class_partition_ddl(
                 | LeafAttachState::Absent => Err(HistoryError::Statement(failure)),
             }
         }
-        Err(failure) => {
+        Err(error) => {
             let _rolled = tx.rollback(deadline).await;
-            Err(HistoryError::Statement(failure))
+            Err(error)
         }
     }
+}
+
+/// Creates and attaches the class partition of `plan` inside `tx`, under its
+/// DDL lock, unless it is attached already. A wait for one lock ends after
+/// [`CLASS_PARTITION_LOCK_WAIT`].
+///
+/// Errors: a statement failed ([`HistoryError::Statement`]), or the relation
+/// exists in another shape ([`HistoryError::Contract`]); the caller rolls the
+/// transaction back.
+async fn create_class_partition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    plan: &ClassPartitionPlan,
+    lock_mode: CoverageLockMode,
+    deadline: WorkDeadline,
+) -> Result<LeafCreation, HistoryError> {
+    let name = plan.class_partition.as_str();
+    match acquire_ddl_lock_in(tx, log, name, lock_mode, deadline).await? {
+        AcquiredDdlLock::Held => {}
+        AcquiredDdlLock::HeldByAnotherWorker => return Ok(LeafCreation::HeldByAnotherWorker),
+        AcquiredDdlLock::WaitTimedOut => return Ok(LeafCreation::WaitTimedOut),
+    }
+    let state = inspect_leaf_attachment_in(tx, log, name, deadline).await?;
+    if is_attached_as_planned(state, plan)? {
+        return Ok(LeafCreation::AlreadyAttached);
+    }
+    let lock_wait = postgres_millis_setting(CLASS_PARTITION_LOCK_WAIT);
+    let set_lock_wait = SET_LOCAL_LOCK_TIMEOUT.bind().value(&lock_wait).finish();
+    let _set = query_in(tx, log, &set_lock_wait, deadline).await?;
+    run_ddl_in(tx, log, &plan.create_plain, deadline).await?;
+    run_ddl_in(tx, log, &plan.attach, deadline).await?;
+    Ok(LeafCreation::Created)
 }
 
 /// Ensures one aligned period leaf is created as a plain table with its

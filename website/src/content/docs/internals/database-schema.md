@@ -118,7 +118,7 @@ A retention class names a family (`1` task, `2` workflow) and a period in whole 
 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
-The partition manager creates each leaf ahead of time (2 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock. A drop uses `DETACH PARTITION ... CONCURRENTLY`.
+The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
 
 `horsies_partition_ranges` records each id range. A range has these states:
 
@@ -1703,7 +1703,7 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 
 ## Advisory Locks
 
-Advisory locks are transaction-scoped, except two session locks: the install lock, and the lock of namespace 1213354833 at `DETACH PARTITION ... CONCURRENTLY`. The first key of the two-integer form is the namespace.
+Advisory locks are transaction-scoped, except two session locks: the install lock, and the lock of namespace 1213354833 at `DETACH PARTITION ... CONCURRENTLY` and at the index build of a purge. The first key of the two-integer form is the namespace.
 
 | Namespace | Lock | Second key |
 |-----------|------|------------|
@@ -1717,7 +1717,7 @@ Advisory locks are transaction-scoped, except two session locks: the install loc
 | 1213354830 | Call lock | `hashtext(command_id::text)`. App database only |
 | 1213354831 | Feed sequencer lock | 0. The sequencer tries it. Writers never take it |
 | 1213354832 | App outbox relay lock | `hashtext(app database name)`. Tried, never waited for |
-| 1213354833 | Partition DDL lock | `hashtext(relation name)`. Tried, never waited for. A leaf creation takes it as a transaction lock. A concurrent detach takes it on the parent of the leaf as a session lock |
+| 1213354833 | Partition DDL lock | `hashtext(relation name)`. Tried, never waited for. A leaf creation takes it as a transaction lock. A concurrent detach takes it on the parent of the leaf as a session lock. The build of a purge index takes it on the leaf as a session lock |
 | 1213354834 | Schema registration lock | 0. Worker registration takes it shared. A later schema migration takes it exclusive. Worker beats never take it |
 
 A transaction takes locks in this order:

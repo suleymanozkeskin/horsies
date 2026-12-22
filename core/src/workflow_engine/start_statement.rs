@@ -40,6 +40,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
+use crate::core::history::partitions::forever::sql_missing_class_partitions;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -58,12 +59,20 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// Reads the classes `$1` with the count of the partitions that a forever class
+/// of them misses in the fact tables `$2` (0 for a period class, which is open
+/// by its ranges).
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "wf_start_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM horsies.horsies_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
+    concat!(
+        "SELECT c.retention_class_id, c.family, c.kind, \
+                CASE WHEN c.kind = 2 THEN ",
+        sql_missing_class_partitions!("$2", "c.retention_class_id"),
+        " ELSE 0 END AS missing_partitions \
+         FROM horsies.horsies_retention_classes c \
+         WHERE c.retention_class_id = ANY($1::smallint[])",
+    ),
+    &[ParameterType::Int2Array, ParameterType::TextArray],
 );
 
 static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(

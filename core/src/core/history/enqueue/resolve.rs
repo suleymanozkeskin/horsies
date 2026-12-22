@@ -294,7 +294,7 @@ pub(crate) fn period_requests(
                 period_ids.push(item.task_run_id);
             }
             Some((1, 2)) => {
-                // Forever class: single permanent leaf, always open.
+                // A forever class has no range: `refuse_unopened_classes` checks it.
             }
             _ => {
                 return Err(SendTaskError::RetentionClassNotRegistered {
@@ -310,6 +310,38 @@ pub(crate) fn period_requests(
         classes: period_classes,
         ids: period_ids,
     })
+}
+
+/// The forever classes of `class_kinds`. Pure.
+pub(crate) fn forever_classes(class_kinds: &HashMap<i16, (i16, i16)>) -> BTreeSet<i16> {
+    class_kinds
+        .iter()
+        .filter(|(_class, kind)| **kind == (1, 2))
+        .map(|(class, _kind)| *class)
+        .collect()
+}
+
+/// Refuses the first item whose class is in `unopened`, the forever classes
+/// whose partitions do not exist yet. A forever class has no range, so the
+/// refusal names none: the next coverage pass opens the class. Pure.
+///
+/// Errors: [`SendTaskError::IdRangeNotOpen`].
+pub(crate) fn refuse_unopened_classes(
+    items: &[PreparedTaskSend],
+    unopened: &BTreeSet<i16>,
+) -> Result<(), SendTaskError> {
+    let refused = items
+        .iter()
+        .enumerate()
+        .find(|(_index, item)| unopened.contains(&item.retention_class_id));
+    match refused {
+        Some((item_index, item)) => Err(SendTaskError::IdRangeNotOpen {
+            item_index,
+            retention_class_id: item.retention_class_id,
+            range_id: None,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The failure of the first item whose period range is not open.

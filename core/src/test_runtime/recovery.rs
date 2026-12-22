@@ -145,18 +145,14 @@ mod tests {
     #[test]
     fn a_purge_pass_counts_as_work_only_when_a_range_changed() {
         let none = PurgePassReport::default();
-        let held = PurgePassReport {
-            ranges: vec![RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 1 }],
+        let of_range = |range: RangePurgeOutcome| PurgePassReport {
+            ranges: vec![range],
+            failures: Vec::new(),
         };
-        let sealed = PurgePassReport {
-            ranges: vec![purged_range(SealOutcome::SealedPinned, 0)],
-        };
-        let idle = PurgePassReport {
-            ranges: vec![purged_range(SealOutcome::AlreadyPurging, 0)],
-        };
-        let deleted = PurgePassReport {
-            ranges: vec![purged_range(SealOutcome::AlreadyPurging, 3)],
-        };
+        let held = of_range(RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 1 });
+        let sealed = of_range(purged_range(SealOutcome::SealedPinned, 0));
+        let idle = of_range(purged_range(SealOutcome::AlreadyPurging, 0));
+        let deleted = of_range(purged_range(SealOutcome::AlreadyPurging, 3));
         assert!(!purge_did_work(&none));
         assert!(!purge_did_work(&held));
         assert!(!purge_did_work(&idle));

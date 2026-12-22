@@ -27,9 +27,10 @@ use uuid::Uuid;
 
 use super::insert::{insert_statements, owe_notices_statement};
 use super::resolve::{
-    closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
-    resolve_timings, stored_limit_of, ClassKinds, PeriodEntries, PreparedInsertRow,
-    RangeAssignments, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
+    closed_range_refusal, forever_classes, period_entries, range_assignments,
+    refuse_unopened_classes, registered_limit_of, resolve_items, resolve_timings, stored_limit_of,
+    ClassKinds, PeriodEntries, PreparedInsertRow, RangeAssignments, RegisteredVersionMeta,
+    ResolvedWorkflowItem, VersionRow,
 };
 use super::{
     is_unique_violation, read_run_limit_max_open, start_outcome_of_answer_facts, AppliedStartBatch,
@@ -51,6 +52,7 @@ use crate::broker::run_limits::{
     arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
 };
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
+use crate::core::history::partitions::forever::unopened_forever_classes_in;
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::durable::step_deadline::first_wake_up_due;
@@ -217,7 +219,8 @@ impl EngineRun {
     }
 
     /// The workflow-family classes of the items, and the period range of each
-    /// item that needs one.
+    /// item that needs one. An item of a forever class needs the partitions of
+    /// its class.
     async fn load_ranges(
         &self,
         tx: &mut Transaction<'_>,
@@ -237,6 +240,12 @@ impl EngineRun {
             .map(|(&id, class)| (id, (class.family.as_i16(), class.meta.kind_code())))
             .collect();
         let entries = period_entries(items, &class_kinds)?;
+        let forever = forever_classes(&class_kinds);
+        let family = crate::broker::registries::RetentionFamily::Workflow;
+        let unopened = unopened_forever_classes_in(tx, self.log, family, &forever, self.deadline)
+            .await
+            .map_err(broker)?;
+        refuse_unopened_classes(items, &unopened)?;
         match entries.indexes.is_empty() {
             true => range_assignments(items, &[]),
             false => self.resolve_ranges(tx, items, &entries).await,

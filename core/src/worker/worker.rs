@@ -1302,6 +1302,32 @@ impl WorkerCoordinator {
         report
     }
 
+    /// Executes one purge turn
+    /// ([`run_purge_turn`](crate::worker::recovery::run_purge_turn)) on the
+    /// session pool, with the memory of the purge loop. Starts nothing once
+    /// `stop` is cancelled.
+    pub(crate) async fn run_purge_turn(
+        &self,
+        memory: &mut crate::worker::recovery::PurgeTurnMemory,
+        stop: &CancellationToken,
+    ) -> ReaperPassReport {
+        let report = crate::worker::recovery::run_purge_turn(
+            &self.session_pool,
+            self.log,
+            memory,
+            &self.reaper_options.purge,
+            stop,
+        )
+        .await;
+        self.held_ends.telemetry().reaper_pass(&report);
+        report
+    }
+
+    /// The wait of the purge loop between two turns.
+    pub(crate) fn purge_every(&self) -> Duration {
+        self.reaper_options.purge_every
+    }
+
     fn pass_memory_snapshot(&self) -> ReaperPassMemory {
         self.pass_memory
             .lock()

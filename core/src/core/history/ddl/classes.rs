@@ -30,18 +30,30 @@ pub fn class_partition_name(
     })
 }
 
-/// Builds the DDL that creates the RANGE-subpartitioned class partition for a
-/// period retention class (`kind = 1`).
-pub fn create_period_class_partition_ddl(
+/// The two DDL statements that create one class partition as a plain table and
+/// attach it to its fact table. The attach takes a lock that no writer of the
+/// fact table waits for; `CREATE TABLE ... PARTITION OF` takes `ACCESS
+/// EXCLUSIVE`, which waits for every open transaction that wrote to the fact
+/// table while every later writer waits behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassPartitionPlan {
+    /// The fact table.
+    pub parent: SqlIdentifier,
+    pub class_partition: SqlIdentifier,
+    pub create_plain: PartitionDdl,
+    pub attach: PartitionDdl,
+}
+
+/// The plan of the class partition of a period retention class (`kind = 1`):
+/// a table that is partitioned by range, with no leaf. Pure.
+///
+/// Errors: a name of `spec` or the class id gives no valid identifier
+/// ([`HistoryError::Contract`]).
+pub fn period_class_partition_plan(
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<PartitionDdl, HistoryError> {
-    let parent = SqlIdentifier::parse(spec.table_name).map_err(|error| {
-        HistoryError::contract(format!(
-            "invalid parent table {:?}: {error}",
-            spec.table_name
-        ))
-    })?;
+) -> Result<ClassPartitionPlan, HistoryError> {
+    let parent = fact_table_name(spec)?;
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let range_column = SqlIdentifier::parse(spec.id_column).map_err(|error| {
         HistoryError::contract(format!(
@@ -49,32 +61,70 @@ pub fn create_period_class_partition_ddl(
             spec.id_column
         ))
     })?;
-    Ok(PartitionDdl::CreateClassPartitionRange {
+    let create_plain = PartitionDdl::CreatePlainClassRange {
+        class_partition: class_partition.clone(),
+        parent: parent.clone(),
+        range_column,
+    };
+    Ok(attached_as_class(
         parent,
         class_partition,
         class_id,
-        range_column,
-    })
+        create_plain,
+    ))
 }
 
-/// Builds the DDL that creates the single leaf partition for a forever
-/// retention class (`kind = 2`) with the fact table's storage profile.
-pub fn create_forever_class_partition_ddl(
+/// The plan of the class partition of a forever retention class (`kind = 2`):
+/// one leaf with the storage profile of the fact table. Pure.
+///
+/// Errors: as [`period_class_partition_plan`].
+pub fn forever_class_partition_plan(
     spec: FactTableSpec,
     class_id: i16,
-) -> Result<PartitionDdl, HistoryError> {
-    let parent = SqlIdentifier::parse(spec.table_name).map_err(|error| {
+) -> Result<ClassPartitionPlan, HistoryError> {
+    let parent = fact_table_name(spec)?;
+    let class_partition = class_partition_name(spec.table_name, class_id)?;
+    let create_plain = PartitionDdl::CreatePlainLeafLike {
+        leaf: class_partition.clone(),
+        parent: parent.clone(),
+        storage: spec.storage,
+    };
+    Ok(attached_as_class(
+        parent,
+        class_partition,
+        class_id,
+        create_plain,
+    ))
+}
+
+/// The plan that runs `create_plain` and attaches its table as the partition of
+/// `class_id`. Pure.
+fn attached_as_class(
+    parent: SqlIdentifier,
+    class_partition: SqlIdentifier,
+    class_id: i16,
+    create_plain: PartitionDdl,
+) -> ClassPartitionPlan {
+    let attach = PartitionDdl::AttachPartitionList {
+        parent: parent.clone(),
+        class_partition: class_partition.clone(),
+        class_id,
+    };
+    ClassPartitionPlan {
+        parent,
+        class_partition,
+        create_plain,
+        attach,
+    }
+}
+
+/// The name of the fact table of `spec`. Pure.
+fn fact_table_name(spec: FactTableSpec) -> Result<SqlIdentifier, HistoryError> {
+    SqlIdentifier::parse(spec.table_name).map_err(|error| {
         HistoryError::contract(format!(
             "invalid parent table {:?}: {error}",
             spec.table_name
         ))
-    })?;
-    let class_partition = class_partition_name(spec.table_name, class_id)?;
-    Ok(PartitionDdl::CreateClassPartitionForever {
-        parent,
-        class_partition,
-        class_id,
-        storage: spec.storage,
     })
 }
 
@@ -101,10 +151,27 @@ mod tests {
                 ident.as_str().len() <= MAX_IDENTIFIER_BYTES,
                 "{ident} exceeded 63 bytes"
             );
-            let period_ddl = create_period_class_partition_ddl(spec, 3).unwrap();
-            assert!(period_ddl.sql().contains("PARTITION BY RANGE"));
-            let forever_ddl = create_forever_class_partition_ddl(spec, 4).unwrap();
-            assert!(forever_ddl.sql().contains(spec.storage.with_clause()));
+            let period = period_class_partition_plan(spec, 3).unwrap();
+            assert!(period.create_plain.sql().contains("PARTITION BY RANGE"));
+            let forever = forever_class_partition_plan(spec, 4).unwrap();
+            assert!(forever
+                .create_plain
+                .sql()
+                .contains(spec.storage.with_clause()));
+            for (plan, class_id) in [(period, 3), (forever, 4)] {
+                assert_eq!(plan.parent.as_str(), spec.table_name);
+                assert_eq!(
+                    plan.attach.sql(),
+                    format!(
+                        "ALTER TABLE horsies.{0} ATTACH PARTITION horsies.{0}_c{class_id} \
+                         FOR VALUES IN ({class_id})",
+                        spec.table_name
+                    )
+                );
+                for ddl in [&plan.create_plain, &plan.attach] {
+                    assert!(!ddl.sql().contains("PARTITION OF"), "{}", ddl.sql());
+                }
+            }
         }
         assert!(class_partition_name("horsies_task_runs", 0).is_err());
         assert!(class_partition_name("horsies_task_runs", -1).is_err());

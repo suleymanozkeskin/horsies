@@ -84,8 +84,15 @@ pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 =
 /// Target number of leaf partitions per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const LEAVES_PER_PERIOD: u16 = 16;
 
-/// Number of future leaf widths pre-created ahead of the current instant.
-pub const LEAF_LEAD_TIME_LEAVES: u16 = 2;
+/// Number of whole future leaves that each retention class needs ahead of the
+/// current one: the health check `FUTURE_ID_RANGES` fails below it.
+pub const LEAF_LEAD_TIME_REQUIRED_LEAVES: u16 = 2;
+
+/// Number of future leaf widths pre-created ahead of the current instant: one
+/// more than [`LEAF_LEAD_TIME_REQUIRED_LEAVES`]. At a leaf boundary the first
+/// leaf ahead becomes the current leaf, and the required count is still ahead
+/// until the next coverage pass creates the last leaf.
+pub const LEAF_LEAD_TIME_LEAVES: u16 = LEAF_LEAD_TIME_REQUIRED_LEAVES + 1;
 
 /// Maximum tolerated client clock skew in seconds (5 minutes).
 pub const MAX_CLIENT_CLOCK_SKEW_SECS: i64 = 300;
@@ -129,6 +136,13 @@ pub const PURGE_MAX_BATCHES_PER_PASS: u32 = 32;
 
 /// Per-transaction `statement_timeout` applied to purge batches in seconds.
 pub const PURGE_TX_STATEMENT_TIMEOUT_SECS: u64 = 10;
+
+/// Maximum rows of one ended run deleted per purge transaction, once the server
+/// cancelled the delete of the whole run. Engine tuning: a larger count needs
+/// fewer transactions for a run with many rows. A count that does not fit
+/// [`PURGE_TX_STATEMENT_TIMEOUT_SECS`] is cancelled and halved, so every run is
+/// deleted whatever the value is.
+pub const PURGE_ROWS_PER_DELETE: u32 = 100_000;
 
 /// Deleted-row threshold that triggers a non-blocking `VACUUM (TRUNCATE ON)` on a pinned leaf.
 pub const PURGE_VACUUM_ROW_THRESHOLD: u64 = 10_000;

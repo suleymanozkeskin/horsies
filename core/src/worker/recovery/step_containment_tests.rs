@@ -399,6 +399,59 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
         report.failures()
     );
 }
+
+/// A purge pass goes on past a range that fails. The step failed then, with the
+/// count of its failed units and the first of them; a pass with no failed unit
+/// succeeded.
+#[test]
+fn a_purge_pass_with_a_failed_range_is_a_failed_step() {
+    let report = |failures| ReaperPassReport {
+        purge: StepOutcome::Done(PurgePassReport {
+            ranges: Vec::new(),
+            failures,
+        }),
+        ..ReaperPassReport::default()
+    };
+    let failed = report(vec![PartitionUnitFailure {
+        unit: PartitionUnit::Range {
+            range_id: 4,
+            retention_class_id: 2,
+        },
+        error: HistoryError::contract("a leaf is missing"),
+    }]);
+    assert_eq!(failed_steps(&failed), [RecoveryStep::Purge]);
+    assert!(failed.succeeded_steps().is_empty());
+    let cause = &failed.failures()[0].cause;
+    assert!(
+        cause.starts_with("1 of its units failed") && cause.contains("range_id: 4"),
+        "{cause}"
+    );
+
+    let clean = report(Vec::new());
+    assert!(clean.failures().is_empty());
+    assert_eq!(clean.succeeded_steps(), [RecoveryStep::Purge]);
+}
+
+/// A purge turn runs the purge step only, whatever the time since the last one,
+/// and starts nothing after the stop of the worker.
+#[tokio::test]
+async fn a_purge_turn_runs_the_purge_only_and_starts_nothing_after_the_stop() {
+    let fx = TaskSendFixture::new().await;
+    let mut memory = PurgeTurnMemory::default();
+    let options = PurgeOptions::default();
+    let stop = CancellationToken::new();
+
+    for _turn in 0..2 {
+        let ran = run_purge_turn(&fx.core, StatementLog::Off, &mut memory, &options, &stop).await;
+        assert_eq!(ran.succeeded_steps(), [RecoveryStep::Purge]);
+        assert_eq!(ran.end, PassEnd::Completed);
+    }
+    stop.cancel();
+    let stopped = run_purge_turn(&fx.core, StatementLog::Off, &mut memory, &options, &stop).await;
+    assert!(matches!(stopped.purge, StepOutcome::NotReached));
+    assert_eq!(stopped.end, PassEnd::StoppedByWorker);
+}
+
 /// Appends `application_name=<name>` to `url` so triggers can distinguish
 /// which pool issued a statement.
 fn url_with_application_name(url: &str, name: &str) -> String {

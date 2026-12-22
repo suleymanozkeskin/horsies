@@ -959,12 +959,10 @@ impl CorePool {
         self.deadlines.end_write_deadline_within(span_left)
     }
 
-    /// The deadline of the creation of one partition leaf that starts now,
-    /// before its checkout: `lock_steps` lock waits of `lock_wait` each (the
-    /// leaf function waits for its locks in sequence and answers `BUSY` at
-    /// the first one that is not granted), then the work of a unit of the worker
-    /// parent on a worker pool, or `pool_timeout_seconds` on a pool without
-    /// worker loops.
+    /// The deadline of the creation of one partition that starts now, before
+    /// its checkout: `lock_steps` lock waits of `lock_wait` each, then the work
+    /// of a unit of the worker parent on a worker pool, or
+    /// `pool_timeout_seconds` on a pool without worker loops.
     pub(crate) fn leaf_creation_deadline(
         &self,
         lock_wait: Duration,
@@ -1605,6 +1603,35 @@ impl PooledConnection {
         self.settle(name, outcome)
     }
 
+    /// Runs one long maintenance statement (simple query protocol, no
+    /// parameters) in autocommit, with the outcomes of
+    /// [`PooledConnection::run_partition_ddl`]. A drop of the run before its
+    /// reply sends a cancel request ([`CancelOnDrop`]): the server does not see
+    /// a closed socket while a statement runs, so without it an index build or
+    /// a `VACUUM` of a caller that stopped would run to its end and keep its
+    /// lock.
+    pub(crate) async fn run_cancelled_on_drop(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
+        self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Armed {
+                statement: name,
+                target: self.cancel_target(),
+            },
+        };
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        cancel.disarm();
+        self.settle(name, outcome)
+    }
+
     /// The bounding of a run that ends at `deadline`.
     ///
     /// Errors: `NotSent` (a checkout `TimedOut`) when the deadline passed
@@ -1870,8 +1897,9 @@ impl CancelTarget {
     }
 }
 
-/// The cancel request of a run with no deadline, sent when the run is
-/// dropped before its reply: a stop request cut the caller. The request runs
+/// The cancel request of a run with no deadline, or of a long maintenance
+/// statement, sent when the run is dropped before its reply: a stop request
+/// cut the caller. The request runs
 /// in its own task on the current runtime, within the bound of its target
 /// ([`CANCEL_REQUEST_BOUND`] at most), and its outcome is logged. Outside a
 /// runtime no task can run: the drop logs that no cancel was sent.

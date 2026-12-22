@@ -251,7 +251,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | Check | Fails when |
 |-------|------------|
 | `SCHEMA` | The schema of the database is not the schema of this build. |
-| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. This is the readiness check for sends. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is close to the end of its `maxLag`. |
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited too long. |
 | `PINNED_RANGES` | Many id ranges are pinned by old open runs. |

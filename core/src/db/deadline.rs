@@ -96,16 +96,17 @@ impl StepShare {
 /// The bound of a partition DDL unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartitionDdlBound {
-    /// A command under a session `statement_timeout` that the caller set:
-    /// that timeout, then [`WORST_END_AFTER_DEADLINE`], so the server ends
-    /// the command first and the client deadline only catches a frozen
-    /// server.
+    /// One statement, or one transaction of statements, whose server time has
+    /// this bound: that time, then [`WORST_END_AFTER_DEADLINE`]. A caller that
+    /// sets the bound as the `statement_timeout` of the session (a statement of
+    /// the leaf upkeep, a detach) or of the transaction (a delete of the purge)
+    /// lets the server end the statement first, and the client deadline only
+    /// catches a frozen server.
     ServerStatementTimeout(Duration),
-    /// The creation of one leaf in a function that waits for `lock_steps`
-    /// locks in sequence, each for at most `lock_wait`, and answers `BUSY` at
-    /// the first one that is not granted (`horsies_create_partition_leaf`):
-    /// `lock_steps` times `lock_wait`, then `work`, the bound of the unit's
-    /// own work. The server answers `BUSY` before the client deadline.
+    /// The creation of one partition (a class partition, a leaf, a feed leaf)
+    /// in one transaction: `lock_steps` waits for a lock of `lock_wait` each,
+    /// then `work`, the bound of the unit's own work. The statement that runs
+    /// at the deadline is cancelled, and the transaction rolls back.
     LeafCreation {
         lock_wait: Duration,
         lock_steps: NonZeroU32,

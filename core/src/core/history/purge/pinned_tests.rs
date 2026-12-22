@@ -11,7 +11,9 @@
 )]
 
 use super::test_fixture::PinnedLeaf;
-use super::{read_leaf_horizon, read_pinned_ranges, PinnedRangeAdmission, PurgeOptions};
+use super::{
+    read_leaf_horizon, read_pinned_ranges, PinnedRangeAdmission, PurgeOptions, ReadyPartitions,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
 use crate::core::history::commands::{CloseOptions, CoverageOptions};
@@ -70,13 +72,17 @@ async fn the_leaf_horizon_counts_the_open_ranges_ahead_of_each_class() {
             .into_iter()
             .find(|row| row.retention_class_id == class)
             .expect("the class has a horizon row")
-            .ranges_ahead
+            .ready
     };
 
     let before = read_leaf_horizon(&leaf.pool, StatementLog::Off)
         .await
         .expect("the horizon read");
-    assert_eq!(ahead(before), 0, "the clock passed every leaf");
+    assert_eq!(
+        ahead(before),
+        ReadyPartitions::RangesAhead(0),
+        "the clock passed every leaf"
+    );
 
     let _ = ensure_partition_coverage(&leaf.pool, StatementLog::Off, &CoverageOptions::default())
         .await
@@ -84,6 +90,10 @@ async fn the_leaf_horizon_counts_the_open_ranges_ahead_of_each_class() {
     let after = read_leaf_horizon(&leaf.pool, StatementLog::Off)
         .await
         .expect("the horizon read");
-    assert_eq!(ahead(after), 2, "the coverage pass keeps two leaves ahead");
+    assert_eq!(
+        ahead(after),
+        ReadyPartitions::RangesAhead(3),
+        "the coverage pass keeps three leaves ahead"
+    );
     leaf.h.teardown().await;
 }

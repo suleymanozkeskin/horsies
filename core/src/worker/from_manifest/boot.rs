@@ -706,7 +706,7 @@ fn coordinator_of(
             end_batch_options: end_batch_options_of(plan),
             held_ends,
             owner_death_span: plan.timing.death_span(),
-            reaper_options: ReaperPassOptions::default(),
+            reaper_options: ReaperPassOptions::of_a_served_worker(),
             live_wake_ups,
         },
     )
@@ -922,6 +922,17 @@ async fn cover_and_report_first_state(
             units_wait_timed_out = covered.units_wait_timed_out,
             units_held_by_another_worker = covered.units_held_by_another_worker,
             "worker boot: partition coverage deferred units held past the boot work deadline"
+        );
+    }
+    for failure in &covered.failures {
+        tracing::warn!(
+            target: crate::WORKER_BOOT,
+            unit = ?failure.unit,
+            error = %failure.error,
+            "worker boot: the partition coverage of {:?} failed, and the next coverage pass tries \
+             it again: {}",
+            failure.unit,
+            failure.error
         );
     }
     let facts = super::snapshots::StaticFacts::of_process(

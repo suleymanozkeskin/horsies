@@ -197,7 +197,8 @@ pub enum PinnedRangeFacts {
     },
 }
 
-/// The future ranges of one retention class.
+/// The future ranges of one retention class. A class that is kept for ever has
+/// one range that never ends, and it is ahead once its partitions exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassHorizonFacts {
     pub retention_class_id: i16,

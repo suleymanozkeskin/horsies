@@ -29,6 +29,7 @@ use crate::core::history::names::WORKFLOW_RUNS_TABLE;
 use crate::core::history::outcomes::RangeState;
 use crate::core::history::partitions::catalog::{checkout_maintenance, unnamed_column};
 use crate::core::history::partitions::retirement::try_id_range_lock_in;
+use crate::core::history::periods::sql_days;
 use crate::core::history::purge::range::{PurgeRange, RangeLeaves};
 use crate::core::history::purge::report::SealOutcome;
 use crate::db::{CorePool, IsolationLevel, ParameterType};
@@ -67,6 +68,9 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
             )
         }
     };
+    let class_period = sql_days!("c.period_days");
+    let range_period = sql_days!("r.period_days");
+    let leaf_width = sql_days!("r.leaf_days");
     Ok(format!(
         "WITH r AS ( \
              SELECT p.range_id, p.retention_class_id, p.lower_id, p.upper_id, p.state, \
@@ -75,7 +79,7 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
              JOIN horsies.horsies_retention_classes c ON c.retention_class_id = p.retention_class_id \
              WHERE p.range_id = $1::integer AND c.kind = 1 AND p.state IN (1, 2) \
                AND horsies.horsies_now() >= horsies.horsies_uuid_time(p.upper_id) \
-                                            + make_interval(days => c.period_days::integer) \
+                                            + {class_period} \
          ), live AS ( \
              SELECT r.range_id, \
                     (EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q \
@@ -96,8 +100,8 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
          WHERE p.range_id = r.range_id \
            AND (r.state = 1 \
                 OR (r.state = 2 AND r.purged_at IS NULL \
-                    AND r.closed_at + make_interval(days => r.period_days::integer) \
-                        > horsies.horsies_now() + make_interval(days => r.leaf_days::integer))) \
+                    AND r.closed_at + {range_period} \
+                        > horsies.horsies_now() + {leaf_width})) \
          RETURNING p.state AS state, p.purged_at AS purged_at"
     ))
 }

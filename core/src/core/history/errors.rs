@@ -4,17 +4,18 @@ use crate::broker::core_rows::RowDecodeError;
 use crate::broker::is_retryable_statement_failure;
 use crate::db::StatementFailure;
 
-/// The SQLSTATE raised when a statement requires a partition leaf that is
-/// missing, detached, or being detached.
+/// The SQLSTATE that means "a partition leaf that the statement needs is
+/// missing, detached, or being detached".
 ///
-/// Nothing of the statement committed. The code is in class 55 (object not in
-/// prerequisite state), so the statement is retryable once a coverage pass
-/// creates and attaches the missing leaf.
+/// No SQL function of the baseline raises it. A send and a start check their id
+/// range before they write, and a statement that names a missing leaf gets the
+/// `42P01` of the server. The readers of SQLSTATEs know the code as retryable:
+/// it is in class 55 (object not in prerequisite state), nothing of such a
+/// statement committed, and the periodic coverage pass creates the leaf.
 pub const HISTORY_LEAF_MISSING_SQLSTATE: &str = "55H01";
 
 /// Whether a failed statement was refused because a history leaf that it
-/// needs is missing ([`HISTORY_LEAF_MISSING_SQLSTATE`]). The worker requests
-/// an early coverage pass for [`HistoryLeafRefusal::LeafMissing`] only.
+/// needs is missing ([`HISTORY_LEAF_MISSING_SQLSTATE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoryLeafRefusal {
     /// The server refused the statement with `55H01`: nothing of it

@@ -58,7 +58,7 @@ use crate::broker::ops::registered::{read_registered_workflow, RegisteredWorkflo
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::DeployCode;
 use crate::client::Connected;
-use crate::core::defaults::LEAF_LEAD_TIME_LEAVES;
+use crate::core::defaults::LEAF_LEAD_TIME_REQUIRED_LEAVES;
 use crate::operations::commands::lost::{member, LostCommandName};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{command_record, command_site, open_pools, read_site};
@@ -133,7 +133,7 @@ impl CoreOperation for ReadHealth {
             let pools = open_pools(on, &site)?;
             let settings = HealthReadSettings {
                 sequencer_watch: self.sequencer_watch.as_ref(),
-                ranges_required: u32::from(LEAF_LEAD_TIME_LEAVES),
+                ranges_required: u32::from(LEAF_LEAD_TIME_REQUIRED_LEAVES),
             };
             read_health(pools.main(), on.statement_log(), settings)
                 .await

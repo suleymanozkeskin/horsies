@@ -93,9 +93,9 @@ Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/h
 
 Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. A drop does not scan or delete rows, so its cost does not grow with the number of retired rows.
 
-An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range.
+An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range. Each pass visits every pinned range, and goes on in a range where the last pass of the worker stopped. The purge has a loop of its own in the worker, so it delays no recovery pass, and the stop of the worker does not wait for it.
 
-The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 2 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 3 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
 
 ## Notice Bounds
 

@@ -36,6 +36,7 @@ use crate::core::defaults::{
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
+use crate::core::history::periods::sql_days;
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
@@ -50,6 +51,7 @@ use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaite
 pub mod failure_log;
 pub mod owner_gone;
 pub mod pass_memory;
+pub(crate) mod purge_turns;
 #[cfg(test)]
 mod retention_ports;
 pub mod step;
@@ -60,7 +62,7 @@ pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
 };
-pub use pass_memory::ReaperPassMemory;
+pub use pass_memory::{PurgeTurnMemory, ReaperPassMemory};
 use step::StepPoolClosed;
 pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
 
@@ -79,118 +81,135 @@ pub const DEFAULT_TASK_MAINTENANCE_BATCH: i32 = 256;
 
 static SWEEP_WORKER_STATES: TypedStatement = TypedStatement::new(
     "sweep_worker_states",
-    "WITH settings AS ( \
-         SELECT worker_snapshot_days FROM horsies.horsies_cluster_settings LIMIT 1 \
-     ), \
-     victim AS ( \
-         SELECT ws.worker_id, ws.snapshot_at \
-         FROM horsies.horsies_worker_states ws, settings s \
-         WHERE ws.snapshot_at < horsies.horsies_now() - make_interval(days => s.worker_snapshot_days::integer) \
-         ORDER BY ws.snapshot_at ASC \
-         LIMIT $1 \
-     ) \
-     DELETE FROM horsies.horsies_worker_states ws \
-     USING victim v \
-     WHERE ws.worker_id = v.worker_id AND ws.snapshot_at = v.snapshot_at",
+    concat!(
+        "WITH settings AS ( \
+             SELECT worker_snapshot_days FROM horsies.horsies_cluster_settings LIMIT 1 \
+         ), \
+         victim AS ( \
+             SELECT ws.worker_id, ws.snapshot_at \
+             FROM horsies.horsies_worker_states ws, settings s \
+             WHERE ws.snapshot_at < horsies.horsies_now() - ",
+        sql_days!("s.worker_snapshot_days"),
+        " ORDER BY ws.snapshot_at ASC \
+             LIMIT $1 \
+         ) \
+         DELETE FROM horsies.horsies_worker_states ws \
+         USING victim v \
+         WHERE ws.worker_id = v.worker_id AND ws.snapshot_at = v.snapshot_at",
+    ),
     &[ParameterType::Int8],
 );
 
 static SWEEP_CHILD_PROCESS_INCIDENTS: TypedStatement = TypedStatement::new(
     "sweep_child_process_incidents",
-    "WITH settings AS ( \
-         SELECT incident_record_days FROM horsies.horsies_cluster_settings LIMIT 1 \
-     ), \
-     victim AS ( \
-         SELECT i.incident_id \
-         FROM horsies.horsies_child_process_incidents i, settings s \
-         WHERE i.at < horsies.horsies_now() - make_interval(days => s.incident_record_days::integer) \
-         ORDER BY i.at ASC \
-         LIMIT $1 \
-     ) \
-     DELETE FROM horsies.horsies_child_process_incidents i \
-     USING victim v \
-     WHERE i.incident_id = v.incident_id",
+    concat!(
+        "WITH settings AS ( \
+             SELECT incident_record_days FROM horsies.horsies_cluster_settings LIMIT 1 \
+         ), \
+         victim AS ( \
+             SELECT i.incident_id \
+             FROM horsies.horsies_child_process_incidents i, settings s \
+             WHERE i.at < horsies.horsies_now() - ",
+        sql_days!("s.incident_record_days"),
+        " ORDER BY i.at ASC \
+             LIMIT $1 \
+         ) \
+         DELETE FROM horsies.horsies_child_process_incidents i \
+         USING victim v \
+         WHERE i.incident_id = v.incident_id",
+    ),
     &[ParameterType::Int8],
 );
 
 static SWEEP_CALLER_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_caller_commands",
-    "WITH settings AS ( \
-         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
-         FROM horsies.horsies_cluster_settings \
-         LIMIT 1 \
-     ), \
-     victim AS ( \
-         SELECT c.command_id \
-         FROM horsies.horsies_caller_commands c, settings s \
-         WHERE c.applied_at IS NOT NULL AND c.applied_at < s.cutoff \
-         ORDER BY c.applied_at ASC \
-         LIMIT $1 \
-     ), \
-     deleted AS ( \
-         DELETE FROM horsies.horsies_caller_commands c \
-         USING victim v \
-         WHERE c.command_id = v.command_id \
-         RETURNING c.command_id \
-     ), \
-     marked AS ( \
-         INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
-         SELECT 1::smallint, s.cutoff \
-         FROM settings s \
-         ON CONFLICT (record_kind) DO UPDATE \
-         SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
-         RETURNING deleted_below \
-     ) \
-     SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
-            (SELECT deleted_below FROM marked) AS sweep_mark",
+    concat!(
+        "WITH settings AS ( \
+             SELECT horsies.horsies_now() - ",
+        sql_days!("request_record_days"),
+        " AS cutoff \
+             FROM horsies.horsies_cluster_settings \
+             LIMIT 1 \
+         ), \
+         victim AS ( \
+             SELECT c.command_id \
+             FROM horsies.horsies_caller_commands c, settings s \
+             WHERE c.applied_at IS NOT NULL AND c.applied_at < s.cutoff \
+             ORDER BY c.applied_at ASC \
+             LIMIT $1 \
+         ), \
+         deleted AS ( \
+             DELETE FROM horsies.horsies_caller_commands c \
+             USING victim v \
+             WHERE c.command_id = v.command_id \
+             RETURNING c.command_id \
+         ), \
+         marked AS ( \
+             INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+             SELECT 1::smallint, s.cutoff \
+             FROM settings s \
+             ON CONFLICT (record_kind) DO UPDATE \
+             SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
+             RETURNING deleted_below \
+         ) \
+         SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
+                (SELECT deleted_below FROM marked) AS sweep_mark",
+    ),
     &[ParameterType::Int8],
 );
 
 static SWEEP_OPERATOR_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_operator_commands",
-    "WITH settings AS ( \
-         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
-         FROM horsies.horsies_cluster_settings \
-         LIMIT 1 \
-     ), \
-     victim AS ( \
-         SELECT o.command_id \
-         FROM horsies.horsies_operator_commands o, settings s \
-         WHERE o.applied_at < s.cutoff \
-         ORDER BY o.applied_at ASC \
-         LIMIT $1 \
-     ), \
-     deleted AS ( \
-         DELETE FROM horsies.horsies_operator_commands o \
-         USING victim v \
-         WHERE o.command_id = v.command_id \
-         RETURNING o.command_id \
-     ), \
-     marked AS ( \
-         INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
-         SELECT 2::smallint, s.cutoff \
-         FROM settings s \
-         ON CONFLICT (record_kind) DO UPDATE \
-         SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
-         RETURNING deleted_below \
-     ) \
-     SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
-            (SELECT deleted_below FROM marked) AS sweep_mark",
+    concat!(
+        "WITH settings AS ( \
+             SELECT horsies.horsies_now() - ",
+        sql_days!("request_record_days"),
+        " AS cutoff \
+             FROM horsies.horsies_cluster_settings \
+             LIMIT 1 \
+         ), \
+         victim AS ( \
+             SELECT o.command_id \
+             FROM horsies.horsies_operator_commands o, settings s \
+             WHERE o.applied_at < s.cutoff \
+             ORDER BY o.applied_at ASC \
+             LIMIT $1 \
+         ), \
+         deleted AS ( \
+             DELETE FROM horsies.horsies_operator_commands o \
+             USING victim v \
+             WHERE o.command_id = v.command_id \
+             RETURNING o.command_id \
+         ), \
+         marked AS ( \
+             INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+             SELECT 2::smallint, s.cutoff \
+             FROM settings s \
+             ON CONFLICT (record_kind) DO UPDATE \
+             SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
+             RETURNING deleted_below \
+         ) \
+         SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
+                (SELECT deleted_below FROM marked) AS sweep_mark",
+    ),
     &[ParameterType::Int8],
 );
 
 static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     "sweep_schedule_fire_refusals",
-    "WITH victim AS ( \
-         SELECT r.schedule_name_id, r.fire_time \
-         FROM horsies.horsies_schedule_fire_refusals r \
-         WHERE r.refused_at < horsies.horsies_now() - interval '30 days' \
-         ORDER BY r.refused_at ASC \
-         LIMIT $1 \
-     ) \
-     DELETE FROM horsies.horsies_schedule_fire_refusals r \
-     USING victim v \
-     WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
+    concat!(
+        "WITH victim AS ( \
+             SELECT r.schedule_name_id, r.fire_time \
+             FROM horsies.horsies_schedule_fire_refusals r \
+             WHERE r.refused_at < horsies.horsies_now() - ",
+        sql_days!("30"),
+        " ORDER BY r.refused_at ASC \
+             LIMIT $1 \
+         ) \
+         DELETE FROM horsies.horsies_schedule_fire_refusals r \
+         USING victim v \
+         WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
+    ),
     &[ParameterType::Int8],
 );
 
@@ -202,22 +221,26 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
 /// key to its new run.
 static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "sweep_expired_idempotency_keys",
-    "WITH settings AS ( \
-         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
-         FROM horsies.horsies_cluster_settings \
-         LIMIT 1 \
-     ), \
-     victim AS ( \
-         SELECT k.key_digest \
-         FROM horsies.horsies_idempotency_keys k \
-         WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
-         ORDER BY k.expires_at ASC \
-         LIMIT $1 \
-         FOR UPDATE SKIP LOCKED \
-     ) \
-     DELETE FROM horsies.horsies_idempotency_keys k \
-     USING victim v \
-     WHERE k.key_digest = v.key_digest",
+    concat!(
+        "WITH settings AS ( \
+             SELECT horsies.horsies_now() - ",
+        sql_days!("request_record_days"),
+        " AS cutoff \
+             FROM horsies.horsies_cluster_settings \
+             LIMIT 1 \
+         ), \
+         victim AS ( \
+             SELECT k.key_digest \
+             FROM horsies.horsies_idempotency_keys k \
+             WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
+             ORDER BY k.expires_at ASC \
+             LIMIT $1 \
+             FOR UPDATE SKIP LOCKED \
+         ) \
+         DELETE FROM horsies.horsies_idempotency_keys k \
+         USING victim v \
+         WHERE k.key_digest = v.key_digest",
+    ),
     &[ParameterType::Int8],
 );
 
@@ -667,10 +690,13 @@ pub struct ReaperPassOptions {
     pub run_relay: bool,
     pub relay_batch: usize,
     pub run_change_waiter_pass: bool,
-    /// The pinned-leaf purge step, the last step of the pass.
+    /// The pinned-leaf purge step, the last step of the pass. Off in the
+    /// recovery turns of a served worker, whose purge has its own loop
+    /// ([`Self::of_a_served_worker`]).
     pub run_purge: bool,
     /// The purge step runs at most once in this time on the monotonic clock
-    /// of the worker (the interval of [`PURGE_PASS_INTERVAL_SECS`]).
+    /// of the worker, and a purge loop waits for this time after a turn (the
+    /// interval of [`PURGE_PASS_INTERVAL_SECS`]).
     pub purge_every: Duration,
     pub purge: PurgeOptions,
     pub coverage: CoverageOptions,
@@ -713,6 +739,19 @@ impl Default for ReaperPassOptions {
             close: CloseOptions::default(),
             drop: DropOptions::default(),
             analyze: AnalyzeOptions::default(),
+        }
+    }
+}
+
+impl ReaperPassOptions {
+    /// The options of the recovery turns of a served worker: every step but the
+    /// purge. The purge of a large backlog and the build of an index run for
+    /// longer than the other steps may wait, so the purge has its own loop
+    /// ([`purge_turns::purge_turns`]).
+    pub fn of_a_served_worker() -> Self {
+        Self {
+            run_purge: false,
+            ..Self::default()
         }
     }
 }
@@ -794,20 +833,30 @@ fn collect_partition_sub_step<T>(
             cause: error.to_string(),
         }),
         SubStepOutcome::Done(report) => {
-            let units = unit_failures(report);
-            match units.first() {
-                Some(unit) => failures.push(RecoveryStepFailure {
-                    step,
-                    cause: format!(
-                        "{} of its units failed; the first, {:?}: {}",
-                        units.len(),
-                        unit.unit,
-                        unit.error
-                    ),
-                }),
-                None => succeeded.push(step),
-            }
+            collect_units(step, unit_failures(report), failures, succeeded);
         }
+    }
+}
+
+/// A step that ran failed when a unit of it failed: the failures of `units`,
+/// or a success when none failed.
+fn collect_units(
+    step: RecoveryStep,
+    units: &[PartitionUnitFailure],
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    match units.first() {
+        Some(unit) => failures.push(RecoveryStepFailure {
+            step,
+            cause: format!(
+                "{} of its units failed; the first, {:?}: {}",
+                units.len(),
+                unit.unit,
+                unit.error
+            ),
+        }),
+        None => succeeded.push(step),
     }
 }
 
@@ -886,13 +935,25 @@ impl ReaperPassReport {
             &mut failures,
             &mut succeeded,
         );
-        collect_step(
-            RecoveryStep::Purge,
-            &self.purge,
-            &mut failures,
-            &mut succeeded,
-        );
+        self.collect_purge_summary(&mut failures, &mut succeeded);
         (failures, succeeded)
+    }
+
+    fn collect_purge_summary(
+        &self,
+        failures: &mut Vec<RecoveryStepFailure>,
+        succeeded: &mut Vec<RecoveryStep>,
+    ) {
+        let step = RecoveryStep::Purge;
+        match &self.purge {
+            StepOutcome::Done(report) => {
+                collect_units(step, &report.failures, failures, succeeded);
+            }
+            StepOutcome::Off
+            | StepOutcome::NotDue
+            | StepOutcome::NotReached
+            | StepOutcome::Failed(_) => collect_step(step, &self.purge, failures, succeeded),
+        }
     }
 
     fn collect_partition_summaries(
@@ -1157,7 +1218,8 @@ async fn run_purge_step(
     if !run.may_run() {
         return;
     }
-    let result = run_purge_pass(session_pool, log, &options.purge).await;
+    let places = &mut memory.purge_places;
+    let result = run_purge_pass(session_pool, log, &options.purge, places).await;
     let settled = run.settle(result);
     if settled.is_done() {
         memory.record_purge_pass(now);
@@ -1244,7 +1306,9 @@ async fn run_closing_steps(
 ///    ([`relay_same_db_commands`]) when enabled
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 /// 11. The pinned-leaf purge ([`run_purge_pass`]) when enabled and due, on
-///     the session pool; the last step, after the close of step 7
+///     the session pool; the last step, after the close of step 7. A served
+///     worker turns it off here and runs it in its own loop
+///     ([`run_purge_turn`])
 ///
 /// Each step runs on its own. A step that fails is recorded in
 /// [`ReaperPassReport::failures`] and the next step runs, whatever the cause
@@ -1298,6 +1362,35 @@ pub async fn run_death_watch_pass(
         report: ReaperPassReport::default(),
     };
     run_worker_steps(&context, memory, now, options, &mut run).await;
+    let report = run.report;
+    let (failures, succeeded) = report.step_summaries();
+    let lines = memory.failure_streaks.record_pass(&failures, &succeeded);
+    log_failure_lines(&lines);
+    report
+}
+
+/// Executes only the purge step of a reaper pass ([`run_purge_pass`]), on the
+/// session pool, with the memory of the purge loop. The caller keeps the time
+/// between two turns.
+///
+/// The report and the log cadence are those of [`run_reaper_pass`]. A caller
+/// can drop the turn at a stop: the server cancels a running index build or
+/// `VACUUM` and rolls an open delete back, and the work that is committed stays.
+pub async fn run_purge_turn(
+    session_pool: &CorePool,
+    log: StatementLog,
+    memory: &mut PurgeTurnMemory,
+    options: &PurgeOptions,
+    stop: &CancellationToken,
+) -> ReaperPassReport {
+    let mut run = PassRun {
+        stop,
+        report: ReaperPassReport::default(),
+    };
+    if run.may_run() {
+        let result = run_purge_pass(session_pool, log, options, &mut memory.places).await;
+        run.report.purge = run.settle(result);
+    }
     let report = run.report;
     let (failures, succeeded) = report.step_summaries();
     let lines = memory.failure_streaks.record_pass(&failures, &succeeded);

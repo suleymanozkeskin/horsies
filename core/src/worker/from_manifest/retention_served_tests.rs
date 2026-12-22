@@ -5,6 +5,11 @@
 //! leaves (a reader that holds the parent makes the detach time out, leaves
 //! it pending, and the next turn finishes it), drops them, and writes
 //! `state = 4`. No gate holds the turn: the turn runs on its own interval.
+//!
+//! The purge of a pinned range runs beside the recovery turns: an index build
+//! that waits for an older transaction holds neither a recovery turn nor the
+//! stop of the worker. A unit that the first coverage pass could not make is
+//! logged at the start.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,14 +21,23 @@
 )]
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use serde_json::json;
+use uuid::Uuid;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker, ANSWER};
-use super::tests::{definitions, parsed, registered_class, until, worker_document_on};
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, send_item_when_open, send_when_open, until,
+    worker_document_on, BOOT_WAIT, TASK_NAME,
+};
+use super::{BootStep, WorkerManifest, WORKER_BOOT};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::catalog::RunEndKind;
+use crate::core::history::enqueue::{TaskSendDue, TaskSendItem};
 use crate::test_support::task_send_fixture::INSTALL_TEST_CLOCK_SQL;
-use crate::test_support::TestDatabase;
+use crate::test_support::{LogCapture, TestDatabase};
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
 
 /// The recovery turn of the worker under test, in milliseconds (the least
@@ -177,5 +191,250 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// Days that the test clock moves until a leaf of 1 day is past the 14 day
+/// period of its class, counted from its last instant.
+const PAST_THE_PURGE_TIME_DAYS: i64 = 16;
+/// The delay of the run that pins its range: longer than every clock move of a
+/// test.
+const PINNING_DELAY: Duration = Duration::from_secs(90 * 86_400);
+/// The longest stop of a worker whose purge waits: shorter than the 30 seconds
+/// after which the purge ends the wait of its index build by itself.
+const STOP_BESIDE_A_PURGE: Duration = Duration::from_secs(20);
+/// The longest time until the server ends a statement after its cancel request.
+const CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+/// An index build that a backend runs: its process id and its start.
+type RunningBuild = (i32, DateTime<Utc>);
+
+/// A serving worker whose purge waits in an index build, which waits for the
+/// end of `older`.
+struct WaitingPurge {
+    database: TestDatabase,
+    worker: RunningWorker,
+    /// The transaction that is older than the build.
+    older: tokio_postgres::Client,
+    /// The waiting run that pins the range.
+    pinning: Uuid,
+    build: RunningBuild,
+}
+
+fn manifest_of(database: &TestDatabase, pid_file: &Path) -> WorkerManifest {
+    let command = child_answering_every_run(pid_file, ANSWER);
+    let mut document = worker_document_on(database.url(), &command);
+    document["recovery"]["check_interval_micros"] = json!(RECOVERY_EVERY_MICROS);
+    parsed(&document)
+}
+
+/// The index build that a backend of the database runs, when one runs.
+async fn running_build(database: &TestDatabase) -> Option<RunningBuild> {
+    database
+        .client()
+        .query_opt(
+            "SELECT pid, query_start FROM pg_stat_activity \
+             WHERE datname = current_database() AND state = 'active' \
+               AND query LIKE 'CREATE INDEX CONCURRENTLY%' LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("read the running statements")
+        .map(|row| (row.get(0), row.get(1)))
+}
+
+impl WaitingPurge {
+    /// A first worker ends one run and leaves one delayed run in the same
+    /// range. After its stop the clock passes the period of the range. The
+    /// worker that starts then purges the range at once, and the build of its
+    /// index waits for a transaction that the test holds open.
+    async fn start(dir: &TestDir) -> WaitingPurge {
+        let database = TestDatabase::create().await;
+        database
+            .client()
+            .batch_execute(INSTALL_TEST_CLOCK_SQL)
+            .await
+            .expect("install the test clock");
+        let first_pid = dir.file("first.pid");
+        let first =
+            RunningWorker::start(manifest_of(&database, Path::new(&first_pid)), definitions());
+        let class = registered_class(&database).await;
+        let pool = session_core_pool_for_test_url(database.url(), 2);
+        let ended = send_when_open(&pool, class, b"{}").await;
+        assert_eq!(ended_run(&pool, ended).await.outcome, RunEndKind::Completed);
+        let mut delayed = TaskSendItem::new(TASK_NAME, class, b"{}".to_vec());
+        delayed.due = TaskSendDue::AfterDelay(PINNING_DELAY);
+        let pinning = send_item_when_open(&pool, &delayed).await;
+        pool.close();
+        assert_stopped_clean(&first.stop().await);
+
+        advance_clock_days(&database, PAST_THE_PURGE_TIME_DAYS).await;
+        let older = database.connect().await;
+        older
+            .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM pg_class")
+            .await
+            .expect("open a transaction with a snapshot");
+        let pid_file = dir.file("child.pid");
+        let worker =
+            RunningWorker::start(manifest_of(&database, Path::new(&pid_file)), definitions());
+        until("the purge builds an index", STEP_WAIT, || async {
+            running_build(&database).await.is_some()
+        })
+        .await;
+        let build = running_build(&database)
+            .await
+            .expect("the build waits for the older transaction");
+        WaitingPurge {
+            database,
+            worker,
+            older,
+            pinning,
+            build,
+        }
+    }
+}
+
+/// The state of the queue entry of the task run `run`.
+async fn queue_state(database: &TestDatabase, run: Uuid) -> i16 {
+    database
+        .client()
+        .query_one(
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the state of a queue entry")
+        .get(0)
+}
+
+/// The recovery turns keep their interval while the purge waits: a claim whose
+/// lease expired after the build began is returned while the same build still
+/// waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_turn_returns_an_expired_claim_while_the_purge_of_the_worker_waits() {
+    let dir = TestDir::new();
+    let waiting = WaitingPurge::start(&dir).await;
+    let WaitingPurge {
+        database,
+        worker,
+        older,
+        pinning,
+        build,
+    } = waiting;
+    let claimed = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 2, \
+                 worker_id = (SELECT min(worker_id) FROM horsies.horsies_workers), \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now() - interval '120 seconds', \
+                 lease_until = horsies.horsies_now() - interval '60 seconds', claims = 1 \
+             WHERE task_run_id = $1 AND state = 1",
+            &[&pinning],
+        )
+        .await
+        .expect("plant a claim whose lease expired");
+    assert_eq!(claimed, 1, "the delayed run waited");
+
+    until("the claim returns or the build ends", STEP_WAIT, || async {
+        queue_state(&database, pinning).await == 1 || running_build(&database).await != Some(build)
+    })
+    .await;
+    assert_eq!(
+        (
+            queue_state(&database, pinning).await,
+            running_build(&database).await
+        ),
+        (1, Some(build)),
+        "a recovery turn returned the claim while the purge waited"
+    );
+
+    older.batch_execute("COMMIT").await.expect("commit");
+    drop(older);
+    assert_stopped_clean(&worker.stop().await);
+    assert_nothing_left(Path::new(&dir.file("child.pid")), &[&database]).await;
+    database.drop().await;
+}
+
+/// The stop of a worker does not wait for its purge: it ends the turn, and the
+/// server ends the index build of it although the older transaction is still
+/// open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stop_of_a_worker_ends_a_purge_that_waits_and_its_index_build() {
+    let dir = TestDir::new();
+    let waiting = WaitingPurge::start(&dir).await;
+    let WaitingPurge {
+        database,
+        worker,
+        older,
+        ..
+    } = waiting;
+
+    let asked = Instant::now();
+    let stopped = worker.stop().await;
+    let took = asked.elapsed();
+
+    assert!(
+        took < STOP_BESIDE_A_PURGE,
+        "the stop waited for the purge: it took {took:?}"
+    );
+    until("the server ends the build", CANCEL_WAIT, || async {
+        running_build(&database).await.is_none()
+    })
+    .await;
+    older.batch_execute("COMMIT").await.expect("commit");
+    drop(older);
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&dir.file("child.pid")), &[&database]).await;
+    database.drop().await;
+}
+
+/// The first coverage pass of a worker cannot make one class partition (a table
+/// has its name). The worker logs the unit with its cause and serves.
+#[tokio::test]
+async fn a_worker_logs_each_unit_that_its_first_coverage_pass_could_not_make() {
+    let capture = LogCapture::new();
+    let _guard = capture.set_default();
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute(
+            "INSERT INTO horsies.horsies_retention_classes \
+                 (retention_class_id, family, kind, period_days, leaf_days) \
+             VALUES (1, 1, 1, 14, 1); \
+             CREATE TABLE horsies.horsies_task_run_output_c1 (stray integer)",
+        )
+        .await
+        .expect("take the name of a class partition");
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let worker = RunningWorker::start(manifest_of(&database, Path::new(&pid_file)), definitions());
+    let serves = || {
+        capture.events().iter().any(|event| {
+            event.target == WORKER_BOOT && event.field("step") == Some(BootStep::Serving.as_str())
+        })
+    };
+    until("the worker serves", BOOT_WAIT, || {
+        let serves = serves();
+        async move { serves }
+    })
+    .await;
+
+    let lines: Vec<String> = capture
+        .lines_starting(
+            tracing::Level::WARN,
+            "worker boot: the partition coverage of",
+        )
+        .into_iter()
+        .map(|line| line.message)
+        .collect();
+    assert_eq!(lines.len(), 1, "one line for the failed unit: {lines:?}");
+    assert!(
+        lines[0].contains("horsies_task_run_output")
+            && lines[0].contains("already exists as an unattached table"),
+        "the line names the unit and its cause: {lines:?}"
+    );
+    assert_stopped_clean(&worker.stop().await);
     database.drop().await;
 }

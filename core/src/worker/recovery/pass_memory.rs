@@ -1,9 +1,11 @@
-//! What the recovery turns of one worker remember between passes.
+//! What the recovery turns and the purge turns of one worker remember between
+//! passes.
 //!
 //! The coordinator of a worker owns one [`ReaperPassMemory`] for its life. It
-//! holds the two things that a pass cannot read from the database: the
-//! observations of the death tracker, the instant of the last purge pass, and
-//! the failures in a row of each step.
+//! holds what a pass cannot read from the database: the observations of the
+//! death tracker, the instant of the last purge pass and where the purge of
+//! each range goes on, and the failures in a row of each step. The purge loop
+//! of a worker owns one [`PurgeTurnMemory`] for its life.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,6 +18,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::core::history::purge::PurgePlaces;
 use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::OwnerDeathTracker;
 
@@ -85,6 +88,8 @@ pub struct ReaperPassMemory {
     pub death_tracker: OwnerDeathTracker,
     /// When the purge step ran last.
     pub purge_cadence: PurgeCadence,
+    /// Where the purge of each range goes on.
+    pub purge_places: PurgePlaces,
     /// The failures in a row of each step, for the log cadence.
     pub failure_streaks: FailureStreaks,
 }
@@ -97,6 +102,7 @@ impl ReaperPassMemory {
         Self {
             death_tracker: OwnerDeathTracker::new(death_span),
             purge_cadence: PurgeCadence::NeverRan,
+            purge_places: PurgePlaces::default(),
             failure_streaks: FailureStreaks::default(),
         }
     }
@@ -114,6 +120,15 @@ impl ReaperPassMemory {
     pub fn record_purge_pass(&mut self, now: Instant) {
         self.record_purge_pass_at(now, SystemTime::now());
     }
+}
+
+/// The memory of the purge turns of one worker.
+#[derive(Debug, Clone, Default)]
+pub struct PurgeTurnMemory {
+    /// Where the purge of each range goes on.
+    pub places: PurgePlaces,
+    /// The failures in a row of the purge, for the log cadence.
+    pub failure_streaks: FailureStreaks,
 }
 
 #[cfg(test)]

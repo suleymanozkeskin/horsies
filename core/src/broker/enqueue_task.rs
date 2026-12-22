@@ -55,13 +55,17 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
 };
 use crate::core::history::enqueue::resolve::{
-    bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
-    stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
+    bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
+    refuse_unopened_classes, resolve_item_timings, stored_limit_of, PeriodRequests,
+    RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{
     PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::history::partitions::forever::{
+    sql_missing_class_partitions, unopened_forever_classes_in,
+};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -78,12 +82,20 @@ pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// Reads the classes `$1` with the count of the partitions that a forever class
+/// of them misses in the fact tables `$2` (0 for a period class, which is open
+/// by its ranges).
 pub(crate) static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "enqueue_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM horsies.horsies_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
+    concat!(
+        "SELECT c.retention_class_id, c.family, c.kind, \
+                CASE WHEN c.kind = 2 THEN ",
+        sql_missing_class_partitions!("$2", "c.retention_class_id"),
+        " ELSE 0 END AS missing_partitions \
+         FROM horsies.horsies_retention_classes c \
+         WHERE c.retention_class_id = ANY($1::smallint[])",
+    ),
+    &[ParameterType::Int2Array, ParameterType::TextArray],
 );
 
 pub(crate) static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
@@ -1500,6 +1512,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         classes: period_classes,
         ids: period_ids,
     } = period_requests(items, &class_kinds)?;
+    let forever = forever_classes(&class_kinds);
+    let family = crate::broker::registries::RetentionFamily::Task;
+    let unopened = unopened_forever_classes_in(tx, log, family, &forever, deadline).await?;
+    refuse_unopened_classes(items, &unopened)?;
 
     if !period_indexes.is_empty() {
         let range_rows = query_in(

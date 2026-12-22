@@ -252,9 +252,10 @@ fn the_linger_wake_router_runs_on_its_own_task_under_the_stack_of_its_loop() {
 /// [`every_service_loop_runs_its_work_outside_the_task_of_the_serve`]: the
 /// worker of that test has no separate app database (no outbox relay) and
 /// holds no command (no held command pass).
-const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 9] = [
+const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 10] = [
     ServiceLoop::ClaimLoop,
     ServiceLoop::RecoveryTurns,
+    ServiceLoop::PurgeTurns,
     ServiceLoop::ClaimRenewal,
     ServiceLoop::RegistryRefresh,
     ServiceLoop::WaitingRunWakes,

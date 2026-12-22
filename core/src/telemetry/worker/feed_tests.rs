@@ -195,6 +195,7 @@ fn the_purge_of_a_pass_counts_its_deleted_rows_by_kind_over_all_its_ranges() {
             ),
             RangePurgeOutcome::SealLockHeldByAnotherSession { range_id: 3 },
         ],
+        failures: Vec::new(),
     };
 
     assert_eq!(
@@ -230,6 +231,7 @@ fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_
                 ..PurgedCounts::default()
             },
         )],
+        failures: Vec::new(),
     })));
     watched
         .telemetry
