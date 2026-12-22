@@ -138,7 +138,8 @@ pub(super) enum UnmetEndRule {
 }
 
 /// Fails the active run, whose end rule can hold no more: it ends at once when no
-/// step is open, and else enters its ending.
+/// step is open, and else enters its ending. Its running attempts finish: nobody
+/// asked for their stop. A step that has not begun is cancelled.
 ///
 /// Errors: a statement failed.
 pub(super) async fn fail_by_end_rule_in(
@@ -160,7 +161,7 @@ pub(super) async fn fail_by_end_rule_in(
     }
     let ending = Ending {
         end: WorkflowRunState::Failed,
-        task_policy: EndingTaskPolicy::IncludeRunning,
+        task_policy: EndingTaskPolicy::WaitingOrClaimedOnly,
         cause: WorkflowStateChangeCause::EndingByReturn,
         error: Some(error),
     };
