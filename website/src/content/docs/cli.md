@@ -64,6 +64,8 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
 | 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
 
+A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+
 An example of exit 3:
 
 ```text
@@ -81,9 +83,9 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
-| 74 | After a stop frame, executor threads were still running when the child left. |
+| 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
-| 76 | A child that the preload process forked did not reparent to the worker. |
+| 76 | A child that the preload process forked did not reparent to the worker. No worker of this version starts a preload process: each child is a new process that imports the app, so no child gives this code. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | A shared thread child exceeded its memory limit and exited itself. |

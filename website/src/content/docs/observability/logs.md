@@ -45,6 +45,7 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 | Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `horsies.core.logging` runs |
 | Channel full | A DEBUG or INFO record is dropped and counted. A WARNING or ERROR record waits up to 100 ms, then goes to stderr with the drop counts |
 | Waiting for the GIL | A core thread never waits for the GIL to log |
+| End of the process | The last records reach their handlers first: the process waits for the forwarder, at most 2 seconds, when the interpreter exits, when a child process ends and when the worker stops itself |
 | Size of a record | The message and the text values of its fields together hold at most 16 KiB. A longer text is cut at a character boundary and ends with ` [message cut]` or ` [value cut]` |
 | Fields of a record | At most 32 fields besides the message. The first 32 stay, the others are left out |
 

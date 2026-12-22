@@ -189,7 +189,22 @@ def _cmd_check(locator: str, *, live: bool) -> int:
     return _report_live_check(live_res, static_res.value.findings)
 
 
+def _end_the_process_at_a_core_panic() -> None:
+    """A panic in a background thread of the core (a defect of horsies) ends a worker process with `SIGABRT`, after one line
+    on stderr, so its supervisor starts it again.
+
+    The first core call fixes the rule of the process, so the command calls this first. A program that made a core call
+    and then runs the command in its own process keeps its rule: there the panic ends `serve()` with `CoreStopped`.
+    """
+    try:
+        _core.set_panic_rule('ABORT_PROCESS')
+    # kein-slop: ignore[no-swallowed-failure] -- the process belongs to a program that used the core before the command: its rule stays
+    except _core.PanicRuleFixed:
+        return
+
+
 def _cmd_worker(locator: str) -> int:
+    _end_the_process_at_a_core_panic()
     publish_app_locator(locator)
     try:
         obj = load_app_object(locator)

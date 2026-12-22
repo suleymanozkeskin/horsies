@@ -19,7 +19,7 @@ tags: [migration, 0.9.0, breaking-changes, renames, database]
 | `TaskResult[T, TaskError]`, `TaskError` with a free code | `TaskResult[T, E]` with declared errors: `class CardDeclined(horsies.Error, code="CARD_DECLINED")`. A body returns `Ok(value)` or `Err(error)`. |
 | `timeout_ms` | `timeout=timedelta(...)`, 1 s to 49.7 days |
 | `execution=Execution.SHARED_ASYNC`, `SHARED_THREAD` or `ISOLATED` | `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of the body (`async def` or `def`) chooses the seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/). |
-| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)` |
+| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)`. There is no `preload` option: each child process is a new process that imports the app |
 | `.send()` returns a result; `handle.get()` waits | `await app.send(...)` returns `Sent`, `NotSent` or `MaybeSent`. `await app.wait(run, max_wait=)` returns `Completed`, the declared error, `NotCompleted`, `StillOpen` or `NotRead`. |
 | `RetryPolicy` | `Retry.exponential(...)`, `Retry.fixed(...)`, `Retry.none()` with `on=` |
 | `TaskNode`, `WorkflowSpec` | `@horsies.graph(...)` with a builder over `GraphBuilder`, and `@horsies.durable_function(...)` |
@@ -33,7 +33,7 @@ tags: [migration, 0.9.0, breaking-changes, renames, database]
 | `cluster_wide_cap` | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` |
 | `prefetch_buffer` in `AppConfig` | `Worker(prefetch_buffer=n)` |
 | `@app.on_child_start` | `Worker(child_process_start=ChildProcessStart(function, max_duration=))`. See [Child-Process Hooks](/horsies/workers/child-process-hooks/). |
-| `@app.on_event(EventType)` | `app.ops.on_notice(handler)`, and `app.feed` for events that must not be lost. See [Event Handlers](/horsies/workers/event-handlers/). |
+| `@app.on_event(EventType)` | `app.ops.on_notice(handler)` with a `def` function (an `async def` function is refused), and `app.feed` for events that must not be lost. See [Event Handlers](/horsies/workers/event-handlers/). |
 | No 0.8.2 form | `app.transaction(connection)`. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
 | Test helpers that call a task directly | `TestRuntime`. See [Testing](/horsies/operations/testing/). |
 

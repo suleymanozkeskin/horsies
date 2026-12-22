@@ -20,9 +20,10 @@
 //! - Python `logging` sets the level of every record, with either output:
 //!   the forwarder reads `getEffectiveLevel()` of each logger at start, every
 //!   [`forwarder::LEVEL_REFRESH_INTERVAL`], and on `refresh_log_levels()`.
-//! - Before a worker process aborts, it waits up to a bound until the
-//!   forwarder has handled every record in the channel
-//!   ([`LogBridge::wait_for_drain`]).
+//! - Before a process ends, it waits up to a bound until the forwarder has
+//!   handled every record in the channel ([`LogBridge::wait_for_drain`]): at
+//!   an abort, at the self-stop of a worker, at the end of a worker child and
+//!   at the exit of the interpreter ([`drain_before_exit`]).
 //!
 //! One log bridge serves the process ([`started_log`]). Its subscriber is the
 //! default dispatcher of the runtime threads and of every bridged operation.
@@ -44,6 +45,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use horsies_core::process_exit::EXIT_DRAIN_BOUND;
 use horsies_core::telemetry::logs::{FieldForm, IdField};
 use pyo3::prelude::*;
 
@@ -252,6 +254,9 @@ pub struct LogSink {
     /// counts a record before it sends it and uncounts it when the send
     /// fails, so the forwarder never uncounts a record that was not counted.
     in_channel: AtomicU64,
+    /// The process of the forwarder thread. A fork of it has a copy of the
+    /// counters and no forwarder.
+    forwarder_pid: u32,
     /// The forwarder thread runs its service loop.
     forwarder_running: AtomicBool,
 }
@@ -330,10 +335,12 @@ impl LogSink {
     /// forwarder stops, or `bound` passes. Reads only counters; the caller
     /// must not be attached to Python, or the forwarder cannot take the GIL.
     pub fn wait_for_drain(&self, bound: Duration) -> DrainOutcome {
+        let forwarder_is_here = self.forwarder_pid == std::process::id();
         let polls = bound.as_millis() / DRAIN_POLL_PAUSE.as_millis();
         for _poll in 0..=polls {
             let left = self.in_channel.load(Ordering::SeqCst);
-            match (left, self.forwarder_running.load(Ordering::SeqCst)) {
+            let running = forwarder_is_here && self.forwarder_running.load(Ordering::SeqCst);
+            match (left, running) {
                 (0, _) => return DrainOutcome::Drained,
                 (_, false) => return DrainOutcome::ForwarderStopped { left },
                 (_, true) => std::thread::sleep(DRAIN_POLL_PAUSE),
@@ -397,6 +404,7 @@ impl LogBridge {
             dropped_low: AtomicU64::new(0),
             spilled_high: AtomicU64::new(0),
             in_channel: AtomicU64::new(0),
+            forwarder_pid: std::process::id(),
             forwarder_running: AtomicBool::new(false),
         });
         let dispatch = tracing::Dispatch::new(subscriber::CoreSubscriber::new(Arc::clone(&sink)));
@@ -472,6 +480,39 @@ pub fn running_log() -> Option<&'static LogBridge> {
     LOG.get()
 }
 
+/// Wait, at most [`EXIT_DRAIN_BOUND`], until every record in the log channel
+/// reached its output: the last step of a process that ends. Does nothing in
+/// a process with no log bridge, or whose forwarder is gone (a fork). The
+/// caller is not attached to Python, or the forwarder cannot take the GIL.
+pub fn drain_before_exit() {
+    if let Some(log) = running_log() {
+        // The process ends whatever the wait gave.
+        let _outcome = log.wait_for_drain(EXIT_DRAIN_BOUND);
+    }
+}
+
+/// The `atexit` callback of [`drain_before_exit`].
+#[pyfunction]
+fn drain_log_at_exit(py: Python<'_>) {
+    py.detach(drain_before_exit);
+}
+
+/// Whether the `atexit` callback of the process is registered.
+static DRAINS_AT_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Hand the last records to Python `logging` when the interpreter exits. The
+/// start of the core calls it; a second call does nothing. `atexit` runs its
+/// callbacks in the reverse order, so this one runs before the one of
+/// `logging`, which flushes and closes the handlers. The caller is attached.
+pub fn drain_at_interpreter_exit(py: Python<'_>) -> PyResult<()> {
+    if DRAINS_AT_EXIT.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let callback = wrap_pyfunction!(drain_log_at_exit, py)?;
+    let _registered = py.import("atexit")?.call_method1("register", (callback,))?;
+    Ok(())
+}
+
 /// Make `dispatch` the default dispatcher of the current thread for the
 /// life of the thread. Runtime threads call it when they start.
 pub fn make_thread_default(dispatch: &tracing::Dispatch) {
@@ -496,6 +537,7 @@ mod tests {
             dropped_low: AtomicU64::new(0),
             spilled_high: AtomicU64::new(0),
             in_channel: AtomicU64::new(0),
+            forwarder_pid: std::process::id(),
             forwarder_running: AtomicBool::new(false),
         };
         (sink, receiver)

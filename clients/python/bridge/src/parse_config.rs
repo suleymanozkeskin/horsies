@@ -13,13 +13,14 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, ConfigSites, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu,
+    ClientConfigData, ConfigSites, DatabaseSettings, ExitDrain, IsolatedProcessesSettings,
+    LogFormat, MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu,
     PreloadImports, PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount,
     RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
     SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
@@ -31,6 +32,8 @@ use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
+
+use crate::logging::drain_before_exit;
 
 /// Parse a Python config dict into `ClientConfigData`.
 pub fn parse_client_config(
@@ -57,7 +60,9 @@ pub fn parse_client_config(
         telemetry,
         codec,
         sends_and_starts,
-        process_exit: ProcessExit::Standard,
+        // A worker that stops itself logs why, then ends the process: the
+        // record reaches its output before the exit.
+        process_exit: ProcessExit::Immediate(ExitDrain::WithHost(Arc::new(drain_before_exit))),
         give_up_after: match opt_u64(config, "give_up_after_micros")? {
             Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
             None => horsies_core::client::GiveUpAfter::default(),
