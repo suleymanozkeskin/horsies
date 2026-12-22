@@ -162,6 +162,27 @@ describe("CTL-05 parked steps stay parked during a pause and run after resume", 
           state.kind === "FOUND" && state.value.state.kind === "ENDED" && state.value.state.end === "COMPLETED",
           JSON.stringify(state),
         );
+        const facts = await invariants.attempts(app, stepRef);
+
+        // guarantee: R35p
+        assert.equal(facts.length, 1, JSON.stringify(facts));
+        const only = facts[0];
+
+        // guarantee: R35p
+        assert.ok(
+          only !== undefined
+            && only.kind === "ENDED"
+            && only.number === 1
+            // One claim before the pause and one after the resume: the park left the count as it was.
+            && only.claims === 2
+            && only.end.kind === "ATTEMPT_COMPLETED",
+          JSON.stringify(facts),
+        );
+        const stepStarts = (await ledger.bodyStarts(url, "step")).filter((start) => start.key === "P1");
+
+        // guarantee: R35p
+        assert.equal(stepStarts.length, 1, JSON.stringify(stepStarts));
+        assert.equal(stepStarts[0]?.attempt, 1, JSON.stringify(stepStarts));
         await invariants.checkEffectsOnce(url, { blocker: new Set(["b"]), step: new Set(["P1"]) });
         await invariants.checkBodyStarts(url, {
           [invariants.pairKey("blocker", "b")]: 1,
@@ -246,7 +267,7 @@ describe("CTL-05 parked steps stay parked during a pause and run after resume", 
 
         assert.ok(
           state.kind === "FOUND" && state.value.state.kind === "ENDED" && state.value.state.end === "COMPLETED",
-          JSON.stringify(state),
+          `end of the parked step task run: ${JSON.stringify(state)}`,
         );
         await invariants.checkEffectsOnce(url, { blocker: new Set(["b"]), step: new Set(["P2"]) });
         await invariants.checkBodyStarts(url, {

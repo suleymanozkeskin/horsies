@@ -3216,4 +3216,27 @@ mod tests {
             Err(TerminalizationError::InvalidErrorCode { .. })
         ));
     }
+
+    /// The error of a failed end write says whether it may clear: a failed
+    /// statement keeps its class, and a call that broke the contract of the
+    /// end batch keeps its text and never clears.
+    #[test]
+    fn a_failed_end_write_keeps_the_class_of_its_cause() {
+        let lost = StatementFailure::NotSent {
+            statement: "end",
+            cause: crate::db::NotSentCause::ConnectionClosed,
+        };
+        assert!(BrokerError::from(TerminalizationError::from(lost)).is_retryable());
+
+        let broken = TerminalizationError::DuplicateTaskRunId {
+            task_run_id: Uuid::nil(),
+        };
+        let text = broken.to_string();
+        let error = BrokerError::from(broken);
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, BrokerError::TerminalizationContract(found) if *found == text),
+            "{error}"
+        );
+    }
 }

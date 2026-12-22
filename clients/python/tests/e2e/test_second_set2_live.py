@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import time
 from datetime import datetime
 from typing import Never
 
@@ -244,6 +245,31 @@ async def test_the_neighbour_of_a_cancelled_shared_async_run_keeps_its_own_resul
     assert isinstance(cancel, horsies.Applied), cancel
     assert isinstance(victim_end, horsies.NotCompleted) and isinstance(victim_end.reason, horsies.Cancelled)
     assert neighbour_end == horsies.Completed('neighbour:NONE'), neighbour_end
+
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_an_async_body_that_ignores_the_stop_request_gets_a_cancelled_error_at_its_await(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / 'ignores'
+    async with _running_worker(_locator('s2_three_thread_seats_app'), db_url):
+        async with _producer(apps.S2_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.async_ignores_stop, apps.Hold(path=str(path), label='deaf', seconds=30))
+            await _until(lambda: any(row[1] == 'start' for row in _lines(path)), seconds=20, what='the body at its await')
+            cancelled_at = time.time()
+            cancel = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='the body does not look')
+            end = await _end(app, run, seconds=30)
+    assert isinstance(cancel, horsies.Applied), cancel
+    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
+    rows = _lines(path)
+    seen = [float(row[2]) for row in rows if row[1] == 'saw_cancel']
+    assert not any(row[1] == 'end' for row in rows), f'the await ran to its end: {rows}'
+    # The task declares a 1 s grace; the upper bound adds one round of the seat, as for left work above.
+    # guarantee: X12
+    assert len(seen) == 1 and 1.0 <= seen[0] - cancelled_at <= 2.5, (cancelled_at, rows)
 
 
 # --- an idle child

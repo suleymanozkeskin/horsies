@@ -349,6 +349,97 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
     }
 }
 
+/// The occupants of each child in the facts of the worker snapshot: none on
+/// a child that waits for work, one on a child that has a run, and none again
+/// after the run ended.
+#[tokio::test]
+async fn the_snapshot_facts_count_the_run_on_each_serving_child_until_it_ends() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let gate = dir.file("gate");
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionMode::Isolated);
+    let shared_async = ClaimedTask {
+        options: read_stored_options(Some(
+            r#"{"timeout_micros": 60000000, "cancel_grace_micros": 500000}"#,
+        )),
+        ..task(2, ExecutionMode::SharedAsync)
+    };
+    let shared_thread = ClaimedTask {
+        options: read_stored_options(Some(r#"{"timeout_micros": 60000000}"#)),
+        ..task(3, ExecutionMode::SharedThread)
+    };
+    let end_at_gate = |end: ChildFrame| {
+        format!(
+            "while [ ! -e '{gate}' ]; do sleep 0.02; done; {}",
+            send(&[end])
+        )
+    };
+    let actions = [
+        (&isolated, end_at_gate(result_frame(&isolated, 1))),
+        (
+            &shared_async,
+            end_at_gate(shared_result(run_ref(&shared_async, 1), 2)),
+        ),
+        (
+            &shared_thread,
+            end_at_gate(shared_result(run_ref(&shared_thread, 1), 3)),
+        ),
+    ];
+    let script = format!("{}{}", boot_any_kind(), act_on_runs(&actions, 1));
+    let children = start(&profile, shell(&script), &spawner);
+    let occupants = || -> Vec<(ExecutionMode, i16)> {
+        let facts = children.view().board_facts();
+        facts
+            .children
+            .iter()
+            .map(|child| (child.mode, child.occupants))
+            .collect()
+    };
+    let one_child_of_each_kind_with = |runs: i16| ExecutionMode::ALL.map(|mode| (mode, runs));
+    until(
+        "every child serves with no occupant",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(0),
+    )
+    .await;
+
+    let runs: Vec<Submitted> = [&isolated, &shared_async, &shared_thread]
+        .into_iter()
+        .map(|task| submit(&children, task))
+        .collect();
+    until(
+        "every child has one occupant",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(1),
+    )
+    .await;
+
+    std::fs::write(&gate, "").unwrap();
+    for run in runs {
+        let _end = tokio::time::timeout(ANSWER_WAIT, attempt_end(run))
+            .await
+            .expect("the end of the run comes within the bound");
+    }
+    until(
+        "every child serves with no occupant again",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(0),
+    )
+    .await;
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
 /// A run that must start alone in a fresh child never starts on a child
 /// that ran a task: the isolated slot retires its used child and runs it on
 /// a new process. A run of a shared class that must start fresh goes to the

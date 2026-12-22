@@ -18,7 +18,14 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { HOLD_GATE, program, type Watched } from "./programs/noisy.ts";
+import { BEAT_INTERVAL } from "./programs/common.ts";
+import {
+  HOLD_GATE,
+  THREAD_CULPRIT_TIMEOUT,
+  program,
+  type Watched,
+  SNAPSHOT_SEEN_DRAIN,
+} from "./programs/noisy.ts";
 
 const KEY = "run-4";
 const HELD_STEP_NUMBER = 1;
@@ -207,3 +214,87 @@ describe("MOD-02 noisy neighbours", () => {
     });
   }, 180_000);
 });
+
+test("mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbours_end_at_the_drain_bound", async () => {
+  await harness.withScenario("mod02_thread_drain", async ({ url, workers }) => {
+    const drain = SNAPSHOT_SEEN_DRAIN;
+    const prog = program("shared_thread", drain);
+    const worker = workers.start("noisy_long_drain:shared_thread", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const stepRun = await mix.sendTask(app, prog.heldStep, { key: KEY });
+
+      await mix.waitBodyStarts(url, "step", KEY, 1);
+      const culprit = await mix.sendTask(app, prog.culprit, { key: KEY });
+
+      await mix.waitBodyStarts(url, "culprit", KEY, 1);
+      const stuckPid = helpersH.must((await helpersJ.startsOf(url, "culprit", KEY))[0], "no culprit start").pid;
+
+      const clock = await harness.waitUntil(
+        async () => {
+          const child = (await invariants.drainingChildren(app)).find((found) => found.pid === stuckPid);
+
+          return child?.drain.kind === "RUNNING" ? child.drain : undefined;
+        },
+        { bound: mix.LOOP_BLOCK_BOUND, what: "the child of the stuck thread reads DRAINING" },
+      );
+
+      const quick = await mix.sendTask(app, prog.quick, { key: KEY });
+      const quickEnd = await app.wait(quick, { maxWait: mix.LOOP_BLOCK_BOUND });
+
+      assert.deepEqual(quickEnd, { kind: "COMPLETED", value: { key: KEY } }, JSON.stringify(quickEnd));
+      const quickStarts = await helpersJ.startsOf(url, "quick", KEY);
+
+      // guarantee: X6
+      assert.ok(quickStarts.length === 1 && quickStarts[0]?.pid !== stuckPid, `new task on the draining child: ${JSON.stringify([stuckPid, quickStarts])}`);
+      const quickAttempts = await helpersJ.attemptsOfRun(app, quick);
+
+      assert.deepEqual(quickAttempts.map((attempt) => attempt.end.kind), ["ATTEMPT_COMPLETED"], JSON.stringify(quickAttempts));
+
+      // The neighbour stands at its gate, so only the kill at the drain bound can end its first attempt.
+      // Five drain bounds: a worker that keeps the child too long fails at the drain assertion, not at this wait.
+      const stepFirst = await harness.waitUntil(
+        async () => {
+          const [first] = await invariants.attempts(app, stepRun);
+
+          return first?.kind === "ENDED" ? first : undefined;
+        },
+        { bound: H.Duration.seconds((5 * harness.durationMs(drain.maxDrainTime)) / 1_000), what: "the neighbour ended" },
+      );
+
+      // Read the first attempt only: the retry of the culprit may still run.
+      const [culpritFirst] = await invariants.attempts(app, culprit);
+
+      assert.ok(culpritFirst?.kind === "ENDED", JSON.stringify(culpritFirst));
+      const beganAt = helpersH.must(culpritFirst.beganAt, "the culprit attempt never began");
+
+      // A thread is stuck when it did not stop after its timeout and its cancel grace: the clock starts then.
+      assert.ok(
+        clock.startedAt.getTime() >= beganAt.getTime() + harness.durationMs(THREAD_CULPRIT_TIMEOUT),
+        JSON.stringify([clock, culpritFirst]),
+      );
+      assert.ok(stepFirst.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(stepFirst));
+      const drainedFor = stepFirst.end.endedAt.getTime() - clock.startedAt.getTime();
+      const bound = harness.durationMs(drain.maxDrainTime);
+      const beat = harness.durationMs(BEAT_INTERVAL);
+
+      // The worker sees the drain bound at a beat, so one beat lies between the bound and the end.
+      // guarantee: X5
+      // guarantee: X6
+      assert.ok(
+        bound - beat <= drainedFor && drainedFor <= bound + beat,
+        `drain bound of the stuck child: ${String(drainedFor)} ms: ${JSON.stringify([culpritFirst, stepFirst])}`,
+      );
+      await mix.waitBodyStarts(url, "step", KEY, 2);
+      await ledger.openGate(url, HOLD_GATE);
+      const culpritEnd = await app.wait(culprit, { maxWait: mix.LOOP_BLOCK_BOUND });
+
+      assert.deepEqual(culpritEnd, { kind: "COMPLETED", value: { key: KEY } }, JSON.stringify(culpritEnd));
+      const stepEnd = await app.wait(stepRun, { maxWait: mix.LOOP_BLOCK_BOUND });
+
+      assert.deepEqual(stepEnd, { kind: "COMPLETED", value: { key: KEY } }, JSON.stringify(stepEnd));
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 360_000);

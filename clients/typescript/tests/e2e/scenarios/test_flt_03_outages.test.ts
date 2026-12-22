@@ -30,9 +30,15 @@ import {
   type RegionDone,
   type Synced,
 } from "./programs/region_sync.ts";
+import { WorkerOutage } from "./worker_outage.ts";
 
 const REGION = "region-1";
 const SHORT_OUTAGE_MS = 1500;
+const OUTAGE_AFTER_BEAT_MS = 300;
+/** The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
+ * retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) then
+ * meet the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s). */
+
 const LONG_OUTAGE_MS = 8000;
 const SELF_STOPPED_BY_LIVENESS_EXIT = 5;
 
@@ -59,11 +65,9 @@ async function waitMade(
 
 function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId | H.WorkflowRunId {
   if (!("run" in step)) {
-    // guarantee: L4
     assert.fail(`${subject}: step has no run`);
   }
 
-  // guarantee: L5
   assert.equal(step.run.kind, "RUN", `${subject}: step has no run: ${JSON.stringify(step)}`);
 
   if (step.run.kind !== "RUN") {
@@ -111,9 +115,7 @@ async function regionRuns(
   const tasks = facts.filter((step) => step.kind === "TASK");
   const children = facts.filter((step) => step.kind === "CHILD");
 
-  // guarantee: RR5
   assert.equal(tasks.length, 1, `region steps: ${JSON.stringify(facts)}`);
-  // guarantee: W8
   assert.equal(children.length, 2, `region steps: ${JSON.stringify(facts)}`);
 
   const taskStep = helpersH.must(tasks[0], "missing region task step");
@@ -146,7 +148,8 @@ describe("FLT-03 outages", () => {
           const prog = program(mode);
           const locator = `region_sync:${mode}`;
           const outage = new helpersI.DatabaseOutage(controlUrl, helpersI.databaseNameOf(url));
-          const first = workers.start(locator, { name: "w1" });
+          await using shortOutage = await WorkerOutage.create(url);
+          const first = workers.start(locator, { name: "w1", databaseUrl: shortOutage.url });
 
           await harness.openApp(prog.definitions, url, async (app) => {
             const killed = await helpersH.liveWorkerId(app, first.pid);
@@ -166,26 +169,67 @@ describe("FLT-03 outages", () => {
               [GRAPH_IN_DURABLE_KEY, runs.gInDSync],
             ]);
 
-            // Step 1: a short outage. The worker keeps its process and every attempt stays open.
-            await outage.begin();
-            await sleepMs(SHORT_OUTAGE_MS);
-            await outage.end();
-            await helpersI.waitForBeatAfter(app, first.pid, new Date());
-            // guarantee: D01p
+            // Step 1: a short outage of W1 alone. A peer keeps its connections and watches the beats of W1. W1 keeps its
+            // process, the peer does not recover it, and every attempt stays open on W1.
+            const peer = workers.start(locator, { name: "peer" });
+
+            await helpersH.liveWorkerId(app, peer.pid);
+            const workflows = [root, runs.gChild, runs.dChild, runs.dLeaf, runs.gInD];
+
+            await harness.waitUntil(
+              async () => {
+                const waits: boolean[] = [];
+
+                for (const run of workflows) {
+                  waits.push(await helpers.lastWakeUpSuspended(app, run));
+                }
+
+                return waits.every(Boolean) ? true : undefined;
+              },
+              { bound: harness.STEP_BOUND, what: "no wake-up of the region runs" },
+            );
+            await helpersI.stateAtNextBeat(app, killed, (await helpersI.workerFacts(app, killed)).lastBeatAt);
+            await sleepMs(OUTAGE_AFTER_BEAT_MS);
+            shortOutage.begin();
+            const lastBeat = (await helpersI.workerFacts(app, killed)).lastBeatAt;
+
+            await sleepMs(SHORT_OUTAGE_MS); // the fault's duration, not a wait for a state
+            assert.deepEqual(
+              (await helpersI.workerFacts(app, killed)).lastBeatAt,
+              lastBeat,
+              "W1 reached the database in its outage",
+            );
+            shortOutage.end();
+            const stateAfter = await helpersI.stateAtNextBeat(app, killed, lastBeat);
+
+            // guarantee: L4
+            assert.equal(stateAfter, "LIVE", `a peer read ${stateAfter} of W1 after ${String(SHORT_OUTAGE_MS)} ms`);
+            // A peer that counted the outage as the start of a death span would act by the end of this wait.
+            await sleepMs(helpersI.DEATH_WATCH_BOUND_MS);
+            const stateLater = (await helpersI.workerFacts(app, killed)).state;
+
+            // guarantee: L4
+            assert.equal(stateLater, "LIVE", `a peer read ${stateLater} of W1 after its death span`);
+            // guarantee: L5
             assert.ok(first.alive(), `the worker stopped in an outage of ${String(SHORT_OUTAGE_MS)} ms: ${first.logTail()}`);
 
             for (const key of FIRST_WAVE_KEYS) {
               const run = helpersH.must(firstWave.get(key), `missing ${key}`);
               const facts = await invariants.attempts(app, run);
 
-              // guarantee: C21
+              // guarantee: RR5
               assert.equal(facts.length, 1, `${key} after the short outage: ${JSON.stringify(facts)}`);
-              assert.equal(helpersH.must(facts[0], `${key}: no attempt`).kind, "OPEN", `${key}: ${JSON.stringify(facts)}`);
+              const attempt = helpersH.must(facts[0], `${key}: no attempt`);
+
+              assert.equal(attempt.kind, "OPEN", `${key}: ${JSON.stringify(facts)}`);
+              // guarantee: L4
+              assert.ok(invariants.isSameId(attempt.worker, killed), `${key} after the short outage: ${JSON.stringify(facts)}`);
               const state = await app.state(run);
 
               assert.equal(state.kind, "FOUND", `${key} after the short outage: ${JSON.stringify(state)}`);
 
               if (state.kind === "FOUND") {
+                // guarantee: W8
                 assert.equal(state.value.state.kind, "OPEN", `${key} after the short outage: ${JSON.stringify(state)}`);
               }
             }
@@ -194,6 +238,9 @@ describe("FLT-03 outages", () => {
               url,
               FIRST_WAVE_KEYS.map((key) => ({ body: "sync", key, count: 1 })),
             );
+            const peerExit = await peer.terminate();
+
+            assert.equal(peerExit, 0, `the peer: exit code ${String(peerExit)}: ${peer.logTail()}`);
 
             // Step 2: a long outage. The worker stops itself; its child processes go with it.
             const began = performance.now();
@@ -205,9 +252,11 @@ describe("FLT-03 outages", () => {
             );
             const exitCode = await first.waitForExit(1000);
 
+            // guarantee: D01p
             assert.equal(exitCode, SELF_STOPPED_BY_LIVENESS_EXIT, `worker exit code ${String(exitCode)}: ${first.logTail()}`);
             await sleepMs(Math.max(0, LONG_OUTAGE_MS - (performance.now() - began)));
             await outage.end();
+            // guarantee: C21
             assert.deepEqual(await first.leakedChildren(), [], "child processes of the stopped worker are still running");
 
             const second = workers.start(locator, { name: "w2" });

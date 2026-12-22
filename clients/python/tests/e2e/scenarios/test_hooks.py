@@ -3,21 +3,24 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final, cast
 
 import pytest
 
 import horsies
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_g import database_time
 from tests.e2e.scenarios.programs import notifications as hook_program
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.notifications import (
     HOOK_GATE,
+    LATE_QUEUE,
     Audited,
     Dispatched,
     HookDone,
@@ -115,6 +118,7 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await worker_id_of(app, first.pid)
+        feed_start = await watch_feed(app, 'hok01')
         url = scenario.url
 
         # Two graph runs: one completes, one fails (its label node ends with a declared error).
@@ -140,11 +144,15 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         label_step = {'g1': await node_step_number(app, g1, 'label', prog.label_task),
                       'g2': await node_step_number(app, g2, 'label', prog.label_task)}
 
-        # Two order runs: o1 is released and completes; o2 is cancelled. Both charge first.
+        # Two order runs: o1 is released and completes; o2 is cancelled. Both charge first; o2 holds pack at its gate.
         started_o1 = await app.start(prog.order_flow, OrderIn(order_id='o1'))
         assert isinstance(started_o1, horsies.Started), started_o1
         o1 = started_o1.run
         await wait_wait_open(app, o1, 'o1: the Release wait open')
+        async def o1_pack_done() -> bool | None:
+            return True if any(e.effect == 'pack' and e.key == 'o1' for e in ledger.effects(url)) else None
+
+        await wait_until(o1_pack_done, bound=STEP_BOUND, what='o1: pack finished before release')
         charge_hooks = {'o1': await task_hook_runs(app, o1, step=1, count=1, what='o1: the charge step hook')}
         released = await app.signal(o1, Release(reason='paid'), match_key='o1')
         assert isinstance(released, horsies.Signaled), released
@@ -157,16 +165,24 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
 
         await wait_until(slow_hook_standing, bound=STEP_BOUND, what='o1: slow_hook standing at its gate')
 
-        started_o2 = await app.start(prog.order_flow, OrderIn(order_id='o2'))
+        started_o2 = await app.start(prog.order_flow, OrderIn(order_id='o2', hold_pack=True))
         assert isinstance(started_o2, horsies.Started), started_o2
         o2 = started_o2.run
         await wait_wait_open(app, o2, 'o2: the Release wait open')
+        async def o2_pack_at_gate() -> bool | None:
+            return True if any(s.key == 'o2' for s in ledger.body_starts(url, 'pack')) else None
+
+        await wait_until(o2_pack_at_gate, bound=STEP_BOUND, what='o2: pack standing at its gate')
         charge_hooks['o2'] = await task_hook_runs(app, o2, step=1, count=1, what='o2: the charge step hook')
         cancelled = await app.cancel(o2, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel o2')
         assert isinstance(cancelled, horsies.Applied), cancelled
         end_o2 = await app.wait(o2, max_wait=STEP_BOUND)
         assert isinstance(end_o2, horsies.NotCompleted) and isinstance(end_o2.reason, horsies.Cancelled), end_o2
         order_hooks['o2'] = await hook_runs(app, o2, step=None, count=1, what='o2: the one run end hook that started')
+        # guarantee: R18p
+        assert (pack_hooks_o2 := await task_hook_runs(app, o2, step=2, count=1, what='o2: the cancelled pack step hook')), 'pack_hooks_o2: no hook run'
+        pack_hook_o2_end = await app.wait(prog.notify_pack.ref(pack_hooks_o2[0]), max_wait=STEP_BOUND)
+        assert pack_hook_o2_end == horsies.Completed(HookDone(hook='pack')), pack_hook_o2_end
         audit_hooks = {
             'o1': workflow_hook_id(order_hooks['o1'][0]),
             'o2': workflow_hook_id(order_hooks['o2'][0]),
@@ -212,6 +228,9 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
         # The position of the refused hook in the list is the subject of the bug test `test_hok_01_bug_...`.
         assert (refused[0].step, refused[0].code) == (None, 'RUN_LIMIT_FULL'), refused[0]
         assert inv.events_of(await inv.history(app, o1), horsies.EndHookNotStartedEvent) == []
+        not_started = [e for e in await feed_since(app, 'hok01', feed_start) if isinstance(e, horsies.EndHookNotStartedEvent)]
+        # guarantee: E11p
+        assert [(e.run, e.step, e.code) for e in not_started] == [(o2.id, None, 'RUN_LIMIT_FULL')], not_started
 
         # The attempts of the hooks: the graph end hook retried after its first attempt raised; the label hook
         # failed with the unhandled exception; the charge and audit hooks each completed in one attempt.
@@ -251,25 +270,119 @@ async def test_hok_01_end_hooks_on_every_trigger_with_typed_inputs_a_failing_hoo
             await inv.check_origin(app, prog.audit_trail.ref(audit_hooks[order_id]), horsies.EndHookOf(run=run.id, step=None))
         await inv.check_origin(app, slow, horsies.EndHookOf(run=o1.id, step=None))
 
+        # o3: deadline passes at the Release wait; its run end hook starts on DEADLINE_PASSED.
+        started_o3 = await app.start(prog.order_flow, OrderIn(order_id='o3'), deadline=timedelta(seconds=2))
+        assert isinstance(started_o3, horsies.Started), started_o3
+        o3 = started_o3.run
+        end_o3 = await app.wait(o3, max_wait=STEP_BOUND)
+        assert isinstance(end_o3, horsies.NotCompleted) and isinstance(end_o3.reason, horsies.DeadlinePassed), end_o3
+        await inv.check_end_reads(
+            app, o3, horsies.RunEndKind.DEADLINE_PASSED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.DeadlinePassed)
+            and o.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED,
+            subject='o3 deadline',
+        )
+        # guarantee: R27p
+        assert (o3_hooks := await hook_runs(app, o3, step=None, count=2, what='o3: the run end hooks on DEADLINE_PASSED')), 'o3_hooks: no hook run'
+        o3_audit_ref = prog.audit_trail.ref(workflow_hook_id(o3_hooks[0]))
+        o3_audit_end = await app.wait(o3_audit_ref, max_wait=STEP_BOUND)
+        assert o3_audit_end == horsies.Completed(Audited(order_id='o3')), o3_audit_end
+        await inv.check_origin(app, o3_audit_ref, horsies.EndHookOf(run=o3.id, step=None))
+
+        # Trigger graphs g3/g4: late_label ends DEADLINE_PASSED while its queue is paused; boom_label raises.
+        paused_late = await app.queues.pause(LATE_QUEUE.name, reason='hok01: hold late_label past its deadline')
+        assert isinstance(paused_late, horsies.Applied), paused_late
+        started_g3 = await app.start(prog.late_graph, ShipIn(order_id='g3', label_fails=False))
+        assert isinstance(started_g3, horsies.Started), started_g3
+        g3 = started_g3.run
+        started_g4 = await app.start(prog.boom_graph, ShipIn(order_id='g3', label_fails=False))
+        assert isinstance(started_g4, horsies.Started), started_g4
+        g4 = started_g4.run
+        # guarantee: R18p
+        assert (boom_hooks := await task_hook_runs(app, g4, step='boom_label', count=1, what='g4: boom_label node hook')), 'boom_hooks: no hook run'
+        assert await app.wait(prog.notify_boom.ref(boom_hooks[0]), max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='boom'))
+        # Read the deadline of the waiting late_label run, and wait until the database clock is past it.
+        async def late_label_deadline() -> datetime | None:
+            run_id = await inv.step_run_id(app, g3, 'late_label', prog.late_label_task)
+            if run_id is None:
+                return None
+            assert isinstance(run_id, horsies.TaskRunId), run_id
+            state = await app.state(prog.late_label_task.ref(run_id))
+            assert isinstance(state, horsies.Found), state
+            return state.value.deadline
+
+        deadline = await wait_until(late_label_deadline, bound=STEP_BOUND, what='g3: late_label waiting with its deadline')
+
+        async def past_the_deadline() -> bool | None:
+            return True if await database_time(app) > deadline else None
+
+        await wait_until(past_the_deadline, bound=STEP_BOUND, what='g3: the database clock past the late_label deadline')
+        resumed_late = await app.queues.resume(LATE_QUEUE.name, reason='hok01: let late_label expire')
+        assert isinstance(resumed_late, horsies.Applied), resumed_late
+        # guarantee: R18p
+        assert (late_hooks := await task_hook_runs(app, g3, step='late_label', count=1, what='g3: late_label node hook')), 'late_hooks: no hook run'
+        assert await app.wait(prog.notify_late.ref(late_hooks[0]), max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='late'))
+        end_g3 = await app.wait(g3, max_wait=STEP_BOUND)
+        assert isinstance(end_g3, horsies.NotCompleted), end_g3
+        end_g4 = await app.wait(g4, max_wait=STEP_BOUND)
+        assert isinstance(end_g4, horsies.NotCompleted), end_g4
+
         # effects_once: each hook saw the run, the input and the end of its subject (typed); a hook runs once per end.
         graph_key = {'g1': hook_key(g1.id, 'g1', 'COMPLETED', 'completed'), 'g2': hook_key(g2.id, 'g2', 'FAILED', 'join_not_met')}
         label_key = {
             'g1': f'{g1.id.to_text()}|{label_step["g1"]}|g1|COMPLETED|completed',
             'g2': f'{g2.id.to_text()}|{label_step["g2"]}|g2|FAILED|label_refused',
         }
-        charge_key = {order_id: f'{run.id.to_text()}|1|{order_id}|COMPLETED|completed' for order_id, run in (('o1', o1), ('o2', o2))}
+        o3_charge_hooks = await task_hook_runs(app, o3, step=1, count=1, what='o3: the charge step hook')
+        assert await app.wait(prog.notify_charge.ref(o3_charge_hooks[0]), max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='charge'))
+        o3_pack_hooks = await task_hook_runs(app, o3, step=2, count=1, what='o3: the pack step hook')
+        assert await app.wait(prog.notify_pack.ref(o3_pack_hooks[0]), max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='pack'))
+        o1_pack_hooks = await task_hook_runs(app, o1, step=2, count=1, what='o1: the pack step hook')
+        assert await app.wait(prog.notify_pack.ref(o1_pack_hooks[0]), max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='pack'))
+        o3_slow_ref = prog.slow_hook.ref(task_hook_id(o3_hooks[1]))
+        assert await app.wait(o3_slow_ref, max_wait=STEP_BOUND) == horsies.Completed(HookDone(hook='slow'))
+        charge_key = {order_id: f'{run.id.to_text()}|1|{order_id}|COMPLETED|completed' for order_id, run in (('o1', o1), ('o2', o2), ('o3', o3))}
+        all_effects = ledger.effects(url)
+        audit_keys = {e.key for e in all_effects if e.effect == 'audit'}
+        # guarantee: R27p
+        assert 'o2:CANCELLED:cancelled:CANCELLED_BY_OPERATOR' in audit_keys, audit_keys
+        # guarantee: R27p
+        assert 'o3:DEADLINE_PASSED:deadline_passed:WORKFLOW_RUN_DEADLINE_PASSED' in audit_keys, audit_keys
+        pack_hook_keys = {e.key for e in all_effects if e.effect == 'pack_hook'}
+        # guarantee: R18p
+        assert 'o2|CANCELLED|cancelled' in pack_hook_keys, pack_hook_keys
+        late_hook_keys = {e.key for e in all_effects if e.effect == 'late_hook'}
+        # guarantee: R18p
+        assert 'g3|DEADLINE_PASSED|deadline_passed' in late_hook_keys, late_hook_keys
+        boom_hook_keys = {e.key for e in all_effects if e.effect == 'boom_hook'}
+        # guarantee: R18p
+        assert 'g3|FAILED|UNHANDLED_EXCEPTION' in boom_hook_keys, boom_hook_keys
+        # effects_once: no effect beyond these, and none applied twice. The held pack of o2 applies no effect.
         inv.check_effects_once(url, {
-            'label': {'g1'}, 'dispatch': {'g1'}, 'charge': {'o1', 'o2'},
+            'label': {'g1'}, 'dispatch': {'g1'}, 'charge': {'o1', 'o2', 'o3'}, 'pack': {'o1', 'o3'},
             'graph_hook': set(graph_key.values()), 'label_hook': set(label_key.values()),
             'charge_hook': set(charge_key.values()),
-            'audit': {'o1:COMPLETED', 'o2:CANCELLED'},
-            'slow_hook': {hook_key(o1.id, 'o1', 'COMPLETED', 'completed')},
+            'pack_hook': {'o1|COMPLETED|completed', 'o2|CANCELLED|cancelled', 'o3|COMPLETED|completed'},
+            'late_hook': {'g3|DEADLINE_PASSED|deadline_passed'}, 'boom_hook': {'g3|FAILED|UNHANDLED_EXCEPTION'},
+            'audit': {
+                'o1:COMPLETED:completed:completed', 'o2:CANCELLED:cancelled:CANCELLED_BY_OPERATOR',
+                'o3:DEADLINE_PASSED:deadline_passed:WORKFLOW_RUN_DEADLINE_PASSED',
+            },
+            'slow_hook': {
+                hook_key(o1.id, 'o1', 'COMPLETED', 'completed'),
+                hook_key(o3.id, 'o3', 'DEADLINE_PASSED', 'deadline_passed'),
+            },
         })
         inv.check_body_starts(url, {
             ('label', 'g1'): 1, ('label', 'g2'): 1, ('dispatch', 'g1'): 1,
             ('graph_hook', 'g1'): 2, ('graph_hook', 'g2'): 2, ('label_hook', 'g1'): 1, ('label_hook', 'g2'): 1,
-            ('charge', 'o1'): 1, ('charge', 'o2'): 1, ('charge_hook', 'o1'): 1, ('charge_hook', 'o2'): 1,
-            ('audit', 'o1'): 1, ('audit', 'o2'): 1, ('slow_hook', 'o1'): 2,
+            ('charge', 'o1'): 1, ('charge', 'o2'): 1, ('charge', 'o3'): 1,
+            ('charge_hook', 'o1'): 1, ('charge_hook', 'o2'): 1, ('charge_hook', 'o3'): 1,
+            ('pack', 'o1'): 1, ('pack', 'o2'): 1, ('pack', 'o3'): 1,
+            ('pack_hook', 'o1'): 1, ('pack_hook', 'o2'): 1, ('pack_hook', 'o3'): 1,
+            ('late_hook', 'g3'): 1, ('boom_label', 'g3'): 1, ('boom_hook', 'g3'): 1,
+            ('audit', 'o1'): 1, ('audit', 'o2'): 1, ('audit', 'o3'): 1,
+            ('slow_hook', 'o1'): 2, ('slow_hook', 'o3'): 1,
         })
         total = sum(len(r) for r in (*graph_hooks.values(), *label_hooks.values(), *charge_hooks.values(), *order_hooks.values()))
         assert total == EXPECTED_HOOK_RUNS - 0, f'hook runs started: {total}, expected {EXPECTED_HOOK_RUNS}'

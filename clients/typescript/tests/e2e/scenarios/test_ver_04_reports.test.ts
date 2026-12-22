@@ -13,6 +13,7 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import {
   Approve,
+  BAD_INPUT_BUILD,
   BUILD_VARIABLE,
   FOUR_SECTIONS_BUILD,
   NO_REPORT_BUILD,
@@ -273,5 +274,84 @@ describe("VER-04 a built graph keeps its nodes across a deploy and an unbuilt on
         });
       });
     }, 300_000);
+  }
+});
+
+describe("VER-04 a build without the builder registers no version", () => {
+  for (const mode of MODES) {
+    test(`ver_04_a_build_without_the_builder_registers_no_version [${mode}]`, async () => {
+      await harness.withScenario("ver04_no_builder", async ({ url, workers: manager }) => {
+        const report = program(mode, THREE_SECTIONS_BUILD);
+        const noReport = program(mode, NO_REPORT_BUILD);
+        const reportGraph = helpersH.must(report.monthlyReport, "three-section build has no report graph");
+
+        // The only build that has registered in this database has no report graph.
+        const worker = manager.start(`monthly_report:${mode}`, {
+          name: "build3",
+          env: { [BUILD_VARIABLE]: String(NO_REPORT_BUILD) },
+        });
+
+        await harness.openApp(report.definitions, url, async (app) => {
+          await harness.openApp(noReport.definitions, url, async (appNoReport) => {
+            await helpersH.liveWorkerId(appNoReport, worker.pid);
+            const registered = await appNoReport.ops.registeredWorkflow("ver04_monthly_report");
+
+            // guarantee: G10p
+            assert.ok(
+              registered.kind === "NOT_READ"
+                || (registered.kind === "FOUND" && !registered.value.versions.some((version) => version.version === 1)),
+              JSON.stringify(registered),
+            );
+            const started = await app.start(reportGraph, { month: M3 });
+
+            // guarantee: G10p
+            assert.ok(
+              started.kind === "NOT_STARTED"
+                && started.reason.kind === "DEPLOY_ERROR"
+                && started.reason.code === "WORKFLOW_VERSION_NOT_REGISTERED",
+              `start of an unregistered version: ${JSON.stringify(started)}`,
+            );
+            await invariants.checkNoStuckRun(appNoReport);
+          });
+        });
+      });
+    }, 120_000);
+  }
+});
+
+describe("VER-04 an unreadable builder input quarantines with RECORD_UNREADABLE", () => {
+  for (const mode of MODES) {
+    test(`ver_04_an_unreadable_builder_input_quarantines_with_record_unreadable [${mode}]`, async () => {
+      await harness.withScenario("ver04_bad_input", async ({ url, workers: manager }) => {
+        const report = program(mode, THREE_SECTIONS_BUILD);
+        const reportGraph = helpersH.must(report.monthlyReport, "three-section build has no report graph");
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(`monthly_report:${mode}`, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(report.definitions, url, async (app) => {
+          // Build 1 installs the schema and registers the version, then stops: the run starts while no worker runs.
+          const w1 = worker("build1", THREE_SECTIONS_BUILD);
+
+          await helpersH.liveWorkerId(app, w1.pid);
+          await w1.terminate();
+          const run = await helpersH.startWorkflow(app, reportGraph, { month: "2027-02" });
+          const w5 = worker("build5", BAD_INPUT_BUILD);
+
+          await helpersH.liveWorkerId(app, w5.pid);
+          const held = await helpersH.waitQuarantined(app, run, { what: "M4 quarantined by build 5" });
+
+          // guarantee: G10p
+          assert.equal(held.reason, "RECORD_UNREADABLE", JSON.stringify(held));
+          // guarantee: G10p
+          assert.deepEqual(await nodesOf(app, run), [], "a step was built from an unreadable input");
+          const cancelled = await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "scenario end" });
+
+          assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+          await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 120_000);
   }
 });

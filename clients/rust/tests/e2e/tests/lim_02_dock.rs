@@ -15,7 +15,9 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::mix;
 use horsies_e2e::mix_helpers::wait_step_run_id;
+use horsies_e2e::mod_helpers::wait_completed;
 use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
 use horsies_e2e::programs::dock::{
     self as program, COOL_NAME, COOL_REUSE_DELAY, CoolIn, Cooled, DOCK_NAME, DOCK_RAISED_MAX_OPEN,
@@ -23,10 +25,15 @@ use horsies_e2e::programs::dock::{
     SessionOut, UnloadIn, UnloadRef, dock_gate, door_gate,
 };
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::sch_helpers::pass_database_time;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const START_BY: Duration = Duration::from_secs(1);
+
+/// How long the paused run must keep its place. The body of the waiting run begins 0.07 to 0.11 s after a place comes
+/// free (Python client, 16 cores, three test processes at once).
+const PAUSED_FOR: chrono::Duration = chrono::Duration::seconds(2);
 
 trait HasPlace {
     fn place(&self) -> LimitPlace;
@@ -746,10 +753,115 @@ async fn scenario(mode: Mode) {
     scenario.finish().expect("the scenario finishes clean");
 }
 
+/// A run of door A with the number `number`.
+fn door_a(number: u32) -> DoorIn {
+    DoorIn {
+        door: "A".to_owned(),
+        number,
+    }
+}
+
+async fn paused_holder(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "lim02_paused_holder")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(Selection::standard(Program::Dock, mode), "w1", &[])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, worker_pid).await;
+    let holder = mix::start_run(&app, || program::door_session_call(mode, door_a(1))).await;
+    wait_starts(&url, "door", 1, "the step of the first run at its gate").await;
+    let waiter = mix::start_run(&app, || program::door_session_call(mode, door_a(2))).await;
+    let holder_id = horsies::RunId::Workflow(holder.id().clone());
+    let waiter_id = horsies::RunId::Workflow(waiter.id().clone());
+    wait_places(
+        &app,
+        DOOR_NAME,
+        std::slice::from_ref(&holder_id),
+        std::slice::from_ref(&waiter_id),
+        Some("A"),
+        "one holder, one waiting run",
+    )
+    .await;
+    let paused = app.pause(&holder, "scenario").await;
+    assert!(
+        matches!(paused, CommandOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+
+    // The step of the paused run ends, so the run has no open work left: it stays open by its pause alone.
+    open_gate(&url, &door_gate("A", 1)).await;
+    let step = program::door_hold_ref(mix::task_step_run_id(&app, &holder, 1).await);
+    let first_done = DoorOut {
+        door: "A".to_owned(),
+        number: 1,
+    };
+    assert_eq!(wait_completed(&app, &step, STEP_BOUND).await, first_done);
+    let _passed = pass_database_time(&app, PAUSED_FOR, "the pause").await;
+    let state = app.state(&holder).await.expect("the state of the holder");
+    assert!(
+        matches!(state.state, WorkflowRunStatus::Paused(_)),
+        "{state:?}"
+    );
+    let held = holders(&app, DOOR_NAME, LimitRole::HoldsPlace, Some("A")).await;
+    let waiting = holders(&app, DOOR_NAME, LimitRole::WaitsForPlace, Some("A")).await;
+    // guarantee: R09p
+    assert_eq!(
+        (held, waiting),
+        (vec![holder_id], vec![waiter_id.clone()]),
+        "the paused run lost its place"
+    );
+    let begun: Vec<String> = invariants::ledger_starts(&url, Some("door"))
+        .await
+        .into_iter()
+        .map(|start| start.key)
+        .collect();
+    // guarantee: R09p
+    assert_eq!(begun, ["A:1"], "the waiting run began");
+
+    let resumed = app.resume(&holder, "scenario").await;
+    assert!(
+        matches!(resumed, CommandOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    assert_eq!(wait_completed(&app, &holder, STEP_BOUND).await, first_done);
+    wait_places(
+        &app,
+        DOOR_NAME,
+        &[waiter_id],
+        &[],
+        Some("A"),
+        "the place goes to the waiting run",
+    )
+    .await;
+    open_gate(&url, &door_gate("A", 2)).await;
+    let second_done = DoorOut {
+        door: "A".to_owned(),
+        number: 2,
+    };
+    assert_eq!(wait_completed(&app, &waiter, STEP_BOUND).await, second_done);
+    invariants::check_effects_once(&url, &effect_set(&[("door", &["A:1", "A:2"])])).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
 scenario_per_mode!(
     scenario,
     [
         Isolated => lim_02_isolated,
         SharedAsync => lim_02_shared_async,
+    ]
+);
+
+scenario_per_mode!(
+    paused_holder,
+    [
+        Isolated => lim_02_a_paused_run_keeps_its_place_and_the_run_that_waits_for_it_does_not_begin_isolated,
+        SharedAsync => lim_02_a_paused_run_keeps_its_place_and_the_run_that_waits_for_it_does_not_begin_shared_async,
     ]
 );

@@ -5,21 +5,25 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Origin, Quarantine, QuarantineId, QuarantineReason, RunEndKind,
-    RunFilter, RunId, RunSummary, StartOutcome, StateChangeCause, StepFacts, UnblockReason,
-    WaitAnswer, WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode,
-    WorkflowRunStatus,
+    AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunEndReason, Origin, Quarantine,
+    QuarantineId, QuarantineReason, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps,
+    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunStatus,
+    UnblockReason, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
+    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, child_run, wait_for_end};
+use horsies_e2e::helpers::{
+    AttemptsOfBody, check_attempts_match_ledger, child_run, wait_body_keys, wait_for_end,
+};
 use horsies_e2e::invariants::{
     self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
+use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
+use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, task_run_refs, wait_quarantined};
 use horsies_e2e::programs::catalog_import::{
-    self as program, Catalog, Item, Normalized, Rebuild, Rebuilt, Report, ShardIn, ShardPart,
-    Sharded, normalize_definition,
+    self as program, Catalog, EXPLODE_SHARDS, FRONTIER, FrontierRef, FrontierSignal, Item,
+    Normalized, Rebuild, Rebuilt, Report, ShardIn, ShardPart, Sharded, normalize_definition,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
@@ -375,6 +379,50 @@ async fn scenario(mode: Mode) {
         .collect();
     // guarantee: R49p
     assert_eq!(listed_ids, expected_ids, "{:?}", listed.items);
+    let quarantined_runs = async |filter: RunFilter| -> HashSet<WorkflowRunId> {
+        let page = app
+            .ops()
+            .list_runs(filter, horsies::PageRequest::first(PAGE_SIZE))
+            .await
+            .unwrap_or_else(|reason| panic!("list quarantined runs: {reason}"));
+        page.items
+            .into_iter()
+            .map(|item| match item {
+                RunSummary::Workflow(row) => row.run,
+                other => panic!("quarantined list row: {other:?}"),
+            })
+            .collect()
+    };
+    let refused: HashSet<WorkflowRunId> = QUARANTINED
+        .iter()
+        .filter(|(_, reason)| *reason == QuarantineReason::GraphBuildRefused)
+        .map(|(name, _)| children[name].id().clone())
+        .collect();
+    let of_reason =
+        quarantined_runs(RunFilter::quarantined().reasons(&[QuarantineReason::GraphBuildRefused]))
+            .await;
+    // guarantee: E01p
+    assert_eq!(of_reason, refused, "quarantined run list by a filter");
+    let shard_children: HashSet<WorkflowRunId> = ["import/shards", "rebuild/shards"]
+        .iter()
+        .map(|name| children[name].id().clone())
+        .collect();
+    let of_definition =
+        quarantined_runs(RunFilter::quarantined().definition(program::shard_definition())).await;
+    // guarantee: E01p
+    assert_eq!(
+        of_definition, shard_children,
+        "quarantined run list by a filter"
+    );
+    let of_unused_reason =
+        quarantined_runs(RunFilter::quarantined().reasons(&[QuarantineReason::JournalMismatch]))
+            .await;
+    // guarantee: E01p
+    assert_eq!(
+        of_unused_reason,
+        HashSet::new(),
+        "quarantined run list by a filter"
+    );
     check_parent_open(&app, &import_run).await;
     check_parent_open(&app, &rebuild_run).await;
     invariants::check_effects_once(&url, &effect_set(&[("normalize", &["A1"])])).await;
@@ -872,5 +920,254 @@ scenario_per_mode!(
     [
         Isolated => cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock_isolated,
         SharedAsync => cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_until_a_bulk_unblock_shared_async,
+    ]
+);
+
+async fn raising_builder(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "cmp05_explode")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let buggy = Selection {
+        program: Program::CatalogImport,
+        mode,
+        build: Build::Bug,
+    };
+    let fixed = Selection {
+        build: Build::Fixed,
+        ..buggy
+    };
+    let first = scenario
+        .workers
+        .start(buggy, "build1", &[])
+        .expect("build 1 starts");
+    let first_pid = scenario.workers.pid(first);
+    let _build1_id = live_worker_id(&app, first_pid).await;
+    let input = ShardIn {
+        label: "explode".to_owned(),
+        count: EXPLODE_SHARDS,
+    };
+    let call = program::explode_call(mode, input);
+    let run = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start explode_index: {other:?}"),
+    };
+    let held = wait_quarantined(&app, &run, "explode_index quarantined by its builder").await;
+    // guarantee: G10p
+    assert_eq!(
+        held.reason,
+        QuarantineReason::WorkflowCodeRaised,
+        "quarantine of the raising builder: {held:?}"
+    );
+    // guarantee: G10p
+    assert!(
+        held.detail.contains("the bug of build 1"),
+        "quarantine of the raising builder: {}",
+        held.detail
+    );
+    // guarantee: G10p
+    assert!(invariants::steps(&app, &run).await.is_empty(), "{held:?}");
+
+    let _exit = scenario
+        .workers
+        .get(first)
+        .terminate()
+        .expect("build 1 stops");
+    let second = scenario
+        .workers
+        .start(fixed, "build2", &[])
+        .expect("build 2 starts");
+    let second_pid = scenario.workers.pid(second);
+    let _build2_id = live_worker_id(&app, second_pid).await;
+    let unblocked = app.unblock(&run, &held.id, "the builder is fixed").await;
+    assert!(
+        matches!(&unblocked, CommandOutcome::Applied { .. }),
+        "{unblocked:?}"
+    );
+    let expected = Sharded {
+        label: "explode".to_owned(),
+        parts: (0..EXPLODE_SHARDS).collect(),
+    };
+    match wait_for_end(&app, &run, STEP_BOUND).await {
+        Ok(actual) => assert_eq!(actual, expected),
+        Err(failure) => panic!("explode_index end: {failure}"),
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    raising_builder,
+    [
+        Isolated => cmp_05_a_raising_builder_quarantines_with_workflow_code_raised_isolated,
+        SharedAsync => cmp_05_a_raising_builder_quarantines_with_workflow_code_raised_shared_async,
+    ]
+);
+
+async fn check_kept_open(app: &Client, run: &FrontierRef, kid: &FrontierRef, label: &str) {
+    let steps = invariants::steps(app, run).await;
+    // guarantee: D34p
+    assert!(
+        matches!(steps.first(), Some(StepFacts::Open(_))),
+        "open step of the quarantined run: {label}: {steps:?}"
+    );
+    let refs = task_run_refs(app, run, &[1], program::frontier_step_ref).await;
+    let task = app.state(&refs[0]).await;
+    // guarantee: D34p
+    assert!(
+        matches!(&task, Ok(found) if matches!(&found.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running)),
+        "open step of the quarantined run: {label}: {task:?}"
+    );
+    let attempts = invariants::attempts(app, &refs[0]).await;
+    // guarantee: D34p
+    assert!(
+        matches!(attempts.as_slice(), [AttemptFacts::Open(_)]),
+        "open step of the quarantined run: {label}: {attempts:?}"
+    );
+    let state = app.state(kid).await;
+    // guarantee: D34p
+    assert!(
+        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Active)),
+        "child of the quarantined run: {label}: {state:?}"
+    );
+}
+
+async fn frontier(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "cmp05_frontier")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let fixed = Selection {
+        program: Program::CatalogImport,
+        mode,
+        build: Build::Fixed,
+    };
+    let worker = scenario
+        .workers
+        .start(fixed, "frontier", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let _id = live_worker_id(&app, pid).await;
+    let labels = ["f1", "f2"];
+    let mut runs: Vec<(FrontierRef, FrontierRef)> = Vec::new();
+    for label in labels {
+        let call = program::frontier_call(
+            mode,
+            Item {
+                sku: label.to_owned(),
+            },
+        );
+        let run = match when_range_open(async || app.start(call.clone()).await).await {
+            StartOutcome::Started(started) => started.run,
+            other => panic!("start frontier {label}: {other:?}"),
+        };
+        let found = child_run(
+            &app,
+            &run,
+            StepAddress::Number(2),
+            &format!("the kid of {label}"),
+        )
+        .await;
+        let kid = program::frontier_kid_ref(workflow_id(found, label));
+        runs.push((run, kid));
+    }
+    wait_body_keys(&url, "frontier_step", &labels, 1).await;
+    for (label, (run, _)) in labels.iter().zip(&runs) {
+        let sent = app
+            .signal(
+                run,
+                FRONTIER
+                    .with(FrontierSignal {
+                        label: (*label).to_owned(),
+                    })
+                    .match_key(*label),
+            )
+            .await;
+        assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    }
+    for (run, _) in &runs {
+        let held = wait_quarantined(&app, run, "a frontier run quarantined").await;
+        assert_eq!(
+            held.reason,
+            QuarantineReason::WorkflowCodeRaised,
+            "{held:?}"
+        );
+    }
+    // 2 s: time in which a product that stops the open work at the quarantine would have done it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for (label, (run, kid)) in labels.iter().zip(&runs) {
+        check_kept_open(&app, run, kid, label).await;
+    }
+
+    // f1 stops its running steps; f2 lets them finish.
+    let stop = app
+        .cancel(&runs[0].0, RunningSteps::StopRunningSteps, "stop frontier")
+        .await;
+    assert!(matches!(&stop, CommandOutcome::Applied { .. }), "{stop:?}");
+    let finish = app
+        .cancel(
+            &runs[1].0,
+            RunningSteps::LetRunningStepsFinish,
+            "finish frontier",
+        )
+        .await;
+    assert!(
+        matches!(&finish, CommandOutcome::Applied { .. }),
+        "{finish:?}"
+    );
+    ledger::open_gate(&url, "frontier_step:f2")
+        .await
+        .expect("the gate of f2 opens");
+    for (label, (run, kid)) in labels.iter().zip(&runs) {
+        let end = app.wait(run, STEP_BOUND).await;
+        // guarantee: D34p
+        assert!(
+            matches!(&end, Err(WaitError::NotCompleted(not_completed)) if matches!(not_completed.reason, DurableRunEndReason::Cancelled(_))),
+            "cancel of the quarantined run: {label}: {end:?}"
+        );
+        let kid_end = app.wait(kid, STEP_BOUND).await;
+        // guarantee: D34p
+        assert!(
+            matches!(&kid_end, Err(WaitError::NotCompleted(not_completed)) if matches!(&not_completed.reason, DurableRunEndReason::Cancelled(cancelled) if cancelled.code == WorkflowRunEndCancel::CancelledByParent)),
+            "cancel of the quarantined run: {label}: {kid_end:?}"
+        );
+    }
+    let stopped = task_run_refs(&app, &runs[0].0, &[1], program::frontier_step_ref).await;
+    let attempts = invariants::attempts(&app, &stopped[0]).await;
+    // guarantee: D34p
+    assert!(
+        matches!(
+            attempts.as_slice(),
+            [AttemptFacts::Ended(ended)] if matches!(ended.end, AttemptEnd::Cancelled { .. })
+        ),
+        "cancel of the quarantined run: {attempts:?}"
+    );
+    let finished: Vec<String> = ledger::effects(&url)
+        .await
+        .expect("the effects")
+        .into_iter()
+        .filter(|effect| effect.effect == "frontier_step")
+        .map(|effect| effect.key)
+        .collect();
+    // guarantee: D34p
+    assert_eq!(
+        finished,
+        vec!["f2".to_owned()],
+        "cancel of the quarantined run"
+    );
+    invariants::check_effects_once(&url, &effect_set(&[("frontier_step", &["f2"])])).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    frontier,
+    [
+        Isolated => cmp_05_an_escaping_panic_keeps_open_steps_and_children_until_a_later_cancel_isolated,
+        SharedAsync => cmp_05_an_escaping_panic_keeps_open_steps_and_children_until_a_later_cancel_shared_async,
     ]
 );

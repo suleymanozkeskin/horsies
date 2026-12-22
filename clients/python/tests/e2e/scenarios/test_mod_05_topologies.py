@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import subprocess
 from collections import Counter
 from datetime import timedelta
 from typing import Any, Final
@@ -13,7 +15,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import live_worker_id, open_app
+from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.helpers_j import DEATH_BOUND, MODE_PARAMS, children_modes, run_states, stop_worker
 from tests.e2e.scenarios.mix import send_task, start_run, wait_body_starts
@@ -99,6 +101,16 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 assert isinstance(live, horsies.LiveCheckFoundProblems), live
                 subjects = {p.subject.text for p in live.problems if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE}
                 assert UNSERVED_ISOLATED_ROUTE in subjects, live
+                # The control runs show that the worker made claim passes while the isolated task waited.
+                task_run = runs[f'{mode.value}-b-task']
+                state = await app.state(task_run)
+                # guarantee: L14
+                assert (
+                    isinstance(state, horsies.Found)
+                    and isinstance(state.value.state, horsies.TaskRunOpen)
+                    and state.value.state.code is horsies.TaskRunStateCode.WAITING
+                    and await inv.attempts(app, task_run) == ()
+                ), state
                 waiting = runs
         await stop_worker(app, worker)
 
@@ -144,3 +156,18 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
 def family_names(prog: Program, mode: Mode, others: list[Family]) -> list[str]:
     """The task names of the three bodies that stand at the gate: one of `mode` and one of each other mode."""
     return [prog.families[mode].task.name, *[family.task.name for family in others]]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mod_05_a_worker_without_isolated_children_refuses_definitions_with_an_isolated_task(
+    scenario: Scenario,
+) -> None:
+    worker = scenario.workers.start(f'{LOCATOR}shared_only_every_mode', name='no-isolated-seat')
+    try:
+        code = await asyncio.to_thread(worker.process.wait, WORKER_BOOT_BOUND.total_seconds())
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f'the worker did not refuse its definitions: {worker.log_tail()}') from None
+    log = worker.log_path.read_text(encoding='utf-8', errors='replace')
+    # guarantee: L14
+    assert code != 0 and 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE' in log, (code, worker.log_tail())

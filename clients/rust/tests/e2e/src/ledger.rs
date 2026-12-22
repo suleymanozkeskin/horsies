@@ -629,6 +629,19 @@ pub fn apply_effect_blocking(
     on_own_thread(async move { apply_effect(&effect, &key, &facts).await })
 }
 
+/// The database clock now, as a body reads it from the database of its worker.
+pub fn database_time_blocking() -> Result<DateTime<Utc>, LedgerError> {
+    let url = url_of_process()?;
+    on_own_thread(async move {
+        let client = connect(&url).await?;
+        let row = client
+            .query_one("SELECT clock_timestamp()", &[])
+            .await
+            .map_err(|cause| statement_error("read the database clock", cause))?;
+        Ok(row.get(0))
+    })
+}
+
 pub fn wait_gate_blocking(gate: &str) -> Result<GateAnswer, LedgerError> {
     let gate = gate.to_owned();
     on_own_thread(async move { wait_gate(&gate).await })

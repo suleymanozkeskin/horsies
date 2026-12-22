@@ -1,14 +1,14 @@
 //! Scenario DUR-01 (durable): order fulfilment on live workers, a worker killed while one order sleeps and another
 //! ships.
 
-use std::collections::BTreeMap;
-
 use chrono::Utc;
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, DurableFunction, EndedBy, Origin, ReasonCode,
     ReplyWaitAnswer, RunEndKind, RunId, SignalDelivery, SignalOutcome, Signaled, StartOutcome,
-    StepError, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRunEvent,
+    StepError, StepKind, StepStateCode, TaskRunOpenCode, TaskRunStatus, WaitError, WorkerId,
+    WorkerStateCode, WorkflowRunEvent,
 };
+use horsies_e2e::flt_helpers::{task_status_within, worker_beat};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, open_step_of_kind, step_numbers_of_kind,
@@ -19,11 +19,14 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::mix;
 use horsies_e2e::mix::{start_run, wait_body_starts};
+use horsies_e2e::mod_helpers::send_task;
 use horsies_e2e::programs::orders::{
     self as program, COOL_OFF, OrderError, OrderInput, PAID_ORDER_WINDOW, PAYMENT_CONFIRMED,
     PAYMENT_WINDOW, PaymentAck, PaymentConfirmed, Shipment, ship_gate,
 };
+use horsies_e2e::programs::queue_claims::{self, ClaimIn, HoldIn};
 use horsies_e2e::programs::signal_window::{
     self as win, AllVsSignal, ChildVsSignal, Nudge, StepVsSignal, TimerVsSignal, WindowOut, Winner,
 };
@@ -31,6 +34,7 @@ use horsies_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::sch_helpers::database_time;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use std::collections::BTreeMap;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -792,6 +796,250 @@ async fn dur_01_a_timer_wins_a_tie_with_a_signal() {
         )],
     )
     .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits_again_and_runs_once()
+ {
+    let mut scenario = Scenario::start(WORKER, "dur01_claimed_step")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(queue_claims::definitions(), &url).expect("the producer");
+    let holder = scenario
+        .workers
+        .start(
+            Selection::standard(Program::QueueClaimPrefetchLongLease, Mode::Isolated),
+            "holder",
+            &[],
+        )
+        .expect("the holder starts");
+    let holder_id = live_worker_id(&app, scenario.workers.pid(holder)).await;
+    let _hold = send_task(&app, || {
+        queue_claims::hold_call(HoldIn {
+            key: "h".to_owned(),
+        })
+    })
+    .await;
+    let _held = mix::wait_body_starts(&url, "hold", "h", 1).await;
+    let quick = || ClaimIn {
+        key: "q".to_owned(),
+    };
+    let run = mix::start_run(&app, || queue_claims::run_quick_call(quick())).await;
+    let step = queue_claims::quick_ref(mix::task_step_run_id(&app, &run, 1).await);
+    let status = task_status_within(&app, &step, TaskRunOpenCode::Claimed, STEP_BOUND).await;
+    assert!(
+        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed),
+        "{status}"
+    );
+    let claimed = invariants::attempts(&app, &step).await;
+    assert!(
+        matches!(claimed.as_slice(), [AttemptFacts::Open(open)] if open.began_at.is_none()),
+        "{claimed:?}"
+    );
+
+    // The peer recovers the work of the killed worker and takes none of it, so the step keeps the state that the recovery
+    // gives it.
+    let peer = scenario
+        .workers
+        .start(
+            Selection::standard(Program::QueueClaimPeer, Mode::Isolated),
+            "peer",
+            &[],
+        )
+        .expect("the peer starts");
+    let _peer_id = live_worker_id(&app, scenario.workers.pid(peer)).await;
+    let _exit = scenario
+        .workers
+        .get(holder)
+        .kill_parent()
+        .expect("the kill of the holder");
+    let status = task_status_within(&app, &step, TaskRunOpenCode::Waiting, STEP_BOUND).await;
+    // guarantee: D05p
+    assert!(
+        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        "{status}"
+    );
+    assert_eq!(
+        worker_beat(&app, &holder_id).await.state,
+        WorkerStateCode::DeclaredDead
+    );
+    let after_kill = invariants::attempts(&app, &step).await;
+    // guarantee: D05p
+    assert!(
+        after_kill.is_empty(),
+        "the claim of the killed worker is read as an attempt of the step: {after_kill:?}"
+    );
+
+    let last = scenario
+        .workers
+        .start(
+            Selection::standard(Program::QueueClaimOneSeat, Mode::Isolated),
+            "last",
+            &[],
+        )
+        .expect("the last worker starts");
+    let last_id = live_worker_id(&app, scenario.workers.pid(last)).await;
+    ledger::open_gate(&url, &queue_claims::hold_gate("h"))
+        .await
+        .expect("the hold gate opens");
+    let end = match wait_for_end(&app, &run, RECOVERY_BOUND).await {
+        Ok(end) => end,
+        Err(failure) => panic!("the run of the step did not complete: {failure}"),
+    };
+    let expected = queue_claims::Claimed {
+        key: "q".to_owned(),
+    };
+    assert_eq!(end, expected, "the value of the step");
+    let expected_text = completed_text(&expected);
+    invariants::check_workflow_end(&app, &run, RunEndKind::Completed, &expected_text).await;
+    let attempts = invariants::attempts(&app, &step).await;
+    let ended = match attempts.as_slice() {
+        [AttemptFacts::Ended(ended)] => ended,
+        other => panic!("the attempts of the step: {other:?}"),
+    };
+    // guarantee: D05p
+    assert_eq!(ended.number, 1, "{ended:?}");
+    assert!(
+        matches!(ended.end, AttemptEnd::Completed { .. }),
+        "{ended:?}"
+    );
+    assert_eq!(ended.worker, last_id, "{ended:?}");
+    let starts: Vec<(String, u32)> = invariants::ledger_starts(&url, Some("quick"))
+        .await
+        .into_iter()
+        .map(|start| (start.key, start.attempt))
+        .collect();
+    assert_eq!(starts, [("q".to_owned(), 1)]);
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dur_01_an_err_return_stops_the_open_steps_before_the_run_fails() {
+    use horsies::{TaskRunEndCancel, TaskRunEndReason};
+    use horsies_e2e::ledger;
+    use horsies_e2e::programs::orders::OrderKey;
+
+    let mut scenario = Scenario::start(WORKER, "dur01_err_stops_open")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Orders, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(program::definitions(Mode::SharedAsync), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run = match when_range_open(async || {
+        app.start(program::err_after_start_call(
+            Mode::SharedAsync,
+            OrderKey {
+                order_id: "E1".to_owned(),
+            },
+        ))
+        .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start err_after_start: {other:?}"),
+    };
+    wait_until(
+        async || {
+            invariants::ledger_starts(&url, Some("open_step"))
+                .await
+                .iter()
+                .any(|start| start.key == "E1")
+                .then_some(())
+        },
+        STEP_BOUND,
+        "open_step standing at its gate",
+    )
+    .await;
+    match app
+        .signal(
+            &run,
+            PAYMENT_CONFIRMED
+                .with(PaymentConfirmed {
+                    payment_id: "pay-E1".to_owned(),
+                })
+                .match_key("E1"),
+        )
+        .await
+    {
+        SignalOutcome::Signaled(_) => {}
+        other => panic!("signal E1: {other:?}"),
+    }
+    match wait_for_end(&app, &run, STEP_BOUND).await {
+        Err(WaitError::Failed(OrderError::ShippingFailed { order_id })) => {
+            // guarantee: D36p
+            assert_eq!(order_id, "E1")
+        }
+        other => panic!("err_after_start end: {other:?}"),
+    }
+    let step_id = invariants::step_run_id(&app, &run, StepAddress::Number(1))
+        .await
+        .expect("open_step run id");
+    let step_ref = program::open_step_ref(task_id(step_id, "open_step"));
+    match app.wait(&step_ref, STEP_BOUND).await {
+        Err(WaitError::NotCompleted(not_completed)) => match &not_completed.reason {
+            TaskRunEndReason::Cancelled(cancelled) => {
+                // guarantee: D36p
+                assert_eq!(
+                    cancelled.code,
+                    TaskRunEndCancel::CancelledByWorkflowEnding,
+                    "{cancelled:?}"
+                );
+            }
+            other => panic!("open_step reason: {other:?}"),
+        },
+        other => panic!("open_step end: {other:?}"),
+    }
+    let effects: Vec<(String, String)> = ledger::effects(&url)
+        .await
+        .expect("effects")
+        .into_iter()
+        .map(|row| (row.effect, row.key))
+        .collect();
+    assert!(
+        !effects.iter().any(|(e, k)| e == "open_step" && k == "E1"),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|(e, k)| e == "open_step_stop" && k == "E1:WORKFLOW_RUN_ENDING"),
+        "{effects:?}"
+    );
+    let run_events = invariants::history(&app, &run).await;
+    let run_ended_at = run_events
+        .iter()
+        .find_map(|row| match &row.event {
+            WorkflowRunEvent::Ended { .. } => Some(row.at),
+            _ => None,
+        })
+        .expect("WorkflowRunEndedEvent");
+    let step_attempts = invariants::attempts(&app, &step_ref).await;
+    assert_eq!(step_attempts.len(), 1, "{step_attempts:?}");
+    match &step_attempts[0] {
+        AttemptFacts::Ended(ended) => {
+            // guarantee: D36p
+            assert!(
+                invariants::attempt_end_time(&ended.end) <= run_ended_at,
+                "{:?} > {run_ended_at:?}",
+                ended.end
+            );
+        }
+        other => panic!("open_step attempt: {other:?}"),
+    }
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("no child process leaked");

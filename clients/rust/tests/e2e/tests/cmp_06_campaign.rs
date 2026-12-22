@@ -2,13 +2,14 @@
 //! its end stop; children that it started to keep running are released, finish, and their step end hooks read the
 //! release.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    ChildStepEndReason, Client, DurableRunEndReason, GraphChildStepEndReason, Origin, RunEndKind,
-    RunId, StartOutcome, StepError, StepFacts, StepStateCode, WaitAnswer, WaitError,
-    WorkflowRunEndCancel, WorkflowRunEvent, WorkflowRunId, WorkflowRunStatus,
+    AttemptEnd, AttemptFacts, ChildStepEndReason, Client, DurableRunEndReason, FeedEvent,
+    GraphChildStepEndReason, Origin, RunEndKind, RunId, StartOutcome, StepError, StepFacts,
+    StepStateCode, TaskRunId, WaitAnswer, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
+    WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -17,9 +18,10 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::obs_ver_helpers::{feed_since, task_run_refs, watch_feed};
 use horsies_e2e::programs::campaign::{
-    self as program, CAMPAIGN_ID, Campaign, Done, Launched, WAVE_LABELS, WaveDurableRef,
-    WaveGraphRef, gate_name, hook_key,
+    self as program, CAMPAIGN_ID, Campaign, Done, GatedTaskRef, LaunchRef, Launched, WAVE_LABELS,
+    WaveDurableRef, WaveGraphRef, gate_name, hook_key,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -107,6 +109,102 @@ fn done_for(label: &str) -> Done {
     }
 }
 
+/// The parent starts `side` after its four children and does not wait for it.
+const SIDE_STEP: u32 = 5;
+
+/// The step `number` of `run` was open at the return: it ends cancelled and its one attempt saw the stop.
+async fn check_stopped_step(
+    app: &Client,
+    run: &LaunchRef,
+    number: u32,
+    make_ref: fn(TaskRunId) -> GatedTaskRef,
+) {
+    let refs = task_run_refs(app, run, &[number], make_ref).await;
+    let steps = invariants::steps(app, run).await;
+    let step = steps
+        .iter()
+        .find(|step| step.number() == number)
+        .unwrap_or_else(|| panic!("{} has no step {number}: {steps:?}", run.id()));
+    // guarantee: D16p
+    assert!(
+        matches!(step, StepFacts::Ended(ended) if ended.end == RunEndKind::Cancelled),
+        "step stopped by the returned parent: {step:?}"
+    );
+    let attempts = invariants::attempts(app, &refs[0]).await;
+    // guarantee: D16p
+    assert!(
+        matches!(
+            attempts.as_slice(),
+            [AttemptFacts::Ended(ended)] if matches!(ended.end, AttemptEnd::Cancelled { .. })
+        ),
+        "step stopped by the returned parent: {attempts:?}"
+    );
+}
+
+async fn member_lost(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "cmp06_race")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Campaign, mode);
+    let first = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let _worker = live_worker_id(&app, first_pid).await;
+    let label = "race1";
+    let call = program::race_call(
+        mode,
+        Campaign {
+            campaign_id: label.to_owned(),
+        },
+    );
+    let root = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of race_return: {other:?}"),
+    };
+    wait_body_keys(&url, "race_a", &[label], 1).await;
+    wait_body_keys(&url, "race_b", &[label], 1).await;
+    ledger::open_gate(&url, &gate_name("race_a", label))
+        .await
+        .expect("the gate of race_a opens");
+    let expected = Launched {
+        campaign_id: label.to_owned(),
+    };
+    match wait_for_end(&app, &root, STEP_BOUND).await {
+        Ok(actual) => assert_eq!(actual, expected),
+        Err(failure) => panic!("race_return end: {failure}"),
+    }
+    ledger::open_gate(&url, &gate_name("race_b", label))
+        .await
+        .expect("the gate of race_b opens");
+    check_stopped_step(&app, &root, 2, program::race_b_ref).await;
+    let effects = ledger::effects(&url).await.expect("the effects");
+    // guarantee: D16p
+    assert!(
+        effects.iter().all(|effect| effect.effect != "race_b"),
+        "step stopped by the returned parent: {effects:?}"
+    );
+    invariants::check_effects_once(&url, &effect_set(&[("race_a", &[label])])).await;
+    let mut starts = BTreeMap::new();
+    let _previous = starts.insert(body_key("race_a", label), 1);
+    let _previous = starts.insert(body_key("race_b", label), 1);
+    invariants::check_body_starts(&url, &starts).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    member_lost,
+    [
+        Isolated => cmp_06_a_member_that_lost_wait_first_is_stopped_when_the_parent_returns_isolated,
+        SharedAsync => cmp_06_a_member_that_lost_wait_first_is_stopped_when_the_parent_returns_shared_async,
+    ]
+);
+
 async fn scenario(mode: Mode) {
     let mut scenario = Scenario::start(WORKER, "cmp06")
         .await
@@ -120,6 +218,7 @@ async fn scenario(mode: Mode) {
     let first_pid = scenario.workers.pid(first);
     let app = producer(program::definitions(mode), &url).expect("the app");
     let _worker = live_worker_id(&app, first_pid).await;
+    let feed_start = watch_feed(&app, "cmp06").await;
 
     let started = when_range_open(async || {
         app.start(program::launch_call(
@@ -148,8 +247,9 @@ async fn scenario(mode: Mode) {
         let _previous = children.insert(label, child_from_id(label, id));
     }
 
-    // All four children stand at their gate and the announce step stands at its own, before the parent returns.
+    // All four children stand at their gate, side at its gate and announce at its own, before the parent returns.
     wait_body_keys(&url, "wave", &WAVE_LABELS, 1).await;
+    wait_body_keys(&url, "side", &[CAMPAIGN_ID], 1).await;
     wait_body_keys(&url, "announce", &[CAMPAIGN_ID], 1).await;
     for label in KEPT {
         // guarantee: D16p
@@ -179,6 +279,11 @@ async fn scenario(mode: Mode) {
         &completed_text(&expected_launch),
     )
     .await;
+
+    check_stopped_step(&app, &root, SIDE_STEP, program::side_ref).await;
+    ledger::open_gate(&url, &gate_name("side", CAMPAIGN_ID))
+        .await
+        .expect("the side gate opens");
 
     // The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read RELEASED
     // with the child id; the parent's history records the release twice.
@@ -288,6 +393,31 @@ async fn scenario(mode: Mode) {
             }
         }
     }
+    let mut released: Vec<(u32, String)> = Vec::new();
+    let mut releasing: BTreeSet<String> = BTreeSet::new();
+    for event in feed_since(&app, "cmp06", &feed_start).await {
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepReleased { run, step, child }) =
+            event
+        {
+            released.push((step, child.to_string()));
+            let _new = releasing.insert(run.to_string());
+        }
+    }
+    released.sort();
+    let mut kept: Vec<(u32, String)> = KEPT
+        .iter()
+        .map(|label| (step_of(label), children[label].id().to_string()))
+        .collect();
+    kept.sort();
+    // The parent released its two keep children, and no other run released a step.
+    // guarantee: E11p
+    assert_eq!(released, kept, "feed released child steps");
+    // guarantee: E11p
+    assert_eq!(
+        releasing,
+        BTreeSet::from([root.id().to_string()]),
+        "feed released child steps"
+    );
     for label in KEPT {
         let child = &children[label];
         assert!(
@@ -463,6 +593,7 @@ async fn scenario(mode: Mode) {
         let _previous = starts.insert(body_key("wave", label), 1);
     }
     let _previous = starts.insert(body_key("announce", CAMPAIGN_ID), 1);
+    let _previous = starts.insert(body_key("side", CAMPAIGN_ID), 1);
     for key in &hook_keys {
         let _previous = starts.insert(body_key("hook_record", key), 1);
     }

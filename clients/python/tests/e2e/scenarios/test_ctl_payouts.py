@@ -27,7 +27,7 @@ from tests.e2e.scenarios.helpers_f import (
     wait_state,
 )
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.gated import Done, gate_name
+from tests.e2e.scenarios.programs.gated import Done, Label, gate_name
 from tests.e2e.scenarios.programs.payouts import (
     CHILD_STEP_NUMBER,
     ROLES,
@@ -411,4 +411,50 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
         }
         starts.update({('close', key): 1 for key in keeps})
         inv.check_body_starts(url, starts)
+        await inv.check_no_stuck_run(app)
+
+
+START_DELAY: Final = timedelta(seconds=3)
+"""How far a deadline that counts from the start is before the right one."""
+DEADLINE_OF_THE_DELAYED_RUN: Final = timedelta(seconds=12)
+"""Time for the step to stand at its gate before the deadline: a due run and a new step can each wait for one claim poll of
+5 s. It is above `START_DELAY` too: the run table takes no deadline at or before the due time, so a longer delay would hide
+a deadline that counts from the start behind a refused start."""
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time(scenario: Scenario) -> None:
+    """The run is due three seconds after its start. Its step stands at a gate, so the run ends at its deadline: the due
+    time and the time that the start gave, and not the start time and that time."""
+    prog = program(Mode.SHARED_ASYNC)
+    scenario.workers.start('tests.e2e.scenarios.programs.payouts:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        run = await start_workflow(
+            app, prog.child_durable, Label(label='delayed'), delay=START_DELAY, deadline=DEADLINE_OF_THE_DELAYED_RUN
+        )
+        read = await app.state(run)
+        assert isinstance(read, horsies.Found), read
+        facts = read.value
+        assert facts.due_at == facts.started_at + START_DELAY, facts
+        # guarantee: R52p
+        assert facts.deadline == facts.due_at + DEADLINE_OF_THE_DELAYED_RUN, f'the deadline of the delayed start: {facts}'
+
+        # The step stands at its gate from the due time on: only the deadline ends the run.
+        await wait_body_started(scenario.url, 'payout', {'delayed'}, what='the payout step of the delayed run')
+        [began] = ledger.start_times(scenario.url, 'payout')['delayed']
+        assert began >= facts.due_at, (began, facts)
+        end = await wait_end(app, run)
+        # guarantee: R52p
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.DeadlinePassed), end
+        await inv.check_workflow_not_completed(
+            app, run, horsies.RunEndKind.DEADLINE_PASSED, horsies.DeadlinePassed,
+            horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED,
+        )
+        [ended_at] = [at for at, event in await inv.history(app, run) if isinstance(event, horsies.WorkflowRunEndedEvent)]
+        # guarantee: R52p
+        assert ended_at >= facts.due_at + DEADLINE_OF_THE_DELAYED_RUN, f'ended at {ended_at}, before the deadline of {facts}'
+        inv.check_effects_once(scenario.url, {})
+        inv.check_body_starts(scenario.url, {('payout', 'delayed'): 1})
         await inv.check_no_stuck_run(app)

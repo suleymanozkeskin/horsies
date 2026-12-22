@@ -7,7 +7,9 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { ofKind } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
@@ -669,3 +671,59 @@ describe("CTL-03 durable parents failed by the operator or ended by the deadline
     }, 420_000);
   }
 });
+
+const START_DELAY = H.Duration.seconds(3);
+/** How far a deadline that counts from the start is before the right one. */
+
+const DEADLINE_OF_THE_DELAYED_RUN = H.Duration.seconds(12);
+/** Time for the step to stand at its gate before the deadline: a due run and a new step can each wait for one claim poll of
+ * 5 s. It is above `START_DELAY` too: the run table takes no deadline at or before the due time, so a longer delay would
+ * hide a deadline that counts from the start behind a refused start. */
+
+// The run is due three seconds after its start. Its step stands at a gate, so the run ends at its deadline: the due time
+// and the time that the start gave, and not the start time and that time.
+test("ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time", async () => {
+  await harness.withScenario("ctl03_delayed_deadline", async ({ url, workers }) => {
+    const prog = program("shared_async");
+
+    workers.start("payouts:shared_async", { name: "w1" });
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.waitForWorkers(app, 1);
+
+      const run = await helpersH.startWorkflow(app, prog.childDurable, { label: "delayed" }, {
+        delay: START_DELAY,
+        deadline: DEADLINE_OF_THE_DELAYED_RUN,
+      });
+
+      const facts = ofKind(await app.state(run), "FOUND", "the delayed run").value;
+      const startedAt = facts.startedAt.getTime();
+      const dueAt = facts.dueAt.getTime();
+      const deadlineMs = harness.durationMs(DEADLINE_OF_THE_DELAYED_RUN);
+
+      assert.equal(dueAt, startedAt + harness.durationMs(START_DELAY), JSON.stringify(facts));
+      // guarantee: R52p
+      assert.equal(facts.deadline?.getTime(), dueAt + deadlineMs, `the deadline of the delayed start: ${JSON.stringify(facts)}`);
+
+      // The step stands at its gate from the due time on: only the deadline ends the run.
+      await helpers.waitBodyKeys(url, "payout", ["delayed"]);
+      const [began] = helpersH.must((await ledger.startTimes(url, "payout")).get("delayed"), "no start of payout");
+
+      assert.ok(helpersH.must(began, "no start of payout") >= microsOf(facts.dueAt), JSON.stringify(facts));
+      const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+      // guarantee: R52p
+      assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+      await invariants.checkWorkflowNotCompleted(app, run, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
+      const ended = (await invariants.history(app, run)).find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT");
+
+      // guarantee: R52p
+      assert.ok(
+        helpersH.must(ended, "no end event").at.getTime() >= dueAt + deadlineMs,
+        `ended at ${JSON.stringify(ended)}, before the deadline of ${JSON.stringify(facts)}`,
+      );
+      await invariants.checkEffectsOnce(url, {});
+      await invariants.checkBodyStarts(url, [{ body: "payout", key: "delayed", count: 1 }]);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 180_000);

@@ -24,6 +24,13 @@ const record = (name, text) => appendFileSync(process.env.HORSIES_STOP_FILE + ".
 const make = (name, timeoutSeconds) => defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(timeoutSeconds), retention: Retention.days(1) });
 const timesOut = make("stop_times_out", 2);
 const draining = make("stop_draining", 120);
+const ignores = defineTask({ name: "stop_ignored", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), timeout: Duration.seconds(60), retention: Retention.days(1) });
+const ignoring = async () => {
+  record("ignores", "start");
+  await new Promise((resolve) => setTimeout(resolve, 30_000));
+  record("ignores", "end");
+  return ok(null);
+};
 const body = (name) => async (attempt) => {
   let last = "";
   for (let i = 0; i < 400; i += 1) {
@@ -35,7 +42,7 @@ const body = (name) => async (attempt) => {
   }
   return ok(null);
 };
-const implementations = [implement(timesOut, body("timesOut")), implement(draining, body("draining"))];
+const implementations = [implement(timesOut, body("timesOut")), implement(draining, body("draining")), implement(ignores, ignoring)];
 `;
 
 const makeTask = (name: string, timeoutSeconds: number) =>
@@ -44,9 +51,23 @@ const makeTask = (name: string, timeoutSeconds: number) =>
 const TIMES_OUT = makeTask("stop_times_out", 2);
 const DRAINING = makeTask("stop_draining", 120);
 
+const IGNORES = defineTask({
+  name: "stop_ignored",
+  input: h.none(),
+  output: h.none(),
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(1),
+  timeout: Duration.seconds(60),
+  retention: Retention.days(1),
+});
+
 /** The sender knows the two tasks and runs none. */
 const SENDER_DEFINITIONS = Definitions({
-  tasks: [implement(TIMES_OUT, async () => ok(null)), implement(DRAINING, async () => ok(null))],
+  tasks: [
+    implement(TIMES_OUT, async () => ok(null)),
+    implement(DRAINING, async () => ok(null)),
+    implement(IGNORES, async () => ok(null)),
+  ],
 });
 
 async function until(holds: () => boolean, label: string): Promise<void> {
@@ -115,6 +136,52 @@ describe("the stop request of a running attempt, on a worker process", () => {
       assert.equal(ended.kind === "NOT_COMPLETED" ? ended.reason.code : undefined, "TASK_TIMEOUT");
       await until(() => lines(`${stopFile}.timesOut`).includes("TIMEOUT_PASSED"), "the timeout cause");
       assert.deepEqual(lines(`${stopFile}.timesOut`), ["NO_STOP_REQUEST", "TIMEOUT_PASSED"]);
+    });
+  });
+
+  // JavaScript cannot stop a running function: the seat leaves the body behind when the grace passes.
+  test("an async body that ignores the stop request is abandoned when the cancel grace passes", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withWorker("stop_ignored", async (client, stopFile) => {
+      const sent = await client.send(IGNORES, null);
+
+      assert.equal(sent.kind, "SENT");
+
+      if (sent.kind !== "SENT") {
+        return;
+      }
+
+      await until(() => lines(`${stopFile}.ignores`).includes("start"), "the body at its await");
+      const cancel = await client.cancel(sent.run, { scope: "STOP_IF_RUNNING", reason: "the body does not look" });
+
+      assert.equal(cancel.kind, "APPLIED", JSON.stringify(cancel));
+      const ended = await client.wait(sent.run, { maxWait: Duration.seconds(30) });
+
+      assert.ok(ended.kind === "NOT_COMPLETED" && ended.reason.kind === "CANCELLED", JSON.stringify(ended));
+      assert.deepEqual(lines(`${stopFile}.ignores`), ["start"], "the await ran to its end");
+      const attempts = await client.attempts(sent.run);
+
+      assert.ok(attempts.kind === "FOUND" && cancel.kind === "APPLIED", JSON.stringify(attempts));
+
+      if (attempts.kind !== "FOUND" || cancel.kind !== "APPLIED") {
+        return;
+      }
+
+      const attempt = attempts.value[0];
+
+      assert.ok(attempt !== undefined && attempt.kind === "ENDED", JSON.stringify(attempts));
+
+      if (attempt === undefined || attempt.kind !== "ENDED") {
+        return;
+      }
+
+      const end = attempt.end;
+
+      assert.ok(end.kind === "ATTEMPT_CANCELLED" || end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+      const stoppedAfter = end.endedAt.getTime() - cancel.appliedAt.getTime();
+
+      // The task declares a 1 s grace; the upper bound adds one round of the seat.
+      // guarantee: X12
+      assert.ok(1_000 <= stoppedAfter && stoppedAfter <= 2_500, `grace of the ignored stop request: the attempt ended ${String(stoppedAfter)} ms after the cancel`);
     });
   });
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
@@ -23,6 +24,8 @@ from tests.e2e.scenarios.helpers_a import (
 )
 from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys
 from tests.e2e.scenarios.helpers_f import wait_effects, wait_state
+from tests.e2e.scenarios.programs import nested_waits
+from tests.e2e.scenarios.programs import survey as survey_program
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.onboarding import (
     MIGRATE_GATE,
@@ -474,4 +477,186 @@ async def test_cmp_02_root_cancel_at_depth_three_during_the_drain_survives_a_kil
             assert not any(isinstance(event, horsies.WorkflowRunQuarantinedEvent) for _, event in events), (
                 f'{run.id}: a run of the cancelled tree was quarantined'
             )
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_and_every_level_reads_the_root(
+    scenario: Scenario,
+) -> None:
+    """The values that shape the child graph are written after the parent graph was built and while its nodes run: the
+    child graph has one node for each site of the north, and its report the sites of the south. The survey was started by
+    a task run: the child graph, its durable child and the step of that child all read that start as their root."""
+    prog = survey_program.program()
+    survey_program.install_sites(scenario.url)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.survey:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        opener = await when_range_open(lambda: app.send(prog.open_survey, survey_program.SurveyIn(survey_id='s1')))
+        assert isinstance(opener, horsies.Sent), opener
+        opened = await app.wait(opener.run, max_wait=STEP_BOUND)
+        assert isinstance(opened, horsies.Completed), opened
+        survey_id = horsies.WorkflowRunId.parse(opened.value.survey_run)
+        assert isinstance(survey_id, horsies.Ok), survey_id
+        root = prog.survey.ref(survey_id.value)
+
+        # The parent graph is built and its two tasks run; nobody has written a site, and the child graph has no run.
+        await wait_body_keys(scenario.url, 'list_sites', {'s1:north', 's1:south'})
+        assert [step.node for step in await inv.steps(app, root)] == ['north', 'south', 'visits']
+        assert await inv.step_run_id(app, root, 'visits', prog.visit_sites) is None
+        survey_program.write_sites(scenario.url, 'north', ('quay', 'mill', 'weir'))
+        survey_program.write_sites(scenario.url, 'south', ('ford', 'lock'))
+        ledger.open_gate(scenario.url, survey_program.SITES_GATE)
+
+        end = await app.wait(root, max_wait=END_BOUND)
+        visits = await child_run(app, root, 'visits', prog.visit_sites, what='the run of the child graph visits')
+        # guarantee: W1
+        assert [step.node for step in await inv.steps(app, visits)] == ['visit_quay', 'visit_mill', 'visit_weir', 'report'], (
+            f'the nodes of the child graph: {await inv.steps(app, visits)}'
+        )
+        assert isinstance(end, horsies.Completed), end
+        # guarantee: W1
+        assert end.value.sites == ('ford', 'lock'), end.value
+        sites = {'s1:quay', 's1:mill', 's1:weir'}
+        inv.check_effects_once(scenario.url, {'visit_site': sites, 'file_report': {'s1'}})
+        inv.check_body_starts(
+            scenario.url,
+            {('list_sites', 's1:north'): 1, ('list_sites', 's1:south'): 1, ('file_report', 's1'): 1,
+             **{('visit_site', site): 1 for site in sites}},
+        )
+
+        # The lineage that the child function and its step read: the parent is the level above, the root the start of the survey.
+        report = await child_run(app, visits, 'report', prog.report_sites, what='the run of the child function report')
+        position = {step.node: step.number for step in (*await inv.steps(app, root), *await inv.steps(app, visits))}
+        parents = [
+            horsies.SentByRun(run=root.id, step=position['visits']),
+            horsies.SentByRun(run=visits.id, step=position['report']),
+            horsies.SentByRun(run=report.id, step=1),
+        ]
+        started_by = horsies.SentByRun(run=opener.run.id, step=None)
+        await inv.check_origin(app, root, started_by)
+        read_by = end.value.read_by[1:]
+        assert [read.origin for read in read_by] == [repr(parent) for parent in parents[1:]], end.value.read_by
+        # guarantee: W11
+        assert [read.root_origin for read in read_by] == [repr(started_by)] * len(read_by), (
+            f'the root origins that the child function and its step read: {end.value.read_by}'
+        )
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_no_stuck_run(app)
+
+
+@dataclass(frozen=True)
+class CrewRuns:
+    """A run of `gather_crews` and its child runs, by crew."""
+
+    parent: horsies.DurableRunRef[nested_waits.Crews, nested_waits.CrewsDone, Any]
+    members: dict[str, horsies.AnyWorkflowRunRef]
+
+
+async def _start_crews(
+    app: horsies.AsyncHorsies, url: str, prog: nested_waits.Program, names: tuple[str, ...]
+) -> CrewRuns:
+    """Start `gather_crews`; give its runs once each body stands at the gate of its crew and all the waits are open."""
+    started = await when_range_open(lambda: app.start(prog.gather_crews, nested_waits.Crews(names=names)))
+    assert isinstance(started, horsies.Started), started
+    await wait_body_keys(
+        url, 'work', {nested_waits.shift_key(name, n) for name in names for n in range(nested_waits.WORKERS_PER_CREW)}
+    )
+    members: dict[str, horsies.AnyWorkflowRunRef] = {}
+    for number, name in enumerate(names, start=1):
+        members[name] = await child_run(app, started.run, number, prog.gather_crew, what=f'the run of crew {name}')
+
+    async def all_wait() -> bool | None:
+        for run in (started.run, *members.values()):
+            if not await suspended_in_step_of_kind(app, run, horsies.StepKind.WAIT_FOR_ALL):
+                return None
+        return True
+
+    await wait_until(all_wait, bound=STEP_BOUND, what=f'the waits of {names} open')
+    return CrewRuns(parent=started.run, members=members)
+
+
+def _succeeded(record: list[horsies.WorkflowRunEvent], kind: horsies.StepKind) -> list[int]:
+    """The positions in the record of a run at which a step of `kind` succeeded."""
+    return [
+        position for position, event in enumerate(record)
+        if isinstance(event, horsies.StepRecordedEvent) and event.kind is kind
+        and event.state is horsies.StepStateCode.SUCCEEDED
+    ]
+
+
+async def _check_waits_resolved_from_below(app: horsies.AsyncHorsies, runs: CrewRuns) -> None:
+    """In the record of each member run, its wait resolved before the run ended; in the record of the parent, the steps
+    of all member runs ended before its wait resolved."""
+    for name, member in runs.members.items():
+        record = [event for _, event in await inv.history(app, member)]
+        [resolved] = _succeeded(record, horsies.StepKind.WAIT_FOR_ALL)
+        [ended] = [position for position, event in enumerate(record) if isinstance(event, horsies.WorkflowRunEndedEvent)]
+        # guarantee: D15p
+        assert resolved < ended, f'{name}: its run ended before its wait resolved: {record}'
+    record = [event for _, event in await inv.history(app, runs.parent)]
+    [resolved] = _succeeded(record, horsies.StepKind.WAIT_FOR_ALL)
+    ended_members = _succeeded(record, horsies.StepKind.CHILD)
+    # guarantee: D15p
+    assert len(ended_members) == len(runs.members) and max(ended_members) < resolved, (
+        f'the wait of the parent resolved before its member runs ended: {record}'
+    )
+
+    # The recorded times agree with that order.
+    [wait] = [step for step in await inv.steps(app, runs.parent) if step.kind is horsies.StepKind.WAIT_FOR_ALL]
+    assert isinstance(wait, horsies.StepEnded), wait
+    for name, member in runs.members.items():
+        [ended_at] = [at for at, event in await inv.history(app, member) if isinstance(event, horsies.WorkflowRunEndedEvent)]
+        # guarantee: D15p
+        assert wait.ended_at >= ended_at, (
+            f'{name}: its run ended at {ended_at}, after the recorded end of the wait of its parent, {wait.ended_at}'
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_cmp_02_a_wait_resolves_only_after_the_waits_of_its_member_runs(scenario: Scenario) -> None:
+    """Two child runs are the members of the wait of their parent, and each waits for its own steps. While the wait of
+    one child is open, the end of the other child does not resolve the wait of the parent. When the members of both
+    inner waits end together, each inner wait still resolves before the outer one."""
+    prog = nested_waits.program()
+    url = scenario.url
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.nested_waits:app_shared_async', name='w1')
+    workers = tuple(range(nested_waits.WORKERS_PER_CREW))
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+
+        # The crew `early` ends while the wait of the crew `late` is open.
+        apart = await _start_crews(app, url, prog, ('early', 'late'))
+        ledger.open_gate(url, nested_waits.crew_gate('early'))
+
+        async def steps_with_early_ended() -> list[horsies.StepFacts] | None:
+            steps = await inv.steps(app, apart.parent)
+            return steps if isinstance(steps[0], horsies.StepEnded) else None
+
+        steps = await wait_until(steps_with_early_ended, bound=STEP_BOUND, what='the parent took the end of the crew early')
+        inner = [s for s in await inv.steps(app, apart.members['late']) if s.kind is horsies.StepKind.WAIT_FOR_ALL]
+        assert [type(wait) for wait in inner] == [horsies.StepOpen], inner
+        # guarantee: D15p
+        assert [type(s) for s in steps if s.kind is horsies.StepKind.WAIT_FOR_ALL] == [horsies.StepOpen], (
+            f'the wait of the parent while the wait of its member run is open: {steps}'
+        )
+        ledger.open_gate(url, nested_waits.crew_gate('late'))
+        end = await app.wait(apart.parent, max_wait=END_BOUND)
+        crews = tuple(nested_waits.CrewDone(name=name, workers=workers) for name in ('early', 'late'))
+        assert end == horsies.Completed(nested_waits.CrewsDone(crews=crews)), end
+        await _check_waits_resolved_from_below(app, apart)
+
+        # Every member of both inner waits ends in one window.
+        together = await _start_crews(app, url, prog, ('left', 'right'))
+        for name in ('left', 'right'):
+            ledger.open_gate(url, nested_waits.crew_gate(name))
+        end = await app.wait(together.parent, max_wait=END_BOUND)
+        crews = tuple(nested_waits.CrewDone(name=name, workers=workers) for name in ('left', 'right'))
+        assert end == horsies.Completed(nested_waits.CrewsDone(crews=crews)), end
+        await _check_waits_resolved_from_below(app, together)
+        inv.check_effects_once(
+            url, {'work': {nested_waits.shift_key(name, n) for name in ('early', 'late', 'left', 'right') for n in workers}}
+        )
         await inv.check_no_stuck_run(app)

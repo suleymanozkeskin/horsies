@@ -215,6 +215,10 @@ pub fn blocker_call(value: ClaimIn) -> TaskCall<ClaimIn, StepDone, NoError> {
     async_program::Blocker::call(value)
 }
 
+pub fn step_call(value: ClaimIn) -> TaskCall<ClaimIn, StepDone, NoError> {
+    async_program::Step::call(value)
+}
+
 pub fn parked_call(value: ClaimIn) -> DurableFunctionCall<ClaimIn, StepDone, NoError> {
     async_program::parked_call(value)
 }

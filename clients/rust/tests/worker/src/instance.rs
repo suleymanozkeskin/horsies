@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use horsies::{
-    Cap, Cluster, Config, Database, IsolatedProcesses, Queue, Scheduler, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker, WorkflowPolicy,
+    AppDatabase, Cap, Cluster, Config, Database, IsolatedProcesses, Queue, RelayWake, Scheduler,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
+    WorkflowPolicy,
 };
 use horsies_test_support::database::url_with_query_parameter;
 
@@ -13,6 +14,15 @@ pub const DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_DATABASE_URL";
 
 /// The session database URL of the worker binary (optional).
 pub const SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_SESSION_DATABASE_URL";
+
+/// The URL of the app database whose outbox the worker relays (optional). The relay listens.
+pub const APP_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_APP_DATABASE_URL";
+
+/// The URL that the relay of the app database listens on (optional; unset: the URL of the app database).
+pub const APP_SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_APP_SESSION_DATABASE_URL";
+
+/// The name of the app database of [`APP_DATABASE_URL_ENV`].
+pub const APP_DATABASE_NAME: &str = "e2e_app";
 
 /// The instance of the worker binary: [`Instance::name`].
 pub const INSTANCE_ENV: &str = "HORSIES_RUST_E2E_INSTANCE";
@@ -157,9 +167,13 @@ impl Instance {
             | Self::QueuePriorityOutOfBound
             | Self::DefinitionProblems => {}
         }
-        Config::new(Self::base_database(connection))
+        let config = Config::new(Self::base_database(connection))
             .worker(worker)
-            .telemetry(telemetry_from_env())
+            .telemetry(telemetry_from_env());
+        match app_database_from_env() {
+            Some(app_database) => config.app_database(app_database),
+            None => config,
+        }
     }
 
     pub fn scheduler_config(self, connection: &Connection) -> Config {
@@ -168,6 +182,17 @@ impl Instance {
             .worker(worker)
             .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))
     }
+}
+
+/// The app database of the worker from the environment of the test process, or none.
+fn app_database_from_env() -> Option<AppDatabase> {
+    let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let url = read(APP_DATABASE_URL_ENV)?;
+    let relay_wake = match read(APP_SESSION_DATABASE_URL_ENV) {
+        Some(session_url) => RelayWake::ListenOnSessionUrl(session_url),
+        None => RelayWake::ListenOnDatabaseUrl,
+    };
+    Some(AppDatabase::new(APP_DATABASE_NAME, url, relay_wake))
 }
 
 /// The telemetry of the worker from the environment of the test process.

@@ -9,6 +9,7 @@ from typing import Final
 import pytest
 
 import horsies
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -57,6 +58,7 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
     worker = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         worker_id = await live_worker_id(app, worker.pid)
+        feed_start = await watch_feed(app, 'flt06')
         neighbour = await start_run(app, prog.neighbour, Label(label=NEIGHBOUR_LABEL))
         await wait_body_starts(scenario.url, 'neighbour', NEIGHBOUR_LABEL, 1)  # its wake-up stands in its child process
         poison = await start_run(app, prog.poison, Label(label=POISON_LABEL))
@@ -85,6 +87,19 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
         for wake_up in wake_ups:
             assert wake_up.worker == worker_id and wake_up.exit_kind is horsies.ChildProcessExitKind.OS_SIGNAL, wake_up
             assert wake_up.exit_value == SIGKILL_NUMBER, wake_up
+        incidents = [e for e in await feed_since(app, 'flt06', feed_start) if isinstance(e, horsies.ChildProcessIncidentEvent)]
+        suspected = [
+            (e.worker, e.execution_mode, e.exit_value, sorted(run.to_text() for group in e.suspects for run in group.runs))
+            for e in incidents
+            if not isinstance(e.suspects, horsies.DroppedByRetention)
+        ]
+        # An incident is the death of a shared child process with two or more occupants and no certain culprit. Here that is
+        # the first crash on a shared seat, with the neighbour in the same child; after it the poison wake-up runs alone.
+        both = sorted([poison.id.to_text(), neighbour.id.to_text()])
+        shared_kind = horsies.ExecutionKind(mode.value.upper())
+        expected = [] if mode is Mode.ISOLATED else [(worker_id, shared_kind, SIGKILL_NUMBER, both)]
+        # guarantee: E11p
+        assert suspected == expected, f'feed child process incidents: {incidents}'
         quarantines = inv.events_of(poison_events, horsies.WorkflowRunQuarantinedEvent)
         assert [(q.reason, q.quarantine_id) for q in quarantines] == [(held.reason, held.id)], quarantines
         # On an isolated seat the child process is the wake-up's own, so no end is an uncertain loss.
@@ -131,6 +146,10 @@ async def test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash
         await inv.check_end_reads(app, poison, horsies.RunEndKind.CANCELLED, cancelled_by_operator, subject='poison')
         causes = await inv.state_causes(app, poison)
         assert horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL in causes, causes
+        # The cancel, the end of the run and the later records leave each record of the crashed wake-ups as it was read.
+        final_wake_ups = inv.events_of(await inv.history(app, poison), horsies.WakeUpEndedEvent)
+        # guarantee: D58p
+        assert final_wake_ups[: len(wake_ups)] == wake_ups, (wake_ups, final_wake_ups)
 
         # effects_once, bodies_bounded: the poison step applied nothing and started once per crashed wake-up; the
         # neighbour applied its inline effect and its queued step once each.

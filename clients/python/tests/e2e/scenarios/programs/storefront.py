@@ -6,8 +6,9 @@ function `cart_session` waits for one `GoSignal` of its cart and returns its not
 effect `email`. Every body writes its ledger effect under the cart id.
 
 `program()` builds the definitions once. `app_poll` is the worker app whose relay of the `sales` app database polls
-every 200 ms; `app_listen` is the worker app whose relay listens on the database URL. Both read the app database URL
-from `HORSIES_APP_DATABASE_URL` and the horsies database URL from `DATABASE_URL`.
+every 200 ms; `app_listen` is the worker app whose relay listens on the database URL; `app_listen_on_session_url` is the
+worker app whose relay listens on the URL in `HORSIES_APP_DATABASE_SESSION_URL`. Each reads the app database URL from
+`HORSIES_APP_DATABASE_URL` and the horsies database URL from `DATABASE_URL`.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ SESSION_WINDOW: Final = timedelta(minutes=5)
 """The bound of the signal wait of a cart session: far above the scenario, so only its signal ends the wait."""
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 APP_DATABASE_URL_VARIABLE: Final = 'HORSIES_APP_DATABASE_URL'
+SESSION_URL_VARIABLE: Final = 'HORSIES_APP_DATABASE_SESSION_URL'
 POLL_EVERY: Final = timedelta(milliseconds=200)
 """The poll interval of the `app_poll` worker profile."""
 
@@ -152,4 +154,7 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
         return _app('txn02-poll', horsies.RelayWake.poll(POLL_EVERY))
     if name == 'app_listen':
         return _app('txn02-listen', horsies.RelayWake.listen_on_database_url())
+    if name == 'app_listen_on_session_url':
+        session_url = environment.required_variable(SESSION_URL_VARIABLE)
+        return _app('txn02-listen-session', horsies.RelayWake.listen_on_session_url(session_url))
     raise AttributeError(name)

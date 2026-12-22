@@ -41,8 +41,13 @@ import {
   type WorkerProfileOptions,
   scenarioDefinitions,
 } from "./common.ts";
+import { stopRequested } from "./gated.ts";
 
 export const DIGEST_GATE = "digest";
+
+/** The day whose email bodies stand at the gate `EMAIL3_GATE` before their effect, so a sent run is open at the end. */
+export const HELD_EMAIL_DAY = "email3_held";
+export const EMAIL3_GATE = "email3";
 export const SEATS_PER_SHARED_PROCESS = 8;
 export const ISOLATED_PROCESSES = 4;
 export const WAIT_PROBE = Duration.seconds(1);
@@ -262,10 +267,28 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
   });
 
-  const sendEmailBody = implement(
-    sendEmail,
-    effectBody<EmailIn, Emailed>("email", emailKey, (value) => ({ day: value.day, number: value.number })),
-  );
+  const sendEmailBody = implement(sendEmail, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+    const key = emailKey(value);
+
+    await ledger.recordStart("email", key, facts);
+
+    if (value.day === HELD_EMAIL_DAY) {
+      const closed = await ledger.waitGate(EMAIL3_GATE);
+
+      if (closed !== undefined) {
+        throw new Error(`email ${key}: gate ${closed.gate} did not open`);
+      }
+
+      const stop = stopRequested(attempt) ? "stop" : "none";
+
+      await ledger.applyEffect("email3_stop", `${value.day}|${stop}`, facts);
+    }
+
+    await ledger.applyEffect("email", key, facts);
+
+    return ok({ day: value.day, number: value.number });
+  });
 
   const cleanupStepBody = implement(
     cleanupStep,

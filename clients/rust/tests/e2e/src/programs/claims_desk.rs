@@ -199,13 +199,173 @@ macro_rules! async_program {
                 }
             }
 
+            gated_claim_task!(
+                WatchTask,
+                "ctl05_watch_task",
+                "watch_task",
+                $execution,
+                $cooperative
+            );
+
+            pub struct InlineAssess;
+
+            #[horsies::task]
+            impl Task for InlineAssess {
+                const NAME: &'static str = "ctl05_inline_assess";
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    // An isolated task never runs inline (check code
+                    // INLINE_STEP_ISOLATION_REFUSED): shared in every module.
+                    TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+                }
+
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
+                    start_only("inline_assess", &value.label, &attempt).await;
+                    let gate = gate_name("inline_assess", &value.label);
+                    match ledger::wait_gate_or_stop(&gate, || $cooperative && stopped(&attempt))
+                        .await
+                    {
+                        Ok(StoppableGateAnswer::Open) => {}
+                        Ok(StoppableGateAnswer::Stopped(_)) => {
+                            return Ok(Done {
+                                stage: "inline_assess".to_owned(),
+                                label: value.label,
+                            });
+                        }
+                        Ok(StoppableGateAnswer::TimedOut(closed)) => {
+                            panic!("inline_assess {}: gate {closed:?} timed out", value.label)
+                        }
+                        Err(error) => {
+                            panic!("inline_assess {}: {error}", value.label)
+                        }
+                    }
+                    apply("inline_assess", &value.label, &attempt).await;
+                    Ok(Done {
+                        stage: "inline_assess".to_owned(),
+                        label: value.label,
+                    })
+                }
+            }
+
+            pub struct IdleWait;
+
+            #[horsies::workflow]
+            impl DurableFunction for IdleWait {
+                const NAME: &'static str = "ctl05_idle_wait";
+                const VERSION: u16 = 1;
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, RunDeadline::NoDeadline).signal(EVIDENCE)
+                }
+
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
+                    match ctx
+                        .wait_first((EVIDENCE.arrival_matching(&value.label),), EVIDENCE_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(_) => Ok(Done {
+                            stage: "idle".to_owned(),
+                            label: value.label,
+                        }),
+                        FirstOf1::TimeReached(_) => {
+                            panic!("{}: no Evidence within the bound", value.label)
+                        }
+                    }
+                }
+            }
+
+            pub struct Watch;
+
+            #[horsies::workflow]
+            impl DurableFunction for Watch {
+                const NAME: &'static str = "ctl05_watch";
+                const VERSION: u16 = 1;
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, RunDeadline::NoDeadline)
+                        .waits_on(WatchTask::definition())
+                }
+
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
+                    let sent = match ctx.send(WatchTask::call(value.clone())).await {
+                        Ok(sent) => sent,
+                        Err(reason) => panic!("{}: send watch_task {reason:?}", value.label),
+                    };
+                    match ctx
+                        .wait_first((horsies::ChangeOf::end(&sent.run),), EVIDENCE_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(_) => Ok(Done {
+                            stage: "watch_task".to_owned(),
+                            label: value.label,
+                        }),
+                        FirstOf1::TimeReached(_) => {
+                            panic!("{}: watch wait timed out", value.label)
+                        }
+                    }
+                }
+            }
+
+            pub struct InlineThenSettle;
+
+            #[horsies::workflow]
+            impl DurableFunction for InlineThenSettle {
+                const NAME: &'static str = "ctl05_inline_then_settle";
+                const VERSION: u16 = 1;
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, RunDeadline::NoDeadline)
+                }
+
+                async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
+                    let _ = ctx
+                        .run_inline_step(InlineAssess::inline_call(value.clone()))
+                        .await?;
+                    match ctx.run_step(Settle::call(value)).await {
+                        Ok(done) => Ok(done),
+                        Err(failure) => Err(failure.into()),
+                    }
+                }
+            }
+
             pub fn definitions() -> Definitions {
                 Definitions::new()
                     .task::<Assess>()
                     .task::<VerifyStep>()
                     .task::<Settle>()
+                    .task::<WatchTask>()
+                    .task::<InlineAssess>()
                     .durable_function::<Verify>()
                     .durable_function::<Claim>()
+                    .durable_function::<IdleWait>()
+                    .durable_function::<Watch>()
+                    .durable_function::<InlineThenSettle>()
+            }
+
+            pub fn idle_wait_call(input: Label) -> DurableFunctionCall<Label, Done, NoError> {
+                IdleWait::call(input)
+            }
+
+            pub fn watch_call(input: Label) -> DurableFunctionCall<Label, Done, NoError> {
+                Watch::call(input)
+            }
+
+            pub fn inline_then_settle_call(
+                input: Label,
+            ) -> DurableFunctionCall<Label, Done, NoError> {
+                InlineThenSettle::call(input)
             }
 
             pub fn claim_call(input: ClaimIn) -> DurableFunctionCall<ClaimIn, Settled, NoError> {
@@ -405,6 +565,18 @@ pub fn claim_call(
 pub type ClaimRef = DurableRunRef<ClaimIn, Settled, NoError>;
 pub type VerifyRef = DurableRunRef<Label, Done, NoError>;
 pub type TaskRef = TaskRunRef<Label, Done, NoError>;
+
+pub fn idle_wait_call(input: Label) -> DurableFunctionCall<Label, Done, NoError> {
+    shared_async::idle_wait_call(input)
+}
+
+pub fn watch_call(input: Label) -> DurableFunctionCall<Label, Done, NoError> {
+    shared_async::watch_call(input)
+}
+
+pub fn inline_then_settle_call(input: Label) -> DurableFunctionCall<Label, Done, NoError> {
+    shared_async::inline_then_settle_call(input)
+}
 
 pub fn claim_ref(id: horsies::WorkflowRunId) -> ClaimRef {
     isolated::Claim::ref_of(id)
