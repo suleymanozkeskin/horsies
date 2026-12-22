@@ -837,7 +837,8 @@ async fn a_held_statement_past_the_bounds_of_the_store_has_its_first_send() {
 }
 
 /// A held statement has the rule of an attempt end: a send that waited in the
-/// database until it was cancelled starts the self-stop time again.
+/// database until it was cancelled starts the self-stop time again. The self-stop
+/// time is the shortest one that a worker takes, 2 s.
 #[tokio::test]
 async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until_it_applies() {
     let mut waits = Vec::new();
@@ -851,7 +852,7 @@ async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until
             },
         }));
     }
-    let self_stop_after = END_RESEND_FIRST_WAIT * 2;
+    let self_stop_after = Duration::from_secs(2);
     let state = liveness();
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), self_stop_after);
     let subject = EndSubject::WakeUp(Uuid::new_v4());

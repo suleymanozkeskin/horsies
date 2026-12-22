@@ -419,7 +419,8 @@ async fn check_live_removed_awaited_signal() {
         &[],
     )
     .await;
-    assert_only_the_run_waits_for_a_worker(&kept);
+    // The run waits an hour for its signal, so no worker has to serve it now.
+    assert!(kept.is_empty(), "{kept:?}");
     let without_signal = [
         ("wf.main", &[][..]),
         ("wf.child", &[][..]),

@@ -631,7 +631,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     );
     assert_eq!(
         counter_of(&watched, MetricId::EndPathHeldEndsRefused),
-        vec![(texts(&["bytes"]), 1)]
+        vec![(Vec::new(), 1)]
     );
     assert_eq!(
         counter_of(&watched, MetricId::EndPathSpanEnded),

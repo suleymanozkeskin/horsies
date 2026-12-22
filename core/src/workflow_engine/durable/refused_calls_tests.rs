@@ -451,11 +451,12 @@ fn commands_with_a_refused_argument() -> Vec<Refused> {
 /// calls only.
 #[tokio::test]
 async fn a_refusal_that_is_an_answer_is_the_same_at_the_replay_and_the_run_completes() {
-    let fx = DurableFixture::new().await;
     let calls = signals_with_a_refused_argument()
         .into_iter()
         .chain(commands_with_a_refused_argument());
     for refused in calls {
+        // The clock of the database moves on, so each round has a database of its own.
+        let fx = DurableFixture::new().await;
         let call = refused.name.text();
         let run = fx.start_parent(b"{}").await;
         let answers = Arc::new(Mutex::new(Vec::new()));
