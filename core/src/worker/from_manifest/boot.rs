@@ -89,7 +89,9 @@ use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
-use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
+use crate::worker::profile_fit::{
+    log_connection_fit_at_boot, log_isolated_retries_at_boot, log_memory_fit_at_boot,
+};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
@@ -795,6 +797,8 @@ pub(super) async fn boot_worker(
     let plan = plan_of(&start.manifest, &start.definitions, &start.served_app)?;
     log_boot_step(BootStep::MemoryFit);
     let _memory = log_memory_fit_at_boot(&plan.selected);
+    let _isolated_retries =
+        log_isolated_retries_at_boot(&plan.selected, &plan.served, &start.definitions.tasks);
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,

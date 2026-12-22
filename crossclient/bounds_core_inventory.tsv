@@ -771,8 +771,8 @@ core/src/worker/executor/wake_up_host.rs	87	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
 core/src/worker/executor/wake_up_host.rs	88	PHASE_HORSIES_DB_CALL	u8	3	no
 core/src/worker/executor/wake_up_host.rs	89	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	28	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
-core/src/worker/from_manifest/boot.rs	115	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
-core/src/worker/from_manifest/boot.rs	118	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
+core/src/worker/from_manifest/boot.rs	117	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
+core/src/worker/from_manifest/boot.rs	120	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no
@@ -788,6 +788,7 @@ core/src/worker/probation.rs	47	MIN_INCIDENT_SUSPECTS	usize	2	no
 core/src/worker/probation.rs	50	MAX_INCIDENT_SUSPECTS	usize	1_000	no
 core/src/worker/probation.rs	54	MAX_IDS_PER_INCIDENT_GROUP	usize	64	no
 core/src/worker/probes.rs	45	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	no
+core/src/worker/profile_fit.rs	54	TASK_NAMES_LISTED	usize	3	no
 core/src/worker/recovery/failure_log.rs	22	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
 core/src/worker/recovery/retention_ports.rs	44	DAY	Duration	Duration::from_secs(86_400)	no
 core/src/worker/recovery/step.rs	21	RECOVERY_STEP_COUNT	usize	17	no
