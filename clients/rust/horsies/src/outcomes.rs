@@ -1125,9 +1125,8 @@ pub enum StateWaitAnswer<V> {
     NoChangeYet { state: WorkflowRunStateCode },
 }
 
-/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
-/// within `max_wait` or a run that ended with none (`state` says which; one answer, as the owner kept on
-/// 2026-12-11).
+/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or one answer for two
+/// cases: no newer value came within `max_wait`, or the run ended with none. `state` says which.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a published wait answers Seen or NoNewValueYet"]
 pub enum PublishedWaitAnswer<V, S> {

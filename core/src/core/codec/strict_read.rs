@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     /// What Python 0.7's `loads_json` does with a text, and what the core
-    /// does. They differ only where the owner decided (duplicate keys).
+    /// does. They differ only for a text with a key twice in one object.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Expected {
         Accept,

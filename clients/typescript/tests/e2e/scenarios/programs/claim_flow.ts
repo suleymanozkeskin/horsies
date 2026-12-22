@@ -119,6 +119,7 @@ export function program(mode: Mode, build: number): Program {
   });
 
   const assessChanged = build === OUTPUT_CHANGED_BUILD;
+
   const assess = defineTask({
     name: "ver02_assess",
     input: h.object({ claimId: h.string(), rules: h.string() }),
