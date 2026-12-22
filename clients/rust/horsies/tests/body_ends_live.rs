@@ -1454,10 +1454,15 @@ fn worker_config(url: String, crew: Crew) -> Config {
     let shared_async = SharedAsyncProcesses::new(shared(SeatKind::SharedAsync));
     let shared_thread = SharedThreadProcesses::new(shared(SeatKind::SharedThread));
     let isolated = IsolatedProcesses::new(setting(crew.children(SeatKind::Isolated)));
+    // A wake-up that lingers can end a cancelled run itself. With no linger, each suspend ends its wake-up.
+    let linger = match crew {
+        Crew::ForAllCases | Crew::ForADrain | Crew::OfTwoSeats => Duration::ZERO,
+        Crew::WithFreeSeats => Duration::from_secs(1),
+    };
     let policy = WorkflowPolicy::new(3)
         .wake_up_time_limit(WAKE_UP_TIME_LIMIT)
         .wake_up_time_slice(WAKE_UP_TIME_SLICE)
-        .linger(Duration::from_secs(1));
+        .linger(linger);
     Config::new(Database::new(url)).worker(
         Worker::new("body_ends")
             .shared_async(shared_async.database_step_connections(1))

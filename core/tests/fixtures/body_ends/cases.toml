@@ -58,7 +58,8 @@
 # then    NOTHING;
 #         RETRY                 attempt 2 returns;
 #         NEXT_WAKE_UP          the run goes on in another wake-up and completes;
-#         NEXT_WAKE_UP_WITH_NO_BODY  another wake-up runs no code of the function and ends the run: CANCELLED;
+#         NEXT_WAKE_UP_WITH_NO_BODY  another wake-up runs no code of the function and ends the run: CANCELLED. It runs on
+#                               a worker with no linger: a wake-up that lingers ends the run itself, after the body too;
 #         SAME_WAKE_UP          the wake-up keeps its claim and its seat, runs the body again and completes the run, so
 #                               `end` is the one end of both bodies. It does this only while its time slice has time left:
 #                               the slice of the suite is longer than a body goes on for a time. And only while no other

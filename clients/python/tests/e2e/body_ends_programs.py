@@ -902,7 +902,7 @@ def crews_of(case: Case) -> tuple[Crew, ...]:
     is_durable = case.body in (BodyKind.DURABLE_BODY, BodyKind.BLOCKING_DURABLE_BODY)
     if case.stop is Stop.WAKE_UP_TIME_LIMIT or (is_durable and case.does is Does.NEVER_ENDS):
         return (Crew.SHORT_WAKE_UPS,)
-    if case.then is Then.NOTHING:
+    if case.then in (Then.NOTHING, Then.NEXT_WAKE_UP_WITH_NO_BODY):
         return (Crew.ONE_SEAT,)
     return (Crew.MAIN, Crew.ONE_SEAT) if case.does in _LEAVES_WORK and case.then is not Then.SAME_WAKE_UP else (Crew.MAIN,)
 
@@ -1035,8 +1035,11 @@ def idle_in_transaction_timeout_of(crew: Crew) -> str:
 
 def _wake_up_policy(crew: Crew) -> horsies.WorkflowPolicy:
     match crew:
-        case Crew.MAIN | Crew.ONE_SEAT | Crew.TWO_SEATS:
+        case Crew.MAIN | Crew.TWO_SEATS:
             return horsies.WorkflowPolicy(wake_up_crash_limit=3)
+        case Crew.ONE_SEAT:
+            # A wake-up that lingers can end a cancelled run itself. With no linger, each suspend ends its wake-up.
+            return horsies.WorkflowPolicy(wake_up_crash_limit=3, linger=timedelta(0))
         case Crew.DRAINS:
             return horsies.WorkflowPolicy(wake_up_crash_limit=3, wake_up_time_limit=LONGER_THAN_THE_SUITE)
         case Crew.SHORT_WAKE_UPS:
