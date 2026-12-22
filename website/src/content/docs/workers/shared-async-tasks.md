@@ -42,20 +42,23 @@ The coroutines of one child share one process, one event loop and one memory. On
 
 - A body must not block the event loop. Use `await` for I/O, or make the task a `def` task.
 - A `def` body in an `async` function (`time.sleep`, a blocking client) blocks the loop.
-- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child.
+- The loop of a child that does not turn for 5 seconds is blocked. The worker kills the child. The run that holds the loop ends `TASK_BLOCKED_EVENT_LOOP`, also when an asyncio task that its body started holds it. The runs beside it end `NEIGHBOUR_BLOCKED_LOOP`.
+- `sys.exit()` in a body is an exception of that body: only its attempt ends, with `UNHANDLED_EXCEPTION`. `os._exit()` ends the child and every run in it.
 - The codes that the runs of a killed child get are in [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
 
 ## The Timeout
 
 `timeout` is the longest time of one attempt (1 second to 49.7 days). When an attempt passes it:
 
-1. The worker cancels the coroutine: `asyncio.CancelledError` is raised at its current `await`.
-2. A coroutine that has not ended `cancel_grace` after that (default 5 s) gets a second cancel.
-3. The attempt ends `TASK_TIMEOUT`.
+1. `attempt.stop_request()` gives `StopRequested` with the cause `TIMEOUT_PASSED`. The coroutine goes on, so the body can close what it opened. The attempt ends `TASK_TIMEOUT`, whatever the body returns now.
+2. A coroutine that has not ended `cancel_grace` after that (default 5 s) is cancelled: `asyncio.CancelledError` is raised at its current `await`. A coroutine that catches it and goes on is cancelled two more times, 0.1 s apart. The child takes no new run, and a new child replaces it.
+3. A coroutine that goes on after the last cancel is stuck. The worker kills the child when its other runs have ended, and after `max_drain_time` at the latest. The attempt ends `TASK_STUCK`.
 
-A body that sleeps 5 s, with `timeout` 2 s and `cancel_grace` 1 s, that catches the first cancel and goes on, ends `TASK_TIMEOUT` about 3 s after its begin (`timeout` plus `cancel_grace`). A body that does not catch the cancel ends at the first cancel. A child that still holds a run that does not end after the second cancel is killed; the codes of its runs follow [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
+With `timeout` 2 s and `cancel_grace` 1 s, a body that sleeps 5 s is cancelled 3 s after its begin and ends `TASK_TIMEOUT`. The codes of the other runs of a killed child are in [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
 
-A stop request that comes from outside the attempt (an operator cancel, or the end of the workflow run that owns the run) is visible to the body as `attempt.stop_request()`. `cancel_grace` is the time between that request and the cancel of the coroutine.
+An operator cancel, and the end of the workflow run that owns the run, reach the body in the same way: first `attempt.stop_request()`, then, after `cancel_grace`, the cancel of the coroutine.
+
+An attempt ends when its coroutine and the work that it started have ended: the asyncio tasks that it created, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). A thread cannot be cancelled. A call that still runs after the last cancel makes the attempt stuck, so a retry never starts beside the call. A thread or an executor that the body makes itself is not part of the attempt.
 
 ## Connections
 

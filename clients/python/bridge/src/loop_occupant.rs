@@ -1,0 +1,327 @@
+//! Whose code runs on the event loop of a child: the run of a task, or the
+//! wake-up of a workflow run.
+//!
+//! The bridge marks the context (`contextvars`) of each coroutine that it
+//! starts for one of them with its [`LoopOccupant`]. An asyncio task copies
+//! the context of the code that creates it, so each task that the coroutine
+//! starts, and each task that such a task starts, carries the mark. It has
+//! three readers:
+//!
+//! - The task factory of the loop of a child
+//!   (`horsies/core/worker/child_loop.py`): each step of a marked task holds
+//!   the loop for the occupant, as each step of the first coroutine does
+//!   ([`LoopOccupant::steps_of`]). So the core names the occupant that blocks
+//!   the loop.
+//! - The default executor of that loop: a call that the body of a shared async
+//!   task makes there is work of its run ([`LoopOccupant::hold_call`]).
+//! - [`RunTasks::adopt_alive`]: the asyncio tasks that a body left are the
+//!   live tasks that carry the mark of its run.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::cell::Cell;
+use std::sync::{Arc, Weak};
+
+use horsies_core::host::HostLoop;
+use pyo3::prelude::*;
+use pyo3::pyclass::{PyTraverseError, PyVisit};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyString, PyTuple, PyType};
+use uuid::Uuid;
+
+use crate::run_tasks::RunTasks;
+
+/// The context variable that marks a context with its [`LoopOccupant`]. One
+/// variable serves every occupant.
+static OCCUPANT_OF_CONTEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+
+fn occupant_of_context(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    Ok(OCCUPANT_OF_CONTEXT
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            Ok(py
+                .import("contextvars")?
+                .getattr("ContextVar")?
+                .call1(("horsies_loop_occupant",))?
+                .unbind())
+        })?
+        .bind(py))
+}
+
+/// Mark `context` (a `contextvars.Context` that has not run yet) as the one of
+/// `occupant`. Effects: one variable set in `context`.
+pub(crate) fn mark_context(
+    context: &Bound<'_, PyAny>,
+    occupant: &Bound<'_, LoopOccupant>,
+) -> PyResult<()> {
+    let setter = occupant_of_context(context.py())?.getattr("set")?;
+    context.call_method1("run", (setter, occupant))?;
+    Ok(())
+}
+
+/// The occupant whose code runs in `context`, or in the current context
+/// without one. `None` for code of no occupant: the child itself, its start
+/// hook, or a body outside a child. Pure read.
+#[pyfunction]
+#[pyo3(signature = (context=None))]
+pub fn loop_occupant<'py>(
+    py: Python<'py>,
+    context: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Option<Bound<'py, LoopOccupant>>> {
+    let variable = occupant_of_context(py)?;
+    let found = match context {
+        Some(context) => context.call_method1("get", (variable,))?,
+        None => variable.call_method1("get", (py.None(),))?,
+    };
+    match found.is_none() {
+        true => Ok(None),
+        false => Ok(Some(found.cast_into::<LoopOccupant>()?)),
+    }
+}
+
+/// Whether the core watches the `asyncio` event loop of the host.
+#[derive(Clone, Default)]
+pub(crate) enum LoopWatch {
+    /// The core watches the loop: each step of a coroutine marks its occupant
+    /// as the holder of the loop.
+    Watched(Arc<HostLoop>),
+    /// No watch (a test runtime).
+    #[default]
+    NotWatched,
+}
+
+/// Whom the core names when a step of a coroutine blocks the loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoopHolder {
+    /// The run of the task with this id.
+    Run(Uuid),
+    /// The wake-up of the workflow run with this id: its durable body, and the
+    /// inline steps and database steps that run inside the wake-up.
+    WakeUp(Uuid),
+}
+
+impl LoopHolder {
+    fn hold(self, host_loop: &HostLoop) {
+        match self {
+            Self::Run(task_run_id) => host_loop.hold(task_run_id),
+            Self::WakeUp(workflow_run_id) => host_loop.hold_wake_up(workflow_run_id),
+        }
+    }
+}
+
+/// What a call that an occupant makes in the default executor of the loop is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExecutorCalls {
+    /// Work of its run: the run ends after the call. The body of a shared
+    /// async task.
+    WorkOfTheRun,
+    /// No concern of its run. An isolated run has its process alone, and the
+    /// worker ends the process of a run that does not stop.
+    OutsideTheRun,
+}
+
+/// Whose code a context of the loop runs. The bridge makes one for each
+/// coroutine that it starts for a run or a wake-up.
+#[pyclass(module = "horsies._core", name = "LoopOccupant", frozen)]
+pub struct LoopOccupant {
+    holder: LoopHolder,
+    watch: LoopWatch,
+    executor_calls: ExecutorCalls,
+    /// The work of the run on the loop; no work for a wake-up.
+    run: Weak<RunTasks>,
+}
+
+impl LoopOccupant {
+    /// The body of an async task, held as `holder`, whose work on the loop is
+    /// `run`.
+    pub(crate) fn body_of_task(
+        holder: LoopHolder,
+        watch: LoopWatch,
+        executor_calls: ExecutorCalls,
+        run: Option<&Arc<RunTasks>>,
+    ) -> Self {
+        Self {
+            holder,
+            watch,
+            executor_calls,
+            run: run.map_or_else(Weak::new, Arc::downgrade),
+        }
+    }
+
+    /// The durable body, or a database step, of the wake-up of the workflow
+    /// run `workflow_run_id`.
+    pub(crate) fn code_of_wake_up(workflow_run_id: Uuid, watch: LoopWatch) -> Self {
+        Self {
+            holder: LoopHolder::WakeUp(workflow_run_id),
+            watch,
+            executor_calls: ExecutorCalls::OutsideTheRun,
+            run: Weak::new(),
+        }
+    }
+
+    /// Whether the marked code belongs to `run`. Pure.
+    pub(crate) fn is_of_run(&self, run: &Arc<RunTasks>) -> bool {
+        std::ptr::eq(self.run.as_ptr(), Arc::as_ptr(run))
+    }
+}
+
+#[pymethods]
+impl LoopOccupant {
+    /// `coroutine` as the loop must drive it for the occupant: each step of it
+    /// holds the loop for the occupant. A coroutine that does so already, and
+    /// every coroutine on a loop that the core does not watch, is given back
+    /// as it is.
+    pub(crate) fn steps_of<'py>(
+        &self,
+        coroutine: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let LoopWatch::Watched(host_loop) = &self.watch else {
+            return Ok(coroutine);
+        };
+        if coroutine.is_instance_of::<HeldCoroutine>() {
+            return Ok(coroutine);
+        }
+        let py = coroutine.py();
+        let held = HeldCoroutine {
+            coroutine: coroutine.unbind(),
+            host_loop: Arc::clone(host_loop),
+            holder: self.holder,
+        };
+        Ok(Bound::new(py, held)?.into_any())
+    }
+
+    /// Hold `call`, the `concurrent.futures.Future` of a call that the
+    /// occupant made in the default executor of the loop, as work of its run
+    /// named `name` until the call ended ([`RunTasks::hold_call`]). Holds
+    /// nothing for a call that is no work of a run.
+    fn hold_call(&self, call: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+        match (self.executor_calls, self.run.upgrade()) {
+            (ExecutorCalls::WorkOfTheRun, Some(run)) => run.hold_call(call, name),
+            (ExecutorCalls::WorkOfTheRun, None) | (ExecutorCalls::OutsideTheRun, _) => Ok(()),
+        }
+    }
+}
+
+thread_local! {
+    /// The holder of the innermost [`HeldCoroutine`] step that this thread
+    /// runs now. A step can start another one: a task factory that starts a
+    /// task at once runs its first step inside the step of the creator.
+    static HOLDER_OF_THE_STEP: Cell<Option<LoopHolder>> = const { Cell::new(None) };
+}
+
+/// A coroutine whose every step holds the host loop for one occupant. The loop
+/// of the host runs the steps of all its coroutines on one thread; the core
+/// names the holder of the loop when the loop does not turn.
+///
+/// It takes the place of the coroutine in everything that `asyncio` or a
+/// library does with one. The loop drives it with `send`, `throw` and `close`;
+/// `await` and `yield from` drive it through `__await__`, `__iter__` and
+/// `__next__`, as a task factory does that awaits the coroutine inside one of
+/// its own. Every other member is the member of the coroutine.
+#[pyclass(module = "horsies._core", name = "_HeldCoroutine", frozen, weakref)]
+struct HeldCoroutine {
+    coroutine: Py<PyAny>,
+    host_loop: Arc<HostLoop>,
+    holder: LoopHolder,
+}
+
+impl HeldCoroutine {
+    /// One step of the inner coroutine, held for the occupant. After the step,
+    /// also when it raises, the loop is held by the step around it, if any.
+    fn step<'py>(
+        &self,
+        py: Python<'py>,
+        method: &str,
+        arguments: Bound<'py, PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let around = HOLDER_OF_THE_STEP.replace(Some(self.holder));
+        self.holder.hold(&self.host_loop);
+        let stepped = self.coroutine.bind(py).call_method1(method, arguments);
+        HOLDER_OF_THE_STEP.set(around);
+        match around {
+            Some(holder) => holder.hold(&self.host_loop),
+            None => self.host_loop.release(),
+        }
+        stepped
+    }
+}
+
+#[pymethods]
+impl HeldCoroutine {
+    fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "send", PyTuple::new(py, [value])?)
+    }
+
+    #[pyo3(signature = (*arguments))]
+    fn throw<'py>(
+        &self,
+        py: Python<'py>,
+        arguments: Bound<'py, PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "throw", arguments)
+    }
+
+    fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "close", PyTuple::empty(py))
+    }
+
+    fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// `send(None)`: `await` and the loop take the next step with it when they
+    /// send no value.
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "send", PyTuple::new(py, [py.None()])?)
+    }
+
+    /// The class of the coroutine, for `inspect.iscoroutine`.
+    #[getter]
+    fn __class__<'py>(&self, py: Python<'py>) -> Bound<'py, PyType> {
+        self.coroutine.bind(py).get_type()
+    }
+
+    #[getter]
+    fn __name__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.coroutine.bind(py).getattr("__name__")
+    }
+
+    #[getter]
+    fn __qualname__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.coroutine.bind(py).getattr("__qualname__")
+    }
+
+    /// The other members of the inner coroutine, such as `cr_frame` and
+    /// `cr_running`: libraries read the state of a task from them, and tools
+    /// read its stack.
+    fn __getattr__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        self.coroutine.bind(py).getattr(name)
+    }
+
+    /// A write goes to the inner coroutine: a library can give it another
+    /// `__name__` and `__qualname__`.
+    fn __setattr__(&self, py: Python<'_>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+        self.coroutine.bind(py).setattr(name, value)
+    }
+
+    fn __repr__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {
+        self.coroutine.bind(py).repr()
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.coroutine)
+    }
+}
+
+#[cfg(test)]
+mod tests;

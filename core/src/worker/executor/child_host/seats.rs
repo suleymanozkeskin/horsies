@@ -1684,8 +1684,8 @@ impl PollWatch {
 
     /// The `loop_blocked` frame of a host loop that has not turned for
     /// `blocked_ms`, not counting the end-path time that the host
-    /// bracketed. The culprit is the run of the held task while that run is
-    /// in flight on a seat; else no run is named.
+    /// bracketed. The culprit is the run of the held task, or the held
+    /// wake-up, while it is in flight on a seat; else none is named.
     pub(super) fn host_loop_frame(&self, blocked_ms: u64, culprit: HostCulprit) -> ChildFrame {
         let culprit = match culprit {
             HostCulprit::Unknown => LoopCulprit::Unknown,
@@ -1696,6 +1696,18 @@ impl PollWatch {
                     WatchedOccupant::Run(_) | WatchedOccupant::WakeUp { .. } => None,
                 })
                 .map_or(LoopCulprit::Unknown, LoopCulprit::Run),
+            HostCulprit::WakeUp(held) => lock_runs(&self.runs)
+                .iter()
+                .find_map(|(dispatch, watched)| match watched.occupant {
+                    WatchedOccupant::WakeUp { workflow_run_id } if workflow_run_id == held => {
+                        Some(LoopCulprit::WakeUp {
+                            dispatch: *dispatch,
+                            workflow_run_id,
+                        })
+                    }
+                    WatchedOccupant::Run(_) | WatchedOccupant::WakeUp { .. } => None,
+                })
+                .unwrap_or(LoopCulprit::Unknown),
         };
         ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit,
@@ -2281,8 +2293,8 @@ impl RunGate {
     /// first; the deadline now loses its step ([`Self::fire_deadline`]), and
     /// a stop moves the gate to an end-path stop. `AlreadyStopped`: the
     /// deadline or a stop came first, and its frame is queued. A second call
-    /// answers `Latched` while the end path runs, and the stop that ended it
-    /// after a stop.
+    /// answers `Latched` while the end path runs and after the run recorded
+    /// the return, and the stop that ended the end path after a stop.
     pub(super) fn enter_end_path(&self) -> EndPathEntry {
         match self.0.compare_exchange(
             GATE_RUNNING,
@@ -2290,7 +2302,7 @@ impl RunGate {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Ok(_) | Err(GATE_END_PATH) => EndPathEntry::Latched,
+            Ok(_) | Err(GATE_END_PATH | GATE_RETURNED) => EndPathEntry::Latched,
             Err(GATE_DEADLINE_FIRED) => EndPathEntry::AlreadyStopped {
                 cause: CancelCause::Deadline,
             },

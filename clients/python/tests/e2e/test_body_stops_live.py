@@ -1,0 +1,311 @@
+"""Live-worker tests of bodies that are stopped, that go on after a stop, that return just before their deadline, or that
+end the interpreter or the loop."""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+import signal
+from typing import Never
+
+import pytest
+
+import horsies
+from tests.e2e import body_stop_apps as apps
+from tests.e2e.test_six_programs_live_worker import producer, running_worker, wait_for_live_worker
+from tests.e2e.test_task_processes_live import end, failure_code, sent, until
+
+
+def _locator(name: str) -> str:
+    return f'tests.e2e.body_stop_apps:{name}'
+
+
+def _lines(path: pathlib.Path) -> list[str]:
+    return path.read_text(encoding='utf-8').splitlines() if path.exists() else []
+
+
+def _times_of_attempt(path: pathlib.Path, number: int) -> list[float]:
+    """The times that the attempt `number` wrote, from lines `number:time`."""
+    return [float(line.split(':')[1]) for line in _lines(path) if line.split(':')[0] == str(number)]
+
+
+# --- a body that goes on after its cancel, and a body whose loop was busy
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'task',
+    [apps.goes_on_after_its_cancel, apps.awaits_a_call_in_a_thread],
+    ids=['body_that_goes_on', 'call_in_a_thread'],
+)
+async def test_a_retry_of_a_shared_async_task_starts_only_after_the_work_of_the_earlier_attempt_stopped(
+    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[apps.Trace, int, Never]
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            run = await sent(app, task, apps.Trace(path=str(path), seconds=12.0))
+            out = await end(app, run, seconds=60)
+            attempts = await app.attempts(run)
+            await asyncio.sleep(1.0)
+    assert out == horsies.Completed(2), out
+    assert isinstance(attempts, horsies.Found), attempts
+    stopped = attempts.value[0]
+    assert isinstance(stopped, horsies.AttemptEnded) and isinstance(stopped.end, horsies.AttemptEndedByHorsies), stopped
+    # guarantee: R16
+    assert stopped.end.code is horsies.BuiltInCode.TASK_STUCK
+    first, second = _times_of_attempt(path, 1), _times_of_attempt(path, 2)
+    assert first and second, _lines(path)
+    # guarantee: X12
+    assert max(first) < min(second), f'attempt 1 ran on for {max(first) - min(second):.1f} s beside its retry'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_body_that_leaves_a_call_in_a_thread_completes_with_what_it_returned(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            run = await sent(app, apps.leaves_a_call_in_a_thread, apps.Trace(path=str(path), seconds=6.0))
+            out = await end(app, run, seconds=40)
+    assert _times_of_attempt(path, 1), 'the call in the thread did not run'
+    # guarantee: X8
+    assert out == horsies.Completed(1), out
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    reason='the core drops the body of an inline step at its timeout and starts the retry, while a body that caught the cancel goes on',
+)
+async def test_a_retry_of_an_inline_step_starts_only_after_the_body_of_the_earlier_attempt_stopped(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            # An idle worker claims the due retry at its next poll, up to 5 s later: the first attempt works longer than that.
+            started = await app.start(apps.runs_the_inline_step_that_goes_on, apps.Trace(path=str(path), seconds=15.0))
+            assert isinstance(started, horsies.Started), started
+            await until(lambda: bool(_times_of_attempt(path, 2)), seconds=40, what='the second attempt ran')
+            await asyncio.sleep(1.5)
+    first, second = _times_of_attempt(path, 1), _times_of_attempt(path, 2)
+    assert max(first) < min(second), f'attempt 1 ran on for {max(first) - min(second):.1f} s beside its retry'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_shared_async_body_does_not_start_after_its_attempt_ended_while_the_loop_of_its_child_was_busy(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    holder, late = tmp_path / 'holder', tmp_path / 'late'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            holds = await sent(app, apps.holds_the_loop, apps.Trace(path=str(holder), seconds=4.0))
+            await until(lambda: bool(_lines(holder)), seconds=20, what='the loop of the child is busy')
+            waits = await sent(app, apps.writes_at_its_start, apps.Trace(path=str(late)))
+            late_out = await end(app, waits, seconds=30)
+            holder_out = await end(app, holds, seconds=30)
+            await asyncio.sleep(1.0)
+    assert failure_code(late_out) is horsies.BuiltInCode.TASK_TIMEOUT
+    assert holder_out == horsies.Completed(1), holder_out
+    assert _lines(late) == [], 'the body ran after its attempt had ended'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_run_whose_asyncio_task_blocks_the_loop_is_blamed_for_it_and_its_neighbour_is_not(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path, beside_path = tmp_path / 'culprit', tmp_path / 'neighbour'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            beside = await sent(app, apps.neighbour, apps.Trace(path=str(beside_path), seconds=25.0))
+            await until(lambda: bool(_lines(beside_path)), seconds=20, what='the neighbour runs')
+            culprit = await sent(app, apps.a_task_of_the_body_blocks_the_loop, apps.Trace(path=str(path), seconds=30.0))
+            culprit_out = await end(app, culprit, seconds=60)
+            beside_out = await end(app, beside, seconds=60)
+    assert failure_code(culprit_out) is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP
+    assert failure_code(beside_out) is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'workflow',
+    [apps.a_durable_body_blocks_the_loop_once, apps.an_inline_step_blocks_the_loop_once],
+    ids=['durable_body', 'inline_step'],
+)
+async def test_a_run_beside_a_wake_up_that_blocks_the_loop_ends_as_its_neighbour(
+    db_url: str, tmp_path: pathlib.Path, workflow: horsies.DurableFunction[apps.Trace, int, Never]
+) -> None:
+    path, beside_path = tmp_path / 'durable', tmp_path / 'neighbour'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            beside = await sent(app, apps.neighbour, apps.Trace(path=str(beside_path), seconds=25.0))
+            await until(lambda: bool(_lines(beside_path)), seconds=20, what='the neighbour runs')
+            started = await app.start(workflow, apps.Trace(path=str(path), seconds=30.0))
+            assert isinstance(started, horsies.Started), started
+            beside_out = await end(app, beside, seconds=60)
+            await end(app, started.run, seconds=60)
+    assert failure_code(beside_out) is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP
+
+
+# --- what a body reads of a stop request
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_thread_that_a_blocking_body_starts_reads_the_stop_request_of_the_attempt(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            run = await sent(app, apps.helper_thread_reads_the_stop, apps.Trace(path=str(path), seconds=20.0))
+            await until(lambda: bool(_lines(path)), seconds=20, what='the helper thread runs')
+            cancelled = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop it')
+            assert isinstance(cancelled, horsies.Applied), cancelled
+            await until(lambda: len(_lines(path)) >= 2, seconds=25, what='the helper thread read a stop request')
+    # guarantee: X12
+    assert _lines(path) == ['watching', horsies.StopCause.TASK_RUN_CANCEL.value]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_an_async_body_of_a_draining_worker_reads_the_cancel_that_comes_after_the_drain(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    path = tmp_path / 'lines'
+    async with running_worker(_locator('stops_app'), db_url) as worker:
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            run = await sent(app, apps.writes_each_stop_cause, apps.Trace(path=str(path), seconds=15.0))
+            await until(lambda: 'running' in _lines(path), seconds=20, what='the body runs')
+            worker.send_signal(signal.SIGTERM)
+            await until(lambda: len(_lines(path)) >= 2, seconds=20, what='the body read the drain')
+            cancelled = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop it')
+            assert isinstance(cancelled, horsies.Applied), cancelled
+            await asyncio.to_thread(worker.wait, 40)
+    # guarantee: X12
+    assert _lines(path) == [
+        'running',
+        horsies.StopCause.WORKER_DRAINING.value,
+        horsies.StopCause.TASK_RUN_CANCEL.value,
+    ]
+
+
+# --- a body that returns before its deadline a value that needs time to encode
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'task',
+    [apps.returns_a_slow_value, apps.thread_returns_a_slow_value, apps.isolated_returns_a_slow_value],
+    ids=['shared_async', 'shared_thread', 'isolated'],
+)
+async def test_a_body_that_returns_before_its_deadline_completes_when_the_encode_of_its_value_passes_the_deadline(
+    db_url: str, task: horsies.Task[int, apps.SlowToEncode, Never]
+) -> None:
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            out = await end(app, await sent(app, task, 7), seconds=40)
+    # guarantee: X8
+    assert isinstance(out, horsies.Completed), out
+    assert out.value.number == 7
+
+
+# --- a body that ends the interpreter or stops the loop
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', [apps.async_exit, apps.thread_exit], ids=['async', 'def'])
+async def test_a_body_that_calls_sys_exit_ends_its_attempt_as_an_unhandled_exception(
+    db_url: str, task: horsies.Task[int, int, Never]
+) -> None:
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            out = await end(app, await sent(app, task, 3), seconds=40)
+    assert failure_code(out) is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure)
+    assert out.reason.detail == 'SystemExit: 3'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'task',
+    [apps.async_exit, apps.stops_the_loop, apps.leaves_a_task_that_exits],
+    ids=['sys_exit_in_the_body', 'loop_stop_in_the_body', 'sys_exit_in_a_task_of_the_body'],
+)
+async def test_a_neighbour_in_the_shared_child_completes_when_a_body_exits_or_stops_the_loop(
+    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[int, int, Never]
+) -> None:
+    path = tmp_path / 'neighbour'
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            beside = await sent(app, apps.neighbour, apps.Trace(path=str(path), seconds=5.0))
+            await until(lambda: bool(_lines(path)), seconds=20, what='the neighbour runs')
+            _ = await end(app, await sent(app, task, 3), seconds=40)
+            beside_out = await end(app, beside, seconds=40)
+    assert isinstance(beside_out, horsies.Completed), beside_out
+
+
+# --- what a library reads of the asyncio tasks of a body
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_state_and_the_stack_of_the_asyncio_tasks_of_a_body_can_be_read(db_url: str) -> None:
+    async with running_worker(_locator('stops_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            out = await end(app, await sent(app, apps.reads_its_asyncio_tasks, 1), seconds=40)
+    assert out == horsies.Completed(['CORO_RUNNING with a stack: True', 'CORO_SUSPENDED with a stack: True']), out
+
+
+# --- a start hook that gives an awaitable
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_awaitable_of_a_start_hook_runs_on_the_loop_of_the_bodies(db_url: str) -> None:
+    async with running_worker(_locator('awaitable_hook_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            out = await end(app, await sent(app, apps.runs_on_the_loop_of_the_start_hook, 1), seconds=40)
+    assert out == horsies.Completed(True), out
+
+
+# --- a start hook that sets a task factory
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_task_factory_whose_own_coroutine_awaits_each_task_runs_the_bodies_and_their_tasks(db_url: str) -> None:
+    traced = horsies.Completed(['traced', 'traced _part_of_a_traced_body'])
+    async with running_worker(_locator('tracing_hook_app'), db_url):
+        async with producer(apps.STOP_DEFS, db_url) as app:
+            await wait_for_live_worker(app)
+            of_a_task = await end(app, await sent(app, apps.names_its_traced_tasks, 1), seconds=40)
+            started = await app.start(apps.a_durable_body_names_its_traced_tasks, 1)
+            assert isinstance(started, horsies.Started), started
+            of_an_inline_step = await end(app, started.run, seconds=40)
+    assert of_a_task == traced, of_a_task
+    assert of_an_inline_step == traced, of_an_inline_step

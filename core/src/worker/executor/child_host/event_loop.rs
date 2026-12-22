@@ -4,17 +4,18 @@
 //! A host program that runs task code on an event loop of its own (for
 //! example a JavaScript event loop) gives the child a [`HostLoop`]. A timer
 //! of that loop calls [`HostLoop::turned`] every [`HOST_LOOP_TURN_TICK`],
-//! and the host marks the run whose code the loop runs now
-//! ([`HostLoop::hold`], [`HostLoop::release`]). The core knows no host
-//! language: a host loop is a loop with turns and a holder mark.
+//! and the host marks the run, or the wake-up, whose code the loop runs now
+//! ([`HostLoop::hold`], [`HostLoop::hold_wake_up`], [`HostLoop::release`]).
+//! The core knows no host language: a host loop is a loop with turns and a
+//! holder mark.
 //!
 //! The watch thread of the child reads the loop at each pass. When the loop
 //! has not turned for `LOOP_BLOCK_LIMIT`, the child sends one `loop_blocked`
 //! frame, and the parent kills the child at once; the watch sends no later
-//! frame for the loop. The culprit is the held run only when every sample of
-//! the block saw it: a sample counts once the loop has not turned for
-//! [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
-//! Samples that saw two runs, or no held run, give an unknown culprit.
+//! frame for the loop. The culprit is the held run or wake-up only when every
+//! sample of the block saw it: a sample counts once the loop has not turned
+//! for [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
+//! Samples that saw two holders, or none, give an unknown culprit.
 //!
 //! Time that the host spends on the end path of a returned result is not
 //! charged to the block: the encode, the read-back and the copy of the
@@ -88,11 +89,14 @@ pub enum EventLoopWatch {
     Host(Arc<HostLoop>),
 }
 
-/// The run whose code a host loop runs now.
+/// The run or the wake-up whose code a host loop runs now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoopHolder {
     NoRun,
+    /// The run of this task.
     Run(Uuid),
+    /// The wake-up of this workflow run.
+    WakeUp(Uuid),
 }
 
 /// The most spans that a host loop holds open at once. A user callback
@@ -363,7 +367,15 @@ impl HostLoop {
         self.lock_record().holder = LoopHolder::Run(task_id);
     }
 
-    /// The loop runs code of no run now.
+    /// The loop runs code of the wake-up of the workflow run
+    /// `workflow_run_id` now: its durable body, an inline step or a database
+    /// step that runs inside the wake-up, or work that one of them started.
+    /// A block then names the wake-up, while it is in flight on a seat.
+    pub fn hold_wake_up(&self, workflow_run_id: Uuid) {
+        self.lock_record().holder = LoopHolder::WakeUp(workflow_run_id);
+    }
+
+    /// The loop runs code of no run and of no wake-up now.
     pub fn release(&self) {
         self.lock_record().holder = LoopHolder::NoRun;
     }
@@ -462,34 +474,46 @@ enum BlockSamples {
     NoSample,
     /// Every sample saw the run of this task.
     OneRun(Uuid),
-    /// Two samples saw different runs, or one saw no run.
-    NotOneRun,
+    /// Every sample saw the wake-up of this workflow run.
+    OneWakeUp(Uuid),
+    /// Two samples saw different holders, or one saw none.
+    NotOneHolder,
 }
 
 /// `samples` with one more sample, `holder`. Pure.
 fn with_sample(samples: BlockSamples, holder: LoopHolder) -> BlockSamples {
-    match (samples, holder) {
-        (_, LoopHolder::NoRun) => BlockSamples::NotOneRun,
-        (BlockSamples::NoSample, LoopHolder::Run(task_id)) => BlockSamples::OneRun(task_id),
-        (BlockSamples::OneRun(seen), LoopHolder::Run(task_id)) if seen == task_id => samples,
-        (BlockSamples::OneRun(_) | BlockSamples::NotOneRun, LoopHolder::Run(_)) => {
-            BlockSamples::NotOneRun
+    let alone = match holder {
+        LoopHolder::NoRun => BlockSamples::NotOneHolder,
+        LoopHolder::Run(task_id) => BlockSamples::OneRun(task_id),
+        LoopHolder::WakeUp(workflow_run_id) => BlockSamples::OneWakeUp(workflow_run_id),
+    };
+    match samples {
+        BlockSamples::NoSample => alone,
+        BlockSamples::OneRun(_) | BlockSamples::OneWakeUp(_) | BlockSamples::NotOneHolder => {
+            match samples == alone {
+                true => samples,
+                false => BlockSamples::NotOneHolder,
+            }
         }
     }
 }
 
-/// The run that held a blocked host loop, as its samples name it.
+/// The run or the wake-up that held a blocked host loop, as its samples name
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostCulprit {
     /// Every sample saw the run of this task.
     Run(Uuid),
+    /// Every sample saw the wake-up of this workflow run.
+    WakeUp(Uuid),
     Unknown,
 }
 
 fn culprit_of(samples: BlockSamples) -> HostCulprit {
     match samples {
         BlockSamples::OneRun(task_id) => HostCulprit::Run(task_id),
-        BlockSamples::NoSample | BlockSamples::NotOneRun => HostCulprit::Unknown,
+        BlockSamples::OneWakeUp(workflow_run_id) => HostCulprit::WakeUp(workflow_run_id),
+        BlockSamples::NoSample | BlockSamples::NotOneHolder => HostCulprit::Unknown,
     }
 }
 
@@ -740,6 +764,33 @@ mod tests {
         );
     }
 
+    /// No turn for 5 s with one held wake-up in every sample: the report names
+    /// the wake-up. A run and a wake-up in one block, also with the same id,
+    /// give an unknown culprit.
+    #[test]
+    fn a_block_held_by_one_wake_up_names_it() {
+        let held_by_wake_up = passes(0, LIMIT_MS, |_| LoopHolder::WakeUp(run(1)));
+        let held_by_both = passes(0, LIMIT_MS, |now_ms| match now_ms < 2_500 {
+            true => LoopHolder::WakeUp(run(1)),
+            false => LoopHolder::Run(run(1)),
+        });
+        for (reports, culprit) in [
+            (held_by_wake_up, HostCulprit::WakeUp(run(1))),
+            (held_by_both, HostCulprit::Unknown),
+        ] {
+            assert_eq!(
+                reports,
+                vec![(
+                    LIMIT_MS,
+                    HostPass::Blocked {
+                        blocked_ms: LIMIT_MS,
+                        culprit,
+                    }
+                )]
+            );
+        }
+    }
+
     /// Samples with no held run (code that belongs to no run, such as the
     /// main thread of a shared thread child) give an unknown culprit.
     #[test]
@@ -918,13 +969,15 @@ mod tests {
         assert_eq!(watch.pass(), HostPass::NoReport);
     }
 
-    /// The holder mark of a real loop: a held run, then no run.
+    /// The holder mark of a real loop: a held run, a held wake-up, then no run.
     #[test]
-    fn the_holder_mark_names_the_held_run_until_its_release() {
+    fn the_holder_mark_names_the_held_run_or_wake_up_until_its_release() {
         let host = HostLoop::new();
         assert_eq!(host.read().holder, LoopHolder::NoRun);
         host.hold(run(3));
         assert_eq!(host.read().holder, LoopHolder::Run(run(3)));
+        host.hold_wake_up(run(4));
+        assert_eq!(host.read().holder, LoopHolder::WakeUp(run(4)));
         host.release();
         assert_eq!(host.read().holder, LoopHolder::NoRun);
     }
