@@ -27,11 +27,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use tokio::sync::Notify;
-use tokio_util::task::TaskTracker;
 
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
 use super::serve::{log_settlement, offer_lost_span};
+use super::supervision::SettleTasks;
 use crate::broker::claims::ReleaseDue;
 use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::telemetry::trace_carrier::StoredTraceId;
@@ -45,7 +45,7 @@ use crate::worker::executor::slots::{
     AttemptConfirmationRun, AttemptEnd, AttemptLog, ChildPlacement, ClaimedTask, OutcomeWriter,
     PlacementReceipt, RetryFacts, Settlement, Submitted,
 };
-use crate::worker::held_ends::HeldEnds;
+use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 
 /// What the dispatch of a task confirmation reads of the serve loop.
@@ -55,7 +55,7 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) children: &'a WorkerChildren,
     pub(super) held_ends: &'a HeldEnds,
     pub(super) queue_names: &'a QueueNames,
-    pub(super) attempts: &'a TaskTracker,
+    pub(super) settle_tasks: &'a SettleTasks,
     pub(super) dispatched: &'a Arc<Dispatched>,
     pub(super) freed: &'a Arc<Notify>,
     /// Where the facts of the span of an attempt that the worker ended go.
@@ -120,13 +120,10 @@ pub(super) fn dispatch_attempt_confirmation(
     read.hold.renew_lease_from(Instant::now());
     let (watch, receipt) = watched_placement(serving.held_ends);
     let submitted = serving.children.submit_confirmation_watched(run, watch);
-    let _task = serving.attempts.spawn(settle_confirmation(
-        paths,
-        confirmation,
-        cell,
-        submitted,
-        receipt,
-    ));
+    serving.settle_tasks.spawn(
+        EndSubject::TaskRun(confirmation.read.claimed.task_run_id),
+        settle_confirmation(paths, confirmation, cell, submitted, receipt),
+    );
 }
 
 /// The log fields of the attempt of `confirmation`. Pure.
@@ -212,7 +209,7 @@ fn left_by_begin(
                 HeldEndWrite::Refused { .. }
                 | HeldEndWrite::ReachedSelfStop { .. }
                 | HeldEndWrite::BatcherClosed { .. }
-                | HeldEndWrite::StoreAtBound(_) => Settlement::LeftToRecovery,
+                | HeldEndWrite::StoreAtBound { .. } => Settlement::LeftToRecovery,
             })
         }
         Ok(AttemptConfirmationBegin::NotDue) => BeginLeft::ClaimHeld(ReleaseDue::AtOnce),

@@ -540,8 +540,9 @@ impl OutcomeWriter {
     /// request had reached the attempt (its end is written with the
     /// stopper's cause); `NotHeld` when the claim is lost or the task run
     /// ended; `LeftToRecovery` when no send gave an answer for `T_self` and
-    /// `HeldEndsAtBound` when the release did not fit the held end store (the
-    /// worker stops by the liveness rule, and the reaper decides the row);
+    /// `HeldEndsAtBound` when the held end store could not keep the release for
+    /// a resend (the worker stops by the liveness rule, and the reaper decides
+    /// the row);
     /// `WriteFailed` at a failure that no send can clear. What the release came
     /// to is logged once ([`log_claim_release`]).
     pub async fn release_unreached(&self, claimed: &ClaimedAttempt, due: ReleaseDue) -> Settlement {
@@ -650,10 +651,10 @@ impl OutcomeWriter {
                 cause: stop.to_string(),
                 sends,
             }),
-            HeldStatementWrite::StoreAtBound(stop) => Err(ReleaseNotWritten {
+            HeldStatementWrite::StoreAtBound { stop, sends } => Err(ReleaseNotWritten {
                 end_of_sends: EndOfSends::StoreAtBound,
                 cause: stop.to_string(),
-                sends: 0,
+                sends,
             }),
         }
     }
@@ -731,9 +732,9 @@ fn settlement_of_claim(
             );
             Settlement::EndBatcherClosed(left)
         }
-        HeldEndWrite::StoreAtBound(stop) => {
+        HeldEndWrite::StoreAtBound { stop, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, cause = %stop,
+                task_run_id = %task_id, attempt, sends, ?left, cause = %stop,
                 "the end of task run {task_id} was not held; the worker stops ({stop})",
             );
             Settlement::HeldEndsAtBound

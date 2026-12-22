@@ -26,8 +26,8 @@ use crate::broker::claims::{
     is_undefined_table, load_classes_in, retention_leaf_name, RetentionClassMeta,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, required_column,
-    roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -3366,12 +3366,39 @@ static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
+static HOLD_LEAF: TypedStatement = TypedStatement::new(
+    "workflow_reads_hold_leaf",
+    "SELECT horsies.horsies_hold_leaf($1) AS held",
+    &[ParameterType::Text],
+);
+
 /// Whether the leaf of a run's id exists in its class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeafPresence {
     Present,
     /// The leaf table of the id's range is gone (or was never made).
     Missing,
+}
+
+/// Holds the run leaf `leaf` of an id range (a leaf of `horsies_task_runs` or
+/// of `horsies_workflow_runs`) until `tx` ends, when it exists. The drop of
+/// the range waits for `tx`, so no later statement of `tx` finds a leaf of the
+/// range gone. Waits for a drop that is open: the answer is then
+/// [`LeafPresence::Missing`], and `tx` goes on.
+///
+/// Errors: the statement failed.
+pub(crate) async fn hold_leaf_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaf: &str,
+    deadline: WorkDeadline,
+) -> Result<LeafPresence, BrokerError> {
+    let rows = query_in(tx, log, &HOLD_LEAF.bind().value(&leaf).finish(), deadline).await?;
+    let held: bool = column(&one_row(rows, &HOLD_LEAF)?, &HOLD_LEAF, "held")?;
+    Ok(match held {
+        true => LeafPresence::Present,
+        false => LeafPresence::Missing,
+    })
 }
 
 /// Classifies a run (task or workflow) that has no row in its class, by the

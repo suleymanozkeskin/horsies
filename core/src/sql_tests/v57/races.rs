@@ -43,6 +43,7 @@ mod older_demos;
 mod output_writes;
 mod permit_returns;
 mod published_values;
+mod purge_and_drop;
 mod queue_pause;
 mod range_close;
 mod registration_route;

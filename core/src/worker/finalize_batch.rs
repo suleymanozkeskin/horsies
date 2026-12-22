@@ -17,6 +17,11 @@
 //!   remains.
 //! - Each item carries its `span_end` deadline; expired items are answered
 //!   immediately with [`RowNotWritten::SpanEndedInQueue`] without sending SQL.
+//! - The deadline of a batch is the first span end of its rows, so a row
+//!   shares a batch only when each row of it keeps at least half of the time
+//!   that a send of its own would have ([`SendTimes`]). A row near its span
+//!   end waits, first in line, for the next batch, and does not cut the send
+//!   of the rows that have time.
 //! - A flusher that finds no batch to send leaves the count of the running
 //!   flushers in the same critical section, so a submit either meets a flusher
 //!   that looks at the queue once more, or starts one.
@@ -31,6 +36,8 @@
 //! - A failed write and a full queue give each item back to its submitter
 //!   ([`SubmitOutcome::Failed`], [`SubmitOutcome::QueueFull`]), so a resend
 //!   of a held end needs no copy of its payload.
+//! - A write that panics is a defect. Its flusher goes on with the next batch,
+//!   and the submit of each of its rows panics ([`FinalizeBatcher::submit`]).
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -46,6 +53,7 @@ use uuid::Uuid;
 use crate::broker::terminalization::{
     EndTaskRunBatchOutcome, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
 };
+use crate::caught_future::{caught, Panicked};
 use crate::core::config::child_sizing::FINALIZE_BATCH_FLUSHERS;
 use crate::core::config::ByteSize;
 use crate::core::defaults::END_BATCH_MAXIMUM;
@@ -67,6 +75,13 @@ pub const END_BATCH_MAX_ROWS: usize = END_BATCH_MAXIMUM;
 /// Soft payload byte cap per multi-row batch (8 MiB). A single item whose
 /// payload exceeds this cap is flushed alone without refusal.
 pub const END_BATCH_MAX_BYTES: ByteSize = ByteSize::from_mebibytes(8);
+
+/// The part of the time for a send of its own that a row keeps at least in a
+/// batch that it shares: one half. Engine tuning: a smaller part lets a row
+/// near its span end cut the send of the other rows further, a larger part
+/// writes the ends of a long outage in more batches. With each part no send
+/// runs past the span of one of its rows.
+const PART_OF_OWN_SEND_TIME: u32 = 2;
 
 /// Grace period given to in-flight flushers when closing the batcher at worker stop.
 pub const FINALIZE_BATCH_CLOSE_TIMEOUT: Duration = WORST_END_AFTER_DEADLINE;
@@ -274,6 +289,12 @@ pub trait EndBatchWriter: Send + Sync + 'static {
     /// interval (single source of truth), bounded by `span_left`.
     fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline;
 
+    /// The longest that one send may take: its bound when the span of its rows
+    /// does not cut it.
+    fn longest_send(&self) -> Duration {
+        self.end_write_deadline(Duration::MAX).bound()
+    }
+
     fn write_batch(
         &self,
         batch: &EndBatch,
@@ -326,6 +347,22 @@ struct SentRow {
 }
 
 impl QueuedRow {
+    /// How long a send of this row alone may take at `now`: the time left to
+    /// its span end, at most `longest_send`. Pure.
+    fn own_send_time(&self, now: Instant, longest_send: Duration) -> Duration {
+        self.span_end
+            .saturating_duration_since(now)
+            .min(longest_send)
+    }
+
+    /// Answers the row, whose span ended before a send.
+    fn answer_span_ended(self) {
+        // The submitter may have gone away; its answer is then not needed.
+        let _ = self
+            .reply
+            .send(SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue));
+    }
+
     /// The item for the batch, and the rest of the row. Pure.
     fn into_sent(self) -> (EndTaskRunItem, SentRow) {
         let sent = SentRow {
@@ -454,6 +491,11 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
     }
 
     /// Submits one [`EndTaskRunItem`] and awaits its committed outcome or failure.
+    ///
+    /// # Panics
+    ///
+    /// When the write of its batch panicked: a defect of the writer. The item
+    /// is gone with the batch, and it may be written.
     pub async fn submit(
         &self,
         item: EndTaskRunItem,
@@ -466,6 +508,7 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
         }
 
         let estimated_bytes = estimated_item_bytes(&item);
+        let task_run_id = item.task_run_id;
         let (tx, rx) = oneshot::channel();
 
         {
@@ -488,7 +531,24 @@ impl<W: EndBatchWriter> FinalizeBatcher<W> {
 
         match rx.await {
             Ok(outcome) => outcome,
-            Err(_) => SubmitOutcome::NotWritten(RowNotWritten::Closed),
+            Err(_dropped) => self.outcome_of_dropped_row(task_run_id),
+        }
+    }
+
+    /// The outcome of the row of `task_run_id`, which was dropped with no
+    /// answer: the close aborts the flushers at its timeout.
+    ///
+    /// # Panics
+    ///
+    /// When the batcher is open: only a write that panicked drops a row then.
+    fn outcome_of_dropped_row(&self, task_run_id: Uuid) -> SubmitOutcome {
+        let closed = lock_state(&self.shared.state).closed;
+        match closed {
+            true => SubmitOutcome::NotWritten(RowNotWritten::Closed),
+            false => panic!(
+                "the end batch that held the end of task run {task_run_id} was dropped with no \
+                 answer: its write panicked"
+            ),
         }
     }
 
@@ -613,10 +673,24 @@ fn spawn_flusher<W: EndBatchWriter>(shared: &Arc<Shared<W>>, state: &mut State, 
     state.handles.push(handle);
 }
 
-/// One flusher: it sends batches until it finds none ([`take_next_batch`]).
+/// One flusher: it sends batches until it finds none ([`take_next_batch`]). A
+/// batch whose write panics leaves the flight with no answer, which each of
+/// its submits reports ([`FinalizeBatcher::submit`]); the flusher goes on, so
+/// the rows that wait still get their send.
 async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKind) {
     while let Some(rows) = take_next_batch(&shared, kind) {
-        flush_rows(&shared, rows).await;
+        let in_flight = rows.len();
+        match caught(flush_rows(&shared, rows)).await {
+            Ok(()) => {}
+            Err(Panicked(text)) => {
+                lock_state(&shared.state).left_flight(in_flight);
+                tracing::error!(
+                    rows = in_flight,
+                    cause = text.as_str(),
+                    "the write of an end batch panicked ({text}); its rows have no answer",
+                );
+            }
+        }
     }
 }
 
@@ -788,9 +862,19 @@ fn put_back_alone<W: EndBatchWriter>(
 /// The next batch for a flusher of `kind`. `None` ends the flusher: it no
 /// longer counts as running, from the critical section in which it found no
 /// batch.
-fn take_next_batch<W>(shared: &Shared<W>, kind: FlusherKind) -> Option<Vec<QueuedRow>> {
+fn take_next_batch<W: EndBatchWriter>(
+    shared: &Shared<W>,
+    kind: FlusherKind,
+) -> Option<Vec<QueuedRow>> {
+    let longest_send = shared.writer.longest_send();
     let mut guard = lock_state(&shared.state);
-    let batch = next_batch_of(&mut guard, &shared.regains, kind, Instant::now());
+    let batch = next_batch_of(
+        &mut guard,
+        &shared.regains,
+        kind,
+        Instant::now(),
+        longest_send,
+    );
     match &batch {
         Some(rows) => guard.in_flight_rows += rows.len(),
         None => guard.flusher_ended(kind),
@@ -806,72 +890,165 @@ fn next_batch_of(
     regains: &LockRegains,
     kind: FlusherKind,
     now: Instant,
+    longest_send: Duration,
 ) -> Option<Vec<QueuedRow>> {
-    let max_bytes = END_BATCH_MAX_BYTES.size_bytes() as usize;
-
-    // Expire any queued rows whose span_end already passed.
-    while let Some(front) = state.queue.front() {
-        if now >= front.span_end {
-            if let Some(expired) = state.queue.pop_front() {
-                let _ = expired
-                    .reply
-                    .send(SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue));
-            }
-        } else {
-            break;
-        }
-    }
-
-    if state.queue.is_empty() {
-        return None;
-    }
-
-    if kind == FlusherKind::Surge
-        && (regains.surge_flushers_at(now) == SurgeFlushers::HeldInRamp
-            || state.queue.len() < END_BATCH_MAX_ROWS)
+    while state
+        .queue
+        .front()
+        .is_some_and(|front| now >= front.span_end)
     {
-        return None;
-    }
-
-    let mut batch = Vec::with_capacity(state.queue.len().min(END_BATCH_MAX_ROWS));
-    let mut seen_ids = HashSet::with_capacity(END_BATCH_MAX_ROWS);
-
-    // First item is always taken (even if Alone or > 8 MiB).
-    let first = state.queue.pop_front()?;
-    let first_alone = first.batching == RowBatching::Alone || first.estimated_bytes >= max_bytes;
-    seen_ids.insert(first.item.task_run_id);
-    let mut bytes_used = first.estimated_bytes;
-    batch.push(first);
-
-    if !first_alone {
-        while batch.len() < END_BATCH_MAX_ROWS {
-            let Some(next) = state.queue.front() else {
-                break;
-            };
-            if now >= next.span_end {
-                if let Some(expired) = state.queue.pop_front() {
-                    let _ = expired
-                        .reply
-                        .send(SubmitOutcome::NotWritten(RowNotWritten::SpanEndedInQueue));
-                }
-                continue;
-            }
-            if next.batching == RowBatching::Alone {
-                break;
-            }
-            if seen_ids.contains(&next.item.task_run_id) {
-                break;
-            }
-            if bytes_used.saturating_add(next.estimated_bytes) > max_bytes {
-                break;
-            }
-            if let Some(row) = state.queue.pop_front() {
-                seen_ids.insert(row.item.task_run_id);
-                bytes_used = bytes_used.saturating_add(row.estimated_bytes);
-                batch.push(row);
-            }
+        if let Some(expired) = state.queue.pop_front() {
+            expired.answer_span_ended();
         }
     }
 
-    Some(batch)
+    let may_flush = match kind {
+        FlusherKind::Steady => true,
+        FlusherKind::Surge => {
+            regains.surge_flushers_at(now) == SurgeFlushers::Allowed
+                && state.queue.len() >= END_BATCH_MAX_ROWS
+        }
+    };
+    match may_flush {
+        true => take_rows(&mut state.queue, now, longest_send),
+        false => None,
+    }
+}
+
+/// Takes the rows of one batch out of `queue` at `now`, oldest first, by the
+/// rule of [`TakenRows::rule_for`], and answers the rows on its way whose span
+/// ended. The first row is always taken; it is a batch of its own when it is
+/// sent alone or fills the byte cap. The rows that stay keep their order.
+/// `None`: the queue is empty.
+fn take_rows(
+    queue: &mut VecDeque<QueuedRow>,
+    now: Instant,
+    longest_send: Duration,
+) -> Option<Vec<QueuedRow>> {
+    let first = queue.pop_front()?;
+    let alone = first.batching == RowBatching::Alone || first.estimated_bytes >= batch_byte_cap();
+    let own = first.own_send_time(now, longest_send);
+    let mut taken = TakenRows::starting_with(first, own);
+    let mut left_queued = Vec::new();
+    while !alone && taken.rows.len() < END_BATCH_MAX_ROWS {
+        let Some(row) = queue.pop_front() else {
+            break;
+        };
+        if now >= row.span_end {
+            row.answer_span_ended();
+            continue;
+        }
+        let own = row.own_send_time(now, longest_send);
+        match taken.rule_for(&row, own) {
+            NextRow::Take => taken.take(row, own),
+            NextRow::LeaveQueued => {
+                let _new = taken.task_run_ids.insert(row.item.task_run_id);
+                left_queued.push(row);
+            }
+            NextRow::EndBatch => {
+                left_queued.push(row);
+                break;
+            }
+        }
+    }
+    for row in left_queued.into_iter().rev() {
+        queue.push_front(row);
+    }
+    Some(taken.rows)
+}
+
+/// The most estimated bytes of a batch of several rows. Pure.
+fn batch_byte_cap() -> usize {
+    usize::try_from(END_BATCH_MAX_BYTES.size_bytes()).unwrap_or(usize::MAX)
+}
+
+/// What a take does with the next queued row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextRow {
+    /// The row joins the batch; the take goes on.
+    Take,
+    /// The row stays queued, and the take goes on with the row after it.
+    LeaveQueued,
+    /// The row stays queued, and the take ends.
+    EndBatch,
+}
+
+/// The rows that a flusher took for one batch: one row at least.
+struct TakenRows {
+    rows: Vec<QueuedRow>,
+    /// The task runs of `rows`, and of the rows that the take left queued: an
+    /// end of one of them that comes later in the queue is not sent before it.
+    task_run_ids: HashSet<Uuid>,
+    bytes: usize,
+    times: SendTimes,
+}
+
+impl TakenRows {
+    /// The batch that starts with `first`, whose send alone may take `own`.
+    fn starting_with(first: QueuedRow, own: Duration) -> Self {
+        Self {
+            task_run_ids: HashSet::from([first.item.task_run_id]),
+            bytes: first.estimated_bytes,
+            times: SendTimes::of(own),
+            rows: vec![first],
+        }
+    }
+
+    /// What the take does with `row`, the next one in the queue, whose send
+    /// alone may take `own`. A row that is sent alone, a second end of one
+    /// task run, and a row that takes the batch above the byte cap end the
+    /// batch. A row that cannot share the send stays queued, and the rows
+    /// after it still join. Pure.
+    fn rule_for(&self, row: &QueuedRow, own: Duration) -> NextRow {
+        let repeated = self.task_run_ids.contains(&row.item.task_run_id);
+        let shares_send = self.times.with(own).share_one_send();
+        let fits = self.bytes.saturating_add(row.estimated_bytes) <= batch_byte_cap();
+        match (row.batching, repeated, shares_send, fits) {
+            (RowBatching::Alone, _, _, _)
+            | (RowBatching::Batchable, true, _, _)
+            | (RowBatching::Batchable, false, true, false) => NextRow::EndBatch,
+            (RowBatching::Batchable, false, false, _) => NextRow::LeaveQueued,
+            (RowBatching::Batchable, false, true, true) => NextRow::Take,
+        }
+    }
+
+    /// Adds `row`, whose send alone may take `own`, to the batch.
+    fn take(&mut self, row: QueuedRow, own: Duration) {
+        let _new = self.task_run_ids.insert(row.item.task_run_id);
+        self.bytes = self.bytes.saturating_add(row.estimated_bytes);
+        self.times = self.times.with(own);
+        self.rows.push(row);
+    }
+}
+
+/// The least and the most time that a send of its own would have, among the
+/// rows of one batch. The send of the batch has the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SendTimes {
+    least: Duration,
+    most: Duration,
+}
+
+impl SendTimes {
+    /// The times of one row whose send alone may take `own`. Pure.
+    fn of(own: Duration) -> Self {
+        Self {
+            least: own,
+            most: own,
+        }
+    }
+
+    /// These times with one more row, whose send alone may take `own`. Pure.
+    fn with(self, own: Duration) -> Self {
+        Self {
+            least: self.least.min(own),
+            most: self.most.max(own),
+        }
+    }
+
+    /// Whether one send can carry these rows: each keeps at least the part
+    /// [`PART_OF_OWN_SEND_TIME`] of the time for a send of its own. Pure.
+    fn share_one_send(self) -> bool {
+        self.least >= self.most / PART_OF_OWN_SEND_TIME
+    }
 }

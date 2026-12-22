@@ -38,6 +38,10 @@
 //! - Beside them: the relay of the held commands of the horsies database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
+//! - The settle tasks ([`SettleTasks`]), one for each dispatched attempt and
+//!   wake-up, each begun attempt that no child runs and each claim to release:
+//!   the claim loop waits for no end write. A settle task that panics stops the
+//!   worker, as a service loop that dies does.
 //! - The stop: the claims that no child took are released, each on a task
 //!   of its own, the pools stop by their drain timeout (a running wake-up is
 //!   cancelled and ends; a wake-up that no child took is released
@@ -65,7 +69,6 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
@@ -86,7 +89,7 @@ use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRoute
 use super::snapshots::SnapshotLoop;
 use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
-    Supervision,
+    SettleTasks, Supervision,
 };
 use super::wake_ups::{
     count_release, dispatch_wake_up, forget_settled, WakeUpDispatch, WakeUpService,
@@ -112,7 +115,7 @@ use crate::worker::executor::slots::{
     ClaimedTask, ExecutionMode, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter,
     PlacementReceipt, Settlement, Submitted, TimeoutSeen,
 };
-use crate::worker::held_ends::{ClaimGate, HeldEnds};
+use crate::worker::held_ends::{ClaimGate, EndSubject, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
 use crate::worker::liveness::LivenessState;
 use crate::worker::own_stop::OwnStopWrite;
@@ -120,7 +123,8 @@ use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::probes::ServingFacts;
 use crate::worker::recovery::purge_turns::purge_turns;
 use crate::worker::worker::{
-    ClaimedModes, DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator,
+    ClaimedModes, DispatchableAttempt, EndBeforeLaunch, NoLaunchCause, WorkerClaimTurn,
+    WorkerCoordinator,
 };
 
 /// The time past the safety poll that one claim step may take before the
@@ -147,8 +151,8 @@ struct Serving {
     /// The dispatch of the begun wake-ups to the children.
     wake_ups: WakeUpService,
     /// The task of each dispatched attempt and wake-up, until its end was
-    /// written.
-    attempts: TaskTracker,
+    /// written, and of each claim to release.
+    settle_tasks: SettleTasks,
     /// The dispatched attempts and wake-ups, until each end is written: the
     /// facts of the occupants of a child exit.
     dispatched: Arc<Dispatched>,
@@ -182,10 +186,11 @@ enum ChildrenAtServeStop {
 }
 
 /// Serves `booted` until `stop` is cancelled, an operator asks the drain
-/// of the worker, a service loop dies ([`Supervision`]), the children cannot
-/// serve on, or a beat asks the schema stop, then stops it
-/// ([`stop_serving`]). A worker that stopped for a death ends as
-/// [`WorkerRunEnd::ServiceLoopDied`], with the first loop that died. A
+/// of the worker, a service loop dies ([`Supervision`]) or a settle task
+/// panics ([`SettleTasks`]), the children cannot serve on, or a beat asks the
+/// schema stop, then stops it ([`stop_serving`]). A worker with a death, also
+/// one of a settle task during its stop, ends as
+/// [`WorkerRunEnd::ServiceLoopDied`], with the first death. A
 /// worker that stopped for its children ends as
 /// [`WorkerRunEnd::ChildrenFailed`]; a loop that dies during that stop does
 /// not change the end. A worker that stopped for a schema stop ends as
@@ -196,10 +201,10 @@ pub(super) async fn serve_until_stopped(
     stop: &CancellationToken,
     fault: LoopFault,
 ) -> WorkerRunEnd {
-    let attempts = TaskTracker::new();
     let dispatched = Arc::new(Dispatched::default());
     let freed = Arc::new(Notify::new());
     let deaths = Arc::new(ServiceDeaths::default());
+    let settle_tasks = SettleTasks::new(Arc::clone(&deaths), fault);
     let ahead = Arc::new(ClaimedAhead::default());
     let wake_ups = WakeUpService::of(
         booted.serving.children.wake_up_seats(),
@@ -207,12 +212,12 @@ pub(super) async fn serve_until_stopped(
             coordinator: Arc::clone(&booted.serving.coordinator),
             dispatched: Arc::clone(&dispatched),
             freed: Arc::clone(&freed),
-            tasks: attempts.clone(),
+            tasks: settle_tasks.clone(),
             telemetry: booted.serving.telemetry.telemetry.clone(),
         },
     );
     let shared = ServeShared {
-        attempts: &attempts,
+        settle_tasks: &settle_tasks,
         dispatched: &dispatched,
         freed: &freed,
         wake_ups: &wake_ups,
@@ -236,7 +241,7 @@ pub(super) async fn serve_until_stopped(
     };
     let stopped = stop_serving(
         booted,
-        attempts,
+        settle_tasks,
         services,
         &wake_ups,
         ahead.as_ref(),
@@ -244,6 +249,8 @@ pub(super) async fn serve_until_stopped(
     )
     .await;
     endpoint_thread.stop().await;
+    // A settle task can panic while the worker stops.
+    let death = deaths.first();
     match (schema_stop, children, death) {
         (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop, stopped },
         (None, ChildrenAtServeStop::Failed(failure), _) => {
@@ -272,7 +279,7 @@ enum OwnStopPolicy {
 
 /// What the serve loops of a worker share besides its parts.
 struct ServeShared<'a> {
-    attempts: &'a TaskTracker,
+    settle_tasks: &'a SettleTasks,
     dispatched: &'a Arc<Dispatched>,
     freed: &'a Arc<Notify>,
     wake_ups: &'a WakeUpService,
@@ -296,7 +303,7 @@ fn serving_of(
         claim_ahead: parts.claim_ahead,
         ahead: Arc::clone(shared.ahead),
         wake_ups: shared.wake_ups.clone(),
-        attempts: shared.attempts.clone(),
+        settle_tasks: shared.settle_tasks.clone(),
         dispatched: Arc::clone(shared.dispatched),
         freed: Arc::clone(shared.freed),
         live_wake_ups: live_wake_ups.clone(),
@@ -846,33 +853,21 @@ async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usi
         .iter()
         .map(|entry| entry.attempt.clone())
         .collect();
-    match serving
+    let mut turn = serving
         .coordinator
         .begin_claimed_ahead(&attempts, stop)
-        .await
-    {
-        Ok(mut turn) => {
-            let unanswered: HashSet<Uuid> = std::mem::take(&mut turn.begin_unanswered)
-                .into_iter()
-                .map(|attempt| attempt.read.claimed.task_run_id)
-                .collect();
-            let (wait_again, answered): (Vec<_>, Vec<_>) = taken
-                .to_begin
-                .into_iter()
-                .partition(|entry| unanswered.contains(&entry.attempt.read.claimed.task_run_id));
-            serving.ahead.put_back(wait_again);
-            dispatch_turn(serving, turn);
-            released.saturating_add(answered.len())
-        }
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "the begin of the waiting attempts failed ({error}); the next step sends it again"
-            );
-            serving.ahead.put_back(taken.to_begin);
-            released
-        }
-    }
+        .await;
+    let unanswered: HashSet<Uuid> = std::mem::take(&mut turn.begin_unanswered)
+        .into_iter()
+        .map(|attempt| attempt.read.claimed.task_run_id)
+        .collect();
+    let (wait_again, answered): (Vec<_>, Vec<_>) = taken
+        .to_begin
+        .into_iter()
+        .partition(|entry| unanswered.contains(&entry.attempt.read.claimed.task_run_id));
+    serving.ahead.put_back(wait_again);
+    dispatch_turn(serving, turn);
+    released.saturating_add(answered.len())
 }
 
 /// Asks the wake-ups of each budget that needs a seat to suspend at once if
@@ -1108,7 +1103,7 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
     );
     dispatch.dispatched.wake_ups.hold_unbegun(run);
     let release = dispatch.clone();
-    let _task = dispatch.tasks.spawn(async move {
+    dispatch.tasks.spawn(EndSubject::WakeUp(run), async move {
         let released = release
             .coordinator
             .release_unbegun_claim(run, class, generation)
@@ -1121,14 +1116,16 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
 /// Dispatches each attempt of `turn`, submits each claimed task
 /// confirmation to the isolated pool not begun, and keeps each attempt that
 /// waits for a seat, or for the reply of its begin, with its lease renewed;
-/// releases each claim that the turn did not begin. Returns how many it
-/// dispatched, submitted or kept for a seat.
+/// writes the end of each attempt that no child runs and releases each claim
+/// that the turn did not begin, each on a task of its own. Returns how many
+/// attempts it dispatched, submitted, kept for a seat or ended.
 fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
     let dispatched = turn
         .ready_to_dispatch
         .len()
         .saturating_add(turn.confirmations.len())
-        .saturating_add(turn.claimed_ahead.len());
+        .saturating_add(turn.claimed_ahead.len())
+        .saturating_add(turn.ends_before_launch.len());
     let now = Instant::now();
     for attempt in turn.claimed_ahead.iter().chain(&turn.begin_unanswered) {
         attempt.read.hold.renew_lease_from(now);
@@ -1141,6 +1138,9 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
     for dispatchable in turn.ready_to_dispatch {
         dispatch(serving, dispatchable);
     }
+    for owed in turn.ends_before_launch {
+        settle_before_launch(serving, owed);
+    }
     for confirmation in turn.confirmations {
         let parts = ConfirmationServing {
             coordinator: &serving.coordinator,
@@ -1148,7 +1148,7 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
             children: &serving.children,
             held_ends: &serving.held_ends,
             queue_names: &serving.queue_names,
-            attempts: &serving.attempts,
+            settle_tasks: &serving.settle_tasks,
             dispatched: &serving.dispatched,
             freed: &serving.freed,
             ended_spans: &serving.telemetry.ended_spans,
@@ -1164,7 +1164,8 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
 fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
     let writer = serving.writer.clone();
     let freed = Arc::clone(&serving.freed);
-    let _task = serving.attempts.spawn(async move {
+    let subject = EndSubject::TaskRun(unbegun.claimed.task_run_id);
+    serving.settle_tasks.spawn(subject, async move {
         let due = unbegun.due;
         release_unbegun(writer, unbegun).await;
         match due {
@@ -1183,6 +1184,34 @@ async fn release_unbegun(writer: OutcomeWriter, unbegun: UnbegunClaim) {
     hold.stop_renewing();
     let settlement = writer.release_unreached(&claimed, due).await;
     hold.settled_as(settlement);
+}
+
+/// Writes the end of `owed`, a begun attempt that no child runs, on a task of
+/// its own: the write can wait as long as `T_self`, and the claim loop and the
+/// attempts that were claimed with it do not wait for it. An end that is not
+/// written is logged with the attempt.
+///
+/// The end is in transit from here on: the claim gate counts it and the stop
+/// of the worker waits for it. The claim loop wakes when it is written.
+fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
+    let coordinator = Arc::clone(&serving.coordinator);
+    let freed = Arc::clone(&serving.freed);
+    let subject = EndSubject::TaskRun(owed.attempt.task_run_id);
+    let (hand_over, no_slot_holds_it) = serving.held_ends.hand_over();
+    drop(no_slot_holds_it);
+    serving.settle_tasks.spawn(subject, async move {
+        if let Err(error) = coordinator.settle_before_launch(&owed).await {
+            tracing::error!(
+                task_run_id = %owed.attempt.task_run_id,
+                attempt = i64::from(owed.attempt.attempt),
+                cause = ?owed.cause,
+                %error,
+                "the end of an attempt that no child runs was not written: {error}"
+            );
+        }
+        drop(hand_over);
+        freed.notify_one();
+    });
 }
 
 /// Sends one begun attempt to the pool of its class, and starts the task
@@ -1230,24 +1259,18 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
                 ended_spans: serving.telemetry.ended_spans.clone(),
                 claim_read,
             };
-            let _task = serving
-                .attempts
-                .spawn(settle_attempt(paths, task, submitted, receipt));
+            serving.settle_tasks.spawn(
+                EndSubject::TaskRun(attempt.task_run_id),
+                settle_attempt(paths, task, submitted, receipt),
+            );
         }
-        ChildRun::InputNotText => {
-            let coordinator = Arc::clone(&serving.coordinator);
-            let attempt = dispatchable.attempt;
-            let _task = serving.attempts.spawn(async move {
-                if let Err(error) = coordinator.settle_input_not_text(&attempt).await {
-                    tracing::error!(
-                        task_run_id = %attempt.task_run_id,
-                        attempt = i64::from(attempt.attempt),
-                        %error,
-                        "the end of an attempt whose input is not text was not written: {error}"
-                    );
-                }
-            });
-        }
+        ChildRun::InputNotText => settle_before_launch(
+            serving,
+            EndBeforeLaunch {
+                attempt: dispatchable.attempt,
+                cause: NoLaunchCause::InputNotText,
+            },
+        ),
     }
 }
 
@@ -1677,7 +1700,7 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
 /// the pools.
 async fn stop_serving(
     booted: BootedWorker,
-    attempts: TaskTracker,
+    settle_tasks: SettleTasks,
     services: ServicesEnd,
     wake_ups: &WakeUpService,
     ahead: &ClaimedAhead,
@@ -1685,7 +1708,10 @@ async fn stop_serving(
 ) -> WorkerStopped {
     for attempt in ahead.take_all() {
         let unbegun = UnbegunClaim::of_waiting(attempt);
-        let _task = attempts.spawn(release_unbegun(booted.serving.writer.clone(), unbegun));
+        settle_tasks.spawn(
+            EndSubject::TaskRun(unbegun.claimed.task_run_id),
+            release_unbegun(booted.serving.writer.clone(), unbegun),
+        );
     }
     let BootedWorker {
         connection,
@@ -1712,8 +1738,7 @@ async fn stop_serving(
     } = handler;
     notice_pipeline.stop().await;
     let handler_child = handler_child.stop().await;
-    attempts.close();
-    attempts.wait().await;
+    settle_tasks.finish().await;
     reconcile_claimed_wake_ups_at_the_stop(&coordinator).await;
     let wake_ups = wake_ups.unhosted();
     beats.stop();
@@ -1776,7 +1801,7 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
     };
     stop_serving(
         booted,
-        TaskTracker::new(),
+        SettleTasks::new(Arc::new(ServiceDeaths::default()), LoopFault::default()),
         services,
         &WakeUpService::NotServed,
         &ClaimedAhead::default(),

@@ -485,10 +485,12 @@ pub enum WorkerRunEnd {
     StoppedDuringBoot(StoppedDuringBoot),
     /// The worker served, then stopped.
     Stopped(WorkerStopped),
-    /// A service loop of the worker died while it served ([`ServiceLoop`]):
-    /// the worker stopped gracefully, as for any stop, and `death` names the
-    /// first loop that died and why. The process supervisor restarts the
-    /// process; the error form is [`ServiceLoopDeath::into_error`].
+    /// A service of the worker died ([`ServiceLoop`]): a loop ended or
+    /// panicked while the worker served, or a task that settles an end
+    /// panicked. The worker stopped gracefully, as for any stop, and `death`
+    /// names the first service that died and why. The process supervisor
+    /// restarts the process; the error form is
+    /// [`ServiceLoopDeath::into_error`].
     ServiceLoopDied {
         death: ServiceLoopDeath,
         stopped: WorkerStopped,
@@ -527,8 +529,9 @@ pub enum WorkerRunEnd {
 /// - `Ok(`[`WorkerRunEnd::StoppedDuringBoot`]`)`: the stop came before the
 ///   worker served.
 /// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
-///   panicked while the worker served; the worker stopped gracefully, and
-///   the end names the first loop that died.
+///   panicked while the worker served, or a task that settles an end
+///   panicked; the worker stopped gracefully, and the end names the first
+///   service that died.
 /// - `Ok(`[`WorkerRunEnd::ChildrenFailed`]`)`: the children could not serve
 ///   on: no replacement child can start, or a late kind of child is over its
 ///   memory limit. The worker stopped gracefully; the end names the cause.

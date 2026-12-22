@@ -96,7 +96,7 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             tracing::error!(
                 service = death.service.name(),
                 cause = %death.cause,
-                "a service loop of the worker died while it served"
+                "a service of the worker died, and the worker stopped"
             );
             HorsiesDefect {
                 subject: DefectSubject::Call(CallName::Serve),

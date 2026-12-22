@@ -211,19 +211,20 @@ pub enum EndPathStop {
         held_for: Duration,
         self_stop_after: Duration,
     },
-    /// The end of `subject` would pass the count bound of the held end
-    /// store: `held` ends are held, and `bound` is the most.
+    /// A send did not write the end of `subject`, and the end would pass the
+    /// count bound of the held end store: `kept` ends wait for a resend, and
+    /// `bound` is the most.
     StoreCountAtBound {
         subject: EndSubject,
-        held: usize,
+        kept: usize,
         bound: NonZeroUsize,
     },
-    /// The end of `subject`, of `needed` bytes, would pass the byte bound
-    /// of the held end store: `held_bytes` are held, and `bound` is the
-    /// most.
+    /// A send did not write the end of `subject`, of `needed` bytes, and the
+    /// end would pass the byte bound of the held end store: ends of
+    /// `kept_bytes` wait for a resend, and `bound` is the most.
     StoreBytesAtBound {
         subject: EndSubject,
-        held_bytes: ByteSize,
+        kept_bytes: ByteSize,
         needed: ByteSize,
         bound: ByteSize,
     },
@@ -245,24 +246,24 @@ impl std::fmt::Display for EndPathStop {
             ),
             Self::StoreCountAtBound {
                 subject,
-                held,
+                kept,
                 bound,
             } => write!(
                 formatter,
-                "the end of {subject} does not fit the held end store: {held} ends are held, \
-                 the most is {bound}",
+                "a send did not write the end of {subject}, and the end does not fit the held \
+                 end store: {kept} ends wait for a resend, the most is {bound}",
             ),
             Self::StoreBytesAtBound {
                 subject,
-                held_bytes,
+                kept_bytes,
                 needed,
                 bound,
             } => write!(
                 formatter,
-                "the end of {subject} ({} bytes) does not fit the held end store: {} bytes are \
-                 held, the most is {} bytes",
+                "a send did not write the end of {subject} ({} bytes), and the end does not fit \
+                 the held end store: ends of {} bytes wait for a resend, the most is {} bytes",
                 needed.size_bytes(),
-                held_bytes.size_bytes(),
+                kept_bytes.size_bytes(),
                 bound.size_bytes(),
             ),
         }

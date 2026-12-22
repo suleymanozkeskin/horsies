@@ -689,15 +689,15 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
         ),
         runtime.gate(),
     );
-    let _first = ends
-        .hold(
-            EndSubject::TaskRun(uuid::Uuid::new_v4()),
-            crate::core::config::ByteSize::from_bytes(8),
-        )
-        .expect("the first end fits");
+    let first = ends.hold(
+        EndSubject::TaskRun(uuid::Uuid::new_v4()),
+        crate::core::config::ByteSize::from_bytes(8),
+    );
+    let _kept = first.keep_for_resend().expect("the first end fits");
     let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
-    let refused = ends
-        .hold(subject, crate::core::config::ByteSize::from_bytes(8))
+    let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
+    let refused = second
+        .keep_for_resend()
         .expect_err("the second end passes the count bound");
 
     let trigger = tokio::task::spawn_blocking(move || {

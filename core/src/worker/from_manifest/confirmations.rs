@@ -37,6 +37,7 @@ use crate::worker::executor::slots::{
     wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, NotRunCause,
     SubmittedWakeUp, WakeUpEnd,
 };
+use crate::worker::held_ends::EndSubject;
 use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
 
 /// A fresh-process confirmation that this worker holds and has not begun.
@@ -112,13 +113,16 @@ pub(super) fn dispatch_confirmation(dispatch: &WakeUpDispatch, confirmation: Con
         Arc::clone(&cell),
     );
     let submitted = dispatch.seats.submit_confirmation(begin);
-    let _task = dispatch.tasks.spawn(settle_confirmation(
-        dispatch.clone(),
-        confirmation,
-        cell,
-        submitted,
-        dispatched_at,
-    ));
+    dispatch.tasks.spawn(
+        EndSubject::WakeUp(run),
+        settle_confirmation(
+            dispatch.clone(),
+            confirmation,
+            cell,
+            submitted,
+            dispatched_at,
+        ),
+    );
 }
 
 /// The begin of `confirmation` that its slot runs on the ready fresh child:

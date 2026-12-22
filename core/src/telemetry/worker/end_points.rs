@@ -147,8 +147,8 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                // A gauge holds an `f64`: exact up to 2^53, above every held
-                // results budget and every seat count.
+                // A gauge holds an `f64`: exact up to 2^53, above every sum of
+                // held results and every seat count.
                 let _count = on.metrics.end_path_held_ends.set((), count as f64);
                 let _bytes = on
                     .metrics
@@ -158,7 +158,7 @@ impl WorkerTelemetry {
         }
     }
 
-    /// The held end store refused an end at `bound`.
+    /// The held end store did not keep an end for a resend, at `bound`.
     pub(crate) fn held_end_refused(&self, bound: HeldEndBound) {
         match self {
             Self::Off => {}

@@ -51,7 +51,10 @@ const STEPS_OF_TWO_BATCHES: usize = END_BATCH_MAXIMUM + 1;
 const SHORT_WAKE_UP: Duration = Duration::from_secs(2);
 
 /// Runs the due wake-up of the parent with `code`.
-async fn turn<F>(fx: &DurableFixture, code: F) -> Result<DurableWakeUpReport, BrokerError>
+pub(super) async fn turn<F>(
+    fx: &DurableFixture,
+    code: F,
+) -> Result<DurableWakeUpReport, BrokerError>
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
 {
@@ -130,7 +133,7 @@ fn stops_steps(
 }
 
 /// The code of one inline step whose body ends with `end`.
-fn runs_an_inline_step(
+pub(super) fn runs_an_inline_step(
     end: Result<Vec<u8>, InlineStepBodyError>,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     move |ctx| {
@@ -304,7 +307,7 @@ async fn a_refused_cancel_of_an_ending_may_clear() {
 
 /// The code of one inline step that fails with `failure` and may run once
 /// more.
-fn fails_an_inline_step_with_a_retry(
+pub(super) fn fails_an_inline_step_with_a_retry(
     failure: InlineStepBodyError,
 ) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
     move |ctx| {

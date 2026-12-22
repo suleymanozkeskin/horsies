@@ -565,7 +565,7 @@ async fn a_failed_task_run_without_a_message_answers_its_end_with_not_given() {
 }
 
 /// A begun first attempt of a new task run that has one attempt left.
-async fn begun_attempt_with_a_retry_left(h: &GraphTestHarness) -> RunningTestAttempt {
+pub(super) async fn begun_attempt_with_a_retry_left(h: &GraphTestHarness) -> RunningTestAttempt {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     let mut item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());

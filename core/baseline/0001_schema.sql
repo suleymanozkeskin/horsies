@@ -3109,6 +3109,28 @@ BEGIN
     RETURN v_not_open;
 END $$;
 
+-- The hold of one leaf for a transaction that reads the facts of a run by leaf name, in more than one statement. It
+-- takes ACCESS SHARE on the leaf p_leaf up to the end of the caller's transaction and returns true, or returns false
+-- when no table has that name: the id range was dropped, or its leaves were never made. The drop of an id range takes
+-- ACCESS EXCLUSIVE on every leaf of the range in one transaction, so it waits for the holder, and no later statement of
+-- the holder finds a leaf of the range gone. The run leaves are the first ones that the drop takes of their family
+-- (horsies_task_runs, horsies_workflow_runs): a caller holds the run leaf before it reads another leaf of that family.
+-- While a drop is open the call waits for it, as the read of the leaf would, and then returns false.
+CREATE FUNCTION horsies_hold_leaf(p_leaf text) RETURNS boolean
+    LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+BEGIN
+    IF to_regclass(format('%I', p_leaf)) IS NULL THEN
+        RETURN false;
+    END IF;
+    EXECUTE format('LOCK TABLE %I IN ACCESS SHARE MODE', p_leaf);
+    RETURN true;
+EXCEPTION WHEN undefined_table THEN
+    -- the drop committed between the look at the catalog and the lock
+    RETURN false;
+END $$;
+
 -- one sequencer transaction. The caller runs it alone in its transaction with synchronous_commit on and commits.
 -- Returns -1 when another sequencer holds the lock (nothing written), -2 when the counter row does not exist yet
 -- (nothing written: every group stays pending until the first registration seeds the row), else the count of moved

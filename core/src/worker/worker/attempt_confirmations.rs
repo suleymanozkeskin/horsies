@@ -60,10 +60,11 @@ pub enum ConfirmationBeginError {
     /// rule, and the reaper decides the row.
     #[error("the begin gave no answer after {sends} sends; the worker stops: {stop}")]
     HeldPastSelfStop { stop: EndPathStop, sends: u32 },
-    /// The begin did not fit the held end store: nothing was sent, and the
-    /// worker stops by the liveness rule.
-    #[error("the begin was not held; the worker stops: {stop}")]
-    NotHeld { stop: EndPathStop },
+    /// No send gave an answer, and the held end store could not keep the begin
+    /// for a resend: the worker stops by the liveness rule, and the reaper
+    /// decides the row.
+    #[error("the begin was not held after {sends} sends; the worker stops: {stop}")]
+    NotHeld { stop: EndPathStop, sends: u32 },
     /// A stop request had reached the attempt before its launch, and its end
     /// has no valid fence.
     #[error("the end of the attempt, which a stop request had reached, was not made: {cause}")]
@@ -145,7 +146,9 @@ impl WorkerCoordinator {
             HeldStatementWrite::ReachedSelfStop { stop, sends } => {
                 Err(ConfirmationBeginError::HeldPastSelfStop { stop, sends })
             }
-            HeldStatementWrite::StoreAtBound(stop) => Err(ConfirmationBeginError::NotHeld { stop }),
+            HeldStatementWrite::StoreAtBound { stop, sends } => {
+                Err(ConfirmationBeginError::NotHeld { stop, sends })
+            }
         }
     }
 }

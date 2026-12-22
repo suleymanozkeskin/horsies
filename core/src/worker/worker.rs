@@ -152,6 +152,25 @@ pub struct DispatchableAttempt {
     pub requires_fresh_isolated_process: bool,
 }
 
+/// Why no child runs a begun attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLaunchCause {
+    /// The value codec reported the stored input erased.
+    InputErased,
+    /// The decoded input is not UTF-8 text, the form that a child takes.
+    InputNotText,
+    /// A stop request reached the attempt before its launch.
+    StopRequested,
+}
+
+/// A begun attempt that no child runs: the worker owes its end
+/// ([`WorkerCoordinator::settle_before_launch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndBeforeLaunch {
+    pub attempt: PreparedBegunAttempt,
+    pub cause: NoLaunchCause,
+}
+
 /// The execution modes whose routes one claim turn takes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimedModes<'a> {
@@ -188,8 +207,10 @@ pub struct WorkerClaimTurn {
     /// The claims that the turn did not begin: each is to release
     /// ([`crate::worker::executor::slots::OutcomeWriter::release_unreached`]).
     pub unbegun: Vec<UnbegunClaim>,
-    pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
-    pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
+    /// The begun attempts that no child runs. The turn writes no end: a write
+    /// can wait as long as `T_self`, and the attempts to dispatch wait for the
+    /// turn.
+    pub ends_before_launch: Vec<EndBeforeLaunch>,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
@@ -379,12 +400,18 @@ pub enum WorkerCoordinatorError {
         sends: u32,
         left: SpanEndState,
     },
-    /// The end did not fit the held end store: nothing was sent, and the
-    /// worker stops by the liveness rule.
-    #[error("the end of task_run_id {task_run_id} was not held; the worker stops: {stop}")]
+    /// The last send did not write the end, and the held end store could not
+    /// keep it for a resend: the worker stops by the liveness rule, and the
+    /// reaper recovers the row.
+    #[error(
+        "the end of task_run_id {task_run_id} was not held after {sends} sends ({left:?}); the \
+         worker stops: {stop}"
+    )]
     HeldEndsAtBound {
         task_run_id: Uuid,
         stop: EndPathStop,
+        sends: u32,
+        left: SpanEndState,
     },
     /// A send of a wake-up end failed with an error that no resend can
     /// clear; the entry stays claimed by this worker for the reaper.
@@ -408,15 +435,17 @@ pub enum WorkerCoordinatorError {
         stop: EndPathStop,
         sends: u32,
     },
-    /// The wake-up end did not fit the held end store: nothing was sent,
-    /// and the worker stops by the liveness rule.
+    /// The last send did not write the wake-up end, and the held end store
+    /// could not keep it for a resend: the worker stops by the liveness rule,
+    /// and the reaper recovers the entry.
     #[error(
-        "the end of the wake-up of workflow run {workflow_run_id} was not held; the worker \
-         stops: {stop}"
+        "the end of the wake-up of workflow run {workflow_run_id} was not held after {sends} \
+         sends; the worker stops: {stop}"
     )]
     WakeUpEndNotHeld {
         workflow_run_id: Uuid,
         stop: EndPathStop,
+        sends: u32,
     },
 }
 
@@ -717,8 +746,9 @@ impl WorkerCoordinator {
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
-    /// parent batch begin pass, immediately finalizing erased-input and
-    /// stopped-before-launch attempts through the unified 64-item end batcher.
+    /// parent batch begin pass. It gives back the begun attempts that no child
+    /// runs (an erased input, a stop before the launch) with the end that the
+    /// caller is to write ([`WorkerClaimTurn::ends_before_launch`]).
     /// The pass claims at most `room` attempts of the routes that `modes`
     /// names, and never more than the claim limit of the coordinator: the
     /// claim loop gives the seats that take a task at once. It begins the
@@ -729,10 +759,8 @@ impl WorkerCoordinator {
     /// attempt of a turn is held while a value of the turn stands for it
     /// ([`crate::worker::held_claims`]).
     ///
-    /// Errors: the claim failed ([`WorkerCoordinatorError::Broker`]), or the
-    /// fence of a begun attempt does not build
-    /// ([`WorkerCoordinatorError::InvalidFence`]). A failure after the claim
-    /// does not fail the turn ([`ClaimPassEnd::Failed`]).
+    /// Errors: the claim failed ([`WorkerCoordinatorError::Broker`]). A failure
+    /// after the claim does not fail the turn ([`ClaimPassEnd::Failed`]).
     pub async fn run_claim_turn_of(
         &self,
         stop: &CancellationToken,
@@ -781,7 +809,7 @@ impl WorkerCoordinator {
             stop,
         )
         .await?;
-        self.settle_pass(pass).await
+        Ok(self.turn_of(pass))
     }
 
     /// Whether at least one due, unclaimed attempt of the routes that `modes`
@@ -822,17 +850,13 @@ impl WorkerCoordinator {
     /// Begins the attempts `attempts`, claimed ahead of the free seats or
     /// left with no reply by an earlier begin, now that seats take them, and
     /// finishes the pass as a claim turn does. The begin of an attempt that
-    /// began already gives it to dispatch.
-    ///
-    /// Errors: the fence of a begun attempt does not build
-    /// ([`WorkerCoordinatorError::InvalidFence`]). A begin that failed does
-    /// not fail the turn: its attempts are in `begin_unanswered` or in
-    /// `unbegun`.
+    /// began already gives it to dispatch. The attempts of a begin that failed
+    /// are in `begin_unanswered` or in `unbegun`.
     pub async fn begin_claimed_ahead(
         &self,
         attempts: &[ClaimedAheadAttempt],
         stop: &CancellationToken,
-    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+    ) -> WorkerClaimTurn {
         let pass = begin_claimed_ahead(
             &self.main_pool,
             self.log,
@@ -842,7 +866,7 @@ impl WorkerCoordinator {
             stop,
         )
         .await;
-        self.settle_pass(pass).await
+        self.turn_of(pass)
     }
 
     /// Logs and counts one claim that the worker dropped at its begin: the
@@ -860,13 +884,10 @@ impl WorkerCoordinator {
         self.held_ends.telemetry().claim_dropped(claim.cause);
     }
 
-    /// Finishes a claim pass: learns the missing bodies, ends the erased
-    /// inputs and the stops before launch, and tags each attempt to
-    /// dispatch.
-    async fn settle_pass(
-        &self,
-        pass: ClaimPassOutcome,
-    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+    /// The claim turn of a claim pass: learns the missing bodies, names the
+    /// end of each attempt that no child runs, and tags each attempt to
+    /// dispatch. Sends no statement.
+    fn turn_of(&self, pass: ClaimPassOutcome) -> WorkerClaimTurn {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
@@ -879,21 +900,19 @@ impl WorkerCoordinator {
                 skips.learn_missing_bodies(&pass.missing_body_task_name_ids, TokioInstant::now());
         }
 
-        // Immediately finalize erased-input attempts (ended_how = 23, non-retryable).
-        let mut erased_input_settled = Vec::with_capacity(pass.erased_input_begun.len());
-        for attempt in pass.erased_input_begun {
-            let item = stored_input_unreadable_item(&attempt, StoredInputUnreadable::Erased)?;
-            let out = self.write_end_of(&attempt, item).await;
-            erased_input_settled.push((attempt.task_run_id, out));
-        }
-
-        // Immediately finalize attempts already in state = 5 before child launch.
-        let mut stopped_before_launch_settled =
-            Vec::with_capacity(pass.stopped_before_launch.len());
-        for attempt in pass.stopped_before_launch {
-            let out = self.write_stopped_before_launch(&attempt).await?;
-            stopped_before_launch_settled.push((attempt.task_run_id, out));
-        }
+        let not_launched = |cause: NoLaunchCause| {
+            move |attempt: PreparedBegunAttempt| EndBeforeLaunch { attempt, cause }
+        };
+        let ends_before_launch = pass
+            .erased_input_begun
+            .into_iter()
+            .map(not_launched(NoLaunchCause::InputErased))
+            .chain(
+                pass.stopped_before_launch
+                    .into_iter()
+                    .map(not_launched(NoLaunchCause::StopRequested)),
+            )
+            .collect();
 
         // Tag each dispatchable attempt with whether it runs alone in a fresh
         // isolated child, by the stored seat end of the attempt it replaces.
@@ -906,20 +925,19 @@ impl WorkerCoordinator {
             })
             .collect();
 
-        Ok(WorkerClaimTurn {
+        WorkerClaimTurn {
             ready_to_dispatch,
             confirmations: pass.confirmations,
             claimed_ahead: pass.claimed_ahead,
             begin_unanswered: pass.begin_unanswered,
             unbegun: pass.unbegun,
-            erased_input_settled,
-            stopped_before_launch_settled,
+            ends_before_launch,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,
             worker_live: pass.worker_live,
             end: pass.end,
-        })
+        }
     }
 
     /// Settles the exit of a child that ended `exit.occupants` and
@@ -1416,15 +1434,6 @@ impl WorkerCoordinator {
         &self.app_outboxes
     }
 
-    /// Ends a begun attempt whose decoded input is not the text that a
-    /// child takes (not UTF-8) as `STORED_INPUT_UNREADABLE` (seat end 23,
-    /// no retry), held and sent by the one resend rule of the end path. No
-    /// child runs it.
-    ///
-    /// Errors: [`WorkerCoordinatorError::InvalidFence`] for an attempt with
-    /// no fence; the end path errors of [`Self::submit_checked`]: refused
-    /// for good, held past the self-stop, the batcher closed, or the held
-    /// end store at its bound.
     /// Writes the end of the begun `attempt` that a stop request reached
     /// before its launch: seat end 20, with no child.
     ///
@@ -1434,26 +1443,24 @@ impl WorkerCoordinator {
         &self,
         attempt: &PreparedBegunAttempt,
     ) -> Result<HeldEndWrite, WorkerCoordinatorError> {
-        let fence = attempt_fence_of(attempt)?;
-        let item = EndTaskRunItem::worker_failed(
-            fence,
-            attempt.retention_class_id,
-            SeatEndCode::StoppedAtStopRequest,
-            None,
-            STOPPED_AT_STOP_REQUEST_CODE,
-            None,
-            None,
-            None,
-        );
+        let item = end_before_launch_item(attempt, NoLaunchCause::StopRequested)?;
         Ok(self.write_end_of(attempt, item).await)
     }
 
-    pub async fn settle_input_not_text(
+    /// Writes the end of the begun attempt of `owed`, which no child runs
+    /// ([`end_before_launch_item`]), held and sent by the one resend rule of
+    /// the end path.
+    ///
+    /// Errors: [`WorkerCoordinatorError::InvalidFence`] for an attempt with
+    /// no fence; the end path errors of [`Self::submit_checked`]: refused
+    /// for good, held past the self-stop, the batcher closed, or the held
+    /// end store at its bound.
+    pub async fn settle_before_launch(
         &self,
-        attempt: &PreparedBegunAttempt,
+        owed: &EndBeforeLaunch,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        let item = stored_input_unreadable_item(attempt, StoredInputUnreadable::NotText)?;
-        self.submit_checked(attempt, item).await
+        let item = end_before_launch_item(&owed.attempt, owed.cause)?;
+        self.submit_checked(&owed.attempt, item).await
     }
 
     /// Holds and sends `item`, the end of `attempt`, which no child runs, by
@@ -1480,7 +1487,7 @@ impl WorkerCoordinator {
             HeldEndWrite::Refused { .. }
             | HeldEndWrite::ReachedSelfStop { .. }
             | HeldEndWrite::BatcherClosed { .. }
-            | HeldEndWrite::StoreAtBound(_) => {}
+            | HeldEndWrite::StoreAtBound { .. } => {}
         }
         written
     }
@@ -1550,8 +1557,13 @@ impl WorkerCoordinator {
                     left,
                 })
             }
-            HeldEndWrite::StoreAtBound(stop) => {
-                Err(WorkerCoordinatorError::HeldEndsAtBound { task_run_id, stop })
+            HeldEndWrite::StoreAtBound { stop, sends, left } => {
+                Err(WorkerCoordinatorError::HeldEndsAtBound {
+                    task_run_id,
+                    stop,
+                    sends,
+                    left,
+                })
             }
         }
     }
@@ -1579,34 +1591,40 @@ pub struct CoordinatorStopped {
     pub batcher: CloseReport,
 }
 
-/// Why the stored input of a begun attempt cannot reach a child.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoredInputUnreadable {
-    /// The value codec reported the stored input erased.
-    Erased,
-    /// The decoded input is not UTF-8 text.
-    NotText,
-}
-
-/// The `STORED_INPUT_UNREADABLE` end of `attempt` (seat end 23, no retry),
-/// with the message of `cause`.
+/// The end of `attempt`, which no child runs for `cause`, with no retry: an
+/// input that cannot reach a child ends it as `STORED_INPUT_UNREADABLE` (seat
+/// end 23), a stop request as stopped at it (seat end 20).
 ///
 /// Errors: [`WorkerCoordinatorError::InvalidFence`].
-fn stored_input_unreadable_item(
+fn end_before_launch_item(
     attempt: &PreparedBegunAttempt,
-    cause: StoredInputUnreadable,
+    cause: NoLaunchCause,
 ) -> Result<EndTaskRunItem, WorkerCoordinatorError> {
-    let message = match cause {
-        StoredInputUnreadable::Erased => "stored task input was erased before execution",
-        StoredInputUnreadable::NotText => "stored task input is not UTF-8 text",
+    let unreadable = BuiltInCode::StoredInputUnreadable.as_str();
+    let (seat_end, code, message) = match cause {
+        NoLaunchCause::InputErased => (
+            SeatEndCode::StoredInputUnreadable,
+            unreadable,
+            Some("stored task input was erased before execution".to_owned()),
+        ),
+        NoLaunchCause::InputNotText => (
+            SeatEndCode::StoredInputUnreadable,
+            unreadable,
+            Some("stored task input is not UTF-8 text".to_owned()),
+        ),
+        NoLaunchCause::StopRequested => (
+            SeatEndCode::StoppedAtStopRequest,
+            STOPPED_AT_STOP_REQUEST_CODE,
+            None,
+        ),
     };
     Ok(EndTaskRunItem::worker_failed(
         attempt_fence_of(attempt)?,
         attempt.retention_class_id,
-        SeatEndCode::StoredInputUnreadable,
+        seat_end,
         None,
-        BuiltInCode::StoredInputUnreadable.as_str(),
-        Some(message.to_owned()),
+        code,
+        message,
         None,
         None,
     ))
@@ -2524,13 +2542,10 @@ mod tests {
     #[tokio::test]
     async fn the_graceful_stop_waits_for_the_ends_in_flight_before_the_batcher_closes() {
         let coordinator = unreached_coordinator(Duration::from_secs(60));
-        let held = coordinator
-            .held_ends
-            .hold(
-                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
-                crate::core::config::ByteSize::from_bytes(16),
-            )
-            .expect("the end fits the store");
+        let held = coordinator.held_ends.hold(
+            crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
+            crate::core::config::ByteSize::from_bytes(16),
+        );
         let released = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(held);
@@ -2552,13 +2567,10 @@ mod tests {
     #[tokio::test]
     async fn the_graceful_stop_closes_the_batcher_at_t_self_with_the_ends_still_in_flight() {
         let coordinator = unreached_coordinator(Duration::from_millis(200));
-        let _held = coordinator
-            .held_ends
-            .hold(
-                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
-                crate::core::config::ByteSize::from_bytes(16),
-            )
-            .expect("the end fits the store");
+        let _held = coordinator.held_ends.hold(
+            crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
+            crate::core::config::ByteSize::from_bytes(16),
+        );
         let began = std::time::Instant::now();
 
         let stopped = coordinator.shutdown().await;

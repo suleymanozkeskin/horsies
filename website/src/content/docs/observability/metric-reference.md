@@ -238,7 +238,7 @@ End writes of attempts and of wake-ups that were sent again, by cause: a send th
 
 ### horsies.end_path.held_bytes
 
-Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.
+Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
 
 | Item | Value |
 | ---- | ----- |
@@ -251,7 +251,7 @@ No labels: one series.
 
 ### horsies.end_path.held_ends
 
-Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.
+Attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend are at most the count bound of its held end store.
 
 | Item | Value |
 | ---- | ----- |
@@ -264,7 +264,7 @@ No labels: one series.
 
 ### horsies.end_path.held_ends.refused
 
-Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
+Ends whose send failed and that the held end store did not keep for a resend because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
 
 | Item | Value |
 | ---- | ----- |

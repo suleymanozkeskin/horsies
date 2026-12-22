@@ -455,6 +455,12 @@ impl Stepper<'_> {
         for unbegun in &turn.unbegun {
             self.release_unbegun(unbegun).await?;
         }
+        for owed in &turn.ends_before_launch {
+            let _written = coordinator
+                .settle_before_launch(owed)
+                .await
+                .map_err(|error| coordinator_error("attempt end before launch", &error))?;
+        }
         let mut begun: Vec<PreparedBegunAttempt> = turn
             .ready_to_dispatch
             .into_iter()
@@ -471,8 +477,7 @@ impl Stepper<'_> {
             }
         }
         let did_work = !begun.is_empty()
-            || !turn.erased_input_settled.is_empty()
-            || !turn.stopped_before_launch_settled.is_empty()
+            || !turn.ends_before_launch.is_empty()
             || !turn.codec_refused_task_run_ids.is_empty();
         for attempt in begun {
             self.run_attempt(attempt).await?;

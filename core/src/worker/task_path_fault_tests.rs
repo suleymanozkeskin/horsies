@@ -3314,10 +3314,20 @@ async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         .expect("count the end rows")
 }
 
+/// The end that the worker owes `attempt`, whose input is not text.
+fn input_not_text(
+    attempt: &crate::worker::claim_pass::PreparedBegunAttempt,
+) -> crate::worker::worker::EndBeforeLaunch {
+    crate::worker::worker::EndBeforeLaunch {
+        attempt: attempt.clone(),
+        cause: crate::worker::worker::NoLaunchCause::InputNotText,
+    }
+}
+
 /// The coordinator's end path (the end of an attempt whose input is not
-/// text) holds an end whose database the proxy cuts off and sends it again by the same rule as the slots' writer: when the
-/// database answers again the end is written once, and the worker is not
-/// asked to stop.
+/// text) holds an end whose database the proxy cuts off and sends it again by
+/// the same rule as the slots' writer: when the database answers again the
+/// end is written once, and the worker is not asked to stop.
 #[tokio::test]
 async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_written_once() {
     let fx = TaskSendFixture::new().await;
@@ -3335,13 +3345,14 @@ async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_writte
         held_ends.clone(),
     );
     let attempt = begun_through(&fx, &coordinator).await;
+    let owed = input_not_text(&attempt);
     proxy.cut_connections();
     let started = Instant::now();
 
     let (settled, ()) = tokio::join!(
         tokio::time::timeout(
             HELD_END_SETTLE_BOUND,
-            coordinator.settle_input_not_text(&attempt),
+            coordinator.settle_before_launch(&owed),
         ),
         async {
             tokio::time::sleep(HELD_END_CUT_FOR).await;
@@ -3398,9 +3409,10 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
     );
     proxy.cut_connections();
 
+    let owed = input_not_text(&attempt);
     let settled = tokio::time::timeout(
         HELD_END_SETTLE_BOUND,
-        coordinator.settle_input_not_text(&attempt),
+        coordinator.settle_before_launch(&owed),
     )
     .await
     .expect("the settle ends within its bound");

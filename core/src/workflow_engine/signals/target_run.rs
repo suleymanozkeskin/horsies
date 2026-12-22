@@ -21,7 +21,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -49,12 +49,6 @@ static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
     "SELECT u.id, horsies.horsies_workflow_run_lock_key(u.id) AS lock_key \
      FROM unnest($1::uuid[]) AS u(id)",
     &[ParameterType::UuidArray],
-);
-
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "signals_run_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
 );
 
 /// Arms the wake of a run ([`WakeDue`]). `$7`: whether the entry keeps the
@@ -198,8 +192,10 @@ pub(crate) struct WorkflowRunLeaves {
     pub published: String,
 }
 
-/// The leaves of one workflow run. `None`: its class is not registered or its
-/// run leaf no longer exists (the range was dropped by retention).
+/// The leaves of one workflow run, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf no longer exists (the range was
+/// dropped by retention).
 pub(crate) async fn workflow_run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -222,13 +218,10 @@ pub(crate) async fn workflow_run_leaves_in(
         events: leaf("horsies_workflow_run_events")?,
         published: leaf("horsies_workflow_run_published_values")?,
     };
-    let probe = LEAF_PRESENT.bind().value(&leaves.run).finish();
-    let rows = query_in(tx, log, &probe, deadline).await?;
-    let present = match first_row(rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    Ok(present.then_some(leaves))
+    match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 /// Where the wake-ups of a run claim: its declared route, or its isolated route.

@@ -1521,9 +1521,43 @@ pub async fn read_task_run_detail(
 }
 
 /// Reads the full public state of a task run in codec-free stored form inside
-/// an already-open transaction (the leaf of `location` has already been
-/// verified present). Returns `Ok(None)` if the task run row does not exist.
+/// an already-open transaction, which holds the run leaf of `location`
+/// ([`crate::broker::workflow_reads::hold_leaf_in`]). Returns `Ok(None)` if the
+/// task run row does not exist.
+///
+/// The transaction may be `READ COMMITTED`: each statement of the read then
+/// has a snapshot of its own. Between two of them an inline attempt can end,
+/// or the purge can delete the run, and the parts do not fit
+/// ([`BrokerError::HistoryReadContract`]). The run is then read once more from
+/// its row. Both causes are final, and each comes in one transaction, so the
+/// second look finds the end, or no row. Parts that do not fit there are a
+/// defect of the stored data.
+///
+/// Errors: a failed statement; the parts do not fit at the second look.
 pub(crate) async fn read_stored_task_run_state_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: crate::workflow_engine::change_waiters::TaskRunLocation,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<Option<crate::workflow_engine::durable::journal_state::StoredTaskRunState>, BrokerError>
+{
+    let first_look = match read_stored_task_run_parts_in(tx, log, location, meta, deadline).await {
+        Ok(read) => return Ok(read),
+        Err(BrokerError::HistoryReadContract(first_look)) => first_look,
+        Err(error) => return Err(error),
+    };
+    tracing::debug!(
+        task_run_id = %location.task_run_id,
+        cause = first_look.as_str(),
+        "the parts of a task run do not fit ({first_look}); it is read once more"
+    );
+    read_stored_task_run_parts_in(tx, log, location, meta, deadline).await
+}
+
+/// One look of [`read_stored_task_run_state_in_tx`]: the run row, its entry,
+/// and, with no entry, its end or its inline attempt.
+async fn read_stored_task_run_parts_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     location: crate::workflow_engine::change_waiters::TaskRunLocation,

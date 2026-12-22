@@ -641,6 +641,21 @@ pub(super) async fn submit_together<W: EndBatchWriter>(
     handles
 }
 
+/// Submits `name`, whose span ends `span_left` from now, behind the rows that
+/// wait.
+async fn submit_with_span<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    name: &str,
+    span_left: Duration,
+) -> tokio::task::JoinHandle<SubmitOutcome> {
+    let b = batcher.clone();
+    let item = named_item(name);
+    let span = Instant::now() + span_left;
+    let row = tokio::spawn(async move { b.submit(item, span, RowBatching::Batchable).await });
+    yield_turns().await;
+    row
+}
+
 async fn join_all_written(handles: Vec<tokio::task::JoinHandle<SubmitOutcome>>) {
     for h in handles {
         let out = tokio::time::timeout(Duration::from_secs(5), h)
@@ -798,6 +813,64 @@ async fn a_repeated_task_run_id_waits_for_the_next_batch() {
             vec![named_task("lead")],
             vec![named_task("a"), named_task("b")],
             vec![named_task("a"), named_task("c")],
+        ]
+    );
+}
+
+/// A row near its span end shares no send with rows that have time: the send
+/// of those keeps its whole time, and the near row has a send of its own.
+#[tokio::test(start_paused = true)]
+async fn a_row_near_its_span_end_does_not_cut_the_send_of_the_other_rows() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let far = Duration::from_secs(120);
+    let rows = vec![
+        submit_alone(&batcher, "lead").await,
+        submit_with_span(&batcher, "first", far).await,
+        submit_with_span(&batcher, "near", Duration::from_millis(200)).await,
+        submit_with_span(&batcher, "last", far).await,
+    ];
+
+    gate.open();
+    join_all_written(rows).await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("lead")],
+            vec![named_task("first"), named_task("last")],
+            vec![named_task("near")],
+        ]
+    );
+}
+
+/// Rows share a send while each keeps half of the time for a send of its own
+/// (5 s at most on this writer), however little time is left: the ends of a
+/// long outage are not written one by one.
+#[tokio::test(start_paused = true)]
+async fn rows_that_keep_half_of_their_own_send_time_share_a_batch() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let mut rows = vec![submit_alone(&batcher, "lead").await];
+    for (name, span_left) in [
+        ("a", 120_000),
+        ("b", 4_000),
+        ("c", 2_500),
+        ("d", 2_400),
+        ("e", 1_200),
+    ] {
+        rows.push(submit_with_span(&batcher, name, Duration::from_millis(span_left)).await);
+    }
+
+    gate.open();
+    join_all_written(rows).await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("lead")],
+            vec![named_task("a"), named_task("b"), named_task("c")],
+            vec![named_task("d"), named_task("e")],
         ]
     );
 }

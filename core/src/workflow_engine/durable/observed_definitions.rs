@@ -29,7 +29,7 @@ use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_unnamed_in, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::{TaskRunLocation, WatchedFact};
 use crate::workflow_engine::durable::DurableBodyError;
@@ -148,12 +148,6 @@ pub(crate) fn not_observed(step_seq: i32, definition: ObservedDefinition<'_>) ->
     })
 }
 
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "durable_observed_task_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
-
 /// Checks the definition of the run that a change member watches. A target
 /// with no row is not checked: the member records its refusal (the run is not
 /// found, or gone), as a recorded read does.
@@ -236,16 +230,9 @@ async fn task_name_of(
         return Ok(TargetName::NoRow);
     };
     let leaf = retention_leaf_name("horsies_task_runs", run.task_run_id, class_id, meta)?;
-    let present = query_in(
-        tx,
-        log,
-        &LEAF_PRESENT.bind().value(&leaf).finish(),
-        deadline,
-    )
-    .await?;
-    let present = one_row(present, &LEAF_PRESENT)?;
-    if !column::<bool>(&present, &LEAF_PRESENT, "present")? {
-        return Ok(TargetName::NoRow);
+    match hold_leaf_in(tx, log, &leaf, deadline).await? {
+        LeafPresence::Present => {}
+        LeafPresence::Missing => return Ok(TargetName::NoRow),
     }
     let sql = format!(
         "SELECT tn.name FROM horsies.{leaf} r JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \

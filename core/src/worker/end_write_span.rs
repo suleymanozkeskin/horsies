@@ -6,9 +6,12 @@
 //! release of a wake-up that no child took).
 //!
 //! - The end is held in the worker's held end store ([`HeldEnds::hold`])
-//!   before its first send and until its write ends. An end that does not
-//!   fit the store is not sent: the store asked the worker to stop by the
-//!   liveness rule ([`HeldEndWrite::StoreAtBound`]).
+//!   from before its first send until its write ends. Before its first wait
+//!   for a resend it takes a place in the store, under the two bounds of the
+//!   store ([`HeldEnd::keep_for_resend`]). An end with no place is not sent
+//!   again: the store asked the worker to stop by the liveness rule
+//!   ([`HeldEndWrite::StoreAtBound`]). So a database that writes each end at
+//!   its first send stops no worker, however many results are in flight.
 //! - Each send goes through the worker's end batcher with the self-stop
 //!   instant of the end (`T_self` after its hold) as its span end: a row
 //!   that waits in the batcher queue up to that instant is answered with no
@@ -16,9 +19,11 @@
 //! - A send that failed in a way that may clear (not sent, refused as
 //!   transient, its outcome unknown, cancelled at its deadline, the batcher
 //!   queue full) is sent again after a wait: [`END_RESEND_FIRST_WAIT`],
-//!   doubled after each failed send, at most [`END_RESEND_LONGEST_WAIT`] and
-//!   at most the time left. A confirmation of liveness after a loss wakes
-//!   the wait; the woken end then waits its reconnect jitter
+//!   doubled after each failed send, at most [`END_RESEND_LONGEST_WAIT`],
+//!   and at most half of the time left while that is a first wait or more
+//!   ([`wait_within_span`]): a database that answers again shortly before the
+//!   self-stop instant still gets a send. A confirmation of liveness after a
+//!   loss wakes the wait; the woken end then waits its reconnect jitter
 //!   ([`reconnect_jitter`]), and the waits start again from the first.
 //! - A send that no resend can clear (refused as permanent, a batch that
 //!   does not validate) is not sent again ([`HeldEndWrite::Refused`]).
@@ -43,11 +48,12 @@
 //! A wake-up end is one statement of its own, sent on the main pool with the
 //! pool's statement deadline, not through the end batcher. It is held in the
 //! same store ([`EndSubject::WakeUp`], [`STATEMENT_HELD_BYTES`]) and sent
-//! again by the same waits: a send whose error may clear is sent again; an
-//! error that no resend can clear ends the sends; an end held for `T_self`
-//! asks the worker to stop by the liveness rule. Each wake-up statement is
-//! fenced by the claim generation of its entry, so a send after one that
-//! committed with a lost reply finds the entry moved and writes nothing.
+//! again by the same waits, with a place in the store from the first of them:
+//! a send whose error may clear is sent again; an error that no resend can
+//! clear ends the sends; an end held for `T_self` asks the worker to stop by
+//! the liveness rule. Each wake-up statement is fenced by the claim
+//! generation of its entry, so a send after one that committed with a lost
+//! reply finds the entry moved and writes nothing.
 //! The begin of a fresh-process confirmation of an attempt and the release of
 //! an attempt are statements of the same form ([`write_held_statement`]).
 #![deny(
@@ -73,7 +79,9 @@ use crate::worker::finalize_batch::{
     EndBatchWriteError, EndBatchWriter, FinalizeBatcher, RowBatching, RowFault, RowNotWritten,
     SubmitOutcome,
 };
-use crate::worker::held_ends::{held_bytes_of, EndSubject, HeldEnd, HeldEnds, HoldTimeLeft};
+use crate::worker::held_ends::{
+    held_bytes_of, EndSubject, HeldEnd, HeldEnds, HeldEndsAtBound, HoldTimeLeft, KeptEnd,
+};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
 
@@ -126,9 +134,14 @@ pub enum HeldEndWrite {
     /// The end batcher closed before a send applied: the worker stops. The
     /// row waits for recovery.
     BatcherClosed { sends: u32, left: SpanEndState },
-    /// The end did not fit the held end store: nothing was sent, and the
-    /// worker stops by the liveness rule for this cause.
-    StoreAtBound(EndPathStop),
+    /// The last send did not write the end, and the held end store cannot
+    /// keep it for a resend: the worker stops by the liveness rule for
+    /// `stop`. `left` is the state that the `sends` left.
+    StoreAtBound {
+        stop: EndPathStop,
+        sends: u32,
+        left: SpanEndState,
+    },
 }
 
 /// What one send gave, for the resend rule.
@@ -201,6 +214,53 @@ struct SendsSoFar {
     left: SpanEndState,
 }
 
+/// The place of a held end among the ends that its store keeps for a resend.
+enum ResendPlace<'held> {
+    /// No send so far is to be sent again after a wait: the end needs no
+    /// place.
+    NotTaken,
+    /// Taken at the first send that is to be sent again after a wait.
+    Taken {
+        /// Held for its drop: it gives the place back when the write ends.
+        _kept: KeptEnd<'held>,
+    },
+}
+
+impl<'held> ResendPlace<'held> {
+    /// Takes the place of `held` before the wait for its resend; `cause` says
+    /// why its last send did not write it. An end that waited before has its
+    /// place already.
+    ///
+    /// Errors: [`HeldEndsAtBound`] when the store has no place for it. The
+    /// refusal is logged with `cause`, and the store has asked the worker to
+    /// stop by the liveness rule.
+    fn take(
+        &mut self,
+        held: &'held HeldEnd,
+        cause: &dyn std::fmt::Display,
+    ) -> Result<(), HeldEndsAtBound> {
+        match self {
+            Self::Taken { .. } => Ok(()),
+            Self::NotTaken => match held.keep_for_resend() {
+                Ok(kept) => {
+                    *self = Self::Taken { _kept: kept };
+                    Ok(())
+                }
+                Err(at_bound) => {
+                    let subject = held.subject();
+                    tracing::error!(
+                        subject = %subject,
+                        cause = %cause,
+                        "the end write of {subject} failed ({cause}), and the held end store \
+                         cannot keep it for a resend",
+                    );
+                    Err(at_bound)
+                }
+            },
+        }
+    }
+}
+
 /// Which end a send carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EndForm {
@@ -231,7 +291,8 @@ enum AfterSend {
 
 /// Hold `item` in `ends` and send it through `batcher` by the resend rule
 /// (module doc) until a send applies, a send is refused for good, the end is
-/// held for `T_self`, or the batcher closes.
+/// held for `T_self`, the store cannot keep it for a resend, or the batcher
+/// closes.
 ///
 /// Effects: the end is held in `ends` while the sends run; at
 /// [`HeldEndWrite::ReachedSelfStop`] and [`HeldEndWrite::StoreAtBound`] the
@@ -243,14 +304,11 @@ pub async fn write_held_end<W: EndBatchWriter>(
     ends: &HeldEnds,
     item: EndTaskRunItem,
 ) -> HeldEndWrite {
-    let subject = EndSubject::TaskRun(item.task_run_id);
-    let held = match ends.hold(subject, held_bytes_of(&item)) {
-        Ok(held) => held,
-        Err(at_bound) => return HeldEndWrite::StoreAtBound(at_bound.stop_of(subject)),
-    };
+    let held = ends.hold(EndSubject::TaskRun(item.task_run_id), held_bytes_of(&item));
     let codec_wait = ends.self_stop_after() / CODEC_WAIT_PART_OF_SELF_STOP;
     let mut sends = HeldSends {
         held: &held,
+        place: ResendPlace::NotTaken,
         codec_wait_until: held.self_stop_at() - codec_wait,
         so_far: SendsSoFar {
             sends: 0,
@@ -261,10 +319,11 @@ pub async fn write_held_end<W: EndBatchWriter>(
     sends.run(batcher, item).await
 }
 
-/// The sends of one held end (module doc): the hold, and what the sends gave
-/// so far.
+/// The sends of one held end (module doc): the hold, its place among the ends
+/// that wait for a resend, and what the sends gave so far.
 struct HeldSends<'held> {
     held: &'held HeldEnd,
+    place: ResendPlace<'held>,
     /// From this instant an end whose value the codec refuses is replaced.
     codec_wait_until: Instant,
     so_far: SendsSoFar,
@@ -347,7 +406,7 @@ impl HeldSends<'_> {
     }
 
     /// The same end again after its wait: the send failed in a way that may
-    /// clear.
+    /// clear. The end of the sends when the store cannot keep the end.
     fn after_wait(
         &mut self,
         item: EndTaskRunItem,
@@ -359,6 +418,16 @@ impl HeldSends<'_> {
         self.so_far.left = left_after(self.so_far.left, this_send);
         self.so_far.sends = self.so_far.sends.saturating_add(cause.sends_taken());
         self.so_far.may_clear = self.so_far.may_clear.saturating_add(1);
+        match self.place.take(self.held, cause) {
+            Ok(()) => {}
+            Err(at_bound) => {
+                return AfterSend::Ended(HeldEndWrite::StoreAtBound {
+                    stop: at_bound.stop_of(self.held.subject()),
+                    sends: self.so_far.sends,
+                    left: self.so_far.left,
+                })
+            }
+        }
         note_resend(self.held, self.so_far, cause);
         AfterSend::AfterWait(NextSend {
             item,
@@ -466,9 +535,10 @@ pub enum HeldStatementWrite<T> {
     /// The write was held for `T_self` and no send applied: the worker stops
     /// by the liveness rule for `stop`, and the reaper recovers the entry.
     ReachedSelfStop { stop: EndPathStop, sends: u32 },
-    /// The write did not fit the held end store: nothing was sent, and the
-    /// worker stops by the liveness rule for this cause.
-    StoreAtBound(EndPathStop),
+    /// The last send did not write it, and the held end store cannot keep it
+    /// for a resend: the worker stops by the liveness rule for `stop`. A send
+    /// may have committed with a lost reply.
+    StoreAtBound { stop: EndPathStop, sends: u32 },
 }
 
 /// [`write_held_statement`] for an end of the wake-up of `workflow_run_id`.
@@ -486,9 +556,10 @@ where
 
 /// Hold a write of `subject` in `ends` and send it with `send` (one call of
 /// its statement) by the resend rule (module doc) until a send gives an
-/// answer, a send fails with an error that no resend can clear, or the write
-/// is held for `T_self`. The statement is fenced, so a send after one that
-/// committed with a lost reply changes nothing.
+/// answer, a send fails with an error that no resend can clear, the store
+/// cannot keep the write for a resend, or the write is held for `T_self`. The
+/// statement is fenced, so a send after one that committed with a lost reply
+/// changes nothing.
 ///
 /// Effects: the write is held in `ends` while the sends run; at
 /// [`HeldStatementWrite::ReachedSelfStop`] and
@@ -504,10 +575,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, BrokerError>>,
 {
-    let held = match ends.hold(subject, STATEMENT_HELD_BYTES) {
-        Ok(held) => held,
-        Err(at_bound) => return HeldStatementWrite::StoreAtBound(at_bound.stop_of(subject)),
-    };
+    let held = ends.hold(subject, STATEMENT_HELD_BYTES);
+    let mut place = ResendPlace::NotTaken;
     let mut sends: u32 = 0;
     let mut since_regain = FailedSinceRegain::start(held.regains().last());
     loop {
@@ -523,7 +592,15 @@ where
         sends = sends.saturating_add(1);
         match send().await {
             Ok(answer) => return HeldStatementWrite::Written(answer),
-            Err(error) if error.is_retryable() => note_failed_send(&held, sends, sends, &error),
+            Err(error) if error.is_retryable() => match place.take(&held, &error) {
+                Ok(()) => note_failed_send(&held, sends, sends, &error),
+                Err(at_bound) => {
+                    return HeldStatementWrite::StoreAtBound {
+                        stop: at_bound.stop_of(subject),
+                        sends,
+                    }
+                }
+            },
             Err(error) => return HeldStatementWrite::Refused { error, sends },
         }
         since_regain = match wait_before_resend(&held, since_regain).await {
@@ -621,6 +698,22 @@ pub fn wait_after(sends: u32) -> Duration {
         .min(END_RESEND_LONGEST_WAIT)
 }
 
+/// The wait before the next send, given the wait of the backoff
+/// ([`wait_after`]) and the `time_left` to the self-stop bound of the end.
+/// Pure.
+///
+/// With at least twice [`END_RESEND_FIRST_WAIT`] left, the wait is at most
+/// half of the time left, so a send follows before the bound whatever the
+/// backoff is. With less left, a timed send has no room: the wait is at most
+/// the time left, and the end waits up to the bound unless a confirmation of
+/// liveness wakes it.
+fn wait_within_span(backoff: Duration, time_left: Duration) -> Duration {
+    match time_left >= END_RESEND_FIRST_WAIT.saturating_mul(2) {
+        true => backoff.min(time_left / 2),
+        false => backoff.min(time_left),
+    }
+}
+
 /// The failed sends of an end since the last confirmation of liveness after
 /// a loss: the count that sets the next wait ([`wait_after`]). A
 /// confirmation tells that the database answers again, so the count starts
@@ -663,12 +756,12 @@ enum ResendWait {
 }
 
 /// The wait before the next send of `held` after a failed send whose count
-/// was `since`: [`wait_after`], at most the time left. It listens for a
-/// confirmation of liveness after a loss before it reads the record of the
-/// last one, so no confirmation falls between the read and the wait. A new
-/// confirmation cuts the wait; the end then waits its reconnect jitter. A
-/// wake of the confirmation that the count already started from cuts
-/// nothing.
+/// was `since`: [`wait_after`] within the time left ([`wait_within_span`]).
+/// It listens for a confirmation of liveness after a loss before it reads the
+/// record of the last one, so no confirmation falls between the read and the
+/// wait. A new confirmation cuts the wait; the end then waits its reconnect
+/// jitter. A wake of the confirmation that the count already started from
+/// cuts nothing.
 async fn wait_before_resend(held: &HeldEnd, since: FailedSinceRegain) -> ResendWait {
     let regains = held.regains();
     let woken = regains.regained();
@@ -677,7 +770,7 @@ async fn wait_before_resend(held: &HeldEnd, since: FailedSinceRegain) -> ResendW
         HoldTimeLeft::Left(left) => left,
         HoldTimeLeft::ReachedSelfStop => return ResendWait::ReachedSelfStop,
     };
-    let sleep = tokio::time::sleep(wait_after(since.sends).min(left));
+    let sleep = tokio::time::sleep(wait_within_span(wait_after(since.sends), left));
     tokio::pin!(sleep);
     tokio::pin!(woken);
     loop {

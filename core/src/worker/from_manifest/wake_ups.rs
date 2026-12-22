@@ -35,7 +35,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
@@ -50,6 +49,7 @@ use crate::worker::executor::slots::{
     wake_up_end, ChildOfRun, ExecutionMode, NotRunCause, SubmittedWakeUp, WakeUpEnd,
     WakeUpExitShare, WakeUpSettlement,
 };
+use crate::worker::held_ends::EndSubject;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::workflow_engine::wake_up::{StepsRecorded, WakeUpRecordKey, WakeUpReleaseOutcome};
 
@@ -81,7 +81,7 @@ pub(super) struct WakeUpDispatch {
     pub(super) freed: Arc<Notify>,
     pub(super) unhosted: Arc<Mutex<UnhostedWakeUps>>,
     /// The tasks that settle the ends, waited for at the stop.
-    pub(super) tasks: TaskTracker,
+    pub(super) tasks: super::supervision::SettleTasks,
     /// The telemetry of the worker.
     pub(super) telemetry: WorkerTelemetry,
 }
@@ -126,7 +126,7 @@ pub(super) struct WakeUpServiceParts {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) dispatched: Arc<Dispatched>,
     pub(super) freed: Arc<Notify>,
-    pub(super) tasks: TaskTracker,
+    pub(super) tasks: super::supervision::SettleTasks,
     pub(super) telemetry: WorkerTelemetry,
 }
 
@@ -141,12 +141,10 @@ pub(super) fn dispatch_wake_up(
     let frame = dispatch.coordinator.wake_up_frame(&wake_up);
     let dispatched_at = tokio::time::Instant::now();
     let submitted = dispatch.seats.submit(budget, frame, ChildOfRun::AnyChild);
-    let _task = dispatch.tasks.spawn(settle_wake_up(
-        dispatch.clone(),
-        wake_up,
-        submitted,
-        dispatched_at,
-    ));
+    dispatch.tasks.spawn(
+        EndSubject::WakeUp(wake_up.workflow_run_id),
+        settle_wake_up(dispatch.clone(), wake_up, submitted, dispatched_at),
+    );
 }
 
 /// What the settlement of the end of a wake-up leaves to do.

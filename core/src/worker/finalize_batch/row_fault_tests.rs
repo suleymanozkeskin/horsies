@@ -1,7 +1,7 @@
 //! No row fails the other rows of its batch: a batch that one row can have
 //! failed is sent again row by row, with a scripted write and on PostgreSQL.
-//! The refusals that are about one row, and a row that comes while the last
-//! flusher ends.
+//! The refusals that are about one row, a row that comes while the last
+//! flusher ends, and a write that panics.
 
 #![deny(
     clippy::too_many_lines,
@@ -252,6 +252,57 @@ async fn a_row_submitted_while_the_last_flusher_ends_is_written() {
         "the late row has no flusher: {answered:?}"
     );
     assert_eq!(record.batches(), vec![vec![named_task("late")]]);
+}
+
+/// A batch write that panics for each batch that holds `broken`, and applies
+/// every other batch.
+struct PanickingWriter {
+    broken: Uuid,
+}
+
+impl EndBatchWriter for PanickingWriter {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let holds_broken = batch
+            .items()
+            .iter()
+            .any(|item| item.task_run_id == self.broken);
+        match holds_broken {
+            true => std::panic::resume_unwind(Box::new("the write broke")),
+            false => Ok(applied_outcome(batch)),
+        }
+    }
+}
+
+/// A write that panics is a defect: the submit of its row panics and names the
+/// task run. The one flusher goes on, so a later row is written.
+#[tokio::test]
+async fn a_write_that_panics_fails_its_submit_loud_and_the_flusher_goes_on() {
+    let writer = PanickingWriter {
+        broken: named_task("broken"),
+    };
+    let batcher = FinalizeBatcher::new(writer, NonZeroUsize::MIN, 1_024, LockRegains::new());
+
+    let broken = tokio::time::timeout(ANSWER_BOUND, spawn_submit(&batcher, "broken"))
+        .await
+        .expect("the submit ends");
+    let ended = broken.expect_err("the submit panics");
+    let Ok(payload) = ended.try_into_panic() else {
+        panic!("the submit was cancelled");
+    };
+    let Panicked(text) = Panicked::of_payload(payload.as_ref());
+    assert!(text.contains(&named_task("broken").to_string()), "{text}");
+
+    let later = answer_of(spawn_submit(&batcher, "later")).await;
+    assert!(matches!(later, SubmitOutcome::Written(_)), "{later:?}");
+    assert_eq!(batcher.counts(), (0, 0));
 }
 
 /// The server refusals that are about the content of a row: a code that is

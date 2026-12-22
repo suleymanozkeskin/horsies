@@ -575,7 +575,7 @@ static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
-    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.",
+    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.",
     labels: &[],
 };
 
@@ -584,7 +584,7 @@ static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.",
+    help: "Attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend are at most the count bound of its held end store.",
     labels: &[],
 };
 
@@ -593,7 +593,7 @@ static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
+    help: "Ends whose send failed and that the held end store did not keep for a resend because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
     labels: &[
         LabelSpec {
             name: LabelName::Bound,

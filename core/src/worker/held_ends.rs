@@ -1,6 +1,6 @@
 //! The ends of attempts and of wake-ups that the worker holds while their
-//! writes run: a store bounded by a count and by bytes, and the claim gate
-//! that reads it.
+//! writes run: the claim gate that counts them, and a store, bounded by a
+//! count and by bytes, of those that wait for a resend.
 //!
 //! - Every attempt end and every wake-up end that the worker writes is held
 //!   from the start of its write to the end of its write ([`HeldEnds::hold`]
@@ -9,20 +9,26 @@
 //!   ([`crate::worker::end_write_span`]) sends it again until a send
 //!   applies, a send is refused for good, or the end was held for the
 //!   self-stop bound `T_self`.
-//! - Two bounds ([`HeldEndsBounds::of_worker`]): at most the seats plus the
+//! - An end that a send did not write is kept for a resend
+//!   ([`HeldEnd::keep_for_resend`] gives its [`KeptEnd`]). Two bounds hold the
+//!   kept ends ([`HeldEndsBounds::of_worker`]): at most the seats plus the
 //!   claim budget of the worker's profile in ends (the most ends the worker
 //!   can hold), and [`HELD_ENDS_BYTE_BOUND`] bytes, the library's own;
 //!   checked and charged in one critical section. An end that would pass a
-//!   bound is not held, and the store asks the worker to stop by the
+//!   bound is not kept, and the store asks the worker to stop by the
 //!   liveness rule ([`LivenessGate::request_end_path_stop`]): the worker
 //!   fails closed, and the reaper recovers the row after the stop.
+//! - The first send of an end takes no place in the store: a database that
+//!   writes each end at its first send stops no worker, however many bytes of
+//!   results are in flight at once. The seats that run bound these ends, and
+//!   the claim gate counts them.
 //! - An end held for `T_self` with no send applied asks the same stop
 //!   ([`HeldEnd::stop_past_self_stop`]). No end is dropped silently.
 //! - The claim gate ([`HeldEnds::claim_gate`]) lets no claim start while
 //!   the liveness gate of the worker is closed, while the held ends and the
 //!   ends in transit reach the seat count of the worker
-//!   ([`HeldEndsCapacity`], `H`), or while the free bytes are below one
-//!   share of the byte bound (the byte bound divided by `H`).
+//!   ([`HeldEndsCapacity`], `H`), or while the held ends leave less than one
+//!   share of the byte bound free (the byte bound divided by `H`).
 //! - An attempt is handed over from its slot to its writer with an
 //!   [`EndHandOver`]: it is taken when a child takes the run, while the slot
 //!   still holds the dispatch, and it drops after the writer held the end.
@@ -59,9 +65,9 @@ use crate::worker::reconnect_flush::LockRegains;
 #[cfg(test)]
 mod tests;
 
-/// The most bytes of attempt ends that one worker holds at once
+/// The most bytes of ends that one worker keeps for a resend at once
 /// ([`held_bytes_of`] of each end). Two values of the largest stored size
-/// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is held
+/// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is kept
 /// beside any ends below it.
 pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
 
@@ -86,7 +92,7 @@ impl fmt::Display for EndSubject {
     }
 }
 
-/// The two bounds of a held end store.
+/// The two bounds of the ends that a held end store keeps for a resend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldEndsBounds {
     count: NonZeroUsize,
@@ -167,20 +173,20 @@ pub enum ClaimGate {
     /// The held ends and the ends in transit to their writer reached
     /// [`HeldEndsCapacity`]: `held` is their sum.
     HeldEndsFull { held: NonZeroUsize },
-    /// The free bytes of the store are below one share of its byte bound.
+    /// The held ends leave less than one share of the byte bound free.
     HeldBytesFull { held_bytes: ByteSize },
 }
 
-/// Why an end was not held: it would pass a bound of the store. The store
-/// asked the worker to stop by the liveness rule.
+/// Why an end was not kept for a resend: it would pass a bound of the store.
+/// The store asked the worker to stop by the liveness rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldEndsAtBound {
-    /// `held` ends are held: the count bound is reached.
-    Count { held: usize, bound: NonZeroUsize },
-    /// `held_bytes` are held and the end needs `needed` more: the byte
+    /// `kept` ends are kept: the count bound is reached.
+    Count { kept: usize, bound: NonZeroUsize },
+    /// `kept_bytes` are kept and the end needs `needed` more: the byte
     /// bound would be passed.
     Bytes {
-        held_bytes: ByteSize,
+        kept_bytes: ByteSize,
         needed: ByteSize,
         bound: ByteSize,
     },
@@ -198,18 +204,18 @@ impl HeldEndsAtBound {
     /// The liveness stop of this refusal for the end of `subject`. Pure.
     pub const fn stop_of(self, subject: EndSubject) -> EndPathStop {
         match self {
-            Self::Count { held, bound } => EndPathStop::StoreCountAtBound {
+            Self::Count { kept, bound } => EndPathStop::StoreCountAtBound {
                 subject,
-                held,
+                kept,
                 bound,
             },
             Self::Bytes {
-                held_bytes,
+                kept_bytes,
                 needed,
                 bound,
             } => EndPathStop::StoreBytesAtBound {
                 subject,
-                held_bytes,
+                kept_bytes,
                 needed,
                 bound,
             },
@@ -226,12 +232,19 @@ pub enum HoldTimeLeft {
     ReachedSelfStop,
 }
 
-/// The count and the bytes of the held ends, and the attempts in hand-over.
+/// The count and the bytes of the held ends and of those kept for a resend,
+/// and the attempts in hand-over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ledger {
+    /// The ends whose write runs ([`HeldEnd`]).
     held_count: usize,
-    /// At most the byte bound: [`HeldEnds::hold`] checks it.
+    /// Read by the claim gate; no bound of the store holds it.
     held_bytes: ByteSize,
+    /// Of `held_count`: the ends that a send did not write ([`KeptEnd`]). At
+    /// most the count bound: [`HeldEnd::keep_for_resend`] checks it.
+    kept_count: usize,
+    /// At most the byte bound: [`HeldEnd::keep_for_resend`] checks it.
+    kept_bytes: ByteSize,
     /// The attempts between the dispatch to their child and the hold of
     /// their end ([`EndHandOver`]).
     handed_over: usize,
@@ -302,6 +315,15 @@ impl fmt::Debug for HeldEnd {
             .field("held_at", &self.held_at)
             .finish()
     }
+}
+
+/// The place of a held end among the ends that the store keeps for a resend,
+/// under its two bounds. Dropping it gives the place back. Built only by
+/// [`HeldEnd::keep_for_resend`].
+#[derive(Debug)]
+#[must_use = "dropping the kept end gives its place in the store back at once"]
+pub struct KeptEnd<'held> {
+    held: &'held HeldEnd,
 }
 
 /// One attempt between the dispatch to its child and the hold of its end.
@@ -388,6 +410,8 @@ impl HeldEnds {
             ledger: Mutex::new(Ledger {
                 held_count: 0,
                 held_bytes: ByteSize::from_bytes(0),
+                kept_count: 0,
+                kept_bytes: ByteSize::from_bytes(0),
                 handed_over: 0,
                 in_transit: 0,
             }),
@@ -400,37 +424,24 @@ impl HeldEnds {
         self.0.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hold the end of `subject`, of `needed` bytes: the count and the
-    /// bytes are checked and charged in one critical section, the count
-    /// first. The hold starts now: its self-stop bound is `T_self` from now.
-    ///
-    /// Errors: [`HeldEndsAtBound`] when the end would pass a bound; nothing
-    /// is charged, and the store has asked the worker to stop by the
-    /// liveness rule (the claim gate is closed at once). Never waits.
-    pub fn hold(&self, subject: EndSubject, needed: ByteSize) -> Result<HeldEnd, HeldEndsAtBound> {
-        let refused = {
-            let mut ledger = self.lock();
-            match bound_reached(self.0.bounds, *ledger, needed) {
-                Some(refused) => refused,
-                None => {
-                    ledger.held_count += 1;
-                    ledger.held_bytes =
-                        ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
-                    self.0
-                        .telemetry
-                        .held_ends_changed(ledger.held_count, ledger.held_bytes);
-                    return Ok(HeldEnd {
-                        ends: self.clone(),
-                        subject,
-                        bytes: needed,
-                        held_at: Instant::now(),
-                    });
-                }
-            }
-        };
-        self.0.telemetry.held_end_refused(refused.bound());
-        self.request_stop(refused.stop_of(subject));
-        Err(refused)
+    /// Hold the end of `subject`, of `bytes` bytes, while its write runs. The
+    /// hold starts now: its self-stop bound is `T_self` from now. No bound
+    /// refuses it: the end is in memory before its write starts, and a send
+    /// can write it at once. Never waits.
+    pub fn hold(&self, subject: EndSubject, bytes: ByteSize) -> HeldEnd {
+        let mut ledger = self.lock();
+        ledger.held_count += 1;
+        ledger.held_bytes =
+            ByteSize::from_bytes(ledger.held_bytes.size_bytes() + bytes.size_bytes());
+        self.0
+            .telemetry
+            .held_ends_changed(ledger.held_count, ledger.held_bytes);
+        HeldEnd {
+            ends: self.clone(),
+            subject,
+            bytes,
+            held_at: Instant::now(),
+        }
     }
 
     /// Whether a claim pass may claim now: [`ClaimGate::LivenessClosed`]
@@ -507,6 +518,14 @@ impl HeldEnds {
         (ledger.held_count, ledger.held_bytes)
     }
 
+    /// The count and the bytes of the ends kept for a resend, for the tests of
+    /// the bounds.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> (usize, ByteSize) {
+        let ledger = *self.lock();
+        (ledger.kept_count, ledger.kept_bytes)
+    }
+
     /// The attempts in hand-over, for the tests of the hand-over order.
     #[cfg(test)]
     pub(crate) fn handed_over(&self) -> usize {
@@ -551,6 +570,33 @@ impl HeldEnd {
         self.ends.regains()
     }
 
+    /// Keep the end, which a send did not write, for a resend, until the
+    /// returned place drops: the count and the bytes of the kept ends are
+    /// checked and charged in one critical section, the count first. An end
+    /// takes one place, whatever the number of its sends.
+    ///
+    /// Errors: [`HeldEndsAtBound`] when the end would pass a bound; nothing
+    /// is charged, and the store has asked the worker to stop by the
+    /// liveness rule (the claim gate is closed at once). Never waits.
+    pub fn keep_for_resend(&self) -> Result<KeptEnd<'_>, HeldEndsAtBound> {
+        let refused = {
+            let mut ledger = self.ends.lock();
+            match bound_reached(self.ends.0.bounds, *ledger, self.bytes) {
+                Some(refused) => refused,
+                None => {
+                    ledger.kept_count += 1;
+                    ledger.kept_bytes = ByteSize::from_bytes(
+                        ledger.kept_bytes.size_bytes() + self.bytes.size_bytes(),
+                    );
+                    return Ok(KeptEnd { held: self });
+                }
+            }
+        };
+        self.telemetry().held_end_refused(refused.bound());
+        self.ends.request_stop(refused.stop_of(self.subject));
+        Err(refused)
+    }
+
     /// The end was held for `T_self` and no send of it applied: ask the
     /// worker to stop by the liveness rule (the claim gate closes at once).
     /// Returns the cause it asked with. Never waits.
@@ -590,6 +636,36 @@ impl Drop for HeldEnd {
             .0
             .telemetry
             .held_ends_changed(ledger.held_count, ledger.held_bytes);
+    }
+}
+
+impl Drop for KeptEnd<'_> {
+    fn drop(&mut self) {
+        let HeldEnd {
+            ends,
+            subject,
+            bytes,
+            held_at: _,
+        } = self.held;
+        let mut ledger = ends.lock();
+        // Only `keep_for_resend` charges, and only its kept end gives back
+        // what it charged: both counts cover this end.
+        let (Some(kept_count), Some(kept_bytes)) = (
+            ledger.kept_count.checked_sub(1),
+            ledger
+                .kept_bytes
+                .size_bytes()
+                .checked_sub(bytes.size_bytes()),
+        ) else {
+            panic!(
+                "the kept end of {subject} ({} bytes) gives back more than the ledger holds \
+                 ({:?})",
+                bytes.size_bytes(),
+                *ledger,
+            );
+        };
+        ledger.kept_count = kept_count;
+        ledger.kept_bytes = ByteSize::from_bytes(kept_bytes);
     }
 }
 
@@ -643,23 +719,23 @@ impl Drop for EndHandOver {
     }
 }
 
-/// The bound that an end of `needed` bytes would pass in `ledger`, or none.
-/// The count is checked first. Pure.
+/// The bound that one more end of `needed` bytes would pass among the kept
+/// ends of `ledger`, or none. The count is checked first. Pure.
 fn bound_reached(
     bounds: HeldEndsBounds,
     ledger: Ledger,
     needed: ByteSize,
 ) -> Option<HeldEndsAtBound> {
-    let held_bytes = ledger.held_bytes.size_bytes();
-    let count_full = ledger.held_count >= bounds.count.get();
-    let bytes_full = needed.size_bytes() > bounds.bytes.size_bytes().saturating_sub(held_bytes);
+    let kept_bytes = ledger.kept_bytes.size_bytes();
+    let count_full = ledger.kept_count >= bounds.count.get();
+    let bytes_full = needed.size_bytes() > bounds.bytes.size_bytes().saturating_sub(kept_bytes);
     match (count_full, bytes_full) {
         (true, _) => Some(HeldEndsAtBound::Count {
-            held: ledger.held_count,
+            kept: ledger.kept_count,
             bound: bounds.count,
         }),
         (false, true) => Some(HeldEndsAtBound::Bytes {
-            held_bytes: ledger.held_bytes,
+            kept_bytes: ledger.kept_bytes,
             needed,
             bound: bounds.bytes,
         }),
@@ -672,8 +748,8 @@ fn bound_reached(
 /// - [`ClaimGate::HeldEndsFull`] when the held count plus the ends in
 ///   transit to their writer is at `capacity`: an end in transit is held in
 ///   a moment, and its slot is free already;
-/// - else [`ClaimGate::HeldBytesFull`] when the free bytes are below one
-///   share of the byte bound, `bounds.bytes / capacity`;
+/// - else [`ClaimGate::HeldBytesFull`] when the held bytes leave less than one
+///   share of the byte bound free, `bounds.bytes / capacity`;
 /// - else [`ClaimGate::Open`].
 fn gate_of(capacity: HeldEndsCapacity, bounds: HeldEndsBounds, ledger: Ledger) -> ClaimGate {
     let count_full = match NonZeroUsize::new(ledger.held_count + ledger.in_transit) {

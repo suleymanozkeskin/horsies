@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 57 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 58 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -119,6 +119,8 @@ A retention class names a family (`1` task, `2` workflow) and a period in whole 
 A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
 The partition manager creates each leaf ahead of time (3 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. It creates a class partition in the same way: a plain table, then an attach. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock, so no send and no start waits for it. A drop uses `DETACH PARTITION ... CONCURRENTLY`. When the clock of the server jumps ahead and is set back, the next partition pass opens the ranges again that closed before their end.
+
+A transaction that reads a run in more than one statement holds the run leaf with `horsies_hold_leaf`. The drop of the id range waits for the end of that transaction.
 
 `horsies_partition_ranges` records each id range. A range has these states:
 
@@ -1730,7 +1732,7 @@ A tried lock never waits, so it stays outside this order.
 
 ## Functions
 
-The schema has 57 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 58 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1748,6 +1750,7 @@ The schema has 57 functions. A function that a client calls is part of the insta
 - `horsies_feed_make_leaf`
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
+- `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_insert_version_move_refused_at_ending`
 - `horsies_keep_wake_up_for_fresh_confirmation`
