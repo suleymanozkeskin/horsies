@@ -37,7 +37,7 @@ use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
 use crate::workflow_engine::durable::waits::answers::{
-    insert_member_answer_in_tx, MemberAnswerRow, MemberPosition,
+    AnswerInserts, AnsweredWait, MemberPosition,
 };
 use crate::workflow_engine::durable::waits::store::{
     durable_step_kind, give_each_member_its_item_in_tx, insert_open_wait_step_in_tx,
@@ -741,16 +741,18 @@ impl DurableContext {
         let open = facts.open;
         let registrations = match other_runs {
             OtherRunsAtCall::Read { answered, waiting } => {
+                let mut inserts = AnswerInserts::of(AnsweredWait {
+                    workflow_run_id: open.run.workflow_run_id,
+                    step_seq: open.step_seq,
+                    answered_at: facts.db_now,
+                });
                 for (index, answer) in answered {
-                    let row = MemberAnswerRow {
-                        workflow_run_id: open.run.workflow_run_id,
-                        step_seq: open.step_seq,
-                        member: MemberPosition::of_index(*index)?,
-                        answered_at: facts.db_now,
-                        answer,
-                    };
-                    let _bytes = insert_member_answer_in_tx(tx, self.log, &row, deadline).await?;
+                    let member = MemberPosition::of_index(*index)?;
+                    let _bytes = inserts
+                        .add_in(tx, self.log, member, answer, deadline)
+                        .await?;
                 }
+                inserts.finish_in(tx, self.log, deadline).await?;
                 registrations_of_waiting(open, waiting)
             }
             OtherRunsAtCall::NotRead => {

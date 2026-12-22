@@ -78,6 +78,7 @@ mod step_cancel_tests;
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
+mod step_ends;
 pub(crate) mod step_hooks;
 #[cfg(test)]
 mod step_pool_tests;
@@ -86,6 +87,8 @@ mod step_retry;
 mod step_run_lock_tests;
 #[cfg(test)]
 mod step_run_read_tests;
+#[cfg(test)]
+mod step_set_tests;
 mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]

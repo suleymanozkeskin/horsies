@@ -9,6 +9,7 @@ pub(crate) mod support;
 mod child_cascades;
 mod codec_root;
 mod completion_path;
+mod cut_durable_slices;
 mod cut_slices;
 mod dataflow;
 mod error_handling;

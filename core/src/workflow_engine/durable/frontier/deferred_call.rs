@@ -54,7 +54,7 @@ pub(super) async fn end_wake_up_of_deferred_call(
 ) -> Result<DurableTurnOutcome, BrokerError> {
     match cause {
         DeferredCallCause::KeyMovedDuringCall { .. } => {
-            yield_to_call_again(pool, log, begun, steps_recorded).await
+            yield_at_once(pool, log, begun, steps_recorded).await
         }
         DeferredCallCause::IdRangeNotOpen { .. }
         | DeferredCallCause::TaskRunEndLeafMissing { .. } => {
@@ -63,8 +63,10 @@ pub(super) async fn end_wake_up_of_deferred_call(
     }
 }
 
-/// Yields the wake-up: the run is due at once.
-async fn yield_to_call_again(
+/// Yields the wake-up `begun`: the run is due at once. The release commits.
+///
+/// Errors: as [`end_wake_up_of_deferred_call`].
+pub(super) async fn yield_at_once(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunWakeUp,

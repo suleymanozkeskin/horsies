@@ -40,6 +40,7 @@ mod answers;
 mod confirmed;
 mod frontier_record;
 pub(super) mod phase1;
+mod reply_members;
 mod store;
 mod target_runs;
 
@@ -728,6 +729,8 @@ fn raise_wait_state_not_writable() -> ! {
 
 #[cfg(test)]
 mod last_look_tests;
+#[cfg(test)]
+mod many_replies_tests;
 #[cfg(test)]
 mod many_runs_tests;
 #[cfg(test)]

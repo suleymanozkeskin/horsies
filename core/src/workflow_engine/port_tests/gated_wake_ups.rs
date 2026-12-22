@@ -94,6 +94,28 @@ pub(super) async fn overtaken_after_commit<T>(
     answer
 }
 
+/// Runs `wake_up`, and `meanwhile` before its first statement after its commit
+/// number `commits`. Drops the wake-up before its first statement after the commit
+/// that comes next: its process died there.
+pub(super) async fn dies_after_the_commit_after_an_overtaken_one<T>(
+    commits: usize,
+    wake_up: impl Future<Output = T>,
+    meanwhile: impl Future<Output = ()>,
+) {
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gated = with_step_gate(StepGate::new(WAKE_UP, arrivals), wake_up);
+    let overtakes = async {
+        let next = statement_after_commit(&mut arrived, commits).await;
+        meanwhile.await;
+        release(next);
+        let _next = statement_after_commit(&mut arrived, 1).await;
+    };
+    tokio::select! {
+        _ended = gated => panic!("the wake-up ended and sent no statement after the next commit"),
+        () = overtakes => {}
+    }
+}
+
 /// Runs `wake_up`, and `meanwhile` before its first statement `statement`. Gives
 /// the answer of the wake-up.
 pub(super) async fn overtaken_before<T>(

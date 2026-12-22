@@ -846,6 +846,20 @@ pub(super) enum ChangeMemberRead {
     Waiting(SeenToken),
 }
 
+/// What a reply fact is for the member that waits for the reply. `Value` is as in
+/// [`ReplyFact`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReplyMemberRead<Value> {
+    /// The receiver replied: the value of its reply step answers the member.
+    Replied {
+        reply_step_seq: i32,
+        stored_value: Value,
+        codec_root: Uuid,
+    },
+    /// The answer that no reply comes, or the token that the member waits with.
+    NoReply(ChangeMemberRead),
+}
+
 /// Reads one other-run member's fact (the caller holds the target's lock S).
 pub(super) async fn read_change_member_in_tx(
     tx: &mut Transaction<'_>,
@@ -880,17 +894,37 @@ async fn read_reply_member(
     sent: SentSignalRef,
     deadline: WorkDeadline,
 ) -> Result<ChangeMemberRead, BrokerError> {
-    use crate::broker::workflow_reads::WorkflowAbsenceReason;
-    Ok(
-        match read_reply_fact_in_tx(tx, log, sent, deadline).await? {
+    let fact = read_reply_fact_in_tx(tx, log, sent, deadline).await?;
+    Ok(match ReplyMemberRead::of(fact) {
+        ReplyMemberRead::Replied {
+            stored_value,
+            codec_root,
+            ..
+        } => ChangeMemberRead::Answered(StoredChangeAnswer::Replied {
+            stored_value,
+            codec_root,
+        }),
+        ReplyMemberRead::NoReply(read) => read,
+    })
+}
+
+impl<Value> ReplyMemberRead<Value> {
+    /// What `fact` is for the member that waits for the reply. Pure.
+    pub(super) fn of(fact: ReplyFact<Value>) -> Self {
+        use crate::broker::workflow_reads::WorkflowAbsenceReason;
+        let no_reply = match fact {
             ReplyFact::Replied {
+                reply_step_seq,
                 stored_value,
                 receiver_root,
-                ..
-            } => ChangeMemberRead::Answered(StoredChangeAnswer::Replied {
-                stored_value,
-                codec_root: receiver_root,
-            }),
+            } => {
+                return Self::Replied {
+                    reply_step_seq,
+                    stored_value,
+                    codec_root: receiver_root,
+                }
+            }
+            ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
             ReplyFact::NotComing {
                 cause,
                 receiver_end,
@@ -898,7 +932,6 @@ async fn read_reply_member(
                 cause,
                 receiver_end,
             }),
-            ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
             ReplyFact::SignalNotFound => {
                 ChangeMemberRead::Answered(StoredChangeAnswer::ReplySignalNotFound)
             }
@@ -913,8 +946,9 @@ async fn read_reply_member(
                     }
                 }))
             }
-        },
-    )
+        };
+        Self::NoReply(no_reply)
+    }
 }
 
 fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(

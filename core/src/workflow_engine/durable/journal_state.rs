@@ -1591,6 +1591,36 @@ impl StoredChangeAnswer {
             .map_err(|err| format!("wait member metadata did not decode: {err}"))?;
         unpack_change_answer(meta, &slots)
     }
+
+    /// The stored form of [`Self::Replied`] up to its value, for a value of
+    /// `value_bytes` bytes. The value is the last part of the frame, so the database
+    /// writes the whole answer from these bytes and the stored reply. Pure.
+    ///
+    /// Errors: the text that names an answer above the bound of a frame.
+    pub(crate) fn reply_up_to_its_value(
+        codec_root: Uuid,
+        value_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        let with_an_empty_value = Self::Replied {
+            stored_value: Vec::new(),
+            codec_root,
+        };
+        let mut frame = with_an_empty_value.encode_member_answer()?;
+        let whole = frame.len().saturating_add(value_bytes);
+        let length = match (whole <= STORED_WRAPPER_MAXIMUM, u32::try_from(value_bytes)) {
+            (true, Ok(length)) => length.to_be_bytes(),
+            (false, _) | (true, Err(_)) => {
+                return Err(format!(
+                    "the stored answer of a reply has {whole} bytes, above \
+                     STORED_WRAPPER_MAXIMUM ({STORED_WRAPPER_MAXIMUM})"
+                ))
+            }
+        };
+        // The length of the value is the last field before it.
+        frame.truncate(frame.len() - length.len());
+        frame.extend_from_slice(&length);
+        Ok(frame)
+    }
 }
 
 impl StoredRecordedWaitAnswer {
@@ -2032,6 +2062,27 @@ mod pure_tests {
             .encode_member_answer()
             .expect_err("the metadata is over the bound of one run");
         assert!(refused.contains("journal metadata size"), "{refused}");
+    }
+
+    /// The database writes the answer of a reply from its first bytes and the stored
+    /// value.
+    #[test]
+    fn the_answer_of_a_reply_is_its_first_bytes_and_then_its_value() {
+        let codec_root = Uuid::from_u128(7);
+        for value_bytes in [0, 1, 255, 70_000] {
+            let stored_value = vec![9; value_bytes];
+            let mut written = StoredChangeAnswer::reply_up_to_its_value(codec_root, value_bytes)
+                .expect("the answer is within its bound");
+            written.extend_from_slice(&stored_value);
+            let answer = StoredChangeAnswer::Replied {
+                stored_value,
+                codec_root,
+            };
+            assert_eq!(answer.encode_member_answer(), Ok(written), "{value_bytes}");
+        }
+        let above = StoredChangeAnswer::reply_up_to_its_value(codec_root, STORED_WRAPPER_MAXIMUM);
+        let cause = above.expect_err("the whole answer is above the bound");
+        assert!(cause.contains("STORED_WRAPPER_MAXIMUM"), "{cause}");
     }
 
     #[test]

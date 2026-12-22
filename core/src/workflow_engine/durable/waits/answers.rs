@@ -4,7 +4,9 @@
 //! - Writers: the transaction that answers a member inserts its row (the
 //!   frontier that records the wait, when the fact is past the member's token
 //!   at the registration; the wake-up that consumes the member's change
-//!   notice). The transaction that ends the wait step deletes the rows of the
+//!   notice). One statement inserts the answers of many members
+//!   ([`AnswerInserts`], and [`insert_reply_answers_in_tx`] for replies). The
+//!   transaction that ends the wait step deletes the rows of the
 //!   step, with the open wait row. The end of the run deletes the rows of the
 //!   run (in the end function).
 //! - Reader: phase 1 reads the positions of the answered members of the run's
@@ -29,27 +31,38 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    column, execute_in, query_in, query_on, RowDecodeError, StatementLog,
+    column, execute_in, execute_unnamed_in, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, WAIT_MEMBER_MAXIMUM};
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::durable::journal_state::{StoredChangeAnswer, FRAME_HEADER_BYTES};
+use crate::workflow_engine::signals::LeftInDatabase;
 
-static INSERT_WAIT_ANSWER: TypedStatement = TypedStatement::new(
-    "durable_waits_insert_member_answer",
+static INSERT_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
+    "durable_waits_insert_member_answers",
     "INSERT INTO horsies.horsies_workflow_run_wait_answers \
          (workflow_run_id, answered_at, step_seq, member, answer) \
-     VALUES ($1, $2, $3, $4, $5)",
+     SELECT $1, $2, $3, u.member, u.answer \
+     FROM unnest($4::int2[], $5::bytea[]) AS u(member, answer)",
     &[
         ParameterType::Uuid,
         ParameterType::Timestamptz,
         ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Bytea,
+        ParameterType::Int2Array,
+        ParameterType::ByteaArray,
     ],
 );
+
+/// The name of the statement of [`insert_reply_answers_in_tx`].
+const INSERT_REPLY_ANSWERS: &str = "durable_waits_insert_reply_answers";
+
+/// The most bytes of answers that one insert sends, but for a single larger answer: one
+/// value of the default limit. Engine tuning: a larger bound sends fewer statements and
+/// holds more answers in the memory of the worker. No result depends on it.
+const INSERT_BYTES_MAXIMUM: usize = DEFAULT_STORED_VALUE_LIMIT_BYTES as usize;
 
 static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answers",
@@ -142,19 +155,21 @@ impl AnswerSizes {
     }
 }
 
-/// One answer row to insert.
-pub(in crate::workflow_engine::durable) struct MemberAnswerRow<'a> {
+/// The open wait step whose members answered, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workflow_engine::durable) struct AnsweredWait {
     pub workflow_run_id: Uuid,
     pub step_seq: i32,
-    pub member: MemberPosition,
     pub answered_at: DateTime<Utc>,
-    pub answer: &'a StoredChangeAnswer,
 }
 
 fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, BrokerError> {
-    answer.encode_member_answer().map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("a wait member answer did not encode: {cause}"))
-    })
+    answer.encode_member_answer().map_err(answer_did_not_encode)
+}
+
+/// The defect of an answer with no stored form: `cause` says why. Pure.
+fn answer_did_not_encode(cause: String) -> BrokerError {
+    BrokerError::HistoryReadContract(format!("a wait member answer did not encode: {cause}"))
 }
 
 fn decode_answer(
@@ -169,26 +184,200 @@ fn decode_answer(
     })
 }
 
-/// Inserts the answer row of one member and gives the size of its stored
-/// answer. A second answer of one member is a defect (the primary key refuses
-/// it).
-pub(in crate::workflow_engine::durable) async fn insert_member_answer_in_tx(
+/// Answers of members of one open wait on their way to the database. One statement
+/// writes as many as [`INSERT_BYTES_MAXIMUM`] holds. A second answer of one member is a
+/// defect (the primary key refuses it).
+#[derive(Debug)]
+#[must_use = "`finish_in` writes the last answers"]
+pub(in crate::workflow_engine::durable) struct AnswerInserts {
+    wait: AnsweredWait,
+    /// The answers that are not written yet: the member and the stored form of each, at
+    /// the same place.
+    members: Vec<i16>,
+    answers: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+impl AnswerInserts {
+    /// No answer yet for the members of `wait`. Pure.
+    pub(in crate::workflow_engine::durable) const fn of(wait: AnsweredWait) -> Self {
+        Self {
+            wait,
+            members: Vec::new(),
+            answers: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Adds the answer of `member`, and gives the bytes of its stored form. It first
+    /// writes the answers that leave no room for this one.
+    ///
+    /// Errors: the answer does not encode, or a statement failed.
+    pub(in crate::workflow_engine::durable) async fn add_in(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        member: MemberPosition,
+        answer: &StoredChangeAnswer,
+        deadline: WorkDeadline,
+    ) -> Result<usize, BrokerError> {
+        let answer = encode_answer(answer)?;
+        let stored_bytes = answer.len();
+        if self.bytes.saturating_add(stored_bytes) > INSERT_BYTES_MAXIMUM {
+            self.write_in(tx, log, deadline).await?;
+        }
+        self.bytes = self.bytes.saturating_add(stored_bytes);
+        self.members.push(member.0);
+        self.answers.push(answer);
+        Ok(stored_bytes)
+    }
+
+    /// Writes the answers that are not written yet.
+    ///
+    /// Errors: the statement failed.
+    pub(in crate::workflow_engine::durable) async fn finish_in(
+        mut self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        self.write_in(tx, log, deadline).await
+    }
+
+    async fn write_in(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        if self.members.is_empty() {
+            return Ok(());
+        }
+        let statement = INSERT_WAIT_ANSWERS
+            .bind()
+            .value(&self.wait.workflow_run_id)
+            .value(&self.wait.answered_at)
+            .value(&self.wait.step_seq)
+            .value(&self.members)
+            .value(&self.answers)
+            .finish();
+        let _inserted: u64 = execute_in(tx, log, &statement, deadline).await?;
+        self.members.clear();
+        self.answers.clear();
+        self.bytes = 0;
+        Ok(())
+    }
+}
+
+/// A reply that answers one member. The database writes the stored answer: the bytes
+/// `up_to_its_value`, and then the outcome of the step `reply_step_seq` of the receiver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::workflow_engine::durable) struct ReplyAnswer {
+    member: MemberPosition,
+    reply_step_seq: i32,
+    up_to_its_value: Vec<u8>,
+    value: LeftInDatabase,
+}
+
+impl ReplyAnswer {
+    /// The answer of `member` from the reply step `reply_step_seq`, whose outcome is
+    /// `value` in the codec context of the root `codec_root`. Pure.
+    ///
+    /// Errors: the stored answer is above its bound.
+    pub(in crate::workflow_engine::durable) fn of(
+        member: MemberPosition,
+        reply_step_seq: i32,
+        codec_root: Uuid,
+        value: LeftInDatabase,
+    ) -> Result<Self, BrokerError> {
+        let up_to_its_value = StoredChangeAnswer::reply_up_to_its_value(codec_root, value.bytes)
+            .map_err(answer_did_not_encode)?;
+        Ok(Self {
+            member,
+            reply_step_seq,
+            up_to_its_value,
+            value,
+        })
+    }
+
+    /// The bytes of the stored answer. Pure.
+    pub(in crate::workflow_engine::durable) fn stored_bytes(&self) -> usize {
+        self.up_to_its_value.len().saturating_add(self.value.bytes)
+    }
+}
+
+/// Inserts the answers of the members of `wait` whose receiver replied, in one
+/// statement; nothing for no reply. `source` is the receiver and the table of its
+/// outcomes: the values do not leave the database.
+///
+/// Errors: the statement failed, or a reply step has no outcome.
+pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    row: &MemberAnswerRow<'_>,
+    wait: AnsweredWait,
+    source: (WorkflowRunLocation, &str),
+    replies: &[ReplyAnswer],
     deadline: WorkDeadline,
-) -> Result<usize, BrokerError> {
-    let answer = encode_answer(row.answer)?;
-    let statement = INSERT_WAIT_ANSWER
-        .bind()
-        .value(&row.workflow_run_id)
-        .value(&row.answered_at)
-        .value(&row.step_seq)
-        .value(&row.member.0)
-        .value(&answer)
-        .finish();
-    let _inserted = execute_in(tx, log, &statement, deadline).await?;
-    Ok(answer.len())
+) -> Result<(), BrokerError> {
+    if replies.is_empty() {
+        return Ok(());
+    }
+    let (receiver, outcomes_leaf) = source;
+    let members: Vec<i16> = replies.iter().map(|reply| reply.member.0).collect();
+    let steps: Vec<i32> = replies.iter().map(|reply| reply.reply_step_seq).collect();
+    let starts: Vec<&[u8]> = replies
+        .iter()
+        .map(|reply| reply.up_to_its_value.as_slice())
+        .collect();
+    let sql = format!(
+        "INSERT INTO horsies.horsies_workflow_run_wait_answers \
+             (workflow_run_id, answered_at, step_seq, member, answer) \
+         SELECT $1, $2, $3, u.member, u.up_to_its_value || o.envelope \
+         FROM unnest($6::int2[], $7::int4[], $8::bytea[]) AS u(member, reply_step, up_to_its_value) \
+         CROSS JOIN LATERAL ( \
+             SELECT e.envelope FROM horsies.{outcomes_leaf} e \
+             WHERE e.workflow_run_id = $4 AND e.step_seq = u.reply_step \
+               AND e.retention_class_id = $5 \
+             OFFSET 0 \
+         ) AS o"
+    );
+    let inserted = execute_unnamed_in(
+        tx,
+        log,
+        INSERT_REPLY_ANSWERS,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Timestamptz,
+            ParameterType::Int4,
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2Array,
+            ParameterType::Int4Array,
+            ParameterType::ByteaArray,
+        ],
+        &[
+            &wait.workflow_run_id,
+            &wait.answered_at,
+            &wait.step_seq,
+            &receiver.workflow_run_id,
+            &receiver.retention_class_id,
+            &members,
+            &steps,
+            &starts,
+        ],
+        deadline,
+    )
+    .await?;
+    match usize::try_from(inserted) {
+        Ok(inserted) if inserted == replies.len() => Ok(()),
+        Ok(_) | Err(_) => Err(BrokerError::HistoryReadContract(format!(
+            "{inserted} of {} reply steps of workflow run {} have an outcome: a reply writes both \
+             in one transaction",
+            replies.len(),
+            receiver.workflow_run_id
+        ))),
+    }
 }
 
 /// Loads the positions of the answered members of one open wait and the sizes

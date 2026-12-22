@@ -4131,6 +4131,63 @@ async fn try_consume_buffered_signal_in(
     Ok(true)
 }
 
+/// Loads the stored payloads of the signals `signal_seqs` of `run`, by their seqs,
+/// in one statement. A signal with no row is not in the answer. Reads only.
+///
+/// Errors: the statement failed, or a row does not decode.
+async fn load_signal_payloads_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    signals_leaf: &str,
+    run: WorkflowRunLocation,
+    signal_seqs: &[i64],
+    deadline: WorkDeadline,
+) -> Result<BTreeMap<i64, Vec<u8>>, BrokerError> {
+    const STATEMENT: &str = "graph_steps_load_signal_payloads";
+    if signal_seqs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let sql = format!(
+        "SELECT signal_seq, payload FROM horsies.{signals_leaf} \
+         WHERE workflow_run_id = $1 AND signal_seq = ANY($2) AND retention_class_id = $3"
+    );
+    let rows = match query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int8Array,
+            ParameterType::Int2,
+        ],
+        &[&run.workflow_run_id, &signal_seqs, &run.retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(BTreeMap::new()),
+        Err(err) => return Err(BrokerError::Statement(err)),
+    };
+    let not_read = |column: &'static str, cause| RowDecodeError::Column {
+        statement: STATEMENT,
+        column,
+        cause,
+    };
+    let mut payloads = BTreeMap::new();
+    for row in &rows {
+        let signal_seq: i64 = row
+            .try_get("signal_seq")
+            .map_err(|cause| not_read("signal_seq", cause))?;
+        let payload: Vec<u8> = row
+            .try_get("payload")
+            .map_err(|cause| not_read("payload", cause))?;
+        let _one_row_each = payloads.insert(signal_seq, payload);
+    }
+    Ok(payloads)
+}
+
 async fn load_signal_payload_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

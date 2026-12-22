@@ -37,12 +37,14 @@ use super::limit_keys::{step_limit_key, StepLimitKey};
 use super::step_outcomes::StepOutcomes;
 use super::{
     build_upstream_outcome_map, child_entry_deadline, load_signal_payload_in,
-    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, InboxRow,
-    RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
+    load_signal_payloads_in, record_immediate_step_failure_in, ChildVersionDispatchMeta,
+    DispatchStepResult, InboxRow, RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
+    CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
 use crate::core::codec::{check_json_text, object_members};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
@@ -58,9 +60,11 @@ use crate::workflow_engine::args_merge::{
     assemble_step_input_with_plain, whole_value_source, ArgsMergeError, NodeInputBinding,
     StepInputEncoding,
 };
+use crate::workflow_engine::durable::frontier::{cancel_causes_of_steps_in, CancelledStep};
 use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
 };
+use crate::workflow_engine::durable::DurableStepKind;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphNodeKind, GraphTaskNodeSpec, ShapeNodeMeta,
@@ -549,6 +553,16 @@ pub(super) struct RootStartContext<'a> {
     pub(super) trace_carrier: Option<String>,
 }
 
+impl RootStartContext<'_> {
+    /// The run of the slice.
+    const fn begun_run(&self) -> WorkflowRunLocation {
+        WorkflowRunLocation {
+            workflow_run_id: self.begun.workflow_run_id,
+            retention_class_id: self.begun.retention_class_id,
+        }
+    }
+}
+
 /// Identifies a root step whose input is being assembled from static input and
 /// upstream bindings.
 struct RootInputSpec<'a> {
@@ -577,7 +591,8 @@ async fn load_bound_signal_payloads_in(
     rank_bound: i32,
     bindings: &[NodeInputBinding],
 ) -> Result<HashMap<i32, Vec<u8>>, BrokerError> {
-    let mut needed: Vec<(i32, i64)> = Vec::new();
+    // A signal ends one wait, so its seq names one step.
+    let mut step_of_signal: BTreeMap<i64, i32> = BTreeMap::new();
     let mut seen: BTreeSet<i32> = BTreeSet::new();
     for binding in bindings {
         for step_seq in binding.source_step_seqs() {
@@ -591,32 +606,34 @@ async fn load_bound_signal_payloads_in(
                 continue;
             }
             if let Some(signal_seq) = outcomes.of_step(step_seq).and_then(|o| o.signal_seq) {
-                needed.push((step_seq, signal_seq));
+                let _one_step_each = step_of_signal.insert(signal_seq, step_seq);
             }
         }
     }
-    let mut payloads = HashMap::with_capacity(needed.len());
-    for (step_seq, signal_seq) in needed {
-        if let Some(payload) = load_signal_payload_in(
-            tx,
-            ctx.log,
-            ctx.signals_leaf,
-            ctx.begun.workflow_run_id,
-            ctx.begun.retention_class_id,
-            signal_seq,
-            ctx.deadline,
-        )
-        .await?
-        {
-            payloads.insert(step_seq, payload);
-        }
-    }
-    Ok(payloads)
+    let signal_seqs: Vec<i64> = step_of_signal.keys().copied().collect();
+    let run = ctx.begun_run();
+    let load = load_signal_payloads_in(
+        tx,
+        ctx.log,
+        ctx.signals_leaf,
+        run,
+        &signal_seqs,
+        ctx.deadline,
+    );
+    let payloads = load.await?;
+    Ok(payloads
+        .into_iter()
+        .filter_map(|(signal_seq, payload)| {
+            step_of_signal
+                .get(&signal_seq)
+                .map(|step_seq| (*step_seq, payload))
+        })
+        .collect())
 }
 
-/// Resolves [`CancelCause`] for cancelled upstream steps that `bindings`
-/// references and that ended before `rank_bound`. Runs zero database queries
-/// when no bound upstream step is cancelled.
+/// The [`CancelCause`] of each cancelled upstream step that `bindings` references
+/// and that ended before `rank_bound`, read as a set. No statement runs when no
+/// bound upstream step is cancelled.
 async fn load_bound_cancelled_causes_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -624,12 +641,7 @@ async fn load_bound_cancelled_causes_in(
     rank_bound: i32,
     bindings: &[NodeInputBinding],
 ) -> Result<HashMap<i32, CancelCause>, BrokerError> {
-    use crate::workflow_engine::durable::frontier::{
-        resolve_step_cancel_cause_in, CancelledStepSubject,
-    };
-    use crate::workflow_engine::durable::DurableStepKind;
-
-    let mut causes = HashMap::new();
+    let mut cancelled: Vec<CancelledStep> = Vec::new();
     let mut seen: BTreeSet<i32> = BTreeSet::new();
     for binding in bindings {
         for step_seq in binding.source_step_seqs() {
@@ -653,26 +665,17 @@ async fn load_bound_cancelled_causes_in(
                     ctx.begun.workflow_run_id, step.kind
                 )));
             };
-            if let Some(cause) = resolve_step_cancel_cause_in(
-                tx,
-                ctx.log,
-                CancelledStepSubject {
-                    workflow_run_id: ctx.begun.workflow_run_id,
-                    retention_class_id: ctx.begun.retention_class_id,
-                    step_seq,
-                    kind,
-                    task_run_id: step.task_run_id,
-                    child_workflow_run_id: step.child_workflow_run_id,
-                },
-                ctx.deadline,
-            )
-            .await?
-            {
-                causes.insert(step_seq, cause);
-            }
+            cancelled.push(CancelledStep {
+                step_seq,
+                kind,
+                task_run_id: step.task_run_id,
+                child_workflow_run_id: step.child_workflow_run_id,
+            });
         }
     }
-    Ok(causes)
+    let run = ctx.begun_run();
+    let causes = cancel_causes_of_steps_in(tx, ctx.log, run, &cancelled, ctx.deadline).await?;
+    Ok(causes.into_iter().collect())
 }
 
 /// Why a root has no input to start with.

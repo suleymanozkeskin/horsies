@@ -74,7 +74,9 @@ pub use end_request::{
     request_end, validate_end_request, EndRequestAnswer, EndRequestCommand, EndRequestError,
     EndRequestIssuer, EndRequestRefusal, EndRequestValidationError, EndRequested, EndRunCancelled,
 };
-pub(crate) use replies::{read_reply_fact_in_tx, ReplyFact};
+pub(crate) use replies::{
+    read_reply_fact_in_tx, read_reply_facts_in_tx, LeftInDatabase, ReplyFact,
+};
 pub use replies::{
     wait_for_reply, wait_for_reply_listening, ReplyNotComingCause, ReplyWaitAnswer, ReplyWaitError,
     SentSignalRef,

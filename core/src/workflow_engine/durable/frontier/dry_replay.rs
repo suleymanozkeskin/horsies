@@ -398,15 +398,8 @@ async fn read_journal(
         deadline,
     )
     .await?;
-    let cancelled_causes = super::phase1::resolve_cancelled_steps_causes_in(
-        tx,
-        log,
-        run.workflow_run_id,
-        run.retention_class_id,
-        &steps,
-        deadline,
-    )
-    .await?;
+    let cancelled_causes =
+        super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline).await?;
     Ok(Some((
         row,
         version_meta,

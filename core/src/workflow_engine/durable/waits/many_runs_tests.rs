@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::answers::{insert_member_answer_in_tx, MemberAnswerRow, MemberPosition};
+use super::answers::{AnswerInserts, AnsweredWait, MemberPosition};
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{send_task_batch, NoticeDrain, SendItemOutcome, SendMode};
@@ -641,18 +641,22 @@ async fn store_an_answer_of_each(h: &GraphTestHarness, run: Uuid, members: usize
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("a transaction");
+    let mut inserts = AnswerInserts::of(AnsweredWait {
+        workflow_run_id: run,
+        step_seq: 1,
+        answered_at: now,
+    });
     for member in 0..members {
-        let row = MemberAnswerRow {
-            workflow_run_id: run,
-            step_seq: 1,
-            member: MemberPosition::of_index(member).expect("a member position"),
-            answered_at: now,
-            answer: &answer,
-        };
-        let _bytes = insert_member_answer_in_tx(&mut tx, StatementLog::Off, &row, deadline)
+        let member = MemberPosition::of_index(member).expect("a member position");
+        let _bytes = inserts
+            .add_in(&mut tx, StatementLog::Off, member, &answer, deadline)
             .await
-            .expect("store the answer");
+            .expect("add the answer");
     }
+    inserts
+        .finish_in(&mut tx, StatementLog::Off, deadline)
+        .await
+        .expect("store the answers");
     tx.commit(deadline).await.expect("commit");
 }
 

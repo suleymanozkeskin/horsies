@@ -122,7 +122,7 @@ impl PhaseRoom {
                 piece.is_free()
                     || (self.with_statements < PIECES_WITH_STATEMENTS_MAXIMUM
                         && self.set_rows.saturating_add(piece.set_rows) <= SET_ROWS_MAXIMUM
-                        && half_of_the_time_is_left(self.deadline))
+                        && self.deadline.half_is_left())
             }
         }
     }
@@ -145,13 +145,6 @@ impl PhaseRoom {
         }
         has_room
     }
-}
-
-/// Whether half of the time of `deadline` is left. Reads the monotonic clock.
-fn half_of_the_time_is_left(deadline: WorkDeadline) -> bool {
-    deadline
-        .left()
-        .is_some_and(|left| left >= deadline.bound() / 2)
 }
 
 #[cfg(test)]

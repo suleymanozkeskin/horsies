@@ -7,7 +7,8 @@
 //! with the event 'ended'. A task step's cause comes from its task run end:
 //! the outcome, the path that ended it (`ended_by`) and its error code. A
 //! child step's cause is the cause of its child run's end. The functions here
-//! are pure except [`read_run_ending_event_in`], which reads only.
+//! are pure except [`read_run_ending_event_in`] and [`read_run_ending_events_in`],
+//! which read only.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,9 +19,11 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
+
 use uuid::Uuid;
 
-use crate::broker::core_rows::{first_row, query_unnamed_in, StatementLog};
+use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
@@ -241,9 +244,7 @@ fn stopper_cancel_cause(task_run: Uuid, ended_by: AttemptEndedBy) -> CancelCause
 }
 
 /// Reads the ending event of the ended run `run` from its events leaf
-/// `events_leaf`: one backward walk of the run's events by primary key, to
-/// the newest state change whose code names an end. The walk reads the events
-/// that the run wrote after that one (its ending cleanup), at most. Reads only.
+/// `events_leaf` ([`read_run_ending_events_in`] for one run). Reads only.
 pub(crate) async fn read_run_ending_event_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -251,12 +252,41 @@ pub(crate) async fn read_run_ending_event_in(
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<RunEndingEvent, BrokerError> {
+    let runs = [run.workflow_run_id];
+    let class = run.retention_class_id;
+    let mut events =
+        read_run_ending_events_in(tx, log, events_leaf, class, &runs, deadline).await?;
+    Ok(events
+        .remove(&run.workflow_run_id)
+        .unwrap_or(RunEndingEvent::DirectEnd))
+}
+
+/// Reads the ending events of the ended runs `runs` of the retention class
+/// `retention_class_id`, whose events are in `events_leaf`, in one statement: for
+/// each run one backward walk of its events by primary key, to the newest state
+/// change whose code names an end. The walk reads the events that the run wrote
+/// after that one (its ending cleanup), at most. A run that is not in the answer
+/// ended directly ([`RunEndingEvent::DirectEnd`]). Reads only.
+pub(crate) async fn read_run_ending_events_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    events_leaf: &str,
+    retention_class_id: i16,
+    runs: &[Uuid],
+    deadline: WorkDeadline,
+) -> Result<BTreeMap<Uuid, RunEndingEvent>, BrokerError> {
     let sql = format!(
-        "SELECT code, operator_reason FROM horsies.{events_leaf} \
-         WHERE workflow_run_id = $1 AND retention_class_id = $2 AND kind = $3 \
-           AND code = ANY($4::int2[]) \
-         ORDER BY seq DESC LIMIT 1"
+        "SELECT r.id, e.code, e.operator_reason \
+         FROM unnest($1::uuid[]) AS r(id) \
+         CROSS JOIN LATERAL ( \
+             SELECT ev.code, ev.operator_reason \
+             FROM horsies.{events_leaf} AS ev \
+             WHERE ev.workflow_run_id = r.id AND ev.retention_class_id = $2 AND ev.kind = $3 \
+               AND ev.code = ANY($4::int2[]) \
+             ORDER BY ev.seq DESC LIMIT 1 \
+         ) AS e"
     );
+    let runs = runs.to_vec();
     let kind = WorkflowEventKind::StateChange.to_db_code();
     let codes = ending_cause_codes();
     let rows = query_unnamed_in(
@@ -265,29 +295,29 @@ pub(crate) async fn read_run_ending_event_in(
         "end_hooks_resolve_ending_event",
         &sql,
         &[
-            ParameterType::Uuid,
+            ParameterType::UuidArray,
             ParameterType::Int2,
             ParameterType::Int2,
             ParameterType::Int2Array,
         ],
-        &[&run.workflow_run_id, &run.retention_class_id, &kind, &codes],
+        &[&runs, &retention_class_id, &kind, &codes],
         deadline,
     )
     .await?;
-    let Some(row) = first_row(rows) else {
-        return Ok(RunEndingEvent::DirectEnd);
-    };
-    let code: i16 = event_column(&row, "code");
-    let reason: Option<String> = event_column(&row, "operator_reason");
+    Ok(rows.iter().map(ending_event_of).collect())
+}
+
+/// The run and the ending event of a row of [`read_run_ending_events_in`]. Pure.
+fn ending_event_of(row: &tokio_postgres::Row) -> (Uuid, RunEndingEvent) {
+    let run: Uuid = event_column(row, "id");
+    let code: i16 = event_column(row, "code");
+    let reason: Option<String> = event_column(row, "operator_reason");
     let cause = WorkflowStateChangeCause::from_db_code(code)
         .and_then(ending_event_cause)
         .unwrap_or_else(|| {
-            panic!(
-                "run {}: the read of ending causes found the state change code {code}",
-                run.workflow_run_id
-            )
+            panic!("run {run}: the read of ending causes found the state change code {code}")
         });
-    Ok(RunEndingEvent::Recorded { cause, reason })
+    (run, RunEndingEvent::Recorded { cause, reason })
 }
 
 /// One column of the ending event row: the statement names its type.

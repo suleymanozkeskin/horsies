@@ -36,7 +36,7 @@ pub(super) const KEY_FIELD: &str = "tenant";
 /// The nodes of the graph, each with a key of its own.
 const NODES: i32 = 100;
 /// The locks that `horsies check --live` counts for one seat that runs a wake-up.
-const LOCKS_OF_A_WAKE_UP: usize = FRONTIER_TARGETS_MAXIMUM + 8;
+pub(super) const LOCKS_OF_A_WAKE_UP: usize = FRONTIER_TARGETS_MAXIMUM + 8;
 
 fn keyed_node(step_seq: i32) -> GraphNodeSpec {
     let mut spec = GraphTaskNodeSpec::new(KEYED_TASK);
