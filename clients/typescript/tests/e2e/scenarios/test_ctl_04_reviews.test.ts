@@ -382,7 +382,8 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
       const prog = program(mode);
       const writer = helpersH.must(prog.abandonedWriter, "shared_async program lacks abandonedWriter");
       const label = "ABANDONED";
-      const worker = workers.start("reviews:shared_async", { name: "w1" });
+
+      workers.start("reviews:shared_async", { name: "w1" });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
