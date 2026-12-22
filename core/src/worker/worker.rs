@@ -1436,7 +1436,9 @@ impl WorkerCoordinator {
         item: EndTaskRunItem,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
         match write_held_end(&self.batcher, &self.held_ends, item).await {
-            HeldEndWrite::Written(outcome) => Ok(outcome),
+            HeldEndWrite::Written(outcome) | HeldEndWrite::ReplacementWritten(outcome) => {
+                Ok(outcome)
+            }
             HeldEndWrite::Refused { error, sends, left } => {
                 Err(WorkerCoordinatorError::EndWriteFailed {
                     task_run_id,

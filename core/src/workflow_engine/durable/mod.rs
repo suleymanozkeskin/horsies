@@ -32,6 +32,8 @@ mod database_step_fault_tests;
 #[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
+mod end_statement_tests;
+#[cfg(test)]
 mod exactly_once_tests;
 pub mod frontier;
 #[cfg(test)]

@@ -288,7 +288,7 @@ fn failed_end(seat_end: SeatEndCode, code: &str) -> ReadEnd {
         seat_end,
         exit_facts: None,
         error_code: code.to_owned(),
-        error_message: "text".to_owned(),
+        error_message: Some("text".to_owned()),
         error_data: None,
         retry_delay: None,
         retry_placement: RetryPlacement::SameClass,

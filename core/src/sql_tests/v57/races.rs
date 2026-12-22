@@ -46,6 +46,7 @@ mod run_locked_times;
 mod schedule_pause;
 mod schedule_rows;
 mod send_order;
+mod several_end_batches;
 mod signal_identity;
 mod signal_or_start;
 mod step_ends;

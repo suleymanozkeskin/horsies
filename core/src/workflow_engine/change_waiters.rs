@@ -28,7 +28,8 @@ use uuid::Uuid;
 use crate::broker::claims::RetentionClassMeta;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_reserved, column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_stored_task_run_state_in_tx;
@@ -40,6 +41,7 @@ use crate::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
@@ -756,11 +758,66 @@ static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
-static LOCK_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
-    "change_waiters_lock_task_entry",
-    "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+/// Holds the attempt entry of a task run `FOR SHARE` (`held`). `seen` tells
+/// whether an entry existed at the start of the statement: with no `held`, the
+/// end of that attempt deleted it while the statement waited for its lock.
+static HOLD_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
+    "change_waiters_hold_task_entry",
+    "WITH entry AS ( \
+         SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE \
+     ) \
+     SELECT EXISTS (SELECT 1 FROM entry) AS held, \
+            EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1) AS seen",
     &[ParameterType::Uuid],
 );
+
+/// The attempt entry of a task run under the lock of a change wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskEntryHold {
+    /// The entry is held `FOR SHARE`: up to the end of the transaction the
+    /// task run does not end, and publishes no value.
+    Held,
+    /// The task run has no entry: it ended.
+    NoEntry,
+}
+
+/// Holds the attempt entry of `task_run_id` `FOR SHARE`.
+///
+/// The end of an attempt deletes its entry, and a retry inserts the entry of
+/// the next attempt in the same transaction. A statement that waited for that
+/// transaction holds nothing and does not see the new entry; the next round
+/// does. Such a round saw one attempt end, so a task run has at most
+/// [`MAX_TASK_ATTEMPTS`] of them.
+///
+/// Errors: a failed statement; more rounds than a task run has attempts.
+async fn hold_task_entry_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<TaskEntryHold, BrokerError> {
+    for _round in 0..MAX_TASK_ATTEMPTS {
+        let hold = HOLD_TASK_ENTRY_FOR_SHARE
+            .bind()
+            .value(&task_run_id)
+            .finish();
+        let row = one_row(
+            query_in(tx, log, &hold, deadline).await?,
+            &HOLD_TASK_ENTRY_FOR_SHARE,
+        )?;
+        let held: bool = column(&row, &HOLD_TASK_ENTRY_FOR_SHARE, "held")?;
+        let seen: bool = column(&row, &HOLD_TASK_ENTRY_FOR_SHARE, "seen")?;
+        match (held, seen) {
+            (true, _) => return Ok(TaskEntryHold::Held),
+            (false, false) => return Ok(TaskEntryHold::NoEntry),
+            (false, true) => {}
+        }
+    }
+    Err(BrokerError::HistoryReadContract(format!(
+        "the entry of task run {task_run_id} was replaced {MAX_TASK_ATTEMPTS} times before a \
+         change wait held it"
+    )))
+}
 
 /// The leaf tables of one task run's facts.
 struct TaskRunLeaves {
@@ -843,24 +900,18 @@ async fn read_task_fact(
         }
         other => return Err(shape(TASK_FACT, format!("unknown task invocation {other}")).into()),
     }
-    let entry = query_in(
-        tx,
-        log,
-        &LOCK_TASK_ENTRY_FOR_SHARE
-            .bind()
-            .value(&location.task_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    match fact {
-        TaskRunFact::End if entry.is_empty() => {
+    let entry = hold_task_entry_in(tx, log, location.task_run_id, deadline).await?;
+    match (fact, entry) {
+        (TaskRunFact::End, TaskEntryHold::Held) => {
+            Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet))
+        }
+        (TaskRunFact::End, TaskEntryHold::NoEntry) => {
             read_task_end(tx, log, &leaves, location, deadline).await
         }
-        TaskRunFact::End => Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
-        TaskRunFact::PublishedValue { value_name_id } => {
-            read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await
-        }
+        (
+            TaskRunFact::PublishedValue { value_name_id },
+            TaskEntryHold::Held | TaskEntryHold::NoEntry,
+        ) => read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await,
     }
 }
 

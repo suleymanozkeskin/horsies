@@ -8,7 +8,10 @@
 //!    nothing locked, as its workflow run commands it; with no entry, the
 //!    command id probe answers a repeat, and the task run end answers the rest;
 //! 2. a limited task run: its limit key lock, before the entry lock;
-//! 3. the entry lock (the entry may have gone since the read: as no entry);
+//! 3. the entry lock. A lock that waited for an attempt's end finds no row:
+//!    the end deleted the entry. Steps 1 to 3 run again: they lock the entry of
+//!    the next attempt after a retry, and find no entry after the task run's
+//!    end;
 //! 4. the command id probe with the operator command sweep mark: a repeat
 //!    answers with its stored answer; a lost row answers that the record is
 //!    gone; a task run's cancel of itself is refused;
@@ -52,7 +55,7 @@ use crate::broker::terminalization::{
 use crate::catalog::{AttemptEndedBy, RunEndKind};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::core::lifecycle::AttemptQueueState;
+use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::info::TaskRunOrigin;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
@@ -412,24 +415,12 @@ pub(crate) async fn cancel_task_run_in_tx(
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     let nothing = |outcome| Ok((outcome, CancelWrites::Nothing));
-    match peek_entry(tx, log, cancel.task_run_id, deadline).await? {
-        EntryPeek::NoEntry => return no_entry_answer(tx, log, cancel, deadline).await,
-        EntryPeek::StepOfWorkflowRun { workflow_run_id } => {
+    let locked = match lock_entry(tx, log, cancel.task_run_id, deadline).await? {
+        EntryLock::NoEntry => return no_entry_answer(tx, log, cancel, deadline).await,
+        EntryLock::StepOfWorkflowRun { workflow_run_id } => {
             return nothing(CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id })
         }
-        EntryPeek::Cancellable { limit_lock_key } => {
-            if let Some(key) = limit_lock_key {
-                acquire_limit_key_locks(tx, log, &[key], deadline).await?;
-            }
-        }
-    }
-    let lock = LOCK_ATTEMPT_FOR_CANCEL
-        .bind()
-        .value(&cancel.task_run_id)
-        .finish();
-    let locked_rows = query_in(tx, log, &lock, deadline).await?;
-    let Some(locked) = locked_rows.first() else {
-        return no_entry_answer(tx, log, cancel, deadline).await;
+        EntryLock::Held(locked) => locked,
     };
     if let Some(answer) = probe_answer(tx, log, cancel, deadline).await? {
         return nothing(answer);
@@ -437,7 +428,58 @@ pub(crate) async fn cancel_task_run_in_tx(
     if issued_by_target(cancel) {
         return nothing(CancelTaskRunOutcome::CommandOnOwnRun);
     }
-    act_on_locked_entry(tx, log, cancel, locked, deadline).await
+    act_on_locked_entry(tx, log, cancel, &locked, deadline).await
+}
+
+/// The entry of a task run after the locks of its cancel.
+enum EntryLock {
+    /// No entry: the task run ended, or never existed.
+    NoEntry,
+    /// A step task run of a workflow run: nothing is locked.
+    StepOfWorkflowRun { workflow_run_id: Uuid },
+    /// The locked entry; its limit key lock is held too.
+    Held(crate::db::Row),
+}
+
+/// Locks the entry of `task_run_id`, after its limit key lock.
+///
+/// The end of an attempt deletes its entry, and a retry inserts the entry of
+/// the next attempt in the same transaction. A lock that waited for that
+/// transaction finds no row and does not see the new entry; the next round
+/// does. A round that finds no row saw one attempt end, so a task run has at
+/// most [`MAX_TASK_ATTEMPTS`] of them.
+///
+/// Errors: a failed statement; more rounds than a task run has attempts.
+async fn lock_entry(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<EntryLock, CancelTaskRunError> {
+    for _round in 0..MAX_TASK_ATTEMPTS {
+        match peek_entry(tx, log, task_run_id, deadline).await? {
+            EntryPeek::NoEntry => return Ok(EntryLock::NoEntry),
+            EntryPeek::StepOfWorkflowRun { workflow_run_id } => {
+                return Ok(EntryLock::StepOfWorkflowRun { workflow_run_id })
+            }
+            EntryPeek::Cancellable { limit_lock_key } => {
+                if let Some(key) = limit_lock_key {
+                    acquire_limit_key_locks(tx, log, &[key], deadline).await?;
+                }
+            }
+        }
+        let lock = LOCK_ATTEMPT_FOR_CANCEL.bind().value(&task_run_id).finish();
+        let locked_rows = query_in(tx, log, &lock, deadline).await?;
+        if let Some(locked) = locked_rows.into_iter().next() {
+            return Ok(EntryLock::Held(locked));
+        }
+    }
+    Err(CancelTaskRunError::Broker(
+        BrokerError::HistoryReadContract(format!(
+            "the entry of task run {task_run_id} was replaced {MAX_TASK_ATTEMPTS} times before \
+             its cancel locked it"
+        )),
+    ))
 }
 
 /// Whether a task run's cancel names the task run itself. Pure.

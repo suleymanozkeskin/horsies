@@ -362,6 +362,56 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         .await;
 }
 
+/// An error class can have no message. The end of such an error holds none:
+/// a read tells it from an error whose message is an empty text.
+#[tokio::test]
+async fn an_error_with_no_message_is_stored_with_no_message() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let task = make_claimed_task(&fx, 3, 1, None).await;
+    let end = AttemptEnd::Result {
+        envelope: ResultEnvelopeText::new(
+            r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#
+                .to_owned(),
+        ),
+        start: AttemptStart::Reported {
+            started_at: task.begun_at,
+        },
+    };
+
+    let settled = writer.settle(&task, end).await;
+
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
+    );
+    let message: Option<String> = sql::query_scalar(
+        "SELECT error_message FROM horsies.horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(task.task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the end row");
+    assert_eq!(message, None);
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
 /// The columns of a released attempt: state, attempt, worker, generation,
 /// begun, claimed and lease.
 type ReleasedRow = (

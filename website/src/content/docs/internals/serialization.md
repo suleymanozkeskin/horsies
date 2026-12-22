@@ -262,6 +262,7 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - `context.role` is the role of the value. `context.root` is the root of its run tree.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
+- A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
 - Every process of a deployment must configure the same codec.
 
 The root of a value is the first of these that exists: the root workflow run of its tree, the first task run of its rerun chain, the run itself. All values of one tree have one root. When the key of a root is destroyed, all values of the tree are erased together. A schedule input has the schedule as its root. A signal that a caller transaction holds has its call as its root.

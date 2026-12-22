@@ -758,7 +758,7 @@ fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
             exit_facts: None,
             retry_delay: compute_retry_delay(task, Some(&error_code)),
             error_code,
-            error_message: error_message.unwrap_or_default(),
+            error_message,
             error_data,
             retry_placement: RetryPlacement::SameClass,
         },

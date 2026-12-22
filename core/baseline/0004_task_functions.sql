@@ -789,6 +789,8 @@ DECLARE
     v_is_run_locked boolean := false;
     v_direct_admitted boolean[];
     v_max_attempts_arr smallint[];
+    v_run_states smallint[];
+    v_retry_wf_id uuid;
     v_error_code_ids integer[];
     v_leaf text;
     v_ma smallint;
@@ -889,6 +891,7 @@ BEGIN
     END IF;
 
     v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
+    v_run_states := array_fill(NULL::smallint, ARRAY[v_n]);
     v_error_code_ids := array_fill(NULL::integer, ARRAY[v_n]);
     v_direct_admitted := array_fill(false, ARRAY[v_n]);
     v_out_statuses := array_fill(NULL::text, ARRAY[v_n]);
@@ -997,8 +1000,9 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- Validate error codes for any live candidate that requires one, and look up leaf-targeted
-    -- max_attempts only for items requesting retry.
+    -- Validate error codes for any live candidate that requires one (SQLSTATE 22H02: no registered
+    -- definition declares the code; the Rust side reads it), and look up leaf-targeted max_attempts
+    -- and the state of the workflow run only for items requesting retry.
     IF v_has_any_retry OR v_needs_code_check THEN
         FOR v_i IN 1..v_n LOOP
             IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
@@ -1009,7 +1013,8 @@ BEGIN
                       AND q.state <> 5
                 ) THEN
                     RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
-                        coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>');
+                        coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>')
+                        USING ERRCODE = '22H02';
                 END IF;
             END IF;
 
@@ -1033,6 +1038,31 @@ BEGIN
                     USING p_task_run_ids[v_i], p_retention_class_ids[v_i];
                 END IF;
                 v_max_attempts_arr[v_i] := v_ma;
+
+                -- The workflow run of a step attempt. Its shared lock (a direct step: its exclusive
+                -- lock) is held, so the state stays until the commit.
+                IF v_has_any_direct AND p_direct_invocations[v_i] IS NOT NULL THEN
+                    v_retry_wf_id := p_direct_workflow_run_ids[v_i];
+                ELSE
+                    SELECT q.workflow_run_id INTO v_retry_wf_id
+                    FROM horsies_attempt_queue q
+                    WHERE q.task_run_id = p_task_run_ids[v_i]
+                      AND q.origin = 4;
+                END IF;
+                IF v_retry_wf_id IS NOT NULL THEN
+                    v_wf_leaf := horsies_workflow_fact_leaf_name(
+                        'horsies_workflow_runs', p_retention_class_ids[v_i], v_retry_wf_id
+                    );
+                    IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
+                        EXECUTE format(
+                            'SELECT state FROM %I WHERE id = $1 AND retention_class_id = $2',
+                            v_wf_leaf
+                        )
+                        INTO v_wf_state
+                        USING v_retry_wf_id, p_retention_class_ids[v_i];
+                        v_run_states[v_i] := v_wf_state;
+                    END IF;
+                END IF;
             END IF;
         END LOOP;
     END IF;
@@ -1071,6 +1101,9 @@ BEGIN
                 (p_key_digests IS NULL OR p_key_digests[u.ord] IS NULL)
             ) AS lookup_key_digest,
             v_max_attempts_arr[u.ord] AS max_attempts,
+            -- An ending or ended workflow run (states 4, 5 and 7 to 10) starts no attempt: the failure
+            -- of its step attempt ends the task run. An attempt of no workflow run has no state here.
+            coalesce(v_run_states[u.ord] IN (1, 2, 3, 6), true) AS run_goes_on,
             CASE WHEN p_direct_invocations IS NOT NULL THEN p_direct_invocations[u.ord] END AS direct_invocation,
             CASE WHEN p_direct_claimed_ats IS NOT NULL THEN p_direct_claimed_ats[u.ord] END AS direct_claimed_at,
             CASE WHEN p_direct_began_ats IS NOT NULL THEN p_direct_began_ats[u.ord] END AS direct_began_at,
@@ -1178,6 +1211,7 @@ BEGIN
                 AND inp.ended_by IN (1, 2)
                 AND d.state = 3
                 AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND inp.run_goes_on
                 AND d.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
                 AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + inp.retry_delay) < d.deadline)
             ) AS will_retry,
@@ -1234,6 +1268,7 @@ BEGIN
                 inp.do_retry IS TRUE
                 AND inp.ended_by IN (1, 2)
                 AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND inp.run_goes_on
                 AND inp.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
             ) AS will_retry,
             inp.outcome AS final_outcome,
@@ -1504,26 +1539,9 @@ BEGIN
             v_retry_parked := array_fill(false, ARRAY[v_del_count]);
             IF v_has_step_retries THEN
                 FOR v_i IN 1..v_del_count LOOP
-                    IF v_del_will_retry[v_i]
-                       AND NOT v_del_is_direct[v_i]
-                       AND v_del_origins[v_i] = 4
-                       AND v_del_wf_ids[v_i] IS NOT NULL THEN
-                        v_wf_leaf := horsies_workflow_fact_leaf_name(
-                            'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
-                        );
-                        IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
-                            EXECUTE format(
-                                'SELECT state FROM %I WHERE id = $1 AND retention_class_id = $2',
-                                v_wf_leaf
-                            )
-                            INTO v_wf_state
-                            USING v_del_wf_ids[v_i], v_del_classes[v_i];
-                            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
-                            IF v_rowcount > 0 AND v_wf_state IN (2, 3, 5, 6) THEN
-                                v_retry_parked[v_i] := true;
-                            END IF;
-                        END IF;
-                    END IF;
+                    v_retry_parked[v_i] := v_del_will_retry[v_i]
+                        AND NOT v_del_is_direct[v_i]
+                        AND coalesce(v_run_states[v_del_ords[v_i]] IN (2, 3, 6), false);
                 END LOOP;
             END IF;
 

@@ -38,7 +38,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
@@ -3229,7 +3229,7 @@ impl DurableContext {
                 }
 
                 if !cancel_items.is_empty() {
-                    let batch_out = end_task_run_batch_in_tx(
+                    let batch_out = end_task_runs_in_tx(
                         &mut tx,
                         self.log,
                         Some(self.codec.as_ref()),
@@ -3238,9 +3238,7 @@ impl DurableContext {
                         deadline,
                     )
                     .await
-                    .map_err(|err| {
-                        DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
-                    })?;
+                    .map_err(BrokerError::from)?;
 
                     let mut applied_seqs: Vec<i32> = Vec::new();
                     for (tid, item_out) in &batch_out.results {
@@ -6930,7 +6928,7 @@ async fn drive_ending_drain(
                 }
 
                 if !cancel_items.is_empty() {
-                    let batch_out = end_task_run_batch_in_tx(
+                    let batch_out = end_task_runs_in_tx(
                         &mut tx,
                         log,
                         Some(codec),
@@ -6938,8 +6936,7 @@ async fn drive_ending_drain(
                         EndBatchOptions::of_run_locked_at(db_now),
                         deadline,
                     )
-                    .await
-                    .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+                    .await?;
                     emitted_notices |= batch_out.emitted_notices;
 
                     let mut applied_seqs: Vec<i32> = Vec::new();

@@ -89,7 +89,8 @@ pub enum ReadEnd {
         seat_end: SeatEndCode,
         exit_facts: Option<ExitFacts>,
         error_code: String,
-        error_message: String,
+        /// `None`: the error of the body holds no message.
+        error_message: Option<String>,
         error_data: Option<Vec<u8>>,
         retry_delay: Option<Duration>,
         retry_placement: RetryPlacement,
@@ -145,7 +146,10 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
                 exit_facts: None,
                 error_code: code,
-                error_message: format!("Task timed out after {} microseconds", timeout.get()),
+                error_message: Some(format!(
+                    "Task timed out after {} microseconds",
+                    timeout.get()
+                )),
                 error_data: None,
                 retry_delay,
                 retry_placement: retry,
@@ -165,9 +169,9 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
                     seat_end: SeatEndCode::BodyEnded,
                     exit_facts: None,
                     error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                    error_message: format!(
+                    error_message: Some(format!(
                         "Task result payload ({exceeded} bytes) exceeds reject limit"
-                    ),
+                    )),
                     error_data: None,
                     retry_delay: None,
                     retry_placement: RetryPlacement::SameClass,
@@ -185,7 +189,7 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
                 seat_end: SeatEndCode::BodyEnded,
                 exit_facts: None,
                 error_code,
-                error_message: err.message.unwrap_or_default(),
+                error_message: err.message,
                 error_data,
                 retry_delay,
                 retry_placement: RetryPlacement::SameClass,
@@ -195,7 +199,7 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
             seat_end: SeatEndCode::BodyEnded,
             exit_facts: None,
             error_code: BuiltInCode::ReturnNotATaskResult.as_str().to_owned(),
-            error_message: format!("Undecodable task result envelope: {refusal}"),
+            error_message: Some(format!("Undecodable task result envelope: {refusal}")),
             error_data: None,
             retry_delay: None,
             retry_placement: RetryPlacement::SameClass,
@@ -397,7 +401,7 @@ impl OutcomeWriter {
                     seat_end,
                     exit_facts,
                     error_code,
-                    Some(error_message),
+                    error_message,
                     error_data,
                     retry,
                 )
@@ -617,6 +621,8 @@ pub(crate) fn settlement_of(
     let attempt = task.retry.attempt().get();
     match written {
         HeldEndWrite::Written(outcome) => map_item_outcome(&outcome, completed_requested),
+        // The end that took the place of the reported one is a failure.
+        HeldEndWrite::ReplacementWritten(outcome) => map_item_outcome(&outcome, false),
         HeldEndWrite::Refused { error, sends, left } => {
             tracing::error!(
                 task_run_id = %task_id, attempt, sends, ?left, error = %error,

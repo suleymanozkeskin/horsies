@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::broker::claims::BeginAttemptOutcome;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -33,11 +34,13 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::{
     begin_claimed, claim_without_begin, durable_spec, failed_code, pump_graph_of,
-    pump_graph_until_idle, queue_entry_of, send_test_signal, step_of,
+    pump_graph_until_idle, queue_entry_of, refuse_end_writes, send_test_signal, step_of,
 };
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
+    retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
+    WorkflowSpecConfig,
 };
+use crate::workflow_engine::steps::execute_graph_wake_up;
 
 const INCLUDE_RUNNING: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::IncludeRunning,
@@ -140,6 +143,93 @@ async fn a_cancel_skips_the_unstarted_nodes_and_sets_the_end_time_of_the_run() {
         .ending_started_at
         .expect("the start of the ending");
     assert!(ending_started_at <= ended_at && ended.run.started_at <= ending_started_at);
+    h.teardown().await;
+}
+
+/// A run of `wf.main` whose one node `only` runs the task `t.a`, after its
+/// build wake-up. The task retries `TEMP_ERR`.
+async fn run_with_one_retrying_step() -> (GraphTestHarness, uuid::Uuid) {
+    let options = retrying_task_options(3, &["TEMP_ERR"]);
+    let config = HarnessConfig::default().with_task_options("t.a", options);
+    let mut h = GraphTestHarness::new(config).await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _built = pump_graph_until_idle(&h, "wf.main").await;
+    (h, run)
+}
+
+/// A cancel that lets the running steps go on does not start them again: a
+/// step that fails in the ending of its run ends failed, although its retry
+/// policy admits a retry of its code, and the next wake-up ends the run.
+#[tokio::test]
+async fn a_step_that_fails_in_the_ending_of_its_run_gets_no_retry() {
+    let (h, run) = run_with_one_retrying_step().await;
+    let running = h.claim_and_begin_one_task().await.expect("the step runs");
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+    };
+    h.command_applies(run, cancel).await;
+    let _ending = pump_graph_until_idle(&h, "wf.main").await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Ending,
+        "the running step goes on"
+    );
+
+    let failure = TaskHandlerOutcome::fail_retry("TEMP_ERR", "no", Duration::from_secs(3_600));
+    h.finish_running_attempt(&running, failure, None).await;
+
+    assert_eq!(
+        queue_entry_of(&h, running.claimed.task_run_id).await,
+        None,
+        "the ending run plans another attempt"
+    );
+    let _ended = pump_graph_until_idle(&h, "wf.main").await;
+    let step = step_of(&h, run, "only").await;
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    assert_eq!(failed_code(&step), Some("TEMP_ERR"));
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    h.teardown().await;
+}
+
+/// The end statement of a cancelled step that the server refuses as the loser
+/// of a deadlock ends the wake-up with that cause: an error that may clear,
+/// after which the wake-up runs again.
+#[tokio::test]
+async fn a_refused_cancel_of_a_step_of_an_ending_graph_may_clear() {
+    let (h, run) = run_with_one_retrying_step().await;
+    h.command_applies(run, INCLUDE_RUNNING).await;
+    refuse_end_writes(h.db.client()).await;
+    let begun = h.begin_next_wake_up_of("wf.main").await;
+
+    let ended = execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    )
+    .await;
+
+    assert!(
+        matches!(&ended, Err(error) if error.is_retryable()),
+        "the refused end lost its cause: {ended:?}"
+    );
     h.teardown().await;
 }
 
