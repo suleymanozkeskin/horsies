@@ -8,7 +8,21 @@ import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, TypedDict, cast, final, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Final,
+    Literal,
+    Never,
+    Self,
+    TypedDict,
+    assert_never,
+    cast,
+    final,
+    get_args,
+    overload,
+)
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
@@ -20,6 +34,7 @@ from horsies._catalog.catalog import (
     WhenFull as WhenFull,
 )
 from horsies._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
+from horsies._codes import FireTimesInvalid
 from horsies._outcomes import Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
 from horsies._errors import Error as Error
 from horsies._reasons import (
@@ -39,6 +54,7 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies._sites import SourceSite, caller_site, class_site, function_site
+from horsies.core.text_refusal import has_lone_surrogate
 from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     extract_callable_types,
@@ -48,7 +64,7 @@ from horsies.core.codec import (
 if TYPE_CHECKING:
     from horsies._app import AsyncCallerTransaction
     from horsies._blocking import Attempt, CallerTransaction, WorkflowContext
-    from horsies._codes import FireTimesInvalid, ParseLostInvalid
+    from horsies._codes import ParseLostInvalid
     from horsies._context import (
         AsyncAttempt,
         AsyncWorkflowContext,
@@ -60,6 +76,8 @@ if TYPE_CHECKING:
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_FIRST_TIME_IN_UTC: Final[datetime] = datetime.min.replace(tzinfo=timezone.utc)
+_LAST_TIME_IN_UTC: Final[datetime] = datetime.max.replace(tzinfo=timezone.utc)
 _WEEKDAY_ORDER: Final[dict[Weekday, int]] = {
     Weekday.MONDAY: 0,
     Weekday.TUESDAY: 1,
@@ -71,11 +89,20 @@ _WEEKDAY_ORDER: Final[dict[Weekday, int]] = {
 }
 
 
-def _to_epoch_micros(dt: datetime) -> int | None:
-    if dt.tzinfo is None or dt.utcoffset() is None:
-        return None
-    delta = dt.astimezone(timezone.utc) - _EPOCH
-    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+type _FireTimesArgument = Literal['timezone', 'start', 'end', 'limit', 'pattern']
+"""What a refusal of `SchedulePattern.fire_times` is for: one of its arguments, or the pattern itself."""
+
+
+def _epoch_micros_of(argument: Literal['start', 'end'], time: datetime) -> Ok[int] | Err[InvalidCall[FireTimesInvalid]]:
+    """The microseconds from 1970 to `time`, or the refusal of `argument`: a time with no time zone, or a time whose
+    UTC time is before the year 1 or after the year 9999, which no `datetime` holds. Pure."""
+    if time.utcoffset() is None:
+        return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING, argument, f'{argument} datetime must be timezone-aware')
+    if not _FIRST_TIME_IN_UTC <= time <= _LAST_TIME_IN_UTC:
+        return _invalid_fire_times(
+            InvalidCallCode.DURATION_OUT_OF_RANGE, argument, f'{argument} {time} is outside the years 1 to 9999 in UTC'
+        )
+    return Ok((time - _EPOCH) // timedelta(microseconds=1))
 
 
 # SAFETY: the ignore only silences the unused-function report; the function has no caller in the package yet.
@@ -95,33 +122,51 @@ def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> E
     )
 
 
-def _field_of_fire_times_code(code_text: str) -> str:
-    """The argument of `SchedulePattern.fire_times` that a refusal of the core with the code `code_text` is for."""
-    match code_text:
-        case InvalidCallCode.TIME_ZONE_MISSING.value:
-            return 'timezone'
-        case InvalidCallCode.COUNT_OUT_OF_RANGE.value:
-            return 'limit'
-        case InvalidCallCode.WINDOW_ENDS_BEFORE_START.value | InvalidCallCode.DURATION_OUT_OF_RANGE.value:
-            return 'end'
-        case _:
+def _fire_times_code_of(code_text: str) -> FireTimesInvalid:
+    """The code of a refusal of the core for `SchedulePattern.fire_times`. A text that is no code of this call is a
+    defect: no refusal of the call is true for it. Pure."""
+    for code in get_args(FireTimesInvalid.__value__):
+        if code.value == code_text:
+            # SAFETY: `code` is one of the members that the `Literal` type `FireTimesInvalid` names.
+            return cast('FireTimesInvalid', code)
+    raise HorsiesDefect('SchedulePattern.fire_times', f'the core refused the call with {code_text!r}, which is no code of this call')
+
+
+def _field_of_fire_times_code(code: FireTimesInvalid) -> _FireTimesArgument:
+    """What a refusal of the core with `code` is for.
+
+    The core gives four codes for this call. A time of this client fits the range of the core and has whole
+    microseconds, the core knows no longest interval, and the text of a pattern has no other kind and no format version:
+    each other code is a defect that names it. Pure."""
+    match code:
+        case InvalidCallCode.TEXT_FORM_MALFORMED:
             return 'pattern'
+        case InvalidCallCode.TIME_ZONE_MISSING:
+            return 'timezone'
+        case InvalidCallCode.COUNT_OUT_OF_RANGE:
+            return 'limit'
+        case InvalidCallCode.WINDOW_ENDS_BEFORE_START:
+            return 'end'
+        case (
+            InvalidCallCode.DURATION_OUT_OF_RANGE
+            | InvalidCallCode.DURATION_OVER_MAXIMUM
+            | InvalidCallCode.DURATION_NOT_WHOLE_MICROSECONDS
+            | InvalidCallCode.TIME_BEFORE_MINIMUM
+            | InvalidCallCode.TIME_NOT_WHOLE_MICROSECONDS
+            | InvalidCallCode.TEXT_OF_ANOTHER_KIND
+            | InvalidCallCode.TEXT_FROM_NEWER_FORMAT
+        ):
+            raise HorsiesDefect(
+                'SchedulePattern.fire_times', f'the core refused the call with {code.value}, which it never gives for this call'
+            )
+        case _:
+            assert_never(code)
 
 
-def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidCall[FireTimesInvalid]]:
-    try:
-        code = InvalidCallCode(code_text)
-    except ValueError:
-        code = InvalidCallCode.TEXT_FORM_MALFORMED
-    return Err(
-        InvalidCall(
-            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `FireTimesInvalid`.
-            code=cast('FireTimesInvalid', code),
-            field=field,
-            subject=ReasonSubject(call=CallName.PARSE, target=None),
-            detail=detail,
-        )
-    )
+def _invalid_fire_times(
+    code: FireTimesInvalid, field: _FireTimesArgument, detail: str
+) -> Err[InvalidCall[FireTimesInvalid]]:
+    return Err(InvalidCall(code=code, field=field, subject=ReasonSubject(call=CallName.PARSE, target=None), detail=detail))
 
 
 def _format_iso_interval(every: timedelta) -> str:
@@ -1683,29 +1728,36 @@ class SchedulePattern:
     ) -> Ok[list[datetime]] | Err[InvalidCall[FireTimesInvalid]]:
         """Fire times in `[start, end)`, at most `limit` (1 to 10,000). Pure."""
         zone_key = zone_key_of(timezone)
-        if zone_key is None:
+        if zone_key is None or has_lone_surrogate(zone_key):
             return _invalid_fire_times(
-                InvalidCallCode.TIME_ZONE_MISSING.value,
+                InvalidCallCode.TIME_ZONE_MISSING,
                 'timezone',
                 f'the time zone {timezone!r} has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")',
             )
-        start_us = _to_epoch_micros(start)
-        if start_us is None:
-            return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'start', 'start datetime must be timezone-aware')
-        end_us = _to_epoch_micros(end)
-        if end_us is None:
-            return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'end', 'end datetime must be timezone-aware')
+        start_us = _epoch_micros_of('start', start)
+        if isinstance(start_us, Err):
+            return start_us
+        end_us = _epoch_micros_of('end', end)
+        if isinstance(end_us, Err):
+            return end_us
         from horsies.core.client_checks.bounds import WIRE_COUNT_MAXIMUM
 
         if not 0 <= limit <= WIRE_COUNT_MAXIMUM:
             return _invalid_fire_times(
-                InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'limit', f'fire_times limit {limit} is outside 0 to {WIRE_COUNT_MAXIMUM}'
+                InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit', f'fire_times limit {limit} is outside 0 to {WIRE_COUNT_MAXIMUM}'
+            )
+        if has_lone_surrogate(self._text_for_core):
+            return _invalid_fire_times(
+                InvalidCallCode.TEXT_FORM_MALFORMED,
+                'pattern',
+                'the pattern has a character that UTF-8 cannot encode (a lone surrogate)',
             )
         try:
-            times_us = _core.schedule_fire_times(self._text_for_core, zone_key, start_us, end_us, limit)
+            times_us = _core.schedule_fire_times(self._text_for_core, zone_key, start_us.value, end_us.value, limit)
         except ValueError as err:
             code_text, _, detail = str(err).partition('|')
-            return _invalid_fire_times(code_text, _field_of_fire_times_code(code_text), detail or str(err))
+            code = _fire_times_code_of(code_text)
+            return _invalid_fire_times(code, _field_of_fire_times_code(code), detail)
         from datetime import timezone as _tz
 
         utc_epoch = datetime(1970, 1, 1, tzinfo=_tz.utc)

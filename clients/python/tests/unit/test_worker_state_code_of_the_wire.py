@@ -1,4 +1,4 @@
-"""Each state of a worker row on the wire reads as its own `WorkerStateCode`; a state that the wire does not name is a defect."""
+"""Each state of a worker row on the wire reads as its own `WorkerStateCode`; a state that the wire does not name fails loudly."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_each_wire_state_of_a_worker_reads_as_its_own_code() -> None:
     )
 
 
-def test_a_worker_state_that_the_wire_does_not_name_is_a_defect() -> None:
+def test_a_worker_state_that_the_wire_does_not_name_fails_loudly() -> None:
     unknown: Any = object()
-    with pytest.raises(horsies.HorsiesDefect):
+    with pytest.raises(AssertionError):
         _worker_state_code(unknown)

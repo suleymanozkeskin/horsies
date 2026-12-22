@@ -40,7 +40,7 @@ from horsies._outcomes import (
     Started,
     StartedWithSignal,
 )
-from horsies._reasons import BatchItemRefused, CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
+from horsies._reasons import BatchItemRefused, CallName, HorsiesDefect, InvalidCall, InvalidCallCode, MaybeReason, ReasonSubject
 from horsies._runs import (
     AnyRunRef,
     AnyTaskRunRef,
@@ -1496,7 +1496,14 @@ def _decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef) -> Rerun[Any]:
     return Rerun(_ref_for_rerun_wf(src, raw.answer.answer.run), rerun_replayed(raw.answer.answer))
 
 
-type LostWrite = MaybeSent | MaybeBatchSent | MaybeStarted | MaybeBatchStarted | MaybeSignaled | MaybeRerun
+type LostWrite = (
+    MaybeSent[AnyTaskRunRef, MaybeReason]
+    | MaybeBatchSent[AnyTaskRunRef, MaybeReason]
+    | MaybeStarted[AnyWorkflowRunRef, MaybeReason]
+    | MaybeBatchStarted[AnyWorkflowRunRef, MaybeReason]
+    | MaybeSignaled[SignalSent, MaybeReason]
+    | MaybeRerun[AnyRunRef, MaybeReason]
+)
 type RepeatReply = (
     RepairedWrite
     | NotSent
@@ -1512,7 +1519,7 @@ type RepeatReply = (
 )
 
 
-def _runs_of_lost_write(maybe: LostWrite) -> tuple[object, ...]:
+def _runs_of_lost_write(maybe: LostWrite) -> tuple[AnyRunRef, ...]:
     """The typed refs of the runs that the lost write would have made (none for a signal)."""
     match maybe:
         case MaybeSent() | MaybeStarted() | MaybeRerun():

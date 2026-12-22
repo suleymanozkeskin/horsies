@@ -1042,10 +1042,17 @@ reason = "Unit factors: seconds per day, microseconds per second."
 
 [[structural]]
 language = "python"
+file = "clients/python/horsies/_context_calls.py"
+scopes = ["_LATEST_INSTANT"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
 file = "clients/python/horsies/_definitions.py"
-scopes = ["_format_iso_interval", "_to_epoch_micros"]
-values = [60, 3600, 86400, 1000000]
-reason = "Unit factors: seconds per minute, hour and day; microseconds per second."
+scopes = ["_format_iso_interval"]
+values = [60, 3600, 86400]
+reason = "Unit factors: seconds per minute, hour and day."
 
 [[structural]]
 language = "python"

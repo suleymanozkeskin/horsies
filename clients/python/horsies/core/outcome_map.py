@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from enum import Enum
-from typing import Any, cast
+from typing import Any, assert_never, cast
 
 from horsies._outcomes import (
     KeyConflict,
@@ -74,7 +74,7 @@ from horsies.core.refusals import (
 )
 
 type RunIds = tuple[TaskRunId | WorkflowRunId, ...]
-type RefsOf = Callable[[RunIds], tuple[Any, ...]]
+type RefsOf = Callable[[RunIds], tuple[AnyRunRef, ...]]
 type ReasonDecoder[R: Reason] = Callable[[Reason], R]
 
 type NotWrittenOutcome[R: Reason] = (
@@ -122,7 +122,7 @@ def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRe
         case RetryCondition.ONLY_AS_REPEAT:
             return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=lost.subject, detail=lost.detail)
         case _:
-            raise HorsiesDefect('lost_reply_of', f'a lost reply cannot carry the retry value {lost.retry.value}')
+            assert_never(lost.retry)
 
 
 def _first[T](values: tuple[T, ...], verb: WriteVerb) -> T:
@@ -233,7 +233,7 @@ def maybe_written[R: Reason](
             return MaybeRead(_same_call_only(reason, verb))
 
 
-def _lost_run_refs(refs_of: RefsOf | None, run_ids: RunIds, verb: WriteVerb) -> tuple[Any, ...]:
+def _lost_run_refs(refs_of: RefsOf | None, run_ids: RunIds, verb: WriteVerb) -> tuple[AnyRunRef, ...]:
     """The refs of the runs that a lost write of `verb` may have created. Runs that a verb with no refs names are a
     defect."""
     if refs_of is not None:
@@ -297,8 +297,10 @@ def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
     match refusal:
         case Reason() as reason:
             return reason
-        case _:
+        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
             raise HorsiesDefect(call.value, f'the call met a wire answer that is no reason: {refusal!r}')
+        case _:
+            assert_never(refusal)
 
 
 def not_read[R: Reason](
@@ -344,5 +346,7 @@ def caller_refusal(refusal: WireRefusal, call: str) -> Reason:
     match refusal:
         case Reason() as reason:
             return reason
-        case _:
+        case KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
             raise HorsiesDefect(call, f'the call met a wire answer that is no reason: {refusal!r}')
+        case _:
+            assert_never(refusal)
