@@ -12,9 +12,9 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::broker::class_coverage::{
-    class_coverage, refused, ClassReadRefused, ExecutionClassBudgets, ExecutionClassCoverage,
-    LiveWorker,
+    class_coverage, ExecutionClassBudgets, ExecutionClassCoverage, LiveWorker,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_on, ReadUnit, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
@@ -145,12 +145,19 @@ struct StoredStream {
     execution_mode: i16,
 }
 
-fn execution_from_mode(mode: i16) -> Result<ExecutionMode, ClassReadRefused> {
+/// The execution mode of the stored code `mode` of `subject`. Pure.
+///
+/// Errors: the code is outside its CHECK.
+fn execution_from_mode(subject: &str, mode: i16) -> Result<ExecutionMode, ContractBreach> {
     match mode {
         1 => Ok(ExecutionMode::Isolated),
         2 => Ok(ExecutionMode::SharedAsync),
         3 => Ok(ExecutionMode::SharedThread),
-        other => Err(refused(format!("unknown execution_mode code {other}"))),
+        other => Err(ContractBreach::outside_its_set(
+            subject,
+            "execution mode",
+            other,
+        )),
     }
 }
 
@@ -167,37 +174,25 @@ fn decode_json_part<T: DeserializeOwned>(
     })
 }
 
-fn build_live_workers(stored: Vec<StoredLiveWorker>) -> Result<Vec<LiveWorker>, ClassReadRefused> {
+/// The live workers of the read, each with its seat budgets. Pure.
+///
+/// Errors: a count of seats or an execution mode outside its CHECK.
+fn build_live_workers(stored: Vec<StoredLiveWorker>) -> Result<Vec<LiveWorker>, ContractBreach> {
     let mut out = Vec::with_capacity(stored.len());
     for row in stored {
-        let isolated = u64::try_from(row.seats_isolated).map_err(|_| {
-            refused(format!(
-                "worker {} has negative seats_isolated {}",
-                row.worker_id, row.seats_isolated
-            ))
-        })?;
-        let shared_async = u64::try_from(row.seats_shared_async).map_err(|_| {
-            refused(format!(
-                "worker {} has negative seats_shared_async {}",
-                row.worker_id, row.seats_shared_async
-            ))
-        })?;
-        let shared_thread = u64::try_from(row.seats_shared_thread).map_err(|_| {
-            refused(format!(
-                "worker {} has negative seats_shared_thread {}",
-                row.worker_id, row.seats_shared_thread
-            ))
-        })?;
-        let down = u64::try_from(row.seats_down).map_err(|_| {
-            refused(format!(
-                "worker {} has negative seats_down {}",
-                row.worker_id, row.seats_down
-            ))
-        })?;
+        let worker = format!("worker {}", row.worker_id);
+        let seats = |column: &'static str, stored: i32| {
+            u64::try_from(stored)
+                .map_err(|_| ContractBreach::outside_its_set(&worker, column, stored))
+        };
+        let isolated = seats("seats_isolated", row.seats_isolated)?;
+        let shared_async = seats("seats_shared_async", row.seats_shared_async)?;
+        let shared_thread = seats("seats_shared_thread", row.seats_shared_thread)?;
+        let down = seats("seats_down", row.seats_down)?;
         let serving = row
             .serving_modes
             .into_iter()
-            .map(execution_from_mode)
+            .map(|mode| execution_from_mode(&worker, mode))
             .collect::<Result<Vec<_>, _>>()?;
         out.push(LiveWorker {
             worker_id: row.worker_id.to_string(),
@@ -252,12 +247,13 @@ pub(crate) async fn read_class_coverage(
     let checked_at: DateTime<Utc> = column(&row, &CLASS_COVERAGE_STMT, "checked_at")?;
     let recent_rows: i64 = column(&row, &CLASS_COVERAGE_STMT, "recent_rows")?;
     if recent_rows > LIVE_SNAPSHOT_ROW_LIMIT as i64 {
-        return Err(BrokerError::HistoryReadContract(
-            refused(format!(
-                "live worker snapshot rows reached the bound of {LIVE_SNAPSHOT_ROW_LIMIT}"
-            ))
-            .reason,
-        ));
+        return Err(ContractBreach::impossible(
+            "the read of the class coverage",
+            format!(
+                "the snapshots of the live workers reached the bound of {LIVE_SNAPSHOT_ROW_LIMIT}"
+            ),
+        )
+        .into());
     }
 
     let raw_live: String = column(&row, &CLASS_COVERAGE_STMT, "live")?;
@@ -269,22 +265,22 @@ pub(crate) async fn read_class_coverage(
         decode_json_part(CLASS_COVERAGE_STMT.name(), "streams", &raw_streams)?;
 
     if stored_streams.len() > PENDING_STREAM_LIMIT {
-        return Err(BrokerError::HistoryReadContract(
-            refused(format!(
-                "pending streams reached the bound of {PENDING_STREAM_LIMIT}"
-            ))
-            .reason,
-        ));
+        return Err(ContractBreach::impossible(
+            "the read of the class coverage",
+            format!("the pending streams reached the bound of {PENDING_STREAM_LIMIT}"),
+        )
+        .into());
     }
 
-    let workers = build_live_workers(stored_live)
-        .map_err(|err| BrokerError::HistoryReadContract(err.reason))?;
+    let workers = build_live_workers(stored_live)?;
     let streams = stored_streams
         .into_iter()
-        .map(|s| Ok((s.queue_name, execution_from_mode(s.execution_mode)?)))
-        .collect::<Result<Vec<_>, ClassReadRefused>>()
-        .map_err(|err| BrokerError::HistoryReadContract(err.reason))?;
+        .map(|stream| {
+            let route = format!("a route of queue {:?}", stream.queue_name);
+            let execution = execution_from_mode(&route, stream.execution_mode)?;
+            Ok((stream.queue_name, execution))
+        })
+        .collect::<Result<Vec<_>, ContractBreach>>()?;
 
-    class_coverage(checked_at, &workers, streams)
-        .map_err(|err| BrokerError::HistoryReadContract(err.reason))
+    Ok(class_coverage(checked_at, &workers, streams)?)
 }

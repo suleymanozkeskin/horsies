@@ -24,6 +24,7 @@ use super::{
     TaskReadError,
 };
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::TaskRunTreeFacts;
@@ -92,7 +93,7 @@ pub(super) struct StepOutcomeRow {
 pub(super) fn values_source_of(
     end: &TaskRunEndRecord,
     facts: TaskRunTreeFacts,
-) -> Result<StepValuesSource, BrokerError> {
+) -> Result<StepValuesSource, ContractBreach> {
     match (end.origin, end.outcome) {
         (TaskRunOrigin::WorkflowStep, RunEndKind::Cancelled) => Ok(StepValuesSource::EndRow),
         (
@@ -105,11 +106,13 @@ pub(super) fn values_source_of(
                     step_seq,
                 }))
             }
-            (owner, step) => Err(BrokerError::HistoryReadContract(format!(
-                "task run {} is the work of a workflow step and names the workflow run {owner:?} \
-                 and the step {step:?}",
-                end.task_run_id
-            ))),
+            (owner, step) => Err(ContractBreach::impossible(
+                format!("task run {}", end.task_run_id),
+                format!(
+                    "it is the work of a workflow step and names the workflow run {owner:?} and \
+                     the step {step:?}"
+                ),
+            )),
         },
         (
             TaskRunOrigin::Send
@@ -159,7 +162,7 @@ pub(super) async fn read_step_outcome_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<StepOutcomeRow, TaskReadError> {
+) -> Result<StepOutcomeRow, BrokerError> {
     let leaf = retention_leaf_name(
         "horsies_workflow_run_step_outcomes",
         owner.workflow_run_id,
@@ -179,10 +182,10 @@ pub(super) async fn read_step_outcome_in(
     .await?;
     match outcome {
         LeafQueryOutcome::Rows(rows) => match rows.first() {
-            Some(row) => Ok(outcome_row_of(row)?),
-            None => Err(missing_outcome(task_run_id, owner, &leaf)),
+            Some(row) => outcome_row_of(row),
+            None => Err(missing_outcome(task_run_id, owner, &leaf).into()),
         },
-        LeafQueryOutcome::MissingLeaf => Err(missing_outcome(task_run_id, owner, &leaf)),
+        LeafQueryOutcome::MissingLeaf => Err(missing_outcome(task_run_id, owner, &leaf).into()),
     }
 }
 
@@ -198,7 +201,7 @@ pub(super) async fn read_step_outcome_on(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<StepOutcomeRow, TaskReadError> {
+) -> Result<StepOutcomeRow, BrokerError> {
     let leaf = retention_leaf_name(
         "horsies_workflow_run_step_outcomes",
         owner.workflow_run_id,
@@ -219,23 +222,24 @@ pub(super) async fn read_step_outcome_on(
     {
         Ok(rows) => rows,
         Err(failure) if is_undefined_table(&failure) => {
-            return Err(missing_outcome(task_run_id, owner, &leaf));
+            return Err(missing_outcome(task_run_id, owner, &leaf).into());
         }
-        Err(failure) => return Err(BrokerError::from(failure).into()),
+        Err(failure) => return Err(failure.into()),
     };
     match first_row(rows) {
-        Some(row) => Ok(outcome_row_of(&row)?),
-        None => Err(missing_outcome(task_run_id, owner, &leaf)),
+        Some(row) => outcome_row_of(&row),
+        None => Err(missing_outcome(task_run_id, owner, &leaf).into()),
     }
 }
 
-fn missing_outcome(task_run_id: Uuid, owner: StepOwner, leaf: &str) -> TaskReadError {
-    BrokerError::HistoryReadContract(format!(
-        "task run {task_run_id} ended as the work of step {} of workflow run {} and the \
-         outcome row of the step is not in {leaf}",
+/// The breach of the step `owner` whose task run ended with no outcome row in
+/// `leaf`. Pure.
+fn missing_outcome(task_run_id: Uuid, owner: StepOwner, leaf: &str) -> ContractBreach {
+    let step = format!(
+        "step {} of workflow run {}, whose task run {task_run_id} ended,",
         owner.step_seq, owner.workflow_run_id
-    ))
-    .into()
+    );
+    ContractBreach::row_missing(step, leaf)
 }
 
 /// The values of the end `outcome` of a step task run, from the outcome row of

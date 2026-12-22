@@ -636,10 +636,14 @@ impl EngineRun {
             .await
             .map_err(broker)?;
         let Some(row) = rows.first() else {
-            return Err(broker(BrokerError::HistoryReadContract(format!(
-                "the key of workflow run {} names the run, and its row is missing",
-                item.workflow_run_id
-            ))));
+            return Err(ContractBreach::row_missing(
+                format!(
+                    "workflow run {}, which its key names,",
+                    item.workflow_run_id
+                ),
+                "horsies_workflow_runs",
+            )
+            .into());
         };
         let stmt = &REPLAYED_OWN_START_OUTCOME;
         let workflow_version_id: i32 = column(row, stmt, "workflow_version_id").map_err(broker)?;

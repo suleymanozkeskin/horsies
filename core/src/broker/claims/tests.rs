@@ -1564,7 +1564,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     .await
     .expect_err("a missing owner leaf is a defect");
     match refused {
-        BrokerError::HistoryReadContract(text) => {
+        BrokerError::ReadContract(breach) => {
+            let text = breach.to_string();
             assert!(text.contains(&s_missing.to_string()), "{text}");
             assert!(text.contains("does not exist"), "{text}");
         }

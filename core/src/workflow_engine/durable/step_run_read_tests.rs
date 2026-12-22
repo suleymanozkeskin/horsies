@@ -26,7 +26,7 @@ use crate::broker::claims::load_retention_classes_in;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::history_reads::{
     assert_reads_as_on_the_pool, detail_in_a_transaction, read_stored_task_run_state_in_tx,
-    read_task_run_attempts, read_task_run_detail,
+    read_task_run_attempts, read_task_run_detail, END_READ, INLINE_ATTEMPT_STATEMENT,
 };
 use crate::catalog::RunEndKind;
 use crate::core::history::reads::{
@@ -256,23 +256,40 @@ async fn stored_state_beside_the_write(
         assert!(looks < LOOKS, "no write holds {held}");
         tokio::time::sleep(LOOK_EVERY).await;
     }
-    let task_run: Uuid = client
+    let task_run = task_run_of_the_step(&client, run).await;
+    stored_state_of(&fx.pool, fx.wf_rc_id, task_run)
+        .await
+        .expect("the run has a row")
+}
+
+/// The task run of the only step of `run`.
+async fn task_run_of_the_step(client: &tokio_postgres::Client, run: Uuid) -> Uuid {
+    client
         .query_one(
             "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
         .expect("the task run of the step")
-        .get(0);
-    let deadline = fx.pool.caller_work_deadline();
-    let mut conn = checkout_batch(&fx.pool, &READER_CHECKOUT, deadline)
+        .get(0)
+}
+
+/// The stored state of the task run `task_run` of the retention class `class`,
+/// read as a recorded read reads it: in a `READ COMMITTED` transaction. `None`:
+/// the run has no row.
+async fn stored_state_of(
+    pool: &CorePool,
+    class: i16,
+    task_run: Uuid,
+) -> Option<StoredTaskRunState> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &READER_CHECKOUT, deadline)
         .await
         .expect("a connection");
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
-    let class = fx.wf_rc_id;
     let classes = load_retention_classes_in(&mut tx, StatementLog::Off, &[class], deadline)
         .await
         .expect("read the class of the run");
@@ -290,7 +307,45 @@ async fn stored_state_beside_the_write(
     .await;
     tx.commit(deadline).await.expect("end the read");
     read.expect("the parts of the run fit")
-        .expect("the run has a row")
+}
+
+/// Each statement of a recorded read has a snapshot of its own. The purge
+/// deletes the run after the read of its row and before the look for its end, so
+/// the parts do not fit. The read looks at the run once more and finds no row.
+#[tokio::test]
+async fn a_recorded_read_whose_run_is_purged_between_its_reads_finds_no_run() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let _report = turn(&fx, runs_an_inline_step(Ok(b"{}".to_vec())))
+        .await
+        .expect("the wake-up runs");
+    let client = fx.db.connect().await;
+    let task_run = task_run_of_the_step(&client, run).await;
+    let (arrivals, mut arrived) = mpsc::channel(1);
+    let gate = StepGate::new(SessionIndex(0), arrivals);
+    let (pool, class) = (Arc::clone(&fx.pool), fx.wf_rc_id);
+    let reading = tokio::spawn(with_step_gate(gate, async move {
+        stored_state_of(&pool, class, task_run).await
+    }));
+
+    let mut looks_for_the_end = 0;
+    while let Some(arrival) = arrived.recv().await {
+        if arrival.statement == END_READ {
+            looks_for_the_end += 1;
+            client
+                .batch_execute(&format!(
+                    "DELETE FROM horsies.horsies_task_run_ends WHERE task_run_id = '{task_run}'; \
+                     DELETE FROM horsies.horsies_task_runs WHERE id = '{task_run}'"
+                ))
+                .await
+                .expect("delete the run as the purge does");
+        }
+        arrival.release.send(()).expect("the read waits");
+    }
+
+    let read = reading.await.expect("the read ends");
+    assert!(read.is_none(), "a run that the purge deleted has no state");
+    assert_eq!(looks_for_the_end, 1, "the second look finds no run row");
 }
 
 /// The end of an inline attempt commits after a recorded read found no end of
@@ -376,10 +431,6 @@ async fn the_end_of_a_step_task_run_that_failed_holds_the_message_and_the_data_o
     );
 }
 
-/// The statement of a read that looks at the live facts of an inline step. The
-/// look for the end of the run stands before it.
-const LOOK_AT_THE_STEP: &str = "history_reads_inline_attempt_step";
-
 /// The longest wait for the end of the held step. Engine tuning: a longer one
 /// changes only when a broken test fails.
 const STEP_END_WAIT: Duration = Duration::from_secs(20);
@@ -453,7 +504,7 @@ async fn read_while_the_step_ends(pool: &Arc<CorePool>, held: &HeldBody) -> Task
         detail_in_a_transaction(&of_reader, run).await
     }));
     while let Some(arrival) = arrived.recv().await {
-        if arrival.statement == LOOK_AT_THE_STEP {
+        if arrival.statement == INLINE_ATTEMPT_STATEMENT {
             held.may_end.notify_one();
             until_ended(pool, run).await;
         }

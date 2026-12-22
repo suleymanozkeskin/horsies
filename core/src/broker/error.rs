@@ -174,11 +174,12 @@ pub enum BrokerError {
     #[error("the broker's listener stopped")]
     ListenerClosed,
 
-    /// A terminalization operation violated its wire contract: an undecodable
-    /// outcome row, a wrong row count, or a broken ordinal set. Infrastructure
-    /// failure, never a task outcome.
-    #[error("terminalization contract violation: {0}")]
-    TerminalizationContract(String),
+    /// A statement that ends a task run or a workflow run, or its caller, broke
+    /// the contract of the statement: an outcome row that does not decode, an
+    /// answer that the function never gives, an item that it cannot take. Never
+    /// a task outcome. Not retryable: the same call meets it again.
+    #[error("{0}")]
+    TerminalizationContract(ContractBreach),
 
     /// A staged task-history row or archive envelope violated its frozen
     /// read contract.
@@ -191,14 +192,12 @@ pub enum BrokerError {
     #[error("{0}")]
     ReadContract(#[from] ContractBreach),
 
-    /// A row of the claim, the start, the release, the settle of claimed
-    /// workflow tasks, the stale claim requeue or the node read of a task
-    /// breaks its function's row contract (`broker::claims`,
-    /// `broker::workflow_claim_settle`, `broker::stale_recovery`,
-    /// `broker::task_workflow_node`). Not retryable: the same call meets it
-    /// again.
-    #[error("claim contract violation: {0}")]
-    ClaimContract(String),
+    /// A wake-up and its claim do not fit: the run is in a state that no holder
+    /// of its claim meets, the release gave an answer that a clean release never
+    /// gets, or a caller gave a wake-up end that cannot be. Not retryable: the
+    /// same call meets it again.
+    #[error("{0}")]
+    ClaimContract(ContractBreach),
 
     /// A call ended a workflow run to cancelled or expired, named no ending
     /// cause, and the run is not ending, so the run has no cause to store.

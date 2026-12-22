@@ -34,8 +34,8 @@ use uuid::Uuid;
 
 use super::fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows, FRESH_RULE_PROBE_DEPTH};
 use super::{
-    is_undefined_table, load_retention_classes_on, retention_leaf_name, RetentionClassMeta,
-    LOAD_RETENTION_CLASSES,
+    is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
+    RetentionClassMeta, LOAD_RETENTION_CLASSES,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
@@ -236,7 +236,7 @@ struct ProbeLeaf {
 ///
 /// Errors: the checkout, the retention class read or a probe statement
 /// failed ([`BrokerError`]); nothing was written. A retention class that is
-/// not registered is a [`BrokerError::HistoryReadContract`].
+/// not registered is a [`BrokerError::ReadContract`].
 pub async fn read_replaced_wake_ups(
     pool: &CorePool,
     log: StatementLog,
@@ -269,12 +269,7 @@ fn keys_by_leaf(
     let mut by_leaf: BTreeMap<ProbeLeaf, Vec<Uuid>> = BTreeMap::new();
     for key in keys {
         let (run, class) = (key.workflow_run_id, key.retention_class_id);
-        let meta = class_meta.get(&class).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {class} of workflow run {run} is not registered in \
-                 horsies_retention_classes"
-            ))
-        })?;
+        let meta = registered_class(class_meta, class, format_args!("workflow run {run}"))?;
         let leaf = ProbeLeaf {
             retention_class_id: class,
             runs: retention_leaf_name("horsies_workflow_runs", run, class, meta)?,

@@ -36,6 +36,7 @@ use crate::core::defaults::{
 use crate::test_runtime::{crash_site, CrashPoint};
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -351,9 +352,12 @@ impl WakeUpExitFacts {
         exit_value: Option<i32>,
     ) -> Result<Self, BrokerError> {
         if exit_kind.requires_exit_value() != exit_value.is_some() {
-            return Err(BrokerError::ClaimContract(format!(
-                "invalid exit_value {exit_value:?} for exit_kind {}",
-                exit_kind.as_str()
+            return Err(BrokerError::ClaimContract(ContractBreach::impossible(
+                "the exit facts of a wake-up",
+                format!(
+                    "they name the exit kind {} with the exit value {exit_value:?}",
+                    exit_kind.as_str()
+                ),
             )));
         }
         Ok(Self {
@@ -493,22 +497,28 @@ impl CleanReleaseOutcome {
         claim_generation: i64,
         released: WakeUpReleaseOutcome,
     ) -> Result<Self, BrokerError> {
+        let never_answers = |what: &str| {
+            let release = format!(
+                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
+                 {claim_generation}"
+            );
+            Err(BrokerError::ClaimContract(ContractBreach::impossible(
+                release, what,
+            )))
+        };
         match released {
             WakeUpReleaseOutcome::Suspended | WakeUpReleaseOutcome::Released => Ok(Self::Applied),
             WakeUpReleaseOutcome::LostClaim => Ok(Self::LostClaim),
             WakeUpReleaseOutcome::WakeUpAbsent => Ok(Self::WakeUpAbsent),
             WakeUpReleaseOutcome::RunAbsent => Ok(Self::RunAbsent),
             WakeUpReleaseOutcome::AlreadyEnded => Ok(Self::RunEnded),
-            WakeUpReleaseOutcome::Quarantined => Err(BrokerError::ClaimContract(format!(
-                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
-                 {claim_generation} answered QUARANTINED, which only a crash end under a crash \
-                 limit answers"
-            ))),
-            WakeUpReleaseOutcome::Defect => Err(BrokerError::ClaimContract(format!(
-                "the clean release of the wake-up of workflow run {workflow_run_id} generation \
-                 {claim_generation} answered DEFECT: a newer generation began or another worker \
-                 holds this generation while this wake-up held its claim"
-            ))),
+            WakeUpReleaseOutcome::Quarantined => never_answers(
+                "it answered QUARANTINED, which only a crash end under a crash limit answers",
+            ),
+            WakeUpReleaseOutcome::Defect => never_answers(
+                "it answered DEFECT: a newer generation began or another worker holds this \
+                 generation while this wake-up held its claim",
+            ),
         }
     }
 }
@@ -728,23 +738,25 @@ async fn invoke_release_wake_up(
     next_route_id: Option<i32>,
     crash_limit: Option<i16>,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
-    if !ended_how.is_wake_up_code() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} is not valid for workflow wake-ups",
+    let refused = |what: &str| {
+        let release = format!(
+            "the release of the wake-up of workflow run {workflow_run_id} with the seat end {}",
             ended_how.as_str()
-        )));
+        );
+        BrokerError::ClaimContract(ContractBreach::impossible(release, what))
+    };
+    if !ended_how.is_wake_up_code() {
+        return Err(refused("this seat end is none of a wake-up"));
     }
     if ended_how.requires_exit_facts() && exit.is_none() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} requires child exit facts",
-            ended_how.as_str()
-        )));
+        return Err(refused(
+            "this seat end has exit facts, and the call has none",
+        ));
     }
     if !ended_how.allows_exit_facts() && exit.is_some() {
-        return Err(BrokerError::ClaimContract(format!(
-            "seat end code {} forbids child exit facts",
-            ended_how.as_str()
-        )));
+        return Err(refused(
+            "this seat end has no exit facts, and the call has them",
+        ));
     }
     if let Some(facts) = exit {
         let _ = WakeUpExitFacts::new(facts.exit_kind, facts.exit_value)?;
@@ -1248,11 +1260,16 @@ pub async fn record_wake_up_crash_or_quarantine(
     log: StatementLog,
     request: &WakeUpCrashRecordRequest,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let refused = |what: String| {
+        let end = format!(
+            "the abnormal end of the wake-up of workflow run {}",
+            request.workflow_run_id
+        );
+        BrokerError::ClaimContract(ContractBreach::impossible(end, what))
+    };
     if request.crash_limit < 1 {
-        return Err(BrokerError::ClaimContract(format!(
-            "wake_up_crash_limit must be at least 1, got {}",
-            request.crash_limit
-        )));
+        let limit = request.crash_limit;
+        return Err(refused(format!("its crash limit is {limit}, below 1")));
     }
 
     match &request.failure {
@@ -1264,9 +1281,9 @@ pub async fn record_wake_up_crash_or_quarantine(
             next_route_id,
         } => {
             if !ended_how.is_blamed() {
-                return Err(BrokerError::ClaimContract(format!(
-                    "BlamedCrash requires a blamed seat end code (8, 9, 13, 14), got {}",
-                    ended_how.as_str()
+                let code = ended_how.as_str();
+                return Err(refused(format!(
+                    "it is a blamed crash with the seat end {code}, which blames no run"
                 )));
             }
             invoke_release_wake_up(
@@ -1293,9 +1310,9 @@ pub async fn record_wake_up_crash_or_quarantine(
             next_route_id,
         } => {
             if ended_how.is_blamed() {
-                return Err(BrokerError::ClaimContract(format!(
-                    "UnblamedSeatEnd forbids blamed seat end code {}",
-                    ended_how.as_str()
+                let code = ended_how.as_str();
+                return Err(refused(format!(
+                    "it blames no run with the seat end {code}, which blames its run"
                 )));
             }
             invoke_release_wake_up(
@@ -3545,7 +3562,8 @@ mod clean_release_tests {
             (WakeUpReleaseOutcome::Quarantined, "QUARANTINED"),
         ] {
             match of(released).expect_err("refused") {
-                BrokerError::ClaimContract(text) => {
+                BrokerError::ClaimContract(breach) => {
+                    let text = breach.to_string();
                     assert!(text.contains(word), "{text}");
                     assert!(text.contains(&run().to_string()), "{text}");
                     assert!(text.contains("generation 41"), "{text}");

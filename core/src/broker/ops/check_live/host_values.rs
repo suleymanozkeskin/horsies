@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use super::{bound, LiveCheckInputs, LiveFinding};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WaitTarget, WorkflowVersionBody};
@@ -152,9 +153,12 @@ pub(super) async fn host_findings(
     Ok(findings)
 }
 
-fn registered(name: &str) -> Result<RegisteredName, BrokerError> {
+/// `name`, a name that this build declares, as a registered name. Pure.
+///
+/// Errors: the name breaks the rules of a name.
+fn registered(name: &str) -> Result<RegisteredName, ContractBreach> {
     RegisteredName::new(name.to_owned()).map_err(|refused| {
-        BrokerError::HistoryReadContract(format!("a declared name is refused: {refused}"))
+        ContractBreach::does_not_decode(format!("the declared name {name:?}"), refused)
     })
 }
 
@@ -333,17 +337,21 @@ enum DataScheduleTarget {
     Workflow(String),
 }
 
-/// The target of a stored schedule row. The row has a task name or a workflow
-/// name, never both (its shape CHECK).
+/// The target of the stored schedule `schedule`: its row has a task name or a
+/// workflow name. Pure.
+///
+/// Errors: the row has both names or none, against its shape CHECK.
 fn data_schedule_target(
+    schedule: &str,
     task: Option<String>,
     workflow: Option<String>,
-) -> Result<DataScheduleTarget, BrokerError> {
+) -> Result<DataScheduleTarget, ContractBreach> {
     match (task, workflow) {
         (Some(task), None) => Ok(DataScheduleTarget::Task(task)),
         (None, Some(workflow)) => Ok(DataScheduleTarget::Workflow(workflow)),
-        (Some(_), Some(_)) | (None, None) => Err(BrokerError::HistoryReadContract(
-            "a schedule definition row names no target or two".to_owned(),
+        (task, workflow) => Err(ContractBreach::impossible(
+            format!("schedule {schedule:?}"),
+            format!("its target is the task {task:?} and the workflow {workflow:?}"),
         )),
     }
 }
@@ -399,7 +407,8 @@ async fn schedule_input_findings(
         let schedule: String = column(row, &DATA_SCHEDULE_INPUTS, "schedule_name")?;
         let task: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "task_name")?;
         let workflow: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "workflow_name")?;
-        let Some(owner) = input_owner_of(data_schedule_target(task, workflow)?, inputs)? else {
+        let target = data_schedule_target(&schedule, task, workflow)?;
+        let Some(owner) = input_owner_of(target, inputs)? else {
             continue;
         };
         let Some(check) = inputs.host.value_type_check(&owner) else {
@@ -423,19 +432,21 @@ async fn schedule_input_findings(
     Ok(findings)
 }
 
-/// The shape of `blueprint` and the stored shape, compared without two
-/// registry facts that the blueprint does not hold: the hook target ids, and
-/// the version that the build pinned into a child node that names no version
-/// (the newest registered version at the build). A child node that names its
-/// version compares that version. `true`: the shapes are equal.
+/// The shape of `blueprint` and the stored shape of the graph run `run_id`,
+/// compared without two registry facts that the blueprint does not hold: the
+/// hook target ids, and the version that the build pinned into a child node
+/// that names no version (the newest registered version at the build). A child
+/// node that names its version compares that version. `true`: the shapes are
+/// equal.
 fn shape_equals_blueprint(
+    run_id: Uuid,
     blueprint: &GraphBlueprint,
     stored: (&[u8], &[u8], &[u8]),
 ) -> Result<bool, BrokerError> {
+    let shape = format!("the graph shape of workflow run {run_id}");
     let rebuilt = encode_graph_shape(blueprint, &BTreeMap::new())?;
-    let mut nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(stored.0).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("a stored graph shape does not decode: {cause}"))
-    })?;
+    let mut nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(stored.0)
+        .map_err(|cause| ContractBreach::does_not_decode(&shape, cause))?;
     let children_with_no_version = children_with_no_version(blueprint);
     for node in &mut nodes {
         node.hook_target_ids.clear();
@@ -452,9 +463,8 @@ fn shape_equals_blueprint(
             | GraphNodeKind::Join => {}
         }
     }
-    let stored_nodes = serde_json::to_vec(&nodes).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("a stored graph shape does not encode: {cause}"))
-    })?;
+    let stored_nodes = serde_json::to_vec(&nodes)
+        .map_err(|cause| ContractBreach::does_not_encode(&shape, cause))?;
     Ok(rebuilt.nodes == stored_nodes && rebuilt.edges == stored.1 && rebuilt.policy == stored.2)
 }
 
@@ -576,7 +586,7 @@ async fn run_shape_changed(
             let nodes: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "nodes")?;
             let edges: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "edges")?;
             let policy: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "policy")?;
-            !shape_equals_blueprint(&blueprint, (&nodes, &edges, &policy))?
+            !shape_equals_blueprint(run_id, &blueprint, (&nodes, &edges, &policy))?
         }
     };
     Ok(Some((run_id, changed)))

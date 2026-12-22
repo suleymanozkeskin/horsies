@@ -34,6 +34,7 @@
 //!   statement for each leaf of the owners.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -744,6 +745,33 @@ pub struct BeginAttemptItem {
 }
 
 impl BeginAttemptItem {
+    /// The partition geometry of the retention class of the task run, from the
+    /// classes that the begin loaded. Pure.
+    ///
+    /// Errors: the class has no registry row.
+    fn registered_class(
+        &self,
+        class_meta: &HashMap<i16, RetentionClassMeta>,
+    ) -> Result<RetentionClassMeta, ContractBreach> {
+        registered_class(
+            class_meta,
+            self.retention_class_id,
+            format_args!("task run {}", self.task_run_id),
+        )
+    }
+
+    /// The workflow run that owns this step attempt. Pure.
+    ///
+    /// Errors: the item names none.
+    fn owner_of_step(&self) -> Result<Uuid, ContractBreach> {
+        self.workflow_run_id.ok_or_else(|| {
+            ContractBreach::fact_missing(
+                format!("the step task run {}", self.task_run_id),
+                "workflow run",
+            )
+        })
+    }
+
     /// Builds a [`BeginAttemptItem`] from a [`ClaimedAttempt`] and optional `deadline_scope`.
     pub fn from_claimed(claimed: &ClaimedAttempt, deadline_scope: Option<i16>) -> Self {
         Self {
@@ -1070,20 +1098,34 @@ pub(crate) fn retention_leaf_name(
     meta: RetentionClassMeta,
 ) -> Result<String, BrokerError> {
     let ident = match meta {
-        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)
-            .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?,
+        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)?,
         RetentionClassMeta::Period { leaf_days } => {
             let birth = uuid_time_birth_at(id).ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "id {id} is neither a UUIDv7 nor an engine UUIDv8 timestamped id"
-                ))
+                ContractBreach::does_not_decode(
+                    format!("the id {id} of a row of {table}"),
+                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
+                )
             })?;
             let (lower_date, _) = aligned_range_for_date(birth.date_naive(), leaf_days);
-            period_leaf_name(table, retention_class_id, lower_date)
-                .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
+            period_leaf_name(table, retention_class_id, lower_date)?
         }
     };
     Ok(ident.as_str().to_owned())
+}
+
+/// The partition geometry of the retention class `retention_class_id`, which
+/// `subject` names, from the classes that a read loaded. Pure.
+///
+/// Errors: the class has no registry row.
+pub(crate) fn registered_class(
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    retention_class_id: i16,
+    subject: impl Display,
+) -> Result<RetentionClassMeta, ContractBreach> {
+    class_meta
+        .get(&retention_class_id)
+        .copied()
+        .ok_or_else(|| ContractBreach::class_not_registered(subject, retention_class_id))
 }
 
 pub(crate) fn is_undefined_table(failure: &StatementFailure) -> bool {
@@ -1217,15 +1259,22 @@ pub(crate) fn retention_meta_of(
     }
 }
 
-fn duration_to_micros_i64(duration: Duration, label: &'static str) -> Result<i64, BrokerError> {
+/// The microseconds of the `label` (a lease or a delay) as an `int8`. Pure.
+///
+/// Errors: the time is zero, or its microseconds do not fit an `int8`.
+fn duration_to_micros_i64(duration: Duration, label: &'static str) -> Result<i64, ContractBreach> {
     let micros = duration.as_micros();
     if micros == 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "{label} must be greater than zero"
-        )));
+        return Err(ContractBreach::impossible(
+            format!("the {label}"),
+            "it is zero",
+        ));
     }
     i64::try_from(micros).map_err(|_| {
-        BrokerError::HistoryReadContract(format!("{label} overflows PostgreSQL int8 microseconds"))
+        ContractBreach::does_not_encode(
+            format!("the {label}"),
+            format!("{micros} microseconds do not fit an int8"),
+        )
     })
 }
 
@@ -1327,11 +1376,11 @@ fn input_keys_by_leaf(
     let mut by_leaf: BTreeMap<InputLeaf, Vec<TaskRunInputKey>> = BTreeMap::new();
     for key in keys {
         let class = key.retention_class_id;
-        let meta = class_meta.get(&class).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {class} not registered in horsies_retention_classes"
-            ))
-        })?;
+        let meta = registered_class(
+            class_meta,
+            class,
+            format_args!("task run {}", key.task_run_id),
+        )?;
         let leaf = InputLeaf {
             retention_class_id: class,
             task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
@@ -1507,10 +1556,11 @@ async fn tell_missing_leaf(
 ) -> Result<(), BrokerError> {
     let plain = input_read_sql(leaf, false);
     match run_input_read(conn, log, leaf, &plain, ids, attempts, deadline).await {
-        Ok(_) => Err(BrokerError::HistoryReadContract(format!(
-            "task runs of {} name an owning workflow run, and its leaf {} does not exist",
-            leaf.task_runs, leaf.workflow_runs
-        ))),
+        Ok(_) => Err(ContractBreach::partition_missing(
+            format!("a workflow run that owns a task run of {}", leaf.task_runs),
+            &leaf.workflow_runs,
+        )
+        .into()),
         Err(failure) if is_undefined_table(&failure) => {
             outcome_missing_leaf(outcome, ids, leaf);
             Ok(())
@@ -1539,9 +1589,11 @@ fn decode_task_run_input_row(
     let owner_root = match (workflow_run_id, owner_root_read) {
         (Some(_), Some(root)) => Some(root),
         (Some(owner), None) => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} names workflow run {owner}, whose root was not read"
-            )));
+            return Err(ContractBreach::fact_missing(
+                format!("task run {task_run_id}"),
+                format!("root in the row of its workflow run {owner}"),
+            )
+            .into());
         }
         (None, _) => None,
     };
@@ -1644,21 +1696,8 @@ async fn probe_workflow_states_in(
 ) -> Result<HashMap<Uuid, WorkflowStateProbe>, BrokerError> {
     let mut by_leaf: BTreeMap<(i16, String), BTreeSet<Uuid>> = BTreeMap::new();
     for item in items {
-        let Some(wf_id) = item.workflow_run_id else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "Group B (origin 4) item {} is missing workflow_run_id",
-                item.task_run_id
-            )));
-        };
-        let meta = class_meta
-            .get(&item.retention_class_id)
-            .copied()
-            .ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "retention_class_id {} not registered in horsies_retention_classes",
-                    item.retention_class_id
-                ))
-            })?;
+        let wf_id = item.owner_of_step()?;
+        let meta = item.registered_class(class_meta)?;
         let leaf_name = retention_leaf_name(
             "horsies_workflow_runs",
             wf_id,
@@ -1730,15 +1769,7 @@ async fn probe_ended_task_run_in(
     class_meta: &HashMap<i16, RetentionClassMeta>,
     deadline: WorkDeadline,
 ) -> Result<BeginAttemptOutcome, BrokerError> {
-    let meta = class_meta
-        .get(&item.retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {} not registered in horsies_retention_classes",
-                item.retention_class_id
-            ))
-        })?;
+    let meta = item.registered_class(class_meta)?;
     let leaf_name = retention_leaf_name(
         "horsies_task_run_ends",
         item.task_run_id,
@@ -1981,15 +2012,7 @@ async fn classify_unbegun(
 
         // Case 5: Deadline passed (`deadline <= horsies_clock_timestamp()`).
         if live.deadline.is_some_and(|dl| dl <= live.db_clock) {
-            let ends_meta = class_meta
-                .get(&item.retention_class_id)
-                .copied()
-                .ok_or_else(|| {
-                    BrokerError::HistoryReadContract(format!(
-                        "retention_class_id {} not registered",
-                        item.retention_class_id
-                    ))
-                })?;
+            let ends_meta = item.registered_class(class_meta)?;
             let ends_leaf = retention_leaf_name(
                 "horsies_task_run_ends",
                 item.task_run_id,
@@ -2070,15 +2093,7 @@ async fn classify_unbegun(
                     }
                 }
                 WorkflowStateProbe::State(4 | 5 | 7 | 8 | 9 | 10) => {
-                    let ends_meta = class_meta
-                        .get(&item.retention_class_id)
-                        .copied()
-                        .ok_or_else(|| {
-                            BrokerError::HistoryReadContract(format!(
-                                "retention_class_id {} not registered",
-                                item.retention_class_id
-                            ))
-                        })?;
+                    let ends_meta = item.registered_class(class_meta)?;
                     let ends_leaf = retention_leaf_name(
                         "horsies_task_run_ends",
                         item.task_run_id,
@@ -2402,14 +2417,7 @@ async fn lock_before_update(
         let wf_ids = group
             .items
             .iter()
-            .map(|item| {
-                item.workflow_run_id.ok_or_else(|| {
-                    BrokerError::HistoryReadContract(format!(
-                        "Group B (origin 4) item {} is missing workflow_run_id",
-                        item.task_run_id
-                    ))
-                })
-            })
+            .map(|item| item.owner_of_step())
             .collect::<Result<Vec<_>, _>>()?;
         let lock_wf = LOCK_WORKFLOW_RUNS_SHARED
             .bind()
@@ -2502,22 +2510,16 @@ async fn update_group_b_in(
     let mut by_leaf: BTreeMap<(i16, String), Vec<&BeginAttemptItem>> = BTreeMap::new();
     for item in group.items {
         let class = item.retention_class_id;
-        let meta = class_meta.get(&class).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {class} not registered in horsies_retention_classes"
-            ))
-        })?;
-        let owner = item.workflow_run_id.ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "Group B (origin 4) item {} is missing workflow_run_id",
-                item.task_run_id
-            ))
-        })?;
+        let meta = item.registered_class(class_meta)?;
+        let owner = item.owner_of_step()?;
         let leaf = retention_leaf_name("horsies_workflow_runs", owner, class, meta)?;
         by_leaf.entry((class, leaf)).or_default().push(item);
     }
     for ((class, leaf), mut update_items) in by_leaf {
         update_items.sort_by_key(|item| item.task_run_id);
+        let Some(first) = update_items.first().map(|item| item.task_run_id) else {
+            continue;
+        };
         let (ids, generations, clears) = update_values(&update_items);
         let sql = begin_update_steps_sql(&leaf);
         let result = query_unnamed_in(
@@ -2539,10 +2541,8 @@ async fn update_group_b_in(
         let rows = match result {
             Ok(rows) => rows,
             Err(failure) if is_undefined_table(&failure) => {
-                let first = update_items.first().map(|item| item.task_run_id);
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "claimed step attempts (first: {first:?}) name owning workflow runs, and their leaf {leaf} does not exist"
-                )));
+                let owner = format!("the workflow run of the claimed step task run {first}");
+                return Err(ContractBreach::partition_missing(owner, &leaf).into());
             }
             Err(failure) => return Err(BrokerError::from(failure)),
         };

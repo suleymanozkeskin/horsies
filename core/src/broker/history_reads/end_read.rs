@@ -37,11 +37,12 @@ use super::step_values::{
 };
 use super::{
     classify_absent_task_run_on, decode_col, decode_live_attempt_row, decode_task_run_end_row,
-    retention_family_of_task_run_id, TaskReadError, HISTORY_READS_CHECKOUT_TAG,
+    ended_run, retention_family_of_task_run_id, TaskReadError, HISTORY_READS_CHECKOUT_TAG,
     LOAD_FAMILY_RETENTION_CLASSES, PROBE_ATTEMPT_QUEUE_BY_ID,
 };
 use crate::broker::claims::{is_undefined_table, load_classes_on, retention_leaf_name};
 use crate::broker::claims::{retention_meta_of, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
 };
@@ -366,10 +367,7 @@ async fn probe_class(
     };
     let name: Option<String> = decode_col(&row, END_PROBE_STATEMENT, "task_name")?;
     let Some(name) = name else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has an end row and no row in {runs_leaf}"
-        ))
-        .into());
+        return Err(ContractBreach::row_missing(ended_run(task_run_id), &runs_leaf).into());
     };
     if !request.expected.accepts(&name) {
         return Ok(ClassProbe::Answered(CheckedEndRead::OfAnotherDefinition {

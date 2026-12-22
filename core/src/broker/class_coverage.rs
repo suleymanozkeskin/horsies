@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::task::ExecutionMode;
 use crate::worker::executor::slots::route::ClaimPlan;
 
@@ -138,19 +139,6 @@ pub struct ExecutionClassCoverage {
     pub streams: Vec<StreamCoverage>,
 }
 
-/// Stored data that the class reads cannot decide on, or a read bound reached.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct ClassReadRefused {
-    pub reason: String,
-}
-
-pub(crate) fn refused(reason: impl Into<String>) -> ClassReadRefused {
-    ClassReadRefused {
-        reason: reason.into(),
-    }
-}
-
 /// A live worker with its served queue names and typed seat budgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveWorker {
@@ -160,12 +148,14 @@ pub(crate) struct LiveWorker {
     pub(crate) budgets: ExecutionClassBudgets,
 }
 
-/// Computes whether live `workers` serve `(queue_name, execution)`.
+/// Computes whether live `workers` serve `(queue_name, execution)`. Pure.
+///
+/// Errors: the sum of their seats does not fit 64 bits.
 pub(crate) fn stream_coverage(
     queue_name: &str,
     execution: ExecutionMode,
     workers: &[LiveWorker],
-) -> Result<StreamCoverageState, ClassReadRefused> {
+) -> Result<StreamCoverageState, ContractBreach> {
     let serving: Vec<&ExecutionClassBudget> = workers
         .iter()
         .filter(|worker| worker.queues.contains(queue_name))
@@ -178,10 +168,13 @@ pub(crate) fn stream_coverage(
         .iter()
         .try_fold(0_u64, |sum, budget| sum.checked_add(budget.capacity))
         .ok_or_else(|| {
-            refused(format!(
-                "the capacity that serves queue '{queue_name}', class {} does not fit in 64 bits",
-                execution.as_str()
-            ))
+            ContractBreach::impossible(
+                format!(
+                    "the capacity that serves queue '{queue_name}', class {}",
+                    execution.as_str()
+                ),
+                "it does not fit 64 bits",
+            )
         })?;
     match capacity {
         0 => Ok(StreamCoverageState::NoCapacity {
@@ -194,12 +187,14 @@ pub(crate) fn stream_coverage(
     }
 }
 
-/// Coverage of each pending `(queue, execution)` stream by `workers`.
+/// Coverage of each pending `(queue, execution)` stream by `workers`. Pure.
+///
+/// Errors: as [`stream_coverage`].
 pub(crate) fn class_coverage(
     checked_at: DateTime<Utc>,
     workers: &[LiveWorker],
     mut streams: Vec<(String, ExecutionMode)>,
-) -> Result<ExecutionClassCoverage, ClassReadRefused> {
+) -> Result<ExecutionClassCoverage, ContractBreach> {
     streams.sort();
     streams.dedup();
     let streams = streams
@@ -212,7 +207,7 @@ pub(crate) fn class_coverage(
                 coverage,
             })
         })
-        .collect::<Result<Vec<_>, ClassReadRefused>>()?;
+        .collect::<Result<Vec<_>, ContractBreach>>()?;
     Ok(ExecutionClassCoverage {
         checked_at,
         live_workers: workers.len(),
@@ -380,8 +375,10 @@ mod tests {
         let refusal = stream_coverage("q1", ExecutionMode::Isolated, &workers)
             .expect_err("the sum does not fit in 64 bits");
 
-        assert!(refusal.reason.contains("queue 'q1'"), "{}", refusal.reason);
-        assert!(refusal.reason.contains("ISOLATED"), "{}", refusal.reason);
+        assert_eq!(
+            refusal.subject(),
+            "the capacity that serves queue 'q1', class ISOLATED"
+        );
     }
 
     #[test]

@@ -12,8 +12,10 @@
 )]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Display;
 
 use super::{bound, LiveFinding, FINDINGS_PER_CHECK_MAXIMUM};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::conflicts::{
@@ -240,7 +242,9 @@ fn finding_of(result: Result<(), RegistrationError>) -> Result<Option<LiveFindin
     };
     match RegistryConflict::of_refusal(refusal) {
         Ok(conflict) => Ok(Some(LiveFinding::RegistryConflict(conflict))),
-        Err(NotAConflict::OtherRefusal(other)) => Err(registration_error_row(&other)),
+        Err(NotAConflict::OtherRefusal(other)) => {
+            Err(registry_row_failure("a row of the registry", other))
+        }
     }
 }
 
@@ -318,7 +322,7 @@ async fn run_limit_findings(
             when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
             key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
             scope: RunLimitScope::from_i16(scope_code)
-                .map_err(|error| registration_error_row(&error))?,
+                .map_err(|error| registry_row_failure(format_args!("run limit {name:?}"), error))?,
         };
         let Some(limit) = declared.run_limits.iter().find(|limit| limit.name == name) else {
             continue;
@@ -334,11 +338,14 @@ async fn run_limit_findings(
     Ok(findings)
 }
 
-/// A stored code outside its enum, as the row error of the statement.
-fn registration_error_row(error: &RegistrationError) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "a stored registry code is outside its enum: {error}"
-    ))
+/// An error of the registry rules that is no conflict, as the failure of the
+/// check: a failed statement keeps its type, and every other one says that
+/// `row` does not decode. Pure.
+fn registry_row_failure(row: impl Display, error: RegistrationError) -> BrokerError {
+    if let RegistrationError::Statement(failure) = error {
+        return failure.into();
+    }
+    ContractBreach::does_not_decode(row, error).into()
 }
 
 fn binding_of(
@@ -402,7 +409,7 @@ async fn form_findings(
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &WORKFLOW_FORM_ROWS, "name")?;
-        let stored = stored_form(row, &WORKFLOW_FORM_ROWS)?;
+        let stored = stored_form(row, &WORKFLOW_FORM_ROWS, &name)?;
         let Some(workflow) = declared.workflows.iter().find(|w| w.name == name) else {
             continue;
         };
@@ -415,10 +422,15 @@ async fn form_findings(
     Ok(findings)
 }
 
-/// The workflow form in the column `form` of `row`.
-fn stored_form(row: &Row, statement: &TypedStatement) -> Result<WorkflowForm, BrokerError> {
+/// The form of the workflow `workflow`, from the column `form` of `row`.
+fn stored_form(
+    row: &Row,
+    statement: &TypedStatement,
+    workflow: &str,
+) -> Result<WorkflowForm, BrokerError> {
     let code: i16 = column(row, statement, "form")?;
-    WorkflowForm::from_i16(code).map_err(|error| registration_error_row(&error))
+    WorkflowForm::from_i16(code)
+        .map_err(|error| registry_row_failure(format_args!("workflow {workflow:?}"), error))
 }
 
 /// The stored ids of the names that the versions of this build use.
@@ -518,11 +530,12 @@ struct StoredVersion {
 impl StoredVersion {
     /// The version of a row of [`VERSION_ROWS`].
     fn of_row(row: &Row) -> Result<Self, BrokerError> {
+        let workflow: String = column(row, &VERSION_ROWS, "workflow")?;
         Ok(Self {
             workflow_version_id: column(row, &VERSION_ROWS, "workflow_version_id")?,
-            workflow: column(row, &VERSION_ROWS, "workflow")?,
             version: column(row, &VERSION_ROWS, "version")?,
-            form: stored_form(row, &VERSION_ROWS)?,
+            form: stored_form(row, &VERSION_ROWS, &workflow)?,
+            workflow,
             definition: VersionDefinition {
                 wake_up_queue_id: column(row, &VERSION_ROWS, "wake_up_queue_id")?,
                 wake_up_priority: column(row, &VERSION_ROWS, "wake_up_priority")?,
@@ -603,7 +616,12 @@ async fn read_wait_edges(
             column(row, &VERSION_WAIT_EDGES, "target_kind")?,
             column(row, &VERSION_WAIT_EDGES, "target")?,
         )
-        .map_err(|error| registration_error_row(&error))?;
+        .map_err(|error| {
+            registry_row_failure(
+                format_args!("a wait edge of workflow version {version_id}"),
+                error,
+            )
+        })?;
         let _is_new = edges.entry(version_id).or_default().insert(edge);
     }
     Ok(edges)

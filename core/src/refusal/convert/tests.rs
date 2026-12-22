@@ -754,7 +754,10 @@ fn broker_cases_of_stored_data() -> Vec<BrokerCase> {
 fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
     vec![
         (
-            BrokerError::TerminalizationContract("x".to_owned()),
+            BrokerError::TerminalizationContract(ContractBreach::impossible(
+                "the end of task run 7",
+                "it answered no row",
+            )),
             defect_of(ContractDefect::TerminalizationContract),
         ),
         (
@@ -766,7 +769,10 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
             defect_of(ContractDefect::HistoryReadContract),
         ),
         (
-            BrokerError::ClaimContract("x".to_owned()),
+            BrokerError::ClaimContract(ContractBreach::impossible(
+                "the release of workflow run 8",
+                "it answered DEFECT",
+            )),
             defect_of(ContractDefect::ClaimContract),
         ),
         (

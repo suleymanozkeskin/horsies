@@ -432,7 +432,7 @@ async fn a_worker_logs_each_unit_that_its_first_coverage_pass_could_not_make() {
     assert_eq!(lines.len(), 1, "one line for the failed unit: {lines:?}");
     assert!(
         lines[0].contains("horsies_task_run_output")
-            && lines[0].contains("already exists as an unattached table"),
+            && lines[0].contains("it exists already as a table that is attached to none"),
         "the line names the unit and its cause: {lines:?}"
     );
     assert_stopped_clean(&worker.stop().await);

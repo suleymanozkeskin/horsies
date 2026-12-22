@@ -465,12 +465,11 @@ async fn lock_entry(
             return Ok(EntryLock::Held(locked));
         }
     }
-    Err(CancelTaskRunError::Broker(
-        BrokerError::HistoryReadContract(format!(
-            "the entry of task run {task_run_id} was replaced {MAX_TASK_ATTEMPTS} times before \
-             its cancel locked it"
-        )),
-    ))
+    Err(ContractBreach::impossible(
+        format!("the entry of task run {task_run_id}"),
+        format!("it was replaced {MAX_TASK_ATTEMPTS} times before its cancel locked it"),
+    )
+    .into())
 }
 
 /// Whether a task run's cancel names the task run itself. Pure.
@@ -665,12 +664,14 @@ async fn request_stop_in(
     .await?;
     let [stopped] = stops.as_slice() else {
         // This transaction holds the lock of the entry, and read it begun.
-        return Err(BrokerError::TerminalizationContract(format!(
-            "the stop request of task run {}, whose locked entry is begun, reached {} attempts",
-            cancel.task_run_id,
-            stops.len()
-        ))
-        .into());
+        let breach = ContractBreach::impossible(
+            format!("the stop request of task run {}", cancel.task_run_id),
+            format!(
+                "its locked entry is begun, and the request reached {} attempts",
+                stops.len()
+            ),
+        );
+        return Err(BrokerError::TerminalizationContract(breach).into());
     };
     record_cancel_in(
         tx,

@@ -38,6 +38,7 @@ pub(crate) use caller_tx::caller_statements_for_column_check as caller_tx_statem
 pub(crate) use caller_tx::{apply_send_in_caller, load_class_kinds, resolve_period_ranges};
 
 use crate::broker::claims::load_classes_in;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, execute_in, one_row, query_in, query_on, roll_back,
     RowDecodeError, StatementLog,
@@ -813,6 +814,12 @@ pub enum SendTaskError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for SendTaskError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 /// What a send does with the notices that its commit owes: the doorbells of
 /// the routes that it wrote a waiting entry to.
 #[derive(Clone, Copy)]
@@ -1380,10 +1387,10 @@ async fn own_replayed_send_outcome_in_tx(
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the key of task run {} names the run, and its row is missing",
-            item.task_run_id
-        ))
+        return Err(ContractBreach::row_missing(
+            format!("task run {}, which its key names,", item.task_run_id),
+            "horsies_task_runs",
+        )
         .into());
     };
     let stmt = &REPLAYED_OWN_SEND_OUTCOME;
@@ -1415,28 +1422,24 @@ pub(crate) struct TaskAnswerFacts {
 
 /// The first `Sent` answer of a task run from the stored answer facts.
 ///
-/// Errors: [`SendTaskError::Broker`] with [`BrokerError::HistoryReadContract`]
-/// when the answer facts are absent or outside their closed shape. A missing
-/// fact is never rebuilt from mutable queue state.
+/// Errors: [`SendTaskError::Broker`] with [`BrokerError::ReadContract`] when the
+/// answer facts are absent or outside their closed shape. A missing fact is
+/// never rebuilt from mutable queue state.
 pub(crate) fn send_outcome_of_answer_facts(
     task_run_id: Uuid,
     facts: TaskAnswerFacts,
 ) -> Result<SendItemOutcome, SendTaskError> {
-    let answer_due_at = facts.answer_due_at.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored first-answer due time"
-        ))
-    })?;
-    let route_id = facts.route_id.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored route id for its first answer"
-        ))
-    })?;
-    let kind = facts.answer_limit_kind.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored first-answer limit kind"
-        ))
-    })?;
+    let missing =
+        |fact: &str| ContractBreach::fact_missing(format!("task run {task_run_id}"), fact);
+    let answer_due_at = facts
+        .answer_due_at
+        .ok_or_else(|| missing("due time in its first answer"))?;
+    let route_id = facts
+        .route_id
+        .ok_or_else(|| missing("route in its first answer"))?;
+    let kind = facts
+        .answer_limit_kind
+        .ok_or_else(|| missing("limit kind in its first answer"))?;
     let limit = match (kind, facts.run_limit_id) {
         (1, None) => SendLimitDisposition::Unlimited,
         (2, Some(run_limit_id)) => SendLimitDisposition::HoldsPlace {
@@ -1444,32 +1447,31 @@ pub(crate) fn send_outcome_of_answer_facts(
             may_run_from: answer_due_at,
         },
         (3, Some(run_limit_id)) => {
-            let wait_seq = facts.answer_limit_wait_seq.ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} first answered WaitingForPlace with no wait sequence"
-                ))
-            })?;
+            let wait_seq = facts
+                .answer_limit_wait_seq
+                .ok_or_else(|| missing("wait sequence in its first answer WaitingForPlace"))?;
             SendLimitDisposition::WaitingForPlace {
                 run_limit_id,
                 wait_seq,
             }
         }
         (4, Some(run_limit_id)) => {
-            let arrives_at = facts.answer_limit_arrives_at.ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} first answered ArrivesWhenDue with no arrival time"
-                ))
-            })?;
+            let arrives_at = facts
+                .answer_limit_arrives_at
+                .ok_or_else(|| missing("arrival time in its first answer ArrivesWhenDue"))?;
             SendLimitDisposition::ArrivesWhenDue {
                 run_limit_id,
                 arrives_at,
             }
         }
         _ => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} has first-answer limit kind {kind} with run limit {:?}",
-                facts.run_limit_id
-            ))
+            return Err(ContractBreach::impossible(
+                format!("task run {task_run_id}"),
+                format!(
+                    "its first answer has the limit kind {kind} with the run limit {:?}",
+                    facts.run_limit_id
+                ),
+            )
             .into())
         }
     };

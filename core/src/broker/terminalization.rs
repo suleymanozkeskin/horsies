@@ -30,6 +30,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -661,6 +662,12 @@ impl From<RowDecodeError> for TerminalizationError {
     }
 }
 
+impl From<ContractBreach> for TerminalizationError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::ReadContract(breach))
+    }
+}
+
 impl From<TerminalizationError> for BrokerError {
     /// A broker error keeps its own cause, so a caller still sees whether a
     /// failed statement may clear. Every other variant is a call that broke
@@ -678,9 +685,9 @@ impl From<TerminalizationError> for BrokerError {
             | TerminalizationError::RetryDelayOverflow { .. }
             | TerminalizationError::SuspectCountOutOfRange { .. }
             | TerminalizationError::ValueCodec { .. }
-            | TerminalizationError::Decode { .. }) => {
-                BrokerError::TerminalizationContract(other.to_string())
-            }
+            | TerminalizationError::Decode { .. }) => BrokerError::TerminalizationContract(
+                ContractBreach::impossible("the end batch of task runs", other),
+            ),
         }
     }
 }
@@ -1294,21 +1301,20 @@ pub async fn end_task_run_batch_in_tx(
 
         let rows = query_in(tx, log, &stmt, deadline).await?;
         if rows.len() != len {
-            return Err(TerminalizationError::Broker(
-                BrokerError::HistoryReadContract(format!(
-                    "horsies_end_task_run_batch returned {} rows for {} items",
-                    rows.len(),
-                    len
-                )),
-            ));
+            return Err(ContractBreach::impossible(
+                "horsies_end_task_run_batch",
+                format!("it answered {} rows for {len} items", rows.len()),
+            )
+            .into());
         }
 
         for row in &rows {
             let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
             let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
-                TerminalizationError::Broker(BrokerError::HistoryReadContract(format!(
-                    "horsies_end_task_run_batch returned unexpected task_run_id {task_run_id}"
-                )))
+                ContractBreach::impossible(
+                    "horsies_end_task_run_batch",
+                    format!("it answered task run {task_run_id}, which no item names"),
+                )
             })?;
             let decoded = AttemptEndOutcome::decode_row(row).map_err(|source| {
                 TerminalizationError::Decode {
@@ -1357,24 +1363,25 @@ pub async fn end_task_run_batch_in_tx(
                 .insert(item.input_index, (item.task_run_id, outcome))
                 .is_some()
             {
-                return Err(TerminalizationError::Broker(
-                    BrokerError::HistoryReadContract(format!(
-                        "horsies_end_task_run_batch returned duplicate row for task_run_id {}",
-                        item.task_run_id
-                    )),
-                ));
+                return Err(ContractBreach::impossible(
+                    "horsies_end_task_run_batch",
+                    format!("it answered task run {} twice", item.task_run_id),
+                )
+                .into());
             }
         }
     }
 
     if indexed_results.len() != items.len() {
-        return Err(TerminalizationError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "horsies_end_task_run_batch answered {} distinct items for {} inputs",
+        return Err(ContractBreach::impossible(
+            "horsies_end_task_run_batch",
+            format!(
+                "it answered {} distinct items of {}",
                 indexed_results.len(),
                 items.len()
-            )),
-        ));
+            ),
+        )
+        .into());
     }
 
     if waited_for_replication {
@@ -1517,9 +1524,10 @@ pub async fn end_task_run(
     )
     .await?;
     let (_, outcome) = batch.results.pop().ok_or_else(|| {
-        TerminalizationError::Broker(BrokerError::HistoryReadContract(
-            "end_task_run_batch returned empty results for single-item call".to_owned(),
-        ))
+        ContractBreach::impossible(
+            format!("the end of task run {}", item.task_run_id),
+            "its batch of one item answered no outcome",
+        )
     })?;
     Ok(outcome)
 }
@@ -1560,12 +1568,14 @@ pub(crate) async fn end_direct_step_task_in_tx(
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     if !matches!(item.invocation, 2 | 3) {
-        return Err(TerminalizationError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "invalid direct step invocation {} for task {}",
-                item.invocation, item.task_run_id
-            )),
-        ));
+        return Err(ContractBreach::impossible(
+            format!("the end of the direct step task run {}", item.task_run_id),
+            format!(
+                "it names the invocation {}, which is neither inline (2) nor database (3)",
+                item.invocation
+            ),
+        )
+        .into());
     }
 
     let stored_message = item.error_message.as_deref().map(stored_error_message);
@@ -1638,9 +1648,10 @@ pub(crate) async fn end_direct_step_task_in_tx(
 
     let rows = query_in(tx, log, &stmt, deadline).await?;
     let row = rows.first().ok_or_else(|| {
-        TerminalizationError::Broker(BrokerError::HistoryReadContract(
-            "horsies_end_task_run_batch returned empty rows for direct step end".to_owned(),
-        ))
+        ContractBreach::impossible(
+            format!("the end of the direct step task run {}", item.task_run_id),
+            "horsies_end_task_run_batch answered no row",
+        )
     })?;
     let decoded =
         AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
@@ -3235,7 +3246,8 @@ mod tests {
         let error = BrokerError::from(broken);
         assert!(!error.is_retryable());
         assert!(
-            matches!(&error, BrokerError::TerminalizationContract(found) if *found == text),
+            matches!(&error, BrokerError::TerminalizationContract(breach)
+                if breach.to_string().ends_with(&text)),
             "{error}"
         );
     }

@@ -879,6 +879,12 @@ pub enum WorkflowReadError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for WorkflowReadError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 impl WorkflowReadError {
     /// The error as a failure of the database layer, for a caller whose reads
     /// have no other cause: the other variants are the errors of reads that
@@ -1664,8 +1670,7 @@ async fn run_input_in(
     let origin_code: i16 = row_col(row, STATEMENT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
         let run = format!("workflow run {workflow_run_id}");
-        let breach = ContractBreach::outside_its_set(run, "origin", origin_code);
-        return Err(BrokerError::from(breach).into());
+        return Err(ContractBreach::outside_its_set(run, "origin", origin_code).into());
     };
     let schedule_name: Option<String> = row_col(row, STATEMENT, "schedule_name")?;
     let owner = StoredInputOwner {
@@ -2931,10 +2936,13 @@ async fn resolve_cancelled_work_in(
     };
     match resolve_end_hook_input_in(tx, log, reference, deadline).await {
         Ok(ResolvedEndHookInput::Step(step)) => Ok(Some(step.end_cause)),
-        Ok(ResolvedEndHookInput::Run(_)) => Err(BrokerError::HistoryReadContract(format!(
-            "the step {step_seq} of run {} resolved to a run end",
-            location.workflow_run_id
-        ))
+        Ok(ResolvedEndHookInput::Run(_)) => Err(ContractBreach::impossible(
+            format!(
+                "step {step_seq} of workflow run {}",
+                location.workflow_run_id
+            ),
+            "the read of its end gave the end of the run",
+        )
         .into()),
         Err(ResolveEndHookInputError::SubjectNotResolvable { .. }) => Ok(None),
         Err(ResolveEndHookInputError::Database(error)) => Err(error.into()),

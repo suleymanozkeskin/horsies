@@ -24,16 +24,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::step_values::StepOwner;
-use super::TaskReadError;
 use super::{decode_col, live_attempt_entry, probe_with_savepoint, AttemptClaim, LeafQueryOutcome};
 use crate::broker::claims::{retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::core::history::reads::{LiveAttemptFacts, TaskRunAttemptEntry};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
 
-const INLINE_ATTEMPT_STATEMENT: &str = "history_reads_inline_attempt";
+/// The name of the statement that reads the parts of an inline attempt.
+pub(crate) const INLINE_ATTEMPT_STATEMENT: &str = "history_reads_inline_attempt";
 
 /// Where the attempt of an inline step task run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,21 +184,23 @@ fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
     )
 }
 
-fn contract(task_run_id: Uuid, reason: &str) -> TaskReadError {
-    BrokerError::HistoryReadContract(format!(
-        "task run {task_run_id} has no attempt queue row and no end row, and {reason}"
-    ))
-    .into()
+/// The breach of a task run that has no queue row, no end row and no attempt of
+/// an inline step, for `reason`. Pure.
+fn no_attempt_of(task_run_id: Uuid, reason: &str) -> ContractBreach {
+    ContractBreach::impossible(
+        format!("task run {task_run_id}"),
+        format!("it has no attempt queue row and no end row, and {reason}"),
+    )
 }
 
 /// Looks for the live attempt of the inline step task run `task_run_id`, the
 /// work of `owner`, in `tx`. The caller read no queue row and no end row of the
 /// run before. Reads only.
 ///
-/// Errors: `HistoryReadContract` when the run has neither a live attempt nor an
-/// end. In a `REPEATABLE READ` transaction this is a defect of the stored data.
-/// In a `READ COMMITTED` one the purge can also have deleted the run since the
-/// reads of the caller.
+/// Errors: [`BrokerError::ReadContract`] when the run has neither a live attempt
+/// nor an end. In a `REPEATABLE READ` transaction this is a defect of the stored
+/// data. In a `READ COMMITTED` one the purge can also have deleted the run since
+/// the reads of the caller.
 pub(super) async fn read_inline_attempt_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -206,7 +209,7 @@ pub(super) async fn read_inline_attempt_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<InlineLook, TaskReadError> {
+) -> Result<InlineLook, BrokerError> {
     let step_leaf = |table: &str| retention_leaf_name(table, owner.workflow_run_id, class_id, meta);
     let run_leaf = |table: &str| retention_leaf_name(table, task_run_id, class_id, meta);
     let leaves = InlineAttemptLeaves {
@@ -237,22 +240,20 @@ pub(super) async fn read_inline_attempt_in(
     {
         LeafQueryOutcome::Rows(rows) => rows,
         LeafQueryOutcome::MissingLeaf => {
-            return Err(contract(
-                task_run_id,
-                "a leaf of its step or of its attempts does not exist",
-            ));
+            let reason = "a leaf of its step or of its attempts does not exist";
+            return Err(no_attempt_of(task_run_id, reason).into());
         }
     };
     match rows.first() {
         Some(row) => inline_attempt_of(task_run_id, row),
-        None => Err(contract(task_run_id, "its step has no row")),
+        None => Err(no_attempt_of(task_run_id, "its step has no row").into()),
     }
 }
 
 /// What the row `row` of [`inline_attempt_sql`] shows. Pure.
 ///
 /// Errors: as [`read_inline_attempt_in`].
-fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, TaskReadError> {
+fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, BrokerError> {
     let ended: bool = decode_col(row, INLINE_ATTEMPT_STATEMENT, "ended")?;
     if ended {
         return Ok(InlineLook::Ended);
@@ -262,7 +263,7 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, TaskRea
     let attempt = last_attempt
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| contract(task_run_id, "its attempt number is past the range"))?;
+        .ok_or_else(|| no_attempt_of(task_run_id, "its attempt number is past the range"))?;
     let claim_generation: Option<i64> = decode_col(
         row,
         INLINE_ATTEMPT_STATEMENT,
@@ -277,7 +278,8 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, TaskRea
             let began_at: Option<DateTime<Utc>> =
                 decode_col(row, INLINE_ATTEMPT_STATEMENT, "inline_attempt_began_at")?;
             let (Some(claimed_at), Some(began_at)) = (claimed_at, began_at) else {
-                return Err(contract(task_run_id, "its live attempt facts are partial"));
+                let reason = "its live attempt facts are partial";
+                return Err(no_attempt_of(task_run_id, reason).into());
             };
             let worker_id: Option<i32> =
                 decode_col(row, INLINE_ATTEMPT_STATEMENT, "wake_up_worker_id")?;
@@ -296,10 +298,10 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, TaskRea
                 attempt,
                 phase: InlinePhase::WaitingForRetry { due_at },
             })),
-            None => Err(contract(
-                task_run_id,
-                "its step holds no live attempt and no attempt that waits for a retry",
-            )),
+            None => {
+                let reason = "its step holds no live attempt and no attempt that waits for a retry";
+                Err(no_attempt_of(task_run_id, reason).into())
+            }
         },
     }
 }

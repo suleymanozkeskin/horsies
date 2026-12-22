@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
@@ -1132,7 +1133,7 @@ impl DeadWorkerEntryReleaser for RefusingBegunReleaser {
         {
             true => Box::pin(async {
                 Err::<u64, _>(BrokerError::TerminalizationContract(
-                    "no end is accepted".to_owned(),
+                    ContractBreach::impossible("the end of a task run", "no end is accepted"),
                 ))
             }),
             false => self

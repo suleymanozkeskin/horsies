@@ -623,7 +623,7 @@ fn is_attached_as_planned(
         )),
         LeafAttachState::Detached => Err(ContractBreach::impossible(
             partition,
-            "it is a table that is attached to no other",
+            "it exists already as a table that is attached to none",
         )),
         LeafAttachState::Absent => Ok(false),
     }

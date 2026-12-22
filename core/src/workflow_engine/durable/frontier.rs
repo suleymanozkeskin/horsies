@@ -6183,9 +6183,12 @@ pub(super) fn held_run_state(
             | WorkflowRunState::Cancelled
             | WorkflowRunState::Expired,
         )
-        | None => Err(BrokerError::ClaimContract(format!(
-            "durable run {workflow_run_id} is in state {state} while its wake-up of generation \
-             {generation} holds the claim: the writer of that state ends or replaces the claim"
+        | None => Err(BrokerError::ClaimContract(ContractBreach::impossible(
+            format!("durable run {workflow_run_id}"),
+            format!(
+                "it is in state {state} while its wake-up of generation {generation} holds the \
+                 claim: the writer of that state ends or replaces the claim"
+            ),
         ))),
     }
 }

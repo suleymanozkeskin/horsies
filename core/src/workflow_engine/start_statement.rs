@@ -33,6 +33,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
 };
@@ -451,10 +452,9 @@ pub(crate) struct StartAnswerFacts {
 
 /// The first `Started` answer of a workflow run from its stored answer facts.
 ///
-/// Errors: [`StartWorkflowError::Broker`] with
-/// [`BrokerError::HistoryReadContract`] when the answer facts are absent or
-/// outside their closed shape. A missing fact is never rebuilt from mutable
-/// queue state.
+/// Errors: [`StartWorkflowError::Broker`] with [`BrokerError::ReadContract`]
+/// when the answer facts are absent or outside their closed shape. A missing
+/// fact is never rebuilt from mutable queue state.
 pub(crate) fn start_outcome_of_answer_facts(
     workflow_run_id: Uuid,
     workflow_version_id: i32,
@@ -462,16 +462,17 @@ pub(crate) fn start_outcome_of_answer_facts(
     form: WorkflowForm,
     facts: StartAnswerFacts,
 ) -> Result<StartWorkflowItemOutcome, StartWorkflowError> {
-    let missing = |what: &str| {
-        StartWorkflowError::Broker(BrokerError::HistoryReadContract(format!(
-            "workflow run {workflow_run_id} has no stored first-answer {what}"
-        )))
-    };
-    let due_at = facts.answer_due_at.ok_or_else(|| missing("due time"))?;
-    let route_id = facts.answer_route_id.ok_or_else(|| missing("route id"))?;
+    let missing =
+        |fact: &str| ContractBreach::fact_missing(format!("workflow run {workflow_run_id}"), fact);
+    let due_at = facts
+        .answer_due_at
+        .ok_or_else(|| missing("due time in its first answer"))?;
+    let route_id = facts
+        .answer_route_id
+        .ok_or_else(|| missing("route in its first answer"))?;
     let kind = facts
         .answer_limit_kind
-        .ok_or_else(|| missing("limit kind"))?;
+        .ok_or_else(|| missing("limit kind in its first answer"))?;
     let limit = match (kind, facts.run_limit_id) {
         (1, None) => StartLimitDisposition::Unlimited,
         (2, Some(run_limit_id)) => StartLimitDisposition::HoldsPlace {
@@ -481,7 +482,7 @@ pub(crate) fn start_outcome_of_answer_facts(
         (3, Some(run_limit_id)) => {
             let wait_seq = facts
                 .answer_limit_wait_seq
-                .ok_or_else(|| missing("wait sequence"))?;
+                .ok_or_else(|| missing("wait sequence in its first answer WaitingForPlace"))?;
             StartLimitDisposition::WaitingForPlace {
                 run_limit_id,
                 wait_seq,
@@ -490,19 +491,21 @@ pub(crate) fn start_outcome_of_answer_facts(
         (4, Some(run_limit_id)) => {
             let arrives_at = facts
                 .answer_limit_arrives_at
-                .ok_or_else(|| missing("arrival time"))?;
+                .ok_or_else(|| missing("arrival time in its first answer ArrivesWhenDue"))?;
             StartLimitDisposition::ArrivesWhenDue {
                 run_limit_id,
                 arrives_at,
             }
         }
         _ => {
-            return Err(StartWorkflowError::Broker(BrokerError::HistoryReadContract(
+            return Err(ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
                 format!(
-                    "workflow run {workflow_run_id} has first-answer limit kind {kind} with run limit {:?}",
+                    "its first answer has the limit kind {kind} with the run limit {:?}",
                     facts.run_limit_id
                 ),
-            )))
+            )
+            .into())
         }
     };
     Ok(StartWorkflowItemOutcome::Started {
@@ -647,6 +650,12 @@ pub enum StartWorkflowError {
     },
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for StartWorkflowError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 /// Starts a single prepared root workflow run in one synchronous transaction.

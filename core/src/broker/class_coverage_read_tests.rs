@@ -368,7 +368,8 @@ async fn the_snapshot_bound_refuses_one_row_past_it() {
         .await
         .expect_err("a read past the bound is refused");
     match past {
-        BrokerError::HistoryReadContract(reason) => {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
             assert!(
                 reason.contains(&format!("bound of {LIVE_SNAPSHOT_ROW_LIMIT}")),
                 "{reason}"
@@ -442,7 +443,8 @@ async fn the_stream_bound_refuses_one_stream_past_it() {
         .await
         .expect_err("a read past the bound is refused");
     match past {
-        BrokerError::HistoryReadContract(reason) => {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
             assert!(
                 reason.contains(&format!("bound of {PENDING_STREAM_LIMIT}")),
                 "{reason}"
@@ -471,8 +473,9 @@ async fn a_stored_class_outside_the_check_refuses_the_read() {
         .expect_err("a class outside the enum is refused");
 
     match refused {
-        BrokerError::HistoryReadContract(reason) => {
-            assert!(reason.contains("unknown execution_mode code 9"), "{reason}");
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
+            assert!(reason.contains("has the execution mode 9"), "{reason}");
         }
         other => panic!("expected the read contract refusal, got {other:?}"),
     }

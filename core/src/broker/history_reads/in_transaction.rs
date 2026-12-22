@@ -62,7 +62,7 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner
 const INPUT_READ: &str = "history_reads_task_run_input_by_id";
 
 /// The statement label of the look for the end of a run.
-const END_READ: &str = "history_reads_task_run_end_by_id";
+pub(crate) const END_READ: &str = "history_reads_task_run_end_by_id";
 
 /// Which task run a read wants, and how the read decodes its values.
 #[derive(Clone, Copy)]
@@ -339,7 +339,8 @@ enum StateLook {
 /// queue: its end, or the live attempt of an inline step task run.
 ///
 /// Errors: as [`read_task_run_detail_in`]. A run with no end that is no inline
-/// step task run is a defect of the stored data (`HistoryReadContract`).
+/// step task run is a defect of the stored data
+/// ([`BrokerError::ReadContract`]).
 async fn state_out_of_queue_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -410,7 +411,7 @@ pub(super) enum OutOfQueue {
 ///
 /// Errors: a failed statement; a run with no end that is no inline step task
 /// run, or whose step holds no attempt, is a defect of the stored data
-/// (`HistoryReadContract`).
+/// ([`BrokerError::ReadContract`]).
 pub(super) async fn look_out_of_queue_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -419,7 +420,7 @@ pub(super) async fn look_out_of_queue_in(
     facts: TaskRunTreeFacts,
     leaf: EndsLeaf,
     deadline: WorkDeadline,
-) -> Result<OutOfQueue, TaskReadError> {
+) -> Result<OutOfQueue, BrokerError> {
     let task_run_id = run.task_run_id;
     match end_row_in(tx, log, task_run_id, class, leaf, deadline).await? {
         EndRowLook::Found(row) => return Ok(OutOfQueue::Ended(row)),
@@ -448,8 +449,7 @@ pub(super) async fn look_out_of_queue_in(
             EndRowLook::MissingLeaf => Ok(OutOfQueue::MissingLeaf),
             EndRowLook::NoRow => {
                 let run = format!("task run {task_run_id}");
-                let breach = ContractBreach::fact_missing(run, "end, which the look before saw");
-                Err(BrokerError::from(breach).into())
+                Err(ContractBreach::fact_missing(run, "end, which the look before saw").into())
             }
         },
     }
@@ -472,16 +472,14 @@ async fn end_row_in(
     (class_id, meta): Class,
     leaf: EndsLeaf,
     deadline: WorkDeadline,
-) -> Result<EndRowLook, TaskReadError> {
+) -> Result<EndRowLook, BrokerError> {
     let ends = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_by_id_sql(&ends);
     let rows = match leaf {
         EndsLeaf::Exists => {
             let types = [ParameterType::Uuid, ParameterType::Int2];
             let values: [&(dyn ToSql + Sync); 2] = [&task_run_id, &class_id];
-            query_unnamed_in(tx, log, END_READ, &sql, &types, &values, deadline)
-                .await
-                .map_err(BrokerError::from)?
+            query_unnamed_in(tx, log, END_READ, &sql, &types, &values, deadline).await?
         }
         EndsLeaf::MayBeMissing => {
             let found =
@@ -561,8 +559,7 @@ async fn input_of_row_in(
     let stored: Vec<u8> = decode_col(row, INPUT_READ, "input")?;
     let Some(origin) = TaskRunOrigin::from_db_code(origin_code) else {
         let run = format!("task run {task_run_id}");
-        let breach = ContractBreach::outside_its_set(run, "origin", origin_code);
-        return Err(BrokerError::from(breach).into());
+        return Err(ContractBreach::outside_its_set(run, "origin", origin_code).into());
     };
     let owner = StoredTaskInputOwner {
         task_run_id,

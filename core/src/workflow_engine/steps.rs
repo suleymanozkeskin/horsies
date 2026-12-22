@@ -934,9 +934,12 @@ pub async fn run_graph_wake_up(
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<GraphWakeUpReport, BrokerError> {
     if begun.form != WorkflowForm::Graph {
-        return Err(BrokerError::ClaimContract(format!(
-            "run_graph_wake_up requires WorkflowForm::Graph, got {:?}",
-            begun.form
+        return Err(BrokerError::ClaimContract(ContractBreach::impossible(
+            format!(
+                "the graph wake-up of workflow run {}",
+                begun.workflow_run_id
+            ),
+            format!("the run has the form {:?}", begun.form),
         )));
     }
 
