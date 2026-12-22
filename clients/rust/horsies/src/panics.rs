@@ -20,10 +20,12 @@ static HOOK: Once = Once::new();
 
 /// Install the hook once per process. A panic with a [`HorsiesDefect`](crate::HorsiesDefect)
 /// payload prints its subject and cause; any other panic goes to the hook that was there before.
+/// In a child that does not serve yet, the last panic explains its failed boot.
 pub(crate) fn install_defect_panic_hook() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
+            crate::child_boot::note_panic(info);
             if let Some(defect) = info.payload().downcast_ref::<crate::HorsiesDefect>() {
                 print_defect_text(&defect_panic_text(defect, info.location()));
                 return;

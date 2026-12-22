@@ -1,0 +1,315 @@
+//! Live worker tests of a child whose program ends before it serves: a real worker process with its child processes on
+//! real PostgreSQL. The worker names the cause of each failed boot in its log and in its refusal.
+//!
+//! The test program is also the worker and its children: it does what `HORSIES_CHILD_BOOT_LIVE_PROGRAM` names when that
+//! variable is set.
+
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use horsies::{
+    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, InvalidConfig, NoError,
+    Reason, Retry, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, Task, TaskRunRef,
+    TaskSpec, WaitAnswer, Worker, WorkerExitCode,
+};
+use horsies_test_support::checks::Checks;
+use horsies_test_support::database::TestDatabase;
+use horsies_test_support::process::{StopEnd, TestProcess};
+
+/// The program of the worker process and of its children. Not set: this process runs the tests.
+const PROGRAM_VARIABLE: &str = "HORSIES_CHILD_BOOT_LIVE_PROGRAM";
+/// The database of the worker process and of its children.
+const URL_VARIABLE: &str = "HORSIES_CHILD_BOOT_LIVE_URL";
+/// The bound of each wait of a test.
+const WAIT: Duration = Duration::from_secs(60);
+/// The failed boots after which a worker with one child process stops (`CHILD_BOOT_ATTEMPTS` of the core).
+const BOOT_ATTEMPTS: usize = 3;
+/// The log line of each failed boot.
+const FAILED_BOOT: &str = "Child boot attempt";
+const PANIC_TEXT: &str = "planned in the program of a child";
+/// The password in the URL that `create` refuses.
+const PASSWORD: &str = "planned_secret";
+
+struct Answer;
+
+#[horsies::task]
+impl Task for Answer {
+    const NAME: &'static str = "child_boot_live_answer";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(Retry::none())
+    }
+    async fn run(_attempt: Attempt, input: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("answer to {input}"))
+    }
+}
+
+/// What the program of the worker does before it serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Program {
+    /// In a child, `main` returns after its `create`.
+    ChildReturns,
+    /// In a child, the program calls `std::process::exit` after its `create`.
+    ChildExits,
+    /// In a child, the program panics after its `create`.
+    ChildPanics,
+    /// In a child, `create` refuses the settings, and the program panics with the refusal.
+    ChildSettingsRefused,
+    /// In each process, a first client is dropped before the second one serves.
+    DropsAClient,
+    /// In each process, a first `create` is refused before the second one passes.
+    CreatesAgain,
+}
+
+impl Program {
+    const ALL: [Program; 6] = [
+        Program::ChildReturns,
+        Program::ChildExits,
+        Program::ChildPanics,
+        Program::ChildSettingsRefused,
+        Program::DropsAClient,
+        Program::CreatesAgain,
+    ];
+
+    /// The value of [`PROGRAM_VARIABLE`].
+    fn name(self) -> &'static str {
+        match self {
+            Program::ChildReturns => "child_returns",
+            Program::ChildExits => "child_exits",
+            Program::ChildPanics => "child_panics",
+            Program::ChildSettingsRefused => "child_settings_refused",
+            Program::DropsAClient => "drops_a_client",
+            Program::CreatesAgain => "creates_again",
+        }
+    }
+
+    fn named(name: &str) -> Program {
+        Program::ALL
+            .into_iter()
+            .find(|program| program.name() == name)
+            .unwrap_or_else(|| panic!("{PROGRAM_VARIABLE}={name:?} names no program"))
+    }
+}
+
+fn create(url: &str) -> Result<Client, InvalidConfig> {
+    let worker =
+        Worker::new("child_boot_live").shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+            count: 1,
+            seats_per_process: 2,
+            max_drain_time: Duration::from_secs(5),
+        }));
+    let config = Config::new(Database::new(url)).worker(worker);
+    Client::create(Definitions::new().task::<Answer>(), config)
+}
+
+fn created(url: &str) -> Client {
+    create(url).expect("the settings are valid")
+}
+
+/// The refusal of a URL that holds a password and whose scheme horsies does not read.
+fn refused() -> InvalidConfig {
+    create(&format!("mysql://user:{PASSWORD}@db.example/app")).expect_err("the scheme is refused")
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a tokio runtime")
+}
+
+fn main() -> ExitCode {
+    match std::env::var(PROGRAM_VARIABLE) {
+        Ok(name) => {
+            let url = std::env::var(URL_VARIABLE).expect("the database of the worker");
+            run_program(Program::named(&name), &url)
+        }
+        Err(_no_worker) => {
+            run_tests();
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+/// The program of the worker process and of its children.
+fn run_program(program: Program, url: &str) -> ExitCode {
+    let in_child = std::env::args().any(|argument| argument == "--horsies-child");
+    match (program, in_child) {
+        (Program::ChildReturns, true) => {
+            let _client = created(url);
+            return ExitCode::from(7);
+        }
+        (Program::ChildExits, true) => {
+            let _client = created(url);
+            std::process::exit(9)
+        }
+        (Program::ChildPanics, true) => {
+            let _client = created(url);
+            panic!("{PANIC_TEXT}")
+        }
+        (Program::ChildSettingsRefused, true) => panic!("the program of the child: {}", refused()),
+        (Program::DropsAClient, _) => drop(created(url)),
+        (Program::CreatesAgain, _) => {
+            let _refused = refused();
+        }
+        (
+            Program::ChildReturns
+            | Program::ChildExits
+            | Program::ChildPanics
+            | Program::ChildSettingsRefused,
+            false,
+        ) => {}
+    }
+    serve(&created(url))
+}
+
+/// Serves until the worker stops. A worker that is refused writes the refusal in one line.
+fn serve(client: &Client) -> ExitCode {
+    match runtime().block_on(client.serve()) {
+        Ok(_stopped) => ExitCode::SUCCESS,
+        Err(reason) => {
+            let detail = reason.detail().unwrap_or("no detail");
+            eprintln!("worker refused ({}): {detail}", reason.code());
+            ExitCode::from(WorkerExitCode::of_serve_reason(&reason).number())
+        }
+    }
+}
+
+fn run_tests() {
+    let panicked = format!(
+        "ProgramEnded: the program ended before it served; its last panic: {PANIC_TEXT} (at "
+    );
+    let names_the_cause = [
+        (
+            "the_worker_names_the_end_of_a_child_whose_main_returns_before_it_serves",
+            Program::ChildReturns,
+            "ProgramEnded: the program ended before it served: ",
+        ),
+        (
+            "the_worker_names_the_end_of_a_child_that_exits_before_it_serves",
+            Program::ChildExits,
+            "ProgramEnded: the program ended before it served: ",
+        ),
+        (
+            "the_worker_names_the_panic_of_a_child_before_it_serves",
+            Program::ChildPanics,
+            panicked.as_str(),
+        ),
+        (
+            "the_worker_names_the_refused_settings_of_a_child_and_no_password",
+            Program::ChildSettingsRefused,
+            "InvalidConfig: Client::create was refused (1 problem(s)): DATABASE_URL_MALFORMED [database]: ",
+        ),
+    ];
+    let serves = [
+        (
+            "a_program_that_drops_a_client_before_another_one_serves_has_no_failed_boot",
+            Program::DropsAClient,
+        ),
+        (
+            "a_program_whose_first_create_is_refused_and_whose_second_one_serves_has_no_failed_boot",
+            Program::CreatesAgain,
+        ),
+    ];
+    let mut asked = Checks::of_command_line();
+    for (name, program, cause) in names_the_cause {
+        asked.run(name, || {
+            runtime().block_on(the_worker_names_the_cause(program, cause))
+        });
+    }
+    for (name, program) in serves {
+        asked.run(name, || runtime().block_on(the_worker_serves(program)));
+    }
+    asked.finish();
+}
+
+/// The worker process of `program` on `database`; it ends with the value.
+fn worker_of(program: Program, database: &TestDatabase) -> TestProcess {
+    let binary = std::env::current_exe().expect("the path of the test program");
+    let no_arguments: [&str; 0] = [];
+    let environment = [
+        (PROGRAM_VARIABLE, program.name()),
+        (URL_VARIABLE, database.url()),
+    ];
+    TestProcess::spawn(program.name(), &binary, no_arguments, &environment)
+}
+
+/// Each failed boot and the refusal of the worker name `cause`. No line of the worker and of its children holds the
+/// password of a refused URL.
+async fn the_worker_names_the_cause(program: Program, cause: &str) -> Result<(), String> {
+    let database = TestDatabase::create().await;
+    let mut worker = worker_of(program, &database);
+    let Some(status) = worker.wait_exit_with_output(WAIT).await else {
+        return Err(format!("no end within {WAIT:?}\n{}", worker.report()));
+    };
+    let named = format!("the app or a task module could not be imported: {cause}");
+    let lines = worker.logs();
+    let boots: Vec<bool> = lines
+        .iter()
+        .filter(|line| line.contains(FAILED_BOOT))
+        .map(|line| line.contains(&named))
+        .collect();
+    let refusal_is_named = lines.iter().any(|line| {
+        line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ")
+            && line.contains(&named)
+    });
+    let code = i32::from(WorkerExitCode::DeploymentProblem.number());
+    // guarantee: X13
+    let holds = boots == [true; BOOT_ATTEMPTS]
+        && refusal_is_named
+        && status.code() == Some(code)
+        && !worker.logs_contain(PASSWORD);
+    match holds {
+        true => Ok(()),
+        false => Err(format!(
+            "the boots that name the cause: {boots:?}, the refusal does: {refusal_is_named}, the end: {status}\n{}",
+            worker.report()
+        )),
+    }
+}
+
+/// Sends a run. The worker installs the schema and registers the task when it starts, so a refused send is made again
+/// until then.
+async fn sent(client: &Client) -> Result<TaskRunRef<String, String, NoError>, String> {
+    let started = Instant::now();
+    let mut last = "no send was made".to_owned();
+    while started.elapsed() < WAIT {
+        match client.send(Answer::call("a send".to_owned())).await {
+            SendOutcome::Sent(sent) => return Ok(sent.run),
+            SendOutcome::NotSent(refused) => last = format!("{refused:?}"),
+            SendOutcome::MaybeSent(maybe) => return Err(format!("a lost reply: {maybe:?}")),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Err(format!("the send was refused for {WAIT:?}: {last}"))
+}
+
+/// The worker runs a task and stops. No child of it reported a failed boot, at its start or at its end.
+async fn the_worker_serves(program: Program) -> Result<(), String> {
+    let database = TestDatabase::create().await;
+    let client = created(database.url());
+    let mut worker = worker_of(program, &database);
+    let run = match sent(&client).await {
+        Ok(run) => run,
+        Err(cause) => return Err(format!("{cause}\n{}", worker.report())),
+    };
+    let ended = client.wait(&run, WAIT).await;
+    client.close().await;
+    let stopped = worker.stop().await;
+    let output_read = worker.wait_exit_with_output(WAIT).await.is_some();
+    let reported = worker.log_count(FAILED_BOOT) + worker.log_count("boot_failed");
+    match (&ended, &stopped, output_read, reported) {
+        (Ok(WaitAnswer::Completed(answer)), StopEnd::Exited(status), true, 0)
+            if answer == "answer to a send" && status.success() =>
+        {
+            Ok(())
+        }
+        (ended, stopped, output_read, reported) => Err(format!(
+            "the run: {ended:?}, the stop: {stopped:?}, all output read: {output_read}, reported boots: {reported}\n{}",
+            worker.report()
+        )),
+    }
+}
