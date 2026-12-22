@@ -2176,8 +2176,8 @@ impl Client {
             crate::compile::PanicStrategy::of_this_build(),
         )
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
