@@ -77,7 +77,7 @@ User code never runs in the worker process. A crash, an out-of-memory kill or a 
 
 After a child exits, the worker reads the result frames that the child already wrote until the reader ends or the drain deadline passes (5 s), counted once from the observed exit. A result frame from a finished attempt is not read as a lost channel under load; a helper that keeps the socket open still reports the child's death at the latest at the drain deadline.
 
-A task-only child holds no database connection. A child that serves workflow wake-ups holds one connection for the wake-up transaction and `database_step_connections` connections for database steps.
+A task-only child holds no database connection. A child that serves workflow wake-ups holds one connection for the wake-up transaction and `database_step_connections` connections for database steps. The isolated child that a worker with no isolated group starts for work that must run alone holds one more.
 
 ## Where the Time Limits Live
 

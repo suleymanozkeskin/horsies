@@ -76,7 +76,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `SharedThreadProcesses` | `Execution.SHARED` + `def` | `count`, `seats_per_process` 1 to 256, `max_drain_time`, `database_step_connections` |
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
-`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). The default 0 disables database steps. Give 1 or more, up to `Database.pool_size`.
+`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 The test runtime runs database steps with the default, a worker does not.
 
 ```python

@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 70] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 71] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -110,6 +110,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 70] = [
     RefusalCode::DatabaseDataCorrupted,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::DatabaseAuthorizationSpecificationInvalid,
     RefusalCode::DatabaseTableMissing,
     RefusalCode::DatabaseColumnMissing,

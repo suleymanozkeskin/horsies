@@ -183,6 +183,7 @@ export type DeployCode =
   | "DATABASE_DATA_CORRUPTED"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
   | "DATABASE_TABLE_MISSING"
   | "DATABASE_COLUMN_MISSING"
@@ -4713,9 +4714,11 @@ export interface WorkflowPolicy {
  * - `maxDrainTime`: required max time a draining child process waits for stuck seats before force-killing them; work
  *   killed with a drained child process ends `NEIGHBOUR_STUCK`. If a shared child process dies without a known culprit,
  *   each attempt that was running in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs
- *   again only if its retry policy lists that code; the retry runs alone in an isolated child process, so a worker
- *   with `isolated` processes must serve its queue.
- * - `databaseStepConnections`: pooled horsies connections per child for database steps (default 0: runs no database step).
+ *   again only if its retry policy lists that code; the retry runs alone in an isolated child process. A worker with
+ *   no `isolated` processes starts one for it, in the place of one shared seat.
+ * - `databaseStepConnections`: pooled horsies connections per child for database steps. Absent: as many as the pool of
+ *   the wake-ups has, when a workflow of the kind of the group runs a database step. 0 disables database steps: the
+ *   check refuses such a workflow.
  * - `recycleAfterCount`, `recycleAboveMemoryBytes`: recycle a child process after that many attempts or above that
  *   resident memory (absent: never recycled for that reason). */
 export interface SharedAsyncProcesses {
@@ -4942,6 +4945,7 @@ export type CheckProblemCode =
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "CONNECTIONS_ABOVE_SERVER_LIMIT"
   | "WORKERS_DISAGREE_ON_TASK_MODE"
   | "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
@@ -4968,6 +4972,7 @@ export type CheckProblemCode =
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+  | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"
@@ -5607,8 +5612,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** Closes the connections of the app. A call of the app after it is a defect. `await using app = ...` closes it at
-   * the end of the block. */
+  /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
+   * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
+   * the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5651,11 +5657,15 @@ export type CrashPoint =
   | "AFTER_SEND_COMMIT"
   | "AFTER_CLAIM_COMMIT"
   | "AFTER_BEGIN_COMMIT"
+  /** The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay. */
   | "CHILD_PROCESS_DIES_IN_BODY"
   | "BEFORE_END_COMMIT"
   | "AFTER_END_COMMIT"
   | "AFTER_WAKE_UP_CLAIM_COMMIT"
   | "AFTER_WAKE_UP_BEGIN_COMMIT"
+  /** The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+   * crash limit, and the worker lives on. */
+  | "CHILD_PROCESS_DIES_IN_WAKE_UP"
   | "BEFORE_WAKE_UP_SLICE_COMMIT"
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
@@ -7640,7 +7650,8 @@ export type OutboxInstallDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "APP_DATABASE_READ_REFUSED"
-  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
+  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION";
 export type OutboxInstallInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8";
 export type OutboxInstallFaults =
   | TransientError<OutboxInstallTransient> | DeployError<OutboxInstallDeploy> | InvalidCall<OutboxInstallInvalid>;
@@ -7695,6 +7706,7 @@ export type ServeDeploy =
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
   | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
   | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE"
   | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED"
   | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED"

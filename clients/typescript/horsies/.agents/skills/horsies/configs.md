@@ -79,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 
 | Group | Runs | Settings |
 |---|---|---|
-| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (default 0: a durable function on this group runs no database step; at most `database.poolSize`) |
+| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (absent: from the definitions; 0: a durable function on this group runs no database step) |
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
 | `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
@@ -99,7 +99,7 @@ const FULL_WORKER: Worker = {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
-  A worker that runs a `runDatabaseStep` needs `databaseStepConnections` of 1 or more. The test runtime needs no setting, and a default worker refuses the step.
+  A worker with `databaseStepConnections: 0` refuses a workflow that calls `runDatabaseStep` (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`). With no setting the worker runs the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wakeUpTimeLimit` 60 s,

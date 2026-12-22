@@ -6,6 +6,8 @@
 //! Rules of one wake-up:
 //! - `wake_up_ended`: the child committed the end; the child serves on (or
 //!   ends itself, as its frame says).
+//! - `wake_up_code_missing`: the child has no code of the workflow version, and
+//!   ran nothing; the worker gives the wake-up back.
 //! - `wake_up_end_not_written`: the child could not commit the end; the
 //!   worker writes it, and the child serves on.
 //! - `wake_up_stuck`: the body did not stop within its cancel grace; the
@@ -503,6 +505,15 @@ async fn end_of_frame(
                     };
                 }
                 false => ChildFrame::WakeUpEndNotWritten(not_written),
+            }
+        }
+        ChildFrame::WakeUpCodeMissing(missing) => {
+            match is_of(key, missing.workflow_run_id, missing.claim_generation) {
+                true => {
+                    answer.send(WakeUpEnd::CodeMissing);
+                    return AfterRun::NothingRan;
+                }
+                false => ChildFrame::WakeUpCodeMissing(missing),
             }
         }
         ChildFrame::WakeUpStuck(stuck) => {

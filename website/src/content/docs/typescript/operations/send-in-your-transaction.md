@@ -174,6 +174,8 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
 
+A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
 ## A Separate Application Database
@@ -193,7 +195,9 @@ appDatabases: [{ name: "orders", url, relayWake: { kind: "POLL", every: Duration
 
 Every call in a transaction on an app database writes one outbox row in that database, in your transaction. The row holds the names, the input and the pre-assigned run id. A call on an app database works while the horsies database is down. A rollback writes nothing. The relay of each worker reads the rows after the commit and applies them. All calls are held.
 
-The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table and its queue index, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. An app-outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again). The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+The application installs the outbox table before the worker starts with `app.ops.installOutbox("orders")`. The call is idempotent and works in the app database. `OUTBOX_INSTALLED` created the outbox table, its queue index and its owner table, `OUTBOX_ALREADY_CURRENT` found them current, and `OUTBOX_NOT_INSTALLED` carries the reason and left the database unchanged. An app-outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `installOutbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+
+An outbox table belongs to one horsies installation: the one whose app installed it. When a second service with its own horsies database shares the app database, give its `AppDatabase` another `schema`. A worker of another installation does not start on the table, and its relay takes no row of it. After a reset of the installation id of a copied horsies database, delete the row of `horsies_app_outbox_owner` in the copied app database: the next worker start takes the outbox.
 
 <!-- ts-check: skip partial -- uses app -->
 ```ts title="install_outbox.ts"
@@ -263,7 +267,7 @@ answer: SENT
 receipt for o-9 to z@example.com
 ```
 
-`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING` and an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`.
+`app.inTransaction(connection, { database: "orders" }, body)` gives the body an `OutboxTransaction`. A connection of another database than the named one is refused with `CALLER_CONNECTION_OTHER_DATABASE`. `horsies check --live` reports a missing outbox table as `APP_DATABASE_OUTBOX_MISSING` an old one as `APP_DATABASE_OUTBOX_SCHEMA_OLD`, and one of another horsies installation as `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`.
 
 ## Things to Avoid
 

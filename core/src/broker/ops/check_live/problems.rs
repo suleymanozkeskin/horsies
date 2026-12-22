@@ -486,6 +486,12 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             detail,
             sites.app_database(database.as_str()),
         ),
+        LiveFinding::AppOutboxOfAnotherInstallation { database, detail } => problem(
+            CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation,
+            database.as_str(),
+            detail,
+            sites.app_database(database.as_str()),
+        ),
         LiveFinding::StoredOutcomeTypeChanged {
             owner,
             run_id,

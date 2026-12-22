@@ -56,7 +56,11 @@ A worker gives a run more isolation than it asked for, never less.
 - A worker with a group for the mode of a run claims the run into the seats of that group.
 - A worker with no shared group, but with an isolated group, claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
 - A run of an isolated task is never claimed into a shared seat.
-- A run keeps the mode that its task had when the run was sent. A deploy can change the mode of a task while runs of it wait (in Python: from `async def` to `def`). When a worker of the new build claims such a run and the seats of the old mode do not run the new body, the run goes to an isolated seat. A worker with no isolated group releases the run, and the health read lists its task under `tasks_without_body`.
+- A run keeps the mode that its task had when the run was sent. A deploy can change the mode of a task while runs of it wait (in Python: from `async def` to `def`). When a worker of the new build claims such a run and the seats of the old mode do not run the new body, the run goes to an isolated seat.
+- Some work must run alone although its definition is shared: the next wake-up of a workflow run after a wake-up that killed its child process, and the retry of a task attempt that did. A worker with no isolated group starts one isolated child for such work.
+  - A worker has at most one such child. It takes the place of one shared seat, so the worker never executes more runs at once than it has seats. When all seats are taken, the next free seat is kept for it.
+  - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
+  - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/horsies/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.

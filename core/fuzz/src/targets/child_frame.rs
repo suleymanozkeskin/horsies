@@ -35,6 +35,7 @@ pub const TARGET: Target = Target {
         b"{\"kind\":\"notice_events\"",
         b"{\"kind\":\"wake_up_ended\"",
         b"{\"kind\":\"wake_up_end_not_written\"",
+        b"{\"kind\":\"wake_up_code_missing\"",
         b"{\"kind\":\"wake_up_stuck\"",
         b"{\"kind\":\"attempt_call\"",
         b"\"kind\":\"",

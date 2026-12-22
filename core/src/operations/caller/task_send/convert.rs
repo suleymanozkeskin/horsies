@@ -75,6 +75,10 @@ impl RefusalOf for OutboxError {
                 RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
                 &detail,
             ),
+            OutboxError::OutboxOfAnotherInstallation { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::AppDatabaseOutboxOfAnotherInstallation),
+                &detail,
+            ),
             OutboxError::CallOfAnotherDatabase { .. } => invalid_call(
                 InvalidCallCode::CallOfAnotherDatabase,
                 CallField::Call,

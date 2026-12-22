@@ -27,8 +27,7 @@
 )]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use opentelemetry::propagation::{Extractor, TextMapPropagator};
@@ -56,15 +55,8 @@ const SERVICE_NAME: &str = "horsies";
 /// Instrumentation scope name for worker-ended attempt spans.
 const TRACER_SCOPE: &str = "horsies.worker";
 
-/// How long an isolated child waits for the export of the span of its attempt
-/// before it reports the end. An isolated child serves one attempt and the
-/// worker replaces it, so its span waits in the batch of the exporter and the
-/// child could be killed before it left. The wait is bounded because an
-/// unreachable collector must not delay the end of a task.
-const ISOLATED_FLUSH_BOUND: Duration = Duration::from_secs(2);
-
-/// How long a child waits for the export of its last spans when it stops.
-/// Bounded for the same reason as [`ISOLATED_FLUSH_BOUND`].
+/// How long a child waits for the export of its last spans when it stops. The
+/// wait is bounded because an unreachable collector must not hold a child.
 pub(crate) const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// Why the OTLP trace exporter failed to build, flush, or shut down.
@@ -294,9 +286,26 @@ fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
 /// [`BodySpans::open`] starts the span when the body starts and keeps it by
 /// its run; [`BodySpans::close`] sets how the body ended and ends it. The
 /// body runs inside no `tracing` span of its own (`Span::none()`).
+///
+/// The span of an isolated attempt starts to leave when its body ends, on a
+/// thread of its own: the result of the attempt never waits for the collector.
+/// The child waits for the last spans when it stops ([`BodySpans::finish`]).
 pub struct OtlpBodySpans {
     maker: OtlpEndedSpanMaker,
     open: Mutex<HashMap<BodyRunKey, OpenAttemptSpan>>,
+    early_flush: Arc<Mutex<EarlyFlush>>,
+}
+
+/// The flush of the spans of ended isolated attempts beside the work of the
+/// child: at most one thread of a child does it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlyFlush {
+    /// No thread flushes.
+    Idle,
+    /// A thread flushes the spans that ended before it began.
+    Running,
+    /// A span ended while the thread flushed: it flushes one more time.
+    RunningWithOneMore,
 }
 
 /// The span of an attempt whose body runs, and what the child does for its
@@ -323,12 +332,34 @@ impl OtlpBodySpans {
         Self {
             maker,
             open: Mutex::new(HashMap::new()),
+            early_flush: Arc::new(Mutex::new(EarlyFlush::Idle)),
         }
     }
 
     /// Wraps an already-configured [`SdkTracerProvider`].
     pub fn from_provider(provider: SdkTracerProvider) -> Self {
         Self::from_maker(OtlpEndedSpanMaker::from_provider(provider))
+    }
+
+    /// Starts the export of the ended spans, and waits for nothing. While a
+    /// thread already flushes, it flushes once more after its present flush.
+    fn flush_beside_the_work(&self) {
+        {
+            let mut state = self
+                .early_flush
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match *state {
+                EarlyFlush::Idle => *state = EarlyFlush::Running,
+                EarlyFlush::Running | EarlyFlush::RunningWithOneMore => {
+                    *state = EarlyFlush::RunningWithOneMore;
+                    return;
+                }
+            }
+        }
+        let provider = self.maker.provider.clone();
+        let state = Arc::clone(&self.early_flush);
+        let _flusher = std::thread::spawn(move || flush_until_none_waits(&provider, &state));
     }
 
     /// Flushes the buffered spans to the exporter, waiting at most `bound`.
@@ -349,6 +380,24 @@ impl OtlpBodySpans {
                 "the spans of the attempts were not flushed within {bound:?}; the collector does \
                  not answer",
             );
+        }
+    }
+}
+
+/// Flushes `provider` until no span ended during the last flush, then gives
+/// `state` back as idle. The exporter bounds each flush.
+fn flush_until_none_waits(provider: &SdkTracerProvider, state: &Mutex<EarlyFlush>) {
+    loop {
+        if let Err(error) = provider.force_flush() {
+            tracing::warn!("the span of an attempt was not flushed: {error}");
+        }
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        match *state {
+            EarlyFlush::RunningWithOneMore => *state = EarlyFlush::Running,
+            EarlyFlush::Running | EarlyFlush::Idle => {
+                *state = EarlyFlush::Idle;
+                return;
+            }
         }
     }
 }
@@ -453,7 +502,7 @@ impl BodySpans for OtlpBodySpans {
         }
         span.end();
         match execution {
-            ExecutionMode::Isolated => self.flush_within(ISOLATED_FLUSH_BOUND),
+            ExecutionMode::Isolated => self.flush_beside_the_work(),
             ExecutionMode::SharedAsync | ExecutionMode::SharedThread => {}
         }
     }
@@ -929,12 +978,10 @@ mod tests {
             .any(|window| window == needle)
     }
 
-    /// The runtime of an isolated child has two threads
-    /// (`SMALL_RUNTIME_THREADS`): the end of the attempt blocks one while the
-    /// batch task of the exporter runs on the other. The test runs on a
-    /// runtime of the same size.
+    /// The child does not wait for the span, and the span does not wait for the
+    /// timer of the batch or for the stop of the child.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_isolated_body_span_has_left_for_the_collector_when_the_body_closes() {
+    async fn an_isolated_body_span_leaves_for_the_collector_after_the_body_closed() {
         let (endpoint, received) = spawn_collector(CollectorAnswer::AnswerRequests).await;
         let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
         let carrier = sample_carrier();
@@ -947,16 +994,20 @@ mod tests {
         let handle = spans.open(&run);
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
 
-        let body = received.lock().expect("read received").clone();
-        assert!(
-            contains_bytes(&body, b"horsies.task.app.charge"),
-            "the collector got no span when the close returned: {} bytes",
-            body.len()
-        );
+        let arrived = tokio::time::timeout(STOP_FLUSH_BOUND, async {
+            while !contains_bytes(
+                &received.lock().expect("read received"),
+                b"horsies.task.app.charge",
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(arrived.is_ok(), "the collector got no span");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_collector_that_never_answers_delays_an_isolated_close_by_at_most_the_flush_bound() {
+    async fn a_collector_that_never_answers_does_not_delay_the_end_of_an_isolated_body() {
         let (endpoint, _received) = spawn_collector(CollectorAnswer::HoldConnections).await;
         let spans = OtlpBodySpans::from_endpoint(&endpoint).expect("build the exporter");
         let carrier = BodyCarrier::NoCarrier;
@@ -972,12 +1023,8 @@ mod tests {
         let waited = started.elapsed();
 
         assert!(
-            waited >= ISOLATED_FLUSH_BOUND,
-            "the close did not wait for the flush: {waited:?}"
-        );
-        assert!(
-            waited < ISOLATED_FLUSH_BOUND * 4,
-            "the close outlasted the flush bound: {waited:?}"
+            waited < STOP_FLUSH_BOUND,
+            "the close waited for the collector: {waited:?}"
         );
     }
 
@@ -1020,7 +1067,7 @@ mod tests {
         spans.close(run.key(), &handle, &BodyOutcome::Returned);
 
         assert!(
-            started.elapsed() < ISOLATED_FLUSH_BOUND,
+            started.elapsed() < STOP_FLUSH_BOUND,
             "{:?}",
             started.elapsed()
         );

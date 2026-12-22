@@ -516,6 +516,9 @@ class RefusalCode(Enum):
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The outbox table of the app database is not the table of this build (pre-1.0: no migration)."""
 
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The outbox table of the app database belongs to another horsies installation: a second service takes another schema."""
+
     DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = 'DATABASE_AUTHORIZATION_SPECIFICATION_INVALID'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1303,6 +1306,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The check problem `APP_DATABASE_OUTBOX_SCHEMA_OLD`."""
 
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`."""
+
     CONNECTIONS_ABOVE_SERVER_LIMIT = 'CONNECTIONS_ABOVE_SERVER_LIMIT'
     """The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`."""
 
@@ -1377,6 +1383,9 @@ class CheckProblemCode(Enum):
 
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE'
     """The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it."""
+
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = 'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS'
+    """The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one."""
 
     TIME_ZONE_UNKNOWN = 'TIME_ZONE_UNKNOWN'
     """The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it)."""
@@ -1988,6 +1997,8 @@ class CrashPoint(Enum):
     AFTER_WAKE_UP_CLAIM_COMMIT = 'AFTER_WAKE_UP_CLAIM_COMMIT'
 
     AFTER_WAKE_UP_BEGIN_COMMIT = 'AFTER_WAKE_UP_BEGIN_COMMIT'
+
+    CHILD_PROCESS_DIES_IN_WAKE_UP = 'CHILD_PROCESS_DIES_IN_WAKE_UP'
 
     BEFORE_WAKE_UP_SLICE_COMMIT = 'BEFORE_WAKE_UP_SLICE_COMMIT'
 

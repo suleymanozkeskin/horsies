@@ -110,8 +110,33 @@ pub(super) async fn pause(board: &PoolBoard, wait: Duration) {
     }
 }
 
+/// [`boot_child`], and `release_waiting` after each [`WaitWithoutChild`] of the
+/// board in which the boot of the slot gave no child: the begun work that waits
+/// for the pool goes back then, when no other child of the pool serves.
+///
+/// [`WaitWithoutChild`]: super::board::WaitWithoutChild
+pub(super) async fn boot_child_releasing_waiting(
+    slot: &BootSlot<'_>,
+    release_waiting: impl Fn(),
+) -> Booted {
+    let wait = slot.board.wait_without_child().get();
+    let class = slot.board.class_of(slot.index);
+    let mut boot = std::pin::pin!(boot_child(slot));
+    loop {
+        tokio::select! {
+            biased;
+            booted = &mut boot => return booted,
+            () = tokio::time::sleep(wait) => {
+                if slot.board.no_child_serves(class) {
+                    release_waiting();
+                }
+            }
+        }
+    }
+}
+
 /// Boot until a child is ready, by the restart rules.
-pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
+async fn boot_child(slot: &BootSlot<'_>) -> Booted {
     let board = slot.board;
     let index = slot.index;
     let mut counts = BootCounts::default();
@@ -134,7 +159,8 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                             back_in_service_line(index, &down),
                         );
                     }
-                    SlotPhase::Booting
+                    SlotPhase::NoChildNeeded
+                    | SlotPhase::Booting
                     | SlotPhase::Serving { .. }
                     | SlotPhase::Closing { .. }
                     | SlotPhase::Retiring => {}
@@ -165,7 +191,7 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
 }
 
 /// What a slot does after a failed boot.
-enum AfterFailedBoot {
+pub(super) enum AfterFailedBoot {
     BootAgain,
     PoolFailed,
 }
@@ -173,7 +199,8 @@ enum AfterFailedBoot {
 fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
     match phase {
         SlotPhase::Down(down) => down.failed_boots.get(),
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => 0,
@@ -183,7 +210,7 @@ fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
 /// Decide by the restart rules, record the failed boot, and wait (Python
 /// `_boot_child`). Every counted attempt is recorded, the last one too,
 /// before the pool fails.
-async fn after_failed_boot(
+pub(super) async fn after_failed_boot(
     board: &PoolBoard,
     index: usize,
     counts: &mut BootCounts,
@@ -285,7 +312,8 @@ fn record_slot_down(
 ) {
     let down_since = match phase {
         SlotPhase::Down(state) => state.down_since,
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => Utc::now(),
@@ -515,6 +543,7 @@ async fn boot_reply(
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
+            | ChildFrame::WakeUpCodeMissing(_)
             | ChildFrame::WakeUpStuck(_),
         ) => {
             let lost = channel.discard_violating_child().await;

@@ -204,6 +204,8 @@ pub enum DeployCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    /// The outbox table of the app database belongs to another horsies installation: a second service takes another schema.
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1628,7 +1630,7 @@ impl<'de> serde::Deserialize<'de> for FailedOutcomeReturned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_sets::{REASON_SET_USES, SendTransient, exact_code_sets};
+    use crate::code_sets::{exact_code_sets, SendTransient, REASON_SET_USES};
 
     fn subject() -> ReasonSubject {
         ReasonSubject {
@@ -1759,11 +1761,9 @@ mod tests {
             assert!(names.insert(*name), "{name} twice");
             assert!(!uses.is_empty());
         }
-        assert!(
-            REASON_SET_USES
-                .iter()
-                .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent"))
-        );
+        assert!(REASON_SET_USES
+            .iter()
+            .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
     }
 
     // --- the wire form of a subject and of a reason

@@ -146,6 +146,13 @@ impl RegisteredTaskBodies {
         }
     }
 
+    /// The tasks that the worker has a body for, in id order. Pure.
+    pub fn task_name_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = self.by_id.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Where the attempts of the task `task_name_id` that wait on a route of
     /// `route_mode` run on a worker of the plan `plan`. An isolated seat runs
     /// every body; a shared seat runs the bodies that the build declares for its

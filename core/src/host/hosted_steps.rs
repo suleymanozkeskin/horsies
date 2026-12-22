@@ -78,7 +78,7 @@ impl HostedCode {
         HostedCode {
             code,
             database_app: database_step_app_database(),
-            app_facts: AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+            app_facts: AttemptAppFacts::of_worker(BuildFacts::of_test()),
             faults: FaultSeam::Production,
         }
     }

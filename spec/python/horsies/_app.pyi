@@ -120,19 +120,21 @@ class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
     in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
-    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
-    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
+    lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
+    for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None:
-        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold."""
+        """`database_step_connections`: connections per child for database steps. Not set: as many as the pool of the
+        wake-ups has, when a workflow of the mode of the group runs a database step. 0 disables database steps: the
+        check refuses such a workflow. `recycle_*`: recycle child after count or memory threshold."""
 
 @final
 class SharedThreadProcesses:
     """Shared child processes running blocking `def` bodies on thread seats; same rules as `SharedAsyncProcesses`, except `seats_per_process` is 1 to 256."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None: ...
 
@@ -349,6 +351,7 @@ class CheckProblemCode(StrEnum):
     BUILDER_WITH_PENDING_CHILD_CHANGED = "BUILDER_WITH_PENDING_CHILD_CHANGED"
     APP_DATABASE_OUTBOX_MISSING = "APP_DATABASE_OUTBOX_MISSING"
     APP_DATABASE_OUTBOX_SCHEMA_OLD = "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
     CONNECTIONS_ABOVE_SERVER_LIMIT = "CONNECTIONS_ABOVE_SERVER_LIMIT"
     WORKERS_DISAGREE_ON_TASK_MODE = "WORKERS_DISAGREE_ON_TASK_MODE"
     WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
@@ -377,6 +380,7 @@ class CheckProblemCode(StrEnum):
     DECLARED_ERROR_IS_FINAL = "DECLARED_ERROR_IS_FINAL"
     CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
     TIME_ZONE_UNKNOWN = "TIME_ZONE_UNKNOWN"
     CRON_EXPRESSION_MALFORMED = "CRON_EXPRESSION_MALFORMED"
     DURATION_NOT_WHOLE_SECONDS = "DURATION_NOT_WHOLE_SECONDS"
@@ -1189,7 +1193,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+        connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...
@@ -1437,4 +1442,5 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
         `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
         interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
+        call is a stop request: the worker drains, and the cancel goes on after it."""

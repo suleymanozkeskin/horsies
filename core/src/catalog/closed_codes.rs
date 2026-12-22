@@ -1017,6 +1017,7 @@ pub enum DeployCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1031,7 +1032,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1091,6 +1092,7 @@ impl DeployCode {
         Self::DatabaseDataCorrupted,
         Self::AppDatabaseIsHorsiesDatabase,
         Self::AppDatabaseOutboxSchemaOld,
+        Self::AppDatabaseOutboxOfAnotherInstallation,
         Self::DatabaseAuthorizationSpecificationInvalid,
         Self::DatabaseTableMissing,
         Self::DatabaseColumnMissing,
@@ -1169,6 +1171,9 @@ impl DeployCode {
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
             Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
             Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+            Self::AppDatabaseOutboxOfAnotherInstallation => {
+                "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+            }
             Self::DatabaseAuthorizationSpecificationInvalid => {
                 "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
             }
@@ -1254,6 +1259,9 @@ impl DeployCode {
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
             "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
             "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
+            "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" => {
+                Some(Self::AppDatabaseOutboxOfAnotherInstallation)
+            }
             "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" => {
                 Some(Self::DatabaseAuthorizationSpecificationInvalid)
             }
@@ -3518,7 +3526,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 70);
+        assert_eq!(DeployCode::ALL.len(), 71);
         assert_eq!(InvalidCallCode::ALL.len(), 49);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

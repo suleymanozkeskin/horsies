@@ -74,13 +74,13 @@ When more fire times are due than one tick expects, the scheduler fires the newe
 
 `catch_up` is at least 1 and has no named upper bound below 2,147,483,647. A value of 1 makes the schedule fire at most the newest missed fire time after a long stop. A schedule that must not lose a fire time sets a count above the most that it can miss.
 
-Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/horsies/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A closed day takes no new run, and a day that is over and that no worker opened takes none either. A missed fire time of such a day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
+Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/horsies/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A missed fire time of such a day opens the day again for its run, and a day that no worker opened gets its storage then. A day that retention already deletes stays closed. A missed fire time of that day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
 
-Example: a schedule fires each day at 20:00 UTC. It is paused at 19:00 and resumed at 08:00 of the next day. A worker closed the day at night, so the fire time of 20:00 does not fire.
+Example: a schedule fires each day at 20:00 UTC. It is paused at 19:00 and resumed at 08:00 of the next day. A worker closed the day at night. The fire time of 20:00 fires at the resume, in the day of its fire time.
 
 ## Pause and Resume
 
-`app.schedules.pause(name, reason=...)` stops the fires. A paused schedule makes no run. The fire times that pass during the pause are due fire times like any other. `app.schedules.resume(name, reason=...)` ends the pause, and `catch_up` then decides which of the missed fire times fire and which are skipped. A missed fire time of a closed day is refused, as [after downtime](#after-downtime-catch_up).
+`app.schedules.pause(name, reason=...)` stops the fires. A paused schedule makes no run. The fire times that pass during the pause are due fire times like any other. `app.schedules.resume(name, reason=...)` ends the pause, and `catch_up` then decides which of the missed fire times fire and which are skipped. A missed fire time of a day that is over fires too, as [after downtime](#after-downtime-catch_up).
 
 `fire` by hand works on a paused schedule. It is an explicit command for one fire time.
 
@@ -97,7 +97,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 
 | Cause | Meaning |
 |-------|---------|
-| `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs: the scheduler reached the fire time after its day ended. See [After Downtime](#after-downtime-catch_up). |
+| `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it: the scheduler reached the fire time too late. See [After Downtime](#after-downtime-catch_up). |
 | `RUN_LIMIT_FULL` | The target task has a run limit that refuses when it is full, and the limit has no free place. |
 | `QUEUE_NOT_SERVED_FOR_TASK_MODE` | A worker that serves the queue of the task has no seat for the mode of the task. |
 | `VALUE_OVER_REGISTERED_LIMIT` | The stored input is larger than the limit that the cluster registered. |

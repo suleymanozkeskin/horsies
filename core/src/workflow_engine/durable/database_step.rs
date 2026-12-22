@@ -1606,6 +1606,7 @@ fn classify_outbox_failure(error: OutboxError) -> BodyEnd {
         | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
         | OutboxError::AppOutboxTableMissing
         | OutboxError::AppOutboxSchemaOld { .. }
+        | OutboxError::OutboxOfAnotherInstallation { .. }
         | OutboxError::CallOfAnotherDatabase { .. }
         | OutboxError::CallStorageMismatch { .. }
         | OutboxError::MalformedPayload { .. }

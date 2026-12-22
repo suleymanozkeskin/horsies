@@ -21,6 +21,7 @@ use tokio::net::TcpStream;
 
 use super::metrics_scrape::{free_port, get};
 use super::serve_tests::{send_owed_notices, RunningWorker, ANSWER};
+use super::test_child::{core_test_child_command, hold_the_later_boots, recorded_child_pids};
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
     BOOT_WAIT, END_WAIT, TASK_NAME,
@@ -113,6 +114,41 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     pool.close();
 
     let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// The start of a worker can take minutes. A liveness probe that got no answer
+/// would kill the worker, so the endpoint answers before the children are up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_probes_answer_while_the_children_of_the_worker_start() {
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    hold_the_later_boots(pid_directory.path());
+    let command = core_test_child_command(pid_directory.path());
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    until("the first child boots", BOOT_WAIT, || async {
+        !recorded_child_pids(pid_directory.path()).is_empty()
+    })
+    .await;
+
+    let (head, body) = get(port, "/livez").await;
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert_eq!(body, "live: the worker starts\n");
+    let (head, body) = get(port, "/readyz").await;
+    assert!(head.starts_with("http/1.1 503 "), "{head}");
+    assert_eq!(body, "not ready: the worker starts\n");
+    let (head, text) = get(port, "/metrics").await;
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert!(text.contains("horsies_worker_info{"), "{text}");
+
+    worker.request_stop();
+    let _ended = worker.end_by_itself().await;
+    let refused = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+    assert!(refused.is_err(), "the endpoint ended with the worker");
     database.drop().await;
 }
 

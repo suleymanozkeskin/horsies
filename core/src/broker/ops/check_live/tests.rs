@@ -700,6 +700,46 @@ fn polling() -> RelayWake {
     }
 }
 
+/// An outbox table that another horsies installation owns is a problem of its
+/// own: the workers of this app would not relay its calls.
+#[tokio::test]
+async fn check_live_reports_an_outbox_of_another_installation() {
+    let harness = GraphTestHarness::default_harness().await;
+    let app = TestDatabase::create_empty().await;
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let connection = separate_connection("orders", app.url(), polling());
+    ensure_app_outbox_schema(&connection.pool, &connection.outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let _owned = crate::test_support::connect(app.url())
+        .await
+        .execute(
+            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+             VALUES (gen_random_uuid())",
+            &[],
+        )
+        .await
+        .expect("another installation owns the outbox");
+    let of_another = run(
+        &harness,
+        &request,
+        &config,
+        None,
+        std::slice::from_ref(&connection),
+    )
+    .await;
+    assert!(
+        matches!(
+            of_another.as_slice(),
+            [LiveFinding::AppOutboxOfAnotherInstallation { .. }]
+        ),
+        "{of_another:?}"
+    );
+    connection.pool.close();
+    app.drop().await;
+}
+
 #[tokio::test]
 async fn check_live_separate_db_outbox_schema() {
     let harness = GraphTestHarness::default_harness().await;

@@ -65,7 +65,7 @@ use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
 use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
-use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
+use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
@@ -79,7 +79,8 @@ use crate::host::DurableBody;
 use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -526,6 +527,21 @@ pub(super) async fn run_wake_up_turn(
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
 ) -> TurnEnd {
+    let wake_up_code = match wake_up_code_of(
+        code,
+        &frame.workflow_name,
+        frame.workflow_version,
+        frame.form,
+    ) {
+        Ok(found) => found,
+        Err(CodeMissing) => {
+            return TurnEnd::Report(ChildFrame::WakeUpCodeMissing(WakeUpCodeMissingFrame {
+                dispatch: seat.dispatch(),
+                workflow_run_id: frame.workflow_run_id,
+                claim_generation: frame.claim_generation,
+            }));
+        }
+    };
     let hosted = hosted_of(&frame, seat, hosting);
     let max_steps_per_segment = frame.max_steps_per_segment;
     let last = LastTransaction::default();
@@ -536,12 +552,7 @@ pub(super) async fn run_wake_up_turn(
     let turn = WakeUpTurn {
         core: Arc::clone(core),
         begun: begun_of(&frame),
-        code: wake_up_code_of(
-            code,
-            &frame.workflow_name,
-            frame.workflow_version,
-            frame.form,
-        ),
+        code: wake_up_code,
         max_steps_per_segment,
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,

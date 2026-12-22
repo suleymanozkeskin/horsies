@@ -111,7 +111,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
   The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
-  The retry waits until a worker has an isolated group.
+  A worker with no isolated group starts one isolated child for the retry, in the place of one shared seat.
 
 ## Retry
 

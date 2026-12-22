@@ -208,7 +208,7 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 153);
+    assert_eq!(all.len(), 155);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 86);
     assert_eq!(count(CheckOrigin::Client), 36);
@@ -221,7 +221,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 153);
+    assert_eq!(wire.len(), 155);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {

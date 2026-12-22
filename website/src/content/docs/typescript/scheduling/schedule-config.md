@@ -374,9 +374,9 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 
 - `fireTime` must be a fire time of the pattern in the time zone of the schedule. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
-- A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (the day of the fire time is over and closed), and `TRANSIENT_ERROR` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (retention deletes the day of the fire time, or deleted it), and `TRANSIENT_ERROR` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
-- A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it. A scheduled fire of a day that is over and closed is refused with `ID_RANGE_CLOSED`. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up).
+- A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it. A scheduled fire of a day that is over opens the day again. When retention deletes that day, or deleted it, the fire is refused with `ID_RANGE_CLOSED`. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up).
 
 ## Closed Codes
 
@@ -398,4 +398,4 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
-| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. The fire row is recorded and the schedule advances. |

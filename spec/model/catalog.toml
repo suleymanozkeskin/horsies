@@ -56,6 +56,7 @@ CheckProblemCode = [
   { add = "RETRY_ON_UNHANDLED_MAYBE_OUTCOME", source = "a retry policy that names UNHANDLED_MAYBE_OUTCOME is refused at create, because the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice; clients = python, typescript, rust" },
   { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
   { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
+  { add = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", source = "the worker config sets database_step_connections to 0 for a shared group, and a workflow version of the mode of the group lists a database step task; reachable from `create` in every client" },
   { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
   { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },
   { add = "DURATION_NOT_WHOLE_SECONDS", source = "the interval of a schedule is a whole number of seconds (the sibling of DURATION_NOT_WHOLE_MICROSECONDS)" },
@@ -145,6 +146,7 @@ members = [
   "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "SESSION_URL_KEEPS_NO_SESSION_STATE",
   "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_DATA_CORRUPTED",
   "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+  "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
   "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID",
   "DATABASE_TABLE_MISSING",
   "DATABASE_COLUMN_MISSING",
@@ -312,7 +314,8 @@ members = [
   "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
   "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED",
   "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
-  "APP_DATABASE_OUTBOX_SCHEMA_OLD", "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
+  "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
+  "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
   "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS", "WAITING_WORK_ON_UNSERVED_ROUTE", "WORKERS_DISAGREE_ON_CLUSTER_SETTINGS",
   "RUN_LIMIT_DEFINITION_CONFLICT", "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL", "TASK_RUN_LIMIT_CONFLICT",
   "SCHEDULE_NAME_OWNED_BY_DATA", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
@@ -321,7 +324,8 @@ members = [
   "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_UNREADABLE",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
-  "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", "TIME_ZONE_UNKNOWN",
+  "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
+  "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
   "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
@@ -507,7 +511,7 @@ codes = ["APP_DATABASE_READ_REFUSED"]
 [family.d_app_outbox]
 catalog = "DeployCode"
 source = "core/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
-codes = ["APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD"]
+codes = ["APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
 
 [family.d_schedule]
 catalog = "DeployCode"
@@ -1434,6 +1438,7 @@ REFERENCED_TASK_REMOVED = "Keep the task in this build until no open run referen
 BUILDER_WITH_PENDING_CHILD_CHANGED = "Keep the graph shape until the runs with pending children end, or make the change a new version."
 APP_DATABASE_OUTBOX_MISSING = "Install the outbox table: call `ops.install_outbox` with the name of this app database."
 APP_DATABASE_OUTBOX_SCHEMA_OLD = "Drain the outbox, drop the old table and call `ops.install_outbox` again."
+APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = "Give this app a schema of its own for the outbox in this app database, and call `ops.install_outbox` again."
 CONNECTIONS_ABOVE_SERVER_LIMIT = "Lower the pool sizes of the worker profile, or raise `max_connections` of the server."
 WORKERS_DISAGREE_ON_TASK_MODE = "Deploy one execution mode for the task on every worker: finish the rollout."
 WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "Deploy the same queue and options for the task on every worker."
@@ -1459,6 +1464,7 @@ OUTCOME_DISCARDED_WITHOUT_IGNORE = "Handle the outcome, or discard it on purpose
 DECLARED_ERROR_IS_FINAL = "Remove `@final` from the declared error class."
 CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "Remove the cancel grace: a thread seat cannot be cancelled."
 WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
+WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
 TIME_ZONE_UNKNOWN = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."
 CRON_EXPRESSION_MALFORMED = "Correct the cron expression; the detail names the term that is wrong."
 DURATION_NOT_WHOLE_SECONDS = "Give the duration as a whole number of seconds."

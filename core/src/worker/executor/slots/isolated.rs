@@ -77,7 +77,9 @@ use tokio::time::Instant;
 
 use super::attempt_begin::AttemptBegin;
 use super::board::{KilledChild, PoolBoard, SlotPhase};
-use super::booting::{boot_child, lost_after_kill, BootSlot, Booted};
+use super::booting::{
+    boot_child_releasing_waiting, lost_after_kill, AfterFailedBoot, BootSlot, Booted,
+};
 use super::child_exit::{ChildExitReport, LossTrigger, SlotOccupant};
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
@@ -87,9 +89,11 @@ use super::dispatch::{
     AttemptEnd, AttemptLog, BodyReturn, CancelEnd, CancelledEnd, NotRunCause, ReportedEnd,
     RetryPlacement, SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
+use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::isolated_wake_up::serve_wake_up;
+use super::on_demand::SlotWithoutChild;
 use super::pool::{
-    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, MemoryLimit, PoolShared,
+    run_frame_of, Answer, AttemptWork, BusySlot, ChildHistory, ChildStart, MemoryLimit, PoolShared,
     QueuedOccupant, QueuedRun, SlotHeldChild, Taken, TaskLimit,
 };
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
@@ -505,10 +509,21 @@ impl CancelBound {
 /// [`SLOT_DEFECT_LIMIT`]: super::defects::SLOT_DEFECT_LIMIT
 pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
     let mut defects = SlotDefects::default();
+    let mut idle_deaths = IdleDeaths::default();
     loop {
+        match wait_until_a_child_is_needed(&shared, index).await {
+            ChildNeed::Needed => {}
+            ChildNeed::PoolEnded => return,
+        }
         let mut child = GenerationChild::NotBooted;
-        let served =
-            CatchPanic::new(boot_and_serve(&shared, index, &mut defects, &mut child)).await;
+        let served = CatchPanic::new(boot_and_serve(
+            &shared,
+            index,
+            &mut defects,
+            &mut idle_deaths,
+            &mut child,
+        ))
+        .await;
         let (defect, leave) = match served {
             Ok(Served::PoolEnded) => return,
             Ok(Served::Generation(GenerationEnd::Ended(leave))) => (None, leave),
@@ -538,6 +553,62 @@ pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
                 shared.board.set(index, SlotPhase::Booting);
             }
         }
+        match idle_deaths.before_next_boot(&shared.board, index).await {
+            AfterFailedBoot::BootAgain => {}
+            AfterFailedBoot::PoolFailed => return,
+        }
+    }
+}
+
+/// Whether a slot is to boot a child.
+enum ChildNeed {
+    Needed,
+    /// The pools stop or failed.
+    PoolEnded,
+}
+
+/// Returns when slot `index` is to boot a child: at once for a slot that
+/// always has one; for the slot of the on-demand child, while work waits for
+/// it ([`OnDemandSeat`](super::on_demand::OnDemandSeat)).
+async fn wait_until_a_child_is_needed(shared: &PoolShared, index: usize) -> ChildNeed {
+    let seat = match &shared.child_start {
+        ChildStart::AtOnce => return ChildNeed::Needed,
+        ChildStart::OnDemand(seat) => seat,
+    };
+    loop {
+        if shared.board.not_serving() {
+            return ChildNeed::PoolEnded;
+        }
+        match seat.slot_without_child(shared.waiting()) {
+            SlotWithoutChild::BootsAChild => {
+                shared.board.set(index, SlotPhase::Booting);
+                return ChildNeed::Needed;
+            }
+            SlotWithoutChild::StaysEmpty => shared.board.set(index, SlotPhase::NoChildNeeded),
+        }
+        tokio::select! {
+            () = seat.changed() => {}
+            () = shared.queued.notified() => {}
+            () = shared.board.stop.cancelled() => {}
+            () = shared.board.failed.cancelled() => {}
+        }
+    }
+}
+
+/// Whether the idle child of the slot ends because no work waits for it.
+fn no_work_waits(start: &ChildStart) -> bool {
+    match start {
+        ChildStart::AtOnce => false,
+        ChildStart::OnDemand(seat) => seat.idle_child_ends(),
+    }
+}
+
+/// Waits for a change of the demand for the child of the slot; a slot that
+/// always has a child waits for ever.
+async fn demand_changed(start: &ChildStart) {
+    match start {
+        ChildStart::AtOnce => std::future::pending().await,
+        ChildStart::OnDemand(seat) => seat.changed().await,
     }
 }
 
@@ -547,6 +618,7 @@ async fn boot_and_serve(
     shared: &Arc<PoolShared>,
     index: usize,
     defects: &mut SlotDefects,
+    idle_deaths: &mut IdleDeaths,
     child: &mut GenerationChild,
 ) -> Served {
     let boot = BootSlot {
@@ -560,10 +632,10 @@ async fn boot_and_serve(
         cpus: &shared.config.child_cpus,
         kill_wait: shared.config.kill_wait,
     };
-    match boot_child(&boot).await {
+    match boot_child_releasing_waiting(&boot, || shared.release_waiting()).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
-            Served::Generation(serve_generation(shared, index, channel, defects).await)
+            Served::Generation(serve_generation(shared, index, channel, defects, idle_deaths).await)
         }
         Booted::PoolStopped | Booted::PoolFailed => Served::PoolEnded,
     }
@@ -594,6 +666,9 @@ enum IdleEnd {
     /// A waiting task needs a fresh child, no slot boots one for it yet,
     /// and this child ran a task: the slot retires it and boots a fresh one.
     FreshChildAsked,
+    /// No work waits for the on-demand child: the slot has no child until work
+    /// waits again.
+    NoWorkWaits,
 }
 
 /// What the wait for work gave.
@@ -677,6 +752,7 @@ async fn serve_generation(
     index: usize,
     mut channel: ChildChannel,
     defects: &mut SlotDefects,
+    idle_deaths: &mut IdleDeaths,
 ) -> GenerationEnd {
     let mut tasks_done: u64 = 0;
     let mut notice = ReadyNotice::AtFirstWait;
@@ -690,6 +766,7 @@ async fn serve_generation(
             NextRun::NoRun(idle) => break (ChildLeaves::Idle(idle), LeavingTask::NoTask),
         };
         notice = ReadyNotice::Quiet;
+        *idle_deaths = IdleDeaths::default();
         let pid = channel.pid();
         shared.board.set(index, SlotPhase::Serving { pid, runs: 1 });
         tasks_done = tasks_done.saturating_add(1);
@@ -763,6 +840,11 @@ async fn serve_generation(
     let pid = channel.pid();
     let exit = channel.exit_watch();
     let leave = leave_slot(channel, leaves).await;
+    let life = match tasks_done {
+        0 => ChildLife::TookNothing,
+        _ => ChildLife::TookWork,
+    };
+    idle_deaths.child_left(life, leave, exit.borrow().exit_seen());
     release_after_exit(&shared.board, index, pid, leaving, exit);
     GenerationEnd::Ended(leave)
 }
@@ -848,7 +930,10 @@ async fn leave_slot(mut channel: ChildChannel, leaves: ChildLeaves) -> ChildLeav
                 }
                 (IdleEnd::ChildEnded, true)
                 | (
-                    IdleEnd::PoolNotServing | IdleEnd::ExitWatchClosed | IdleEnd::FreshChildAsked,
+                    IdleEnd::PoolNotServing
+                    | IdleEnd::ExitWatchClosed
+                    | IdleEnd::FreshChildAsked
+                    | IdleEnd::NoWorkWaits,
                     _,
                 ) => exited,
             };
@@ -883,6 +968,7 @@ fn idle_leave(idle: IdleEnd, exited: bool, exit: ChildExit) -> ChildLeave {
         (IdleEnd::PoolNotServing, _, _) => ChildLeave::AtPoolStop,
         (IdleEnd::ExitWatchClosed, _, _) => ChildLeave::For(ReplaceReason::SpawnerStopped),
         (IdleEnd::FreshChildAsked, _, _) => ChildLeave::For(ReplaceReason::FreshChild),
+        (IdleEnd::NoWorkWaits, _, _) => ChildLeave::NoWorkWaits,
         (IdleEnd::ChildEnded, EndWithoutTask::CoreStopped, _) => {
             ChildLeave::For(ReplaceReason::CoreStopped)
         }
@@ -949,6 +1035,9 @@ async fn next_run(
         match idle.take(history) {
             Taken::Run(run, busy) => return NextRun::Run(run, busy),
             Taken::NeedsFreshChild => return NextRun::NoRun(IdleEnd::FreshChildAsked),
+            Taken::Nothing if no_work_waits(&shared.child_start) => {
+                return NextRun::NoRun(IdleEnd::NoWorkWaits);
+            }
             Taken::Nothing => {}
         }
         match notice {
@@ -960,6 +1049,7 @@ async fn next_run(
         }
         tokio::select! {
             () = shared.queued.notified() => {}
+            () = demand_changed(&shared.child_start) => {}
             () = shared.board.stop.cancelled() => {}
             () = shared.board.failed.cancelled() => {}
             changed = exit.changed() => {
@@ -1822,6 +1912,7 @@ async fn end_after_stop(
                     | ChildFrame::NoticeEvents(_)
                     | ChildFrame::WakeUpEnded(_)
                     | ChildFrame::WakeUpEndNotWritten(_)
+                    | ChildFrame::WakeUpCodeMissing(_)
                     | ChildFrame::WakeUpStuck(_)
                     | ChildFrame::AttemptCall(_),
                 )

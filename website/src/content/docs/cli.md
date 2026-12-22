@@ -82,7 +82,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 
 | Code | Meaning |
 |------|---------|
-| 71 | The parent worker is gone. |
+| 71 | The parent worker is gone, or a body closed the socket of its child process to the worker. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |

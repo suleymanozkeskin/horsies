@@ -41,7 +41,7 @@ The rest of the page names the Python forms. The code examples are Python.
 
 ## Seats
 
-The seats of a mode are `count * seats_per_process` of its group. An isolated child has one seat. A worker claims only into free seats of the mode of a run. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
+The seats of a mode are `count * seats_per_process` of its group. An isolated child has one seat. A worker claims only into free seats of the mode of a run. A run keeps its seat until it ends, also when its child process takes no new run any more (a recycle, or a stuck neighbour) and a new child process runs beside it. A worker with no isolated group can start one isolated child for work that must run alone; that child takes the place of one shared seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
 
 `Worker(prefetch_buffer=n)` lets a worker claim `n` attempts ahead of its free seats. The default is no prefetch. A prefetch buffer and `Cluster.cluster_cap` exclude each other: `AsyncHorsies.create` and `horsies check` refuse the pair with `CLUSTER_CAP_WITH_PREFETCH`.
 

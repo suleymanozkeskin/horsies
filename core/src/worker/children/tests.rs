@@ -66,6 +66,7 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(&WorkerLivenessTiming::default()),
+        wait_without_child: WaitWithoutChild::of(&WorkerLivenessTiming::default()),
     }
 }
 

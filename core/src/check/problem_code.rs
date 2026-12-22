@@ -512,6 +512,11 @@ pub enum CheckProblemCode {
         remedy = "Drain the outbox, drop the old table and call `ops.install_outbox` again."
     )]
     AppDatabaseOutboxSchemaOld,
+    /// The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`.
+    #[code_catalog(
+        remedy = "Give this app a schema of its own for the outbox in this app database, and call `ops.install_outbox` again."
+    )]
+    AppDatabaseOutboxOfAnotherInstallation,
     /// The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`.
     #[code_catalog(
         remedy = "Lower the pool sizes of the worker profile, or raise `max_connections` of the server."
@@ -621,6 +626,11 @@ pub enum CheckProblemCode {
         remedy = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
     )]
     WorkerHasNoSeatForTaskMode,
+    /// The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one.
+    #[code_catalog(
+        remedy = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
+    )]
+    WorkerHasNoDatabaseStepConnections,
     /// The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it).
     #[code_catalog(
         remedy = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."

@@ -311,6 +311,7 @@ fn run_of(frame: &ChildFrame) -> Option<FrameRun> {
         ChildFrame::WakeUpEndNotWritten(not_written) => {
             not_written.dispatch.map(FrameRun::Dispatch)
         }
+        ChildFrame::WakeUpCodeMissing(missing) => missing.dispatch.map(FrameRun::Dispatch),
         ChildFrame::WakeUpStuck(stuck) => stuck.dispatch.map(FrameRun::Dispatch),
         ChildFrame::Result(result) => Some(FrameRun::Task(result.task_id)),
         ChildFrame::BodyReturned(returned) => Some(FrameRun::Task(returned.task_id)),
@@ -376,6 +377,7 @@ pub(super) fn enqueue(
         | ChildFrame::NoticeEvents(_)
         | ChildFrame::WakeUpEnded(_)
         | ChildFrame::WakeUpEndNotWritten(_)
+        | ChildFrame::WakeUpCodeMissing(_)
         | ChildFrame::WakeUpStuck(_)
         | ChildFrame::AttemptCall(_) => return push_within_bound(frames, frame, bound),
     };
@@ -526,6 +528,7 @@ async fn read_frames(
                 | ChildFrame::HandlerStats(_)
                 | ChildFrame::WakeUpEnded(_)
                 | ChildFrame::WakeUpEndNotWritten(_)
+                | ChildFrame::WakeUpCodeMissing(_)
                 | ChildFrame::WakeUpStuck(_)) => other,
             };
             let enqueued = {
@@ -1288,11 +1291,7 @@ impl ChildChannel {
     }
 
     fn current_exit(&self) -> ChildExit {
-        match *self.exit.borrow() {
-            ExitState::Running => ChildExit::ExitUnknown,
-            ExitState::Reaped(reaped) => ChildExit::Reaped(reaped),
-            ExitState::ReapedElsewhere => ChildExit::ReapedElsewhere,
-        }
+        self.exit.borrow().exit_seen()
     }
 
     fn lost(&self, cause: LossCause, exit: ChildExit) -> ChildLost {

@@ -24,11 +24,15 @@ pub enum CrashPoint {
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
+    /// The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay.
     ChildProcessDiesInBody,
     BeforeEndCommit,
     AfterEndCommit,
     AfterWakeUpClaimCommit,
     AfterWakeUpBeginCommit,
+    /// The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+    /// crash limit, and the worker lives on.
+    ChildProcessDiesInWakeUp,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.

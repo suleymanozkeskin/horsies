@@ -17,6 +17,9 @@
 //!   [`CLAIM_POLL_INTERVAL`], the safety poll of a lost notice. After a claim
 //!   wake it takes at most [`DOORBELLS_TAKEN_PER_WAKE`] more pending wakes,
 //!   which the next claim turn answers too.
+//! - The isolated child on demand, on a worker with shared children only: the
+//!   claim step first looks at the isolated routes when a look is due
+//!   ([`look_for_isolated_work`]).
 //! - Linger preemption: after the claims, each budget whose pool holds
 //!   attempts past its free seats, and each budget with no free seat whose
 //!   task route doorbell rang, or whose attempt became due, since the last
@@ -88,6 +91,7 @@ use super::notices::{
     relay_held_commands_at_notices, wake_waiting_runs_at_notices, HeldCommandRelayEnd,
     ServingNotices, WaitingRunNotices,
 };
+use super::on_demand::look_for_isolated_work;
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
@@ -225,8 +229,6 @@ pub(super) async fn serve_until_stopped(
         ahead: &ahead,
         deaths: &deaths,
     };
-    let endpoint = booted.serving.telemetry.endpoint.clone();
-    let endpoint_thread = endpoint.start();
     let snapshots = snapshot_loop_of(&booted, &shared);
     open_probes(&booted.serving, &booted.beats);
     let (children, services) = run_services(&mut booted, &shared, snapshots, stop, fault).await;
@@ -249,7 +251,6 @@ pub(super) async fn serve_until_stopped(
         own_stop,
     )
     .await;
-    endpoint_thread.stop().await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
     match (schema_stop, children, death) {
@@ -710,10 +711,20 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
         }
     }
     let mut rest = StepRest::default();
+    look_for_isolated_work(
+        &serving.coordinator,
+        &serving.children,
+        &serving.queue_names,
+        &mut rest,
+    )
+    .await;
     let free = serving.children.free_capacity();
     let begun = claim_wake_ups(serving, free, &mut rest, stop).await;
     let begun_ahead = begin_claimed_ahead(serving, stop).await;
     let dispatched = claim_tasks(serving, &mut rest, stop).await;
+    if let (Some(on_demand), 1..) = (serving.children.on_demand(), free.isolated) {
+        on_demand.seat().offered();
+    }
     preempt_lingering_wake_ups(serving, free, rung).await;
     rest.after_claiming(begun.saturating_add(begun_ahead).saturating_add(dispatched))
 }
@@ -722,7 +733,8 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
 /// free seats of that budget that no waiting attempt of the worker takes
 /// ([`ClaimedAhead::waiting_of`]), over the routes of the modes that the
 /// budget serves; then, when the claim-ahead room is not zero, one turn over
-/// every served mode of at most that room. Each claimed attempt that a free
+/// the modes that are claimed ahead ([`ClaimPlan::claimed_ahead_classes`]) of at
+/// most that room. Each claimed attempt that a free
 /// seat of its mode takes is begun and dispatched; the others are kept claimed
 /// ([`ClaimedAhead`]). Returns how many it dispatched or kept, and notes in
 /// `rest` what its turns left. A failed turn is logged; the next step claims
@@ -743,23 +755,35 @@ async fn claim_tasks(serving: &Serving, rest: &mut StepRest, stop: &Cancellation
         let begin_room = begin_room_of(free, serving.claim_plan);
         let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
         rest.note_attempts_of(budget, turn.left);
-        free = free.less(budget, turn.seats_taken);
+        free = free_after_turn(serving.claim_plan, free, budget, turn.seats_taken);
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
     if let Some(room) = NonZeroUsize::new(ahead_room(serving)) {
         let begin_room = begin_room_of(free, serving.claim_plan);
-        let turn = claim_turn(
-            serving,
-            stop,
-            ClaimedModes::EveryServedMode,
-            room,
-            begin_room,
-        )
-        .await;
+        let modes = serving.claim_plan.claimed_ahead_classes();
+        let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
         rest.note(turn.left);
         dispatched = dispatched.saturating_add(turn.dispatched);
     }
     dispatched
+}
+
+/// The free places `free` after a turn of `budget` took `taken` of them. The
+/// one place of an isolated child that starts on demand is a shared seat too.
+/// Pure.
+fn free_after_turn(
+    plan: ClaimPlan,
+    free: FreeCapacity,
+    budget: ExecutionMode,
+    taken: usize,
+) -> FreeCapacity {
+    let left = free.less(budget, taken);
+    match (plan.starts_isolated_on_demand(), budget, taken) {
+        (true, ExecutionMode::Isolated, 1..) => left.less_one_shared_seat(),
+        (true, ExecutionMode::Isolated, 0)
+        | (true, ExecutionMode::SharedAsync | ExecutionMode::SharedThread, _)
+        | (false, _, _) => left,
+    }
 }
 
 /// What one task claim turn did.
@@ -899,17 +923,23 @@ async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usi
 /// claim turn.
 async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung: &RungBudgets) {
     for budget in serving.claim_plan.budgets() {
+        let holders = seat_holders(serving.claim_plan, budget);
         let waiting_past_free = serving
             .children
             .waiting_past_free_of(budget)
-            .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan));
+            .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan))
+            .saturating_add(waiting_for_the_place_of_a_seat(&serving.children, budget));
         let open_seats = open_seats(free, budget);
         let doorbell = match rung.rang(budget) {
             true => Doorbell::Rang,
             false => Doorbell::Quiet,
         };
         let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
-            (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
+            (0, 0, Doorbell::Rang)
+                if holders
+                    .iter()
+                    .any(|holder| serving.live_wake_ups.has_of(*holder)) =>
+            {
                 let modes = serving.claim_plan.served_by(budget);
                 match serving
                     .coordinator
@@ -941,9 +971,35 @@ async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung:
         };
         match demand.needs_a_seat() {
             NeedsASeat::Yes => {
-                let _signalled: usize = serving.live_wake_ups.preempt_lingering_of(budget);
+                for holder in holders {
+                    let _signalled: usize = serving.live_wake_ups.preempt_lingering_of(holder);
+                }
             }
             NeedsASeat::No => {}
+        }
+    }
+}
+
+/// The budgets whose lingering wake-ups can hold a seat that `budget` needs:
+/// itself, and with an isolated child that starts on demand each other one too,
+/// because that child takes the place of a shared seat. Pure.
+fn seat_holders(plan: ClaimPlan, budget: ExecutionMode) -> Vec<ExecutionMode> {
+    match (plan.starts_isolated_on_demand(), budget) {
+        (false, _) => vec![budget],
+        (true, ExecutionMode::Isolated) => plan.budgets(),
+        (true, ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => {
+            vec![budget, ExecutionMode::Isolated]
+        }
+    }
+}
+
+/// The isolated work of `budget` that waits for a shared seat to get free, on a
+/// worker whose isolated child starts on demand.
+fn waiting_for_the_place_of_a_seat(children: &WorkerChildren, budget: ExecutionMode) -> u32 {
+    match (budget, children.on_demand()) {
+        (ExecutionMode::Isolated, Some(on_demand)) if on_demand.seat().waits_for_seat() => 1,
+        (ExecutionMode::Isolated | ExecutionMode::SharedAsync | ExecutionMode::SharedThread, _) => {
+            0
         }
     }
 }
@@ -1046,9 +1102,11 @@ async fn claim_wake_ups(
         reconcile_claimed_wake_ups_after_failed_claim(serving).await;
     }
     let mut begun = 0_usize;
+    let mut free = free;
     for budget in serving.claim_plan.budgets() {
         let turn = claim_wake_ups_of(serving, dispatch, budget, free, stop).await;
         rest.note(turn.left);
+        free = free_after_turn(serving.claim_plan, free, budget, turn.begun);
         begun = begun.saturating_add(turn.begun);
     }
     begun

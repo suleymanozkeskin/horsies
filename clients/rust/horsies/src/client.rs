@@ -276,11 +276,11 @@ pub struct SharedProcessSpec {
 }
 
 /// The shared child processes of a worker with async seats (`async fn` bodies). Defaults:
-/// `database_step_connections` 0; no recycle.
+/// `database_step_connections` from the definitions; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedAsyncProcesses {
     pub(crate) spec: SharedProcessSpec,
-    pub(crate) database_step_connections: u32,
+    pub(crate) database_step_connections: Option<u32>,
     pub(crate) recycle_after_count: Option<u32>,
     pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
@@ -289,13 +289,16 @@ impl SharedAsyncProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
         SharedAsyncProcesses {
             spec,
-            database_step_connections: 0,
+            database_step_connections: None,
             recycle_after_count: None,
             recycle_above_memory_bytes: None,
         }
     }
+    /// Connections of each child process for database steps. Not set: as many as the pool of the wake-ups has, when a
+    /// workflow of the mode of the group runs a database step. 0 disables database steps: the check refuses such a
+    /// workflow.
     pub fn database_step_connections(mut self, per_process: u32) -> SharedAsyncProcesses {
-        self.database_step_connections = per_process;
+        self.database_step_connections = Some(per_process);
         self
     }
     pub fn recycle_after_count(mut self, attempts: u32) -> SharedAsyncProcesses {
@@ -309,11 +312,11 @@ impl SharedAsyncProcesses {
 }
 
 /// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
-/// `database_step_connections` 0; no recycle.
+/// `database_step_connections` from the definitions; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedThreadProcesses {
     pub(crate) spec: SharedProcessSpec,
-    pub(crate) database_step_connections: u32,
+    pub(crate) database_step_connections: Option<u32>,
     pub(crate) recycle_after_count: Option<u32>,
     pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
@@ -322,13 +325,16 @@ impl SharedThreadProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
         SharedThreadProcesses {
             spec,
-            database_step_connections: 0,
+            database_step_connections: None,
             recycle_after_count: None,
             recycle_above_memory_bytes: None,
         }
     }
+    /// Connections of each child process for database steps. Not set: as many as the pool of the wake-ups has, when a
+    /// workflow of the mode of the group runs a database step. 0 disables database steps: the check refuses such a
+    /// workflow.
     pub fn database_step_connections(mut self, per_process: u32) -> SharedThreadProcesses {
-        self.database_step_connections = per_process;
+        self.database_step_connections = Some(per_process);
         self
     }
     pub fn recycle_after_count(mut self, attempts: u32) -> SharedThreadProcesses {
@@ -820,6 +826,7 @@ pub enum CheckProblemCode {
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     ConnectionsAboveServerLimit,
     WorkersDisagreeOnTaskMode,
     WorkersDisagreeOnTaskQueueOrOptions,
@@ -855,6 +862,7 @@ pub enum CheckProblemCode {
     /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
+    WorkerHasNoDatabaseStepConnections,
     /// The time zone of a schedule is not an IANA time zone name in its exact form.
     TimeZoneUnknown,
     /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
@@ -2179,7 +2187,8 @@ impl Client {
         )
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
+    /// attempts go on.
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
@@ -2586,7 +2595,8 @@ impl Client {
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
-    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`. Keep the future until it ends: a drop of it
+    /// gives the worker no drain. To stop the worker, send the process a stop signal or drain the worker.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         crate::calls::serve(self).await
     }

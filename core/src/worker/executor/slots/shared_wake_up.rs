@@ -46,7 +46,8 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::executor::protocol::{
     ChildAfterFrame, DispatchNumber, ParentFrame, ProcessId, RssReading, WakeUpCancelCause,
-    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpStuckFrame,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame,
+    WakeUpStuckFrame,
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
 
@@ -130,6 +131,7 @@ pub(super) struct WakeUpOutOfTurn {
 pub(super) enum WakeUpReport {
     Ended(WakeUpEndedFrame),
     EndNotWritten(WakeUpEndNotWrittenFrame),
+    CodeMissing(WakeUpCodeMissingFrame),
     Stuck(WakeUpStuckFrame),
 }
 
@@ -147,6 +149,11 @@ impl WakeUpReport {
                 WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
                 frame.dispatch,
                 "wake_up_end_not_written",
+            ),
+            Self::CodeMissing(frame) => (
+                WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
+                frame.dispatch,
+                "wake_up_code_missing",
             ),
             Self::Stuck(frame) => (
                 WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation),
@@ -313,6 +320,13 @@ impl SeatWakeUps {
                 self.wake_ups
                     .swap_remove(at)
                     .finish(WakeUpEnd::EndNotWritten(not_written));
+                Ok(WakeUpStep::Ended {
+                    rss: RssReading::Unreadable,
+                    child: ChildAfterFrame::ServesOn,
+                })
+            }
+            WakeUpReport::CodeMissing(_) => {
+                self.wake_ups.swap_remove(at).finish(WakeUpEnd::CodeMissing);
                 Ok(WakeUpStep::Ended {
                     rss: RssReading::Unreadable,
                     child: ChildAfterFrame::ServesOn,

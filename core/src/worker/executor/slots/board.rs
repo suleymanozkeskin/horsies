@@ -3,7 +3,8 @@
 //! children, the pool failure, and the stop.
 //!
 //! Slots are numbered across kinds, as in Python: the isolated slots first,
-//! then the shared async slots, then the shared thread slots. "Another
+//! then the shared async slots, then the shared thread slots, then the slot of
+//! the isolated child that starts on demand ([`super::on_demand`]). "Another
 //! child serves" and "every other slot is down" look at all of them.
 //!
 //! Each slot has the phase of the child that it serves. A shared slot also
@@ -15,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use std::num::NonZeroU32;
@@ -48,6 +50,8 @@ pub struct DownState {
 /// sections 8.2 and 8.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotPhase {
+    /// The slot of the on-demand child has no process: no work waits for it.
+    NoChildNeeded,
     Booting,
     /// A child serves with `runs` occupants: an isolated child idle (0) or
     /// busy (1), a shared child open.
@@ -72,7 +76,7 @@ impl SlotPhase {
             Self::Serving { .. } => SlotService::InService,
             Self::Closing { runs, .. } => SlotService::Closing { runs: *runs },
             Self::Retiring => SlotService::Retiring,
-            Self::Down(_) => SlotService::Down,
+            Self::Down(_) | Self::NoChildNeeded => SlotService::Down,
         }
     }
 }
@@ -346,7 +350,10 @@ impl SlotChildren {
 fn child_of(phase: &SlotPhase) -> Option<ProcessId> {
     match phase {
         SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(*pid),
-        SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
     }
 }
 
@@ -395,10 +402,10 @@ impl Slots {
             return false;
         }
         let any_booted = self.slots.iter().any(|slot| slot.booted == BootedOnce::Yes);
-        let every_slot_booted_or_down = self
-            .slots
-            .iter()
-            .all(|slot| matches!(slot.phase, SlotPhase::Down(_)) || slot.booted == BootedOnce::Yes);
+        let every_slot_booted_or_down = self.slots.iter().all(|slot| {
+            matches!(slot.phase, SlotPhase::Down(_) | SlotPhase::NoChildNeeded)
+                || slot.booted == BootedOnce::Yes
+        });
         match any_booted && every_slot_booted_or_down {
             true => {
                 self.first_generation = FirstGeneration::In;
@@ -407,6 +414,13 @@ impl Slots {
             false => false,
         }
     }
+}
+
+/// Whether the board has the slot of an isolated child that starts on demand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDemandSlot {
+    NoSlot,
+    LastSlot,
 }
 
 /// The children of each kind that a worker runs.
@@ -422,6 +436,7 @@ pub struct ChildLayout {
 pub struct PoolBoard {
     slots: Mutex<Slots>,
     layout: ChildLayout,
+    on_demand: OnDemandSlot,
     /// Cancelled at the stop: no new task, booting children are ended.
     pub(super) stop: CancellationToken,
     /// Cancelled when the pools fail: every slot stops taking tasks.
@@ -444,6 +459,32 @@ pub struct PoolBoard {
     attempts: AttemptRoute,
     /// The occupants of the lost children whose exit is not seen.
     unseen_exits: UnseenExits,
+    /// How long begun work waits in a pool with no serving child.
+    wait_without_child: WaitWithoutChild,
+}
+
+/// How long the begun work of a pool waits for a child while no child of the pool
+/// serves. After it, the work goes back to the queue, where a worker with a child
+/// takes it: one death span, the time after which the work of a dead worker goes
+/// back too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitWithoutChild(Duration);
+
+impl WaitWithoutChild {
+    /// The death span of `timing`. Pure.
+    pub fn of(timing: &WorkerLivenessTiming) -> Self {
+        Self(timing.death_span())
+    }
+
+    /// The wait `wait`, for a test that waits for it.
+    #[cfg(test)]
+    pub(super) const fn for_tests(wait: Duration) -> Self {
+        Self(wait)
+    }
+
+    pub(super) const fn get(self) -> Duration {
+        self.0
+    }
 }
 
 impl PoolBoard {
@@ -478,6 +519,7 @@ impl PoolBoard {
                 new_kind_baselines: VecDeque::new(),
             }),
             layout,
+            on_demand: OnDemandSlot::NoSlot,
             stop: CancellationToken::new(),
             failed: CancellationToken::new(),
             drain_deadline: CancellationToken::new(),
@@ -488,7 +530,29 @@ impl PoolBoard {
             notices: NoticeRoute::Dropped,
             attempts: AttemptRoute::NotServed,
             unseen_exits: UnseenExits::new(SeatLeaseBound::of(&WorkerLivenessTiming::default())),
+            wait_without_child: WaitWithoutChild::of(&WorkerLivenessTiming::default()),
         }
+    }
+
+    /// This board with one slot more, the last one: the slot of the isolated
+    /// child that starts on demand. It has no child yet, and the first
+    /// generation does not wait for it.
+    pub fn with_on_demand_slot(mut self) -> Self {
+        self.on_demand = OnDemandSlot::LastSlot;
+        self.lock().slots.push(BoardSlot {
+            class: ExecutionMode::Isolated,
+            phase: SlotPhase::NoChildNeeded,
+            booted: BootedOnce::No,
+            rss: LastRss::NoChild,
+            draining: Vec::new(),
+            killed: Vec::new(),
+        });
+        self
+    }
+
+    /// Whether the board has the slot of an on-demand child.
+    pub fn on_demand_slot(&self) -> OnDemandSlot {
+        self.on_demand
     }
 
     /// This board, whose lost children with no exit seen hold their
@@ -498,6 +562,35 @@ impl PoolBoard {
             unseen_exits: UnseenExits::new(bound),
             ..self
         }
+    }
+
+    /// This board, whose begun work waits at most `wait` in a pool with no
+    /// serving child.
+    pub fn with_wait_without_child(self, wait: WaitWithoutChild) -> Self {
+        Self {
+            wait_without_child: wait,
+            ..self
+        }
+    }
+
+    pub(super) fn wait_without_child(&self) -> WaitWithoutChild {
+        self.wait_without_child
+    }
+
+    /// Whether no slot of `class` has a child that serves.
+    pub(super) fn no_child_serves(&self, class: ExecutionMode) -> bool {
+        self.lock()
+            .slots
+            .iter()
+            .filter(|slot| slot.class == class)
+            .all(|slot| match slot.phase {
+                SlotPhase::Serving { .. } => false,
+                SlotPhase::NoChildNeeded
+                | SlotPhase::Booting
+                | SlotPhase::Down(_)
+                | SlotPhase::Closing { .. }
+                | SlotPhase::Retiring => true,
+            })
     }
 
     /// This board, telling the boots of its slots to `telemetry`.
@@ -550,12 +643,14 @@ impl PoolBoard {
             shared_async,
             shared_thread,
         } = self.layout;
+        let declared = isolated + shared_async + shared_thread;
         match class {
-            ExecutionMode::Isolated => 0..isolated,
+            ExecutionMode::Isolated => match self.on_demand {
+                OnDemandSlot::NoSlot => 0..isolated,
+                OnDemandSlot::LastSlot => declared..declared + 1,
+            },
             ExecutionMode::SharedAsync => isolated..isolated + shared_async,
-            ExecutionMode::SharedThread => {
-                isolated + shared_async..isolated + shared_async + shared_thread
-            }
+            ExecutionMode::SharedThread => isolated + shared_async..declared,
         }
     }
 
@@ -686,7 +781,7 @@ impl PoolBoard {
         if down.is_empty() {
             return;
         }
-        let total = self.lock().slots.len();
+        let total = self.slot_count();
         let causes: Vec<String> = down
             .iter()
             .map(|(slot, state)| format!("slot {slot}: {}", state.cause))
@@ -866,9 +961,14 @@ impl PoolBoard {
             .collect()
     }
 
-    /// The number of slots of every kind.
+    /// The number of slots of every kind that the profile declares: the slot
+    /// of an on-demand child is not one of them.
     pub fn slot_count(&self) -> usize {
-        self.lock().slots.len()
+        let slots = self.lock().slots.len();
+        match self.on_demand {
+            OnDemandSlot::NoSlot => slots,
+            OnDemandSlot::LastSlot => slots - 1,
+        }
     }
 
     /// The phases of the slots of `class`, in slot order.
@@ -908,7 +1008,8 @@ impl PoolBoard {
             .iter()
             .filter(|slot| match slot.phase {
                 SlotPhase::Serving { .. } => true,
-                SlotPhase::Booting
+                SlotPhase::NoChildNeeded
+                | SlotPhase::Booting
                 | SlotPhase::Closing { .. }
                 | SlotPhase::Retiring
                 | SlotPhase::Down(_) => false,
@@ -925,7 +1026,8 @@ impl PoolBoard {
             .enumerate()
             .filter_map(|(index, slot)| match &slot.phase {
                 SlotPhase::Down(down) => Some((index, down.clone())),
-                SlotPhase::Booting
+                SlotPhase::NoChildNeeded
+                | SlotPhase::Booting
                 | SlotPhase::Serving { .. }
                 | SlotPhase::Closing { .. }
                 | SlotPhase::Retiring => None,
@@ -937,10 +1039,20 @@ impl PoolBoard {
     /// first generation is in when every slot booted once or is down, and
     /// at least one slot booted; it stays in once it is. A slot serves when
     /// it holds a ready child (idle, busy, open, closing or draining beside
-    /// its next child).
+    /// its next child). The slot of an on-demand child has no other child of its
+    /// class: any child that serves runs the same code, so it stands for one of
+    /// its class, and a boot of the on-demand child that failed for the moment
+    /// does not stop a worker with healthy children. A closed child of the slot
+    /// itself that still drains is a child of its class that serves: a boot that
+    /// failed for the moment does not stop a worker of one slot whose closed
+    /// children do healthy work.
     pub fn pool_at_failure(&self, index: usize) -> PoolAtFailure {
         let slots = self.lock();
         let class = slots.slots[index].class;
+        let is_on_demand = match self.on_demand {
+            OnDemandSlot::NoSlot => false,
+            OnDemandSlot::LastSlot => index + 1 == slots.slots.len(),
+        };
         let others = || {
             slots
                 .slots
@@ -955,13 +1067,20 @@ impl PoolBoard {
                 SlotPhase::Serving { .. } | SlotPhase::Closing { .. }
             ) || !slot.draining.is_empty()
         };
+        // The closed children of this slot serve too: their runs go on beside
+        // the boot of the next child.
+        let own_child_drains = !slots.slots[index].draining.is_empty();
         PoolAtFailure {
             first_generation_in: slots.first_generation == FirstGeneration::In,
-            another_child_serves: others().any(serves),
-            another_child_of_its_class_serves: others()
-                .filter(|slot| slot.class == class)
-                .any(serves),
-            every_other_slot_down: others().all(|slot| matches!(slot.phase, SlotPhase::Down(_))),
+            another_child_serves: own_child_drains || others().any(serves),
+            another_child_of_its_class_serves: own_child_drains
+                || others()
+                    .filter(|slot| slot.class == class || is_on_demand)
+                    .any(serves),
+            every_other_slot_down: !own_child_drains
+                && others().all(|slot| {
+                    matches!(slot.phase, SlotPhase::Down(_) | SlotPhase::NoChildNeeded)
+                }),
         }
     }
 

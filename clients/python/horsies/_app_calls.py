@@ -1602,7 +1602,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         await self._core.close_async()
 
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+                connections of its own: the calls of its running attempts go on."""
         await self._core.close_async()
 
     @property
@@ -2032,8 +2033,9 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
-        from horsies._app import decode_serve_outcome
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
+                call is a stop request: the worker drains, and the cancel goes on after it."""
+        from horsies._app import decode_serve_outcome, end_of_serve
         from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
 
@@ -2052,7 +2054,7 @@ class AsyncHorsies(AsyncNoWaitApp):
                 except (NotImplementedError, ValueError, RuntimeError):
                     pass
             try:
-                raw = await self._core.serve_async(stop_signal)
+                raw = await end_of_serve(self._core.serve_async(stop_signal), stop_signal)
             finally:
                 for sig in installed:
                     try:

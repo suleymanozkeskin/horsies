@@ -105,6 +105,13 @@ fn built_with_scheduler(
     )
 }
 
+/// No workflow version runs a database step.
+const NO_DATABASE_STEPS: DatabaseStepModes = DatabaseStepModes {
+    shared_async: DatabaseStepUse::RunsNone,
+    shared_thread: DatabaseStepUse::RunsNone,
+    database_pool_size: 5,
+};
+
 /// [`built`] with `scheduler` and the trace export `otlp_trace`.
 fn built_with_trace_endpoint(
     worker: &WorkerSettings,
@@ -120,6 +127,7 @@ fn built_with_trace_endpoint(
         otlp_trace,
     };
     WorkerManifest::of_settings(&WorkerManifestParts {
+        database_steps: NO_DATABASE_STEPS,
         worker,
         queues: &queues(),
         database: &database,
@@ -407,6 +415,7 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
     };
     let connect = ConnectInputs::parse(&database, PoolProfile::Worker).expect("valid database");
     let manifest = WorkerManifest::of_settings(&WorkerManifestParts {
+        database_steps: NO_DATABASE_STEPS,
         worker: &worker,
         queues: &queues(),
         database: &database,
@@ -436,6 +445,28 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
         broker_config.pool_recycle,
         crate::manifest::PoolRecycle::after_micros(1_500_000)
     );
+}
+
+/// With no setting, a shared child process whose workflow versions run database
+/// steps gets as many connections for them as the pool of its wake-ups has, so
+/// open steps never take a connection from the writes of the wake-ups. A mode
+/// with no database step gets none, and a setting is taken as it is.
+#[test]
+fn the_step_connections_follow_the_definitions_unless_the_setting_names_them() {
+    let steps = DatabaseStepUse::RunsDatabaseSteps;
+    let from_definitions = DatabaseStepConnectionsSetting::FromDefinitions;
+    let pool = wake_up_pool_of(20, shared_async_pool_connections);
+    assert!(pool >= 1);
+    assert_eq!(step_connections_of(from_definitions, steps, pool), pool);
+    assert_eq!(
+        step_connections_of(from_definitions, DatabaseStepUse::RunsNone, pool),
+        0
+    );
+    for named in [0, 7] {
+        let setting = DatabaseStepConnectionsSetting::PerProcess(named);
+        assert_eq!(step_connections_of(setting, steps, pool), named);
+    }
+    assert_eq!(wake_up_pool_of(0, shared_async_pool_connections), 0);
 }
 
 #[test]

@@ -44,6 +44,7 @@ use super::{
 use crate::broker::claims::ClaimRouteInput;
 use crate::broker::connect::{ConnectingProcess, ProcessConnection};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::outbox::{AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome};
 use crate::broker::partition_maintenance::ensure_partition_coverage_at_boot;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
@@ -72,8 +73,8 @@ use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
 use crate::worker::children::{
-    child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
-    ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
+    child_layout, claim_budget, claim_plan_of, finalize_queue_bound, pending_task_limit,
+    plan_placement, ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
 };
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
@@ -84,12 +85,15 @@ use crate::worker::executor::protocol::{
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBound};
+use crate::worker::executor::slots::{
+    ChildrenStart, OutcomeWriter, SeatLeaseBound, WaitWithoutChild,
+};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
@@ -364,7 +368,9 @@ fn error_codes_of(definitions: &AppDefinitions) -> Vec<String> {
 /// The capabilities of a worker of `selected`: the stored code of each
 /// execution mode of its child processes, one byte each, in the order
 /// isolated, shared async, shared thread. Its task names and workflow
-/// versions are registered in their own rows. Pure.
+/// versions are registered in their own rows. The isolated child that a worker
+/// with shared children only starts on demand is no capability: the reads of the
+/// coverage report the work that waits for it. Pure.
 pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     let layout = child_layout(&selected.profile);
     [
@@ -430,9 +436,7 @@ pub(super) fn claim_setup_of(
     plan: &BootPlan,
     definitions: &AppDefinitions,
 ) -> ClaimSetup {
-    let layout = child_layout(&plan.selected.profile);
-    let claim_plan =
-        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread);
+    let claim_plan = claim_plan_of(&plan.selected.profile);
     let served_classes = claim_plan.served_classes();
     let priorities: HashMap<String, i16> = plan
         .served
@@ -769,6 +773,7 @@ pub(super) enum Booted {
 
 /// Runs the boot steps of `start`: the plan, the logs of the memory fit and of
 /// the stop grace, the database start by `schedule`, then [`boot_connected`].
+/// `endpoint`, the metrics endpoint of the worker, runs already.
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
 /// boot opened is closed.
@@ -776,6 +781,7 @@ pub(super) async fn boot_worker(
     start: WorkerStart,
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<Booted, WorkerStartRefused> {
     if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
@@ -807,7 +813,7 @@ pub(super) async fn boot_worker(
             )));
         }
     };
-    match boot_connected(&start, &plan, &connection, stop).await {
+    match boot_connected(&start, &plan, &connection, stop, endpoint).await {
         Ok((beats, ServingStart::Serving(serving))) => {
             Ok(Booted::Serving(Box::new(BootedWorker {
                 connection,
@@ -850,6 +856,7 @@ async fn boot_connected(
     plan: &BootPlan,
     connection: &ProcessConnection,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<(StartedBeats, ServingStart), WorkerStartRefused> {
     let log = connection.statement_log();
     let pools = connection
@@ -879,7 +886,7 @@ async fn boot_connected(
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
-    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);
+    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
         start,
         plan,
@@ -1063,22 +1070,10 @@ async fn start_relays_and_notices(
         .await,
     };
     super::log_boot_report(&report);
-    if let Some(check) = report.app_databases.iter().find(|check| {
-        matches!(
-            &check.outcome,
-            crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. }
-        )
-    }) {
-        let crate::broker::outbox::AppDatabaseInstallationOutcome::Same { installation_id } =
-            &check.outcome
-        else {
-            unreachable!("the filter keeps only a same installation")
-        };
-        return Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
-            database: check.database.clone(),
-            installation_id: *installation_id,
-        });
-    }
+    report
+        .app_databases
+        .iter()
+        .try_for_each(accept_app_database)?;
     let relays = start_app_outbox_relays(&relay_start)
         .await
         .map_err(WorkerStartRefused::AppOutboxRelays)?;
@@ -1095,6 +1090,32 @@ async fn start_relays_and_notices(
         Err(refused) => {
             relays.close();
             Err(WorkerStartRefused::Notices(refused))
+        }
+    }
+}
+
+/// Whether the worker starts with the app database of `check`. An app database
+/// that could not be read does not stop the start. Pure.
+///
+/// Errors: [`WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase`],
+/// [`WorkerStartRefused::AppOutboxOfAnotherInstallation`].
+fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), WorkerStartRefused> {
+    let database = check.database.clone();
+    match &check.outcome {
+        AppDatabaseInstallationOutcome::Distinct
+        | AppDatabaseInstallationOutcome::NotRecorded
+        | AppDatabaseInstallationOutcome::Unreachable { .. } => Ok(()),
+        AppDatabaseInstallationOutcome::Same { installation_id } => {
+            Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+                database,
+                installation_id: *installation_id,
+            })
+        }
+        AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation { detail } => {
+            Err(WorkerStartRefused::AppOutboxOfAnotherInstallation {
+                database,
+                detail: detail.clone(),
+            })
         }
     }
 }
@@ -1270,6 +1291,7 @@ async fn start_children(
         sends_and_starts: sends_and_starts_of(&context.start.app),
         notices,
         seat_lease_bound: SeatLeaseBound::of(&plan.timing),
+        wait_without_child: WaitWithoutChild::of(&plan.timing),
     };
     let children = WorkerChildren::start(
         profile,

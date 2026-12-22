@@ -1589,7 +1589,7 @@ promise = "A notice handler fault never changes a task outcome."
 id = "O04p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "ops.install_outbox(database) installs the one table horsies_app_outbox and its index in the declared schema of a separate app database; it is idempotent."
+promise = "ops.install_outbox(database) installs the table horsies_app_outbox, its index and its owner table in the declared schema of a separate app database; it is idempotent. The outbox then belongs to the horsies installation of the call: the install, the worker start and the relay of another installation are refused with APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION, and check --live reports it."
 
 [[promises]]
 id = "O4"

@@ -820,7 +820,8 @@ class Horsies(NoWaitApp):
         self._core.close_blocking()
 
     def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+                connections of its own: the calls of its running attempts go on."""
         self._core.close_blocking()
 
     @property

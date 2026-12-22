@@ -836,6 +836,7 @@ async fn invoke_release_wake_up(
         ))
         .await?;
     }
+    crash_site(CrashPoint::ChildProcessDiesInWakeUp);
     crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
     crash_site(CrashPoint::AfterWakeUpSliceCommit);

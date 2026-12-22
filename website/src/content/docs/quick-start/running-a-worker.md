@@ -29,7 +29,7 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
 | `max_drain_time` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
-| `database_step_connections` | shared | The database connections of a child process for database step tasks. The default is 0. |
+| `database_step_connections` | shared | The database connections of a child process for database step tasks. Not set: as many as its pool for wake-ups has, when a workflow of the mode runs a database step. 0 disables database steps. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 
@@ -179,6 +179,8 @@ See [CLI Reference](/horsies/cli/) for the output of each exit code.
 ## Run It from Your Own Program
 
 `app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path.
+
+A cancel of `await app.serve()` is a stop request: the worker drains, and the cancel goes on after the worker stopped. When the program closes the app while the worker drains, the calls of the running attempts go on, because the worker has connections of its own.
 
 The worker child processes import the same locator. Keep the import of `app.py` free of work that must not run in each child.
 

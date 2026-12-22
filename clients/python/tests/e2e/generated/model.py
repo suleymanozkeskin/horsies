@@ -2384,14 +2384,16 @@ class _World:
                 raise ModelRefusal(path, 'extra body starts were given for a task run that the model did not start')
 
     def loss_may_follow_body(self, step: _Step) -> bool:
-        """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` and
-        `CHILD_PROCESS_DIES_IN_BODY` lose the attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its
-        body; a wake-up loss takes an inline step whose body ran in that wake-up. The case's faults decide: a lost
+        """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` loses the
+        attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its body.
+        `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end in the test runtime, and a live worker kills the child
+        before the effect; a wake-up loss takes an inline step whose body ran in that wake-up. The case's faults decide: a lost
         attempt that no fault of the case can explain after a body gives no effect."""
         points = {fault.point for fault in self.case.faults}
         match step.kind:
             case 'queued':
-                return 'BEFORE_END_COMMIT' in points
+                body_ran_and_child_died = self.case.runtime == 'test_runtime' and 'CHILD_PROCESS_DIES_IN_BODY' in points
+                return 'BEFORE_END_COMMIT' in points or body_ran_and_child_died
             case 'inline':
                 return bool(points & WAKE_UP_LOSS_POINTS)
             case 'database':
