@@ -166,7 +166,7 @@ async def main() -> None:
             case other:
                 raise SystemExit(f"reply: {other}")
 
-        # The same call again signals the open run.
+        # The same key again signals the open run.
         match await app.signal_or_start(basket, input, AddItem("pear"), key=key, match_key="b1"):
             case SignaledOpenRun(_, sent):
                 print("signalled the open run")
@@ -257,7 +257,7 @@ A graph takes only signals with no reply.
 | Outcome | Meaning |
 |---------|---------|
 | `Signaled(sent)` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
-| `NotSignaled(reason)` | Nothing was written. `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), and the reasons of every call. |
+| `NotSignaled(reason)` | Nothing was written. `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), and the reasons of every call. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`. |
 | `MaybeSignaled(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `Signaled(sent)` then carries a `SignalAwaitingReply[R]`.
@@ -283,7 +283,7 @@ The sender reads the answer with `app.wait_reply(sent, max_wait=)`:
 | `StillOpen(state)` | `max_wait` passed. |
 | `NotRead(reason)` | The wait could not read. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`. It lists the receiving durable function in `waits_on`: a wait on a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`. List the receiving durable function in `waits_on`: the body scan does not name it, and `horsies check` does not report a missing entry. A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

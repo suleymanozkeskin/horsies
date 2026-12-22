@@ -18,16 +18,16 @@ Documentation pages live in `src/content/docs/` as `.md` or `.mdx` files. Each f
 | Path | Content |
 | :--- | :--- |
 | `index.mdx` | Landing page |
-| `quick-start/` | Getting started, configuration, producing tasks, workflows, scheduling, workflow patterns, the showcase |
+| `quick-start/` | Getting started, running a worker, the first graph, the first durable function |
 | `concepts/` | Architecture, task lifecycle, result handling, queue modes, workflows |
 | `tasks/` | Defining tasks, sending, errors and error handling, results, retry policy |
-| `configuration/` | App, broker, recovery, retention, and remote Postgres configuration |
-| `workers/` | Worker architecture, concurrency, heartbeats and recovery, child process hooks |
+| `configuration/` | App, broker, broker connections, retention, and remote Postgres configuration |
+| `workers/` | Worker architecture, execution modes, shared async and thread tasks, concurrency, heartbeats and recovery, event handlers, child process hooks |
 | `scheduling/` | Scheduler overview, patterns, configuration |
-| `monitoring/` | Web UI, broker methods, action semantics, worker health |
+| `monitoring/` | Web UI, health reads, broker methods, action semantics, worker health |
 | `observability/` | Metrics, tracing, logs, the fleet collector, dashboards and alerts; `metric-reference.md` is generated |
-| `operations/` | Deploying code changes, testing, atomic enqueue and topology, autovacuum tuning |
-| `guides/` | Async frameworks, starting a workflow once |
+| `operations/` | Deploying code changes, upgrading the release line, deployment topology, sending in your transaction, the outbox DDL, testing, autovacuum tuning |
+| `guides/` | Async frameworks, starting a workflow once, sending from an HTTP route, crash-safe multi-step work |
 | `migrations/` | Upgrade guide for each release that needs one |
 | `troubleshooting/` | PgBouncer |
 | `internals/` | Database schema, serialization, performance |

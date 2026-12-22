@@ -8,7 +8,7 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals.
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/).
 
 ## Request
 
@@ -30,7 +30,7 @@ A command changes the state of a run, a queue, a schedule or a worker. Each comm
 | Pause or resume a schedule | `/api/schedules/{schedule}/pause`, `/api/schedules/{schedule}/resume` | none |
 | Drain a worker | `/api/workers/{worker}/drain` | none |
 
-`{run}` is the UUID of the run. `{worker}` is the id of the worker as the page shows it. `GET /api/meta` lists the commands that this deployment serves in `commands`. It lists none when commands are off.
+`{run}` is the id of the run in the text form of the client (`tr_...` or `wr_...`, as `to_text()` gives it and as the API writes it), or its UUID. `{worker}` is the number of the worker, as the page shows it. `GET /api/meta` lists the commands that this deployment serves in `commands`. It lists none when commands are off.
 
 ## Answer
 

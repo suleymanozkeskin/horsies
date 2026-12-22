@@ -173,7 +173,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 | `isolated` | `count` (1 to 1,024), `recycleAfterCount`, `recycleAboveMemoryBytes` |
 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
-- `maxDrainTime` is the longest time a draining child waits for stuck seats before the worker kills it. Work that a drain kills ends with `NEIGHBOUR_STUCK`.
+- `maxDrainTime` bounds a child with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. The stuck run ends `TASK_STUCK`, and the other runs of the child end `NEIGHBOUR_STUCK`. At a stop of the worker, `shutdownWaitLimit` counts, not this time.
 - The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue.
 - `databaseStepConnections` gives each child that many pooled connections for database steps. Not set: as many as the pool for wake-ups of the child has, when a workflow of the kind of the group runs a database step. 0 disables database steps, and `Horsies.create` refuses a workflow that runs one on the group with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
@@ -189,7 +189,7 @@ The seats of a worker are `count * seatsPerProcess` for a shared group, and `cou
 | `wakeUpCrashLimit` | Required. How many wake-ups of one run may crash in a row (1 to 1,000). At the limit the run is quarantined. |
 | `wakeUpTimeLimit` | The longest wall time of one wake-up (1 second to 1 hour, default 60 seconds). |
 | `wakeUpTimeSlice` | The longest slice of work before a wake-up saves its state (1 second to 10 minutes, default 10 seconds). |
-| `linger` | How long a wake-up waits for fast steps before it suspends (0 to 60 seconds, default 2 seconds). It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |
+| `linger` | How long a wake-up of a durable function keeps its seat while the task steps that it waits for run or are ready to run (0 to 60 seconds, default 2 seconds). A wait for a signal, a child run, another run or a time gives the seat back at once. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |
 
 A worker without `workflows` that serves definitions with a workflow is refused with `WORKFLOW_POLICY_MISSING`.
 

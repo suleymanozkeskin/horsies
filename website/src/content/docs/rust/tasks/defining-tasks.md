@@ -78,7 +78,7 @@ Rules of a definition:
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s. A length is whole microseconds.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound). Values are stored as JSON. A type that does not meet the bound does not compile. A value that serde cannot encode is refused at the call with `InvalidCall`.
-- Change a stored type with care: add a field with a default. Stored data is read strictly.
+- Change a stored type with care: add a field with `#[serde(default)]`. serde refuses a stored value that lacks a field with no default. It ignores a field that the type does not have, so a renamed field with a default loses the old value with no error. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
 
 List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
 
@@ -90,11 +90,23 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 |---|---|---|
 | `Execution::Shared` | `Task` | An async seat of a shared child process. Many runs share one async runtime. |
 | `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
-| `Execution::Isolated` | `Task` or `BlockingTask` | A child process of its own for each attempt. |
+| `Execution::Isolated` | `Task` or `BlockingTask` | A child process that serves one attempt at a time. |
 
-The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. An attempt over the timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process. The worker profile must have a seat group for each mode that its tasks use, or an isolated group (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
-`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. The timeout is a stop request too, and it bounds an isolated task with both settings: a body that goes on is killed `cancel_grace` after its timeout, and with `OnStopRequest::LeaveToBody` 5 s after it. The attempt then ends with `TASK_TIMEOUT`. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_grace(Duration)` sets how long the body then has to stop. The default is 5 s. What stops it depends on the seat:
+
+| Seat | After a cancel | At the timeout | At a worker drain |
+|---|---|---|---|
+| Shared async | The child drops the future when the grace passes. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Shared thread | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
+
+No call waits for a stop request, and a request does not interrupt an `.await`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
+
+A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+
+horsies does not wait for a task that a body starts with `tokio::spawn`: the attempt ends without it. Await it in the body. For work that goes on after the attempt, send another task with `attempt.app()`.
 
 ```rust
 use std::time::Duration;
@@ -185,7 +197,9 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
-- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again, alone in an isolated child, only when its retry policy lists that code. Otherwise the run ends failed.
+- `StoredInputUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
+- `BuiltInCode` also holds codes of 0.8 that 0.9.0 never writes, for example `WorkerCrashed`. A policy that names one is accepted, and the name never starts a retry. The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists these codes and the codes to name now.
+- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child: they wait until a worker with an `IsolatedProcesses` group serves the queue. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 
@@ -227,7 +241,7 @@ impl Task for SyncAccount {
 
 - `Queue::new(name, priority)`: priority 1 to 100, 1 is the highest. `.cap(Cap::AtMost(n))` bounds the work claimed or running at once on the queue. `Cap::Unlimited` is the default.
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
-- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its deadline. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field, key)` limits per text key of the input (`per_key_int` for an integer key); `field` names the input field that the function reads. `per_creating_run()` limits per creating run. `.place_reuse_delay(duration)` sets when a place is free again.
+- A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order, bounded by its deadline. `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing. `per_key(field, key)` limits per text key of the input (`per_key_int` for an integer key); `field` names the input field that the function reads. `per_creating_run()` limits per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run. With `.place_reuse_delay(duration)`, a place is taken until the run ends, or until this time after the place was taken, whichever is later. It is not a pause between two runs: a run that took longer than the delay frees its place at its end, and the next run can start at once. For a pause between two runs, the body waits at its end while it still holds the place.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`.
 
 ## The attempt
@@ -239,7 +253,8 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.operation_key()` | The same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
 | `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
-| `attempt.origin()`, `attempt.root_origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. |
 | `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |

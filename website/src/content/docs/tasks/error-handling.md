@@ -1,9 +1,9 @@
 ---
 title: Error Handling
 section: python
-summary: The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls, and how a body ends cleanly at a stop request.
+summary: The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run.
 related: [defining-tasks, retry-policy, retrieving-results, ../concepts/result-handling, errors]
-tags: [tasks, errors, declared errors, cancel, outcomes, stop request]
+tags: [tasks, errors, declared errors, cancel, rerun, outcomes, stop request]
 ---
 
 # Error Handling
@@ -16,7 +16,7 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 | Declared error | The error instance itself | The body returned `Err(error)`. |
 | Failed | `NotCompleted(SystemFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
 | Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
-| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, a parent run, or a stop request. |
+| Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
 
 A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
@@ -259,9 +259,10 @@ A failed run carries `SystemFailure(code=...)`, or `FailedOutcomeReturned(cause=
 | `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT` | The body returned a value that is not a `TaskResult` of the declared types. |
 | `RESULT_TOO_LARGE`, `STORED_INPUT_UNREADABLE` | A stored value is over its size limit, or cannot be decoded. |
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
+| `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
 | `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
 | `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
-| `RUN_LIMIT_FULL` | A run limit refused the run. |
+| `RUN_LIMIT_FULL` | A step of a workflow run met a full run limit with `WhenFull.REFUSE`. |
 
 [Errors Reference](/horsies/tasks/errors/) lists every code and its meaning.
 
@@ -275,13 +276,88 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 ## Stop Requests
 
-A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout passes, or the worker drains. The attempt of an inline step gets one at its own timeout and at the drain of its worker only. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
+`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The attempt of an inline step gets a request at its own timeout and at the drain of its worker only. The cause decides the end:
 
-- A cancel ends the run as cancelled with the cause of the request.
-- `WORKER_DRAINING` releases the attempt. It is no failure and starts no retry. Another worker claims the run. The step of a durable function runs again in the next wake-up of its run.
-- A timeout or a lost claim keeps its own end.
+| `StopCause` | Who asks | End |
+|-------------|----------|-----|
+| `TASK_RUN_CANCEL` | An operator cancelled the task run. | Cancelled, `TASK_RUN_CANCELLED_BY_OPERATOR` |
+| `TASK_RUN_CANCEL_BY_RUN` | Another run cancelled the task run. | Cancelled, `CANCELLED_BY_RUN` |
+| `WORKFLOW_RUN_ENDING` | The workflow run that owns the step is ending. | Cancelled, `CANCELLED_BY_WORKFLOW_ENDING` |
+| `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. | Cancelled, `STOPPED_BY_WORKFLOW_CODE` |
+| `TIMEOUT_PASSED` | The attempt passed its `timeout`. | Failed, `TASK_TIMEOUT` |
+| `WAKE_UP_TIME_LIMIT` | The wake-up that runs the inline step passed its time limit. | Failed, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` |
+| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. The step of a durable function runs again in the next wake-up of its run |
+| `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
 
-An isolated task is killed after `cancel_grace` when its body does not return. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed: the body must check the request. The `timeout` bounds it with both settings: a body that goes on is killed `cancel_grace` after its `timeout`, and with `LEAVE_TO_BODY` 5 seconds after it. The attempt then ends with `TASK_TIMEOUT`. A thread seat cannot stop a running body, so a `def` body on a shared seat takes no `cancel_grace`.
+- After a cancel, a timeout or a lost claim, horsies drops every value that the body returns.
+- At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
+
+After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
+
+### Wait in Short Parts
+
+`attempt.stop_request()` is a read. No call waits for a stop request, and a request does not interrupt an `await` or a `time.sleep`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them:
+
+<!-- check: alone -->
+```python
+import asyncio
+from datetime import timedelta
+
+from horsies import AsyncAttempt, NoStopRequest, StopRequested
+
+PART = timedelta(seconds=1)  # the body sees a stop request at most this long after it
+
+
+async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequested | NoStopRequest:
+    left = length
+    while left > timedelta(0):
+        match attempt.stop_request():
+            case StopRequested() as stop:
+                return stop
+            case NoStopRequest():
+                part = min(left, PART)
+                await asyncio.sleep(part.total_seconds())
+                left -= part
+    return attempt.stop_request()
+```
+
+The body returns the `StopRequested` value that it gets. Without the short parts, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
+
+## Cancel a Task Run
+
+`app.cancel(run, scope=, reason=)` cancels a task run. `scope` says what happens to a run whose body runs:
+
+| `scope` | A run that waits | A run whose body runs |
+|---------|------------------|-----------------------|
+| `CancelScope.ONLY_IF_NOT_RUNNING` | Ends cancelled: `Applied`. | `NotApplied(CancelRefusedTaskRunning)`. Nothing changes. |
+| `CancelScope.STOP_IF_RUNNING` | Ends cancelled: `Applied`. | Gets a stop request: `Applied`. The run ends cancelled when the attempt stops. |
+
+A cancel undoes no work of the body, and a cancelled attempt is not retried. The task run of a workflow step is refused with `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`: command the workflow run instead.
+
+## Rerun a Run
+
+`app.rerun(run, reason=)` makes a new run from the input of a run that failed, was cancelled or passed its deadline. The source run does not change. The new run has the origin `RerunOf`.
+
+<!-- check: alone -->
+```python
+from horsies import AnyTaskRunRef, AsyncHorsies, MaybeRerun, NotRerun, Rerun
+
+
+async def rerun_task(app: AsyncHorsies, run: AnyTaskRunRef) -> str:
+    match await app.rerun(run, reason="the source file arrived"):
+        case Rerun(new_run):
+            return f"new run {new_run.id.to_text()}"
+        case NotRerun(reason):
+            return f"no new run: {reason.code}"
+        case MaybeRerun(reason):
+            return f"the reply was lost, repair with app.repeat: {reason.code}"
+```
+
+- A run that completed is refused with `RERUN_REFUSED_SOURCE_COMPLETED`, and a run that has not ended with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
+- The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/horsies/concepts/fencing-token/).
+- A rerun of a workflow run starts the version of its source. A child workflow run is refused with `RERUN_SOURCE_IS_CHILD`: rerun its root, `reason.root`.
+- `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key. `already_rerun` is true when the key named an earlier, equal rerun.
+- `tx.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
 
 ## Next Steps
 

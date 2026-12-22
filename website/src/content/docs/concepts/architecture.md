@@ -18,7 +18,7 @@ One core, written in Rust, serves the Python, the TypeScript and the Rust client
 |---------|------|------------------|
 | Producer | Any process that holds an app with no `Worker`. It sends tasks, starts workflows, sends signals, reads state, and gives operator commands. | Sends and commands write. Reads read. |
 | Worker parent | `horsies worker`. It claims runs, hands each to a seat, writes the end of each attempt, and runs the scheduler and the relay when the app has them. | Claims, ends, beats, schedule fires, relay passes. |
-| Child process | Runs task bodies and workflow wake-ups. Three kinds: shared async, shared thread, isolated. | Its own database connections for database step tasks only. |
+| Child process | Runs task bodies and workflow wake-ups. Three kinds: shared async, shared thread, isolated. | A child that serves only tasks opens no database connection. A child that serves wake-ups writes their records and runs database step tasks on its own connections. |
 | PostgreSQL | The only store. It holds runs, the registry of definitions, queues, limits, schedules, workers, the event feed and the history. | |
 | Web UI | A request handler that a host process mounts (Python: an ASGI app). It reads, and it writes when commands are on. | See [Web UI Overview](/horsies/monitoring/web-ui-overview/). |
 
@@ -44,7 +44,7 @@ In Python and Rust, a task declares `SHARED` or `ISOLATED`, and the kind of its 
 |------|------|---------------|
 | Shared, `async def` | An async seat. | A shared child runs many bodies as coroutines. |
 | Shared, `def` | A thread seat. | A shared child runs many bodies on threads. |
-| Isolated | A whole child process. | An isolated child runs one body at a time. The next run can use the same child. |
+| Isolated | One child process for one attempt at a time. | The child runs one body. A later run can use the same child. |
 
 A worker describes its child processes with `SharedAsyncProcesses`, `SharedThreadProcesses` and `IsolatedProcesses`. A crash of an isolated child ends one attempt. A crash of a shared child loses the attempts that it held. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 
@@ -68,7 +68,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 A graph and a durable function are workflow runs. One engine runs both.
 
 - A workflow run advances in **wake-ups**. A wake-up runs in a child process, records what it did, and ends. A wake-up of a durable function replays its recorded calls, then goes on past the last one.
-- A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while it waits for its workflow run.
+- A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused.
 - A wake-up that crashes is retried up to `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Past it, the run goes to quarantine with `WAKE_UP_CRASH_LIMIT_REACHED`. A quarantined run waits for an operator command.
 - A wake-up that finds a recorded call that its code no longer makes quarantines the run with `JOURNAL_MISMATCH`. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
@@ -84,7 +84,7 @@ A send or a signal can join the transaction of the caller.
 - Every other call is held. On the horsies database, the command is held in `horsies_caller_commands`, in the caller's transaction.
 - When the caller's database is another database (`AppDatabase`), every call is written to an outbox table in that database, in the caller's transaction.
 
-A relay in a worker applies each held command to the horsies database after the commit. For a separate outbox, one relay applies the rows at a time, oldest first.
+A relay in a worker applies each held command to the horsies database after the commit. For a separate outbox, one relay at a time applies the rows, oldest first.
 
 A relay pass ends after 64 answered commands. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
 

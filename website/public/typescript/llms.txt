@@ -21,7 +21,7 @@ The npm package ships one skill folder named `horsies`.
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/tasks/errors/
 - Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /horsies/concepts/fencing-token/
 ### Workflows
-- Workflow Semantics -- The states of a workflow run and of its steps, the commands that move a run between states, deadlines, quarantine, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
+- Workflow Semantics -- The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
 ### Workers
 - Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /horsies/workers/worker-architecture/
 - Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /horsies/workers/execution-modes/
@@ -51,8 +51,9 @@ The npm package ships one skill folder named `horsies`.
 ### Operations
 - Deployment Topology -- Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /horsies/operations/deployment-topology/
 - Upgrading the Release Line -- How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /horsies/operations/upgrading-the-release-line/
-- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers - and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
+- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
 - Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
+- App Outbox SQL -- The exact DDL of the horsies_app_outbox table and its queue index in a separate app database, generated from the install statements of the core. -> /horsies/operations/app-outbox-ddl/
 - PgBouncer Troubleshooting -- Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /horsies/troubleshooting/pgbouncer/
 ### Internals
 - Database Schema -- The PostgreSQL schema of horsies 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /horsies/internals/database-schema/

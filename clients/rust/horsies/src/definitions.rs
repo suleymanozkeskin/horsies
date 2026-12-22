@@ -522,7 +522,8 @@ impl<E: HorsiesError> Retry<E> {
         self.on_errors.push(code);
         self
     }
-    /// Built-in codes that retry (`UnhandledFailedOutcome` and `FailedOutcomeReturned` only when listed here). Each
+    /// Built-in codes that retry (`UnhandledFailedOutcome` and `FailedOutcomeReturned` only when listed here;
+    /// `UnhandledMaybeOutcome` never: `create` refuses a policy that names it, `RetryOnUnhandledMaybeOutcome`). Each
     /// call adds its codes to the list (`.on_built_in(PROCESS_LOSS_CODES).on_built_in(&[BuiltInCode::FailedOutcomeReturned])`).
     pub fn on_built_in(mut self, codes: &[BuiltInCode]) -> Retry<E> {
         self.on_built_in.extend_from_slice(codes);

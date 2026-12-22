@@ -304,6 +304,24 @@ bun producer.ts
 
 ```text
 check passed: 8 definitions, 5 builders
+[DEFAULT] queue (task process_file): default (priority 50)
+[DEFAULT] retry (task process_file): none (at most one attempt)
+[DEFAULT] cancel_grace (task process_file): 5 s
+[DEFAULT] queue (task summarize): default (priority 50)
+[DEFAULT] retry (task summarize): none (at most one attempt)
+[DEFAULT] cancel_grace (task summarize): 5 s
+[DEFAULT] queue (task publish_release): default (priority 50)
+[DEFAULT] retry (task publish_release): none (at most one attempt)
+[DEFAULT] cancel_grace (task publish_release): 5 s
+[DEFAULT] queue (task run_check): default (priority 50)
+[DEFAULT] retry (task run_check): none (at most one attempt)
+[DEFAULT] cancel_grace (task run_check): 5 s
+[DEFAULT] queue (task deploy): default (priority 50)
+[DEFAULT] retry (task deploy): none (at most one attempt)
+[DEFAULT] cancel_grace (task deploy): 5 s
+[DEFAULT] queue (workflow process_batch version 1): default (priority 50)
+[DEFAULT] queue (workflow release version 1): default (priority 50)
+[DEFAULT] queue (workflow gate version 1): default (priority 50)
 batch: {"good":2,"corrupt":1,"unfinished":0,"totalBytes":100}
 release: 1.0.0 published, approved by ada
 failing []: deployed 2.0.0
@@ -323,7 +341,7 @@ failing [lint, unit]: END_JOIN_NOT_MET
 |-------|---------|
 | `name`, `version` | The stored name and the version (1 to 32,767). |
 | `input`, `output` | The schemas of the input and the output of the run. |
-| `execution` | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
+| `execution` | `"SHARED_ASYNC"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
 | `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. For a graph, `waitsOn` lists the node targets that no build of `checkInputs` makes. A run whose builder makes a node outside the check-input targets and `waitsOn` is quarantined with `GRAPH_BUILD_REFUSED`. |
@@ -332,6 +350,8 @@ The body has two parts:
 
 - `checkInputs` has 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item.
 - `build(g, input)` takes a `GraphBuilder` and the input. It returns `g.end(...)`.
+
+The calls that start a run, and their options, are in [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#starts).
 
 A workflow definition (a graph or a durable function) has `parseLostStart(text)`. It reads a stored lost start (`maybe.toText()` of a `MAYBE_STARTED` outcome), typed for `app.repeat`. The text holds the input: treat it as private data.
 
@@ -346,7 +366,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
 | `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
-| `g.origin()`, `g.rootOrigin()` | The origin of this run, and the origin of the root run of this run's tree (a rerun starts a new tree, so its `rootOrigin()` is `RerunOf` of its direct source). |
+| `g.origin()`, `g.rootOrigin()` | What made this run, and the origin of the root run of its tree. A rerun starts a new tree, so its `rootOrigin()` is `RERUN_OF` with its direct source. |
 
 ## End Hooks
 
@@ -376,7 +396,7 @@ A join that can no longer hold **skips** the nodes that wait for it. A join need
 
 The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
-- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `{ version, approval: approval.value() }`. The node must have completed. A later node that reads `value()` and still runs is a node whose join needs the source to complete.
+- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `{ version, approval: approval.value() }`. A node that reads `value()` must have a `waitsFor` that requires the source to complete, such as an `AllOf` with the source.
 - `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`.
 - `valuesOf(nodes)` and `outcomesOf(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomesOf` is the way to fan in a list whose members can fail. The task that takes it declares the field with `h.array(h.nodeOutcome(task))`, as `summarize` does.
 
@@ -396,7 +416,7 @@ horsies holds each input to the declared input type of the task when the node st
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, running attempts finish, every node that has not started is skipped, and the run ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, horsies asks each running attempt to stop, cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
 
 ## Reading a Run
 

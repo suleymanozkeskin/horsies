@@ -239,11 +239,11 @@ explode: failed with UNHANDLED_EXCEPTION
 |----------|----------|---------|---------|
 | `name` | yes | | The name that the database stores. Keep it stable: renaming a task orphans its stored runs. |
 | `execution` | yes | | `Execution.SHARED` or `Execution.ISOLATED`. See below. |
-| `timeout` | yes | | The time limit of one attempt, from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`. |
+| `timeout` | yes | | The time limit of one attempt, from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when its body does not stop. |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
-| `cancel_grace` | no | 5 seconds | The time between a stop request and the end of the attempt. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
+| `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
 | `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
@@ -256,9 +256,19 @@ explode: failed with UNHANDLED_EXCEPTION
 |-------------|------|--------------|
 | `Execution.SHARED`, `async def` | an async seat in a shared child process | `AsyncAttempt` |
 | `Execution.SHARED`, `def` | a thread seat in a shared child process | `Attempt` |
-| `Execution.ISOLATED`, `async def` or `def` | a whole child process, for one run at a time | `AsyncAttempt` or `Attempt` |
+| `Execution.ISOLATED`, `async def` or `def` | a child process that serves one run at a time | `AsyncAttempt` or `Attempt` |
 
-A thread seat cannot cancel a running body. An isolated child ends the attempt at a stop request: after `cancel_grace` the child is killed, unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`. In that case the body reads `attempt.stop_request()` and decides. The worker must have a child process group for the mode of each task. See [Running a Worker](/horsies/quick-start/running-a-worker/).
+A body reads a stop request with `attempt.stop_request()`. What stops the body depends on the seat:
+
+| Seat | After a cancel | At the `timeout` | At a worker drain |
+|------|----------------|------------------|-------------------|
+| Async seat | horsies cancels the coroutine when `cancel_grace` passes: `asyncio.CancelledError` is raised at its current `await`. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Thread seat | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated child process | The child process is killed when `cancel_grace` passes. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the body stops itself. | As after a cancel. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the child process is killed 5 seconds after the timeout. | The worker waits for the body, up to `shutdown_wait_limit`. |
+
+See [Stop Requests](/horsies/tasks/error-handling/#stop-requests).
+
+The worker must have a child process group for the mode of each task. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 
 An `async def` body must await the asyncio tasks and the calls in a thread (`asyncio.to_thread`) that it starts. The attempt ends only after they have ended. An isolated run that leaves such work costs its child process. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
 
@@ -266,7 +276,9 @@ An `async def` body must await the asyncio tasks and the calls in a thread (`asy
 
 The body takes the attempt and one input value and returns a `TaskResult`.
 
-- The input is a dataclass or another value type that horsies encodes. Its type and the result type are the contract of the task. horsies holds every stored value to them.
+- The input is one value. Its type and the result type are the contract of the task, and horsies holds every stored value to them. horsies encodes dataclasses, pydantic models, `TypedDict` types, `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, a `datetime` with a time zone, `date`, `time`, `Decimal`, `timedelta`, enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, unions of these types, and run ids and run refs. Another type is refused by `AsyncHorsies.create` and `horsies check` with `TYPE_CANNOT_CROSS_WIRE`.
+- To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
+- An `async def` body awaits the asyncio tasks that it starts. horsies waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves).
 - `Ok(value)` ends the run as completed with the value.
 - `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
@@ -280,7 +292,12 @@ The attempt gives the facts of this try:
 | `attempt.fencing_token` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
 | `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads. |
-| `attempt.origin` | What made this run, as an `Origin` value. |
+| `attempt.origin` | What made this run, as an `Origin` value: `SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf` or `EndHookOf`. |
+| `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
+| `attempt.worker` | The id of the worker, or `RanOnTestRuntime` on the test runtime. |
+| `attempt.publish(declaration, value)`, `attempt.read_published(declaration)` | Write a published value, and read the latest one that this run wrote. See [Published Values](/horsies/tasks/retrieving-results/#published-values). |
+| `attempt.output.write(chunk)` | Append a chunk to the live output. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
+| `attempt.stop_request()` | The stop request that reached the attempt, or `NoStopRequest`. See [Stop Requests](/horsies/tasks/error-handling/#stop-requests). |
 
 ## Definitions
 
@@ -288,7 +305,7 @@ The attempt gives the facts of this try:
 
 ## Queues
 
-`Queue(name, priority=, cap=)` names a queue. `priority` 1 is the highest and 100 the lowest. `cap` is `Cap.UNLIMITED` or `Cap.at_most(limit)`: the number of runs of the queue that are claimed or running at once. A definition with no `queue` uses `Queue.DEFAULT`: the name `default`, priority 50, no cap.
+`Queue(name, priority=, cap=)` names a queue. `priority` 1 is the highest and 100 the lowest. `cap` is `Cap.UNLIMITED` or `Cap.at_most(limit)`: the most attempts and workflow wake-ups of the queue that are claimed or running at once. A definition with no `queue` uses `Queue.DEFAULT`: the name `default`, priority 50, no cap.
 
 ## Next Steps
 

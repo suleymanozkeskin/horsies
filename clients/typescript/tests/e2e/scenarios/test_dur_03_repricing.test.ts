@@ -20,6 +20,7 @@ import {
   SKU_COUNT,
   program,
 } from "./programs/repricing.ts";
+import { microsToDate } from "./time.ts";
 
 // The specification of DUR-03, written out from the scenario (not read from the program under test).
 const ALL_SKUS = new Set(Array.from({ length: SKU_COUNT }, (_, n) => String(n)));
@@ -460,7 +461,12 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             .map((entry) => entry.at);
 
           assert.equal(endedAll.length, 1, JSON.stringify(endedAll));
-          assert.ok((endedAll[0]?.getTime() ?? 0) >= lastEffect, `${JSON.stringify(endedAll)} before last effect ${new Date(lastEffect).toISOString()}`);
+          const lastEffectAt = microsToDate(lastEffect);
+
+          assert.ok(
+            (endedAll[0]?.getTime() ?? 0) >= lastEffectAt.getTime(),
+            `${JSON.stringify(endedAll)} before last effect ${lastEffectAt.toISOString()}`,
+          );
           const workerW1 = workerIds.get("w1");
           const workerW2 = workerIds.get("w2");
 

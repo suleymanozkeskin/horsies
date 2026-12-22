@@ -80,7 +80,7 @@ pub struct OutputWriter {
 
 impl OutputWriter {
     /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
-    /// another cause gives no outcome and the attempt goes on: the core records the failure and answers success.
+    /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
         use horsies_core::operations::attempts::{OutputChunk, WriteOutput};
 
@@ -444,9 +444,9 @@ impl Attempt {
             | horsies_core::host::RunStopRequest::NotInARun => StopRequestAnswer::NoStopRequest,
         }
     }
-    /// Publishes the latest value of a declared name. No outcome: the core records a publish that fails, and the
-    /// attempt goes on. A value that does not encode, a value over the stored value limit, or a name the core refuses
-    /// is a defect of the body (the core refuses it as an invalid call).
+    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
+    /// goes on. A value that does not encode, a value over the stored value limit, or a name that horsies refuses is a
+    /// defect of the body.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         use horsies_core::operations::attempts::{
             PublishFromAttempt, PublishedBytes, PublishedValueName,
@@ -715,7 +715,6 @@ pub enum StopRequestAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
-/// The member holds no value of `A`: its decoder is erased, and `A` is only a marker of what the decoder gives.
 #[derive(Debug)]
 pub struct WaitMember<A> {
     pub(crate) kind: WaitMemberKind,
@@ -1777,7 +1776,8 @@ pub enum AttemptCallFailure {
         outcome: OutcomeKind,
         reason: ReasonFacts,
     },
-    /// A `Maybe…` outcome: the write may have committed; `runs` are the runs that may exist.
+    /// The `Maybe…` outcome of a keyed call: the write may have committed, and the same call again is safe; `runs` are
+    /// the runs that may exist.
     Maybe {
         outcome: OutcomeKind,
         runs: Vec<RunId>,
@@ -2362,8 +2362,8 @@ impl WorkflowContext {
     pub async fn new_id(&self) -> uuid::Uuid {
         durable_calls::new_id(&self.inner).await
     }
-    /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
-    /// one).
+    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
+    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
     pub async fn patch_applies(&self, patch: Patch) -> bool {
         durable_calls::patch_applies(&self.inner, patch.name()).await
     }

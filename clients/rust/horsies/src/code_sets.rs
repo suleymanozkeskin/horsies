@@ -308,7 +308,7 @@ pub enum ReasonCode {
 }
 
 impl ReasonCode {
-    /// Every code, in the order of the model.
+    /// Every code, in the order of their declaration.
     pub const ALL: &'static [ReasonCode] = &[
         ReasonCode::InvalidConfig,
         ReasonCode::LostReply,

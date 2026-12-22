@@ -91,10 +91,11 @@ Rules of a graph:
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
   `values_of(nodes)` and `outcomes_of(nodes)` stand for a tuple in order. Use them only inside the input of a later node.
-  A node whose input reads `value()` of another node must wait for it (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`).
+  A node that reads `value()` of another node needs a `waits_for` that requires that node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). A node that reads `outcome()` must wait for that node (`NODE_INPUT_NOT_A_DEPENDENCY`): use `node.ended()`, or a failure skips the reader.
+  A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
-- `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, the run ends `NotCompleted(EndJoinNotMet)`.
+- `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies asks the running attempts to stop, skips the nodes that did not start, and the run ends `NotCompleted(EndJoinNotMet)`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
 ## Durable functions
@@ -149,6 +150,7 @@ Rules of a durable function:
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
   `case _:` and `case other:` do not count. `horsies.ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
+- When the body returns, horsies stops every step that is still open (a member that lost a `wait_first` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `when_parent_ends`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 
 ### Steps, children and waits
 
@@ -157,7 +159,7 @@ Rules of a durable function:
 | `await ctx.run_step(task, input)` | Run a queued task, wait for its end. Returns `StepOutcome`: `Completed`, a declared error, or `NotCompleted(...)`. |
 | `await ctx.start_step(task, input)` | Start a step with no wait. Returns `Pending`. |
 | `await ctx.run_inline_step(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. It follows the retry policy of the task. `check` refuses a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), a task whose mode the seat of the wake-up cannot run (`INLINE_STEP_ISOLATION_REFUSED`), and a task whose timeout is not below `wake_up_time_limit` (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
-| `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction, exactly once. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
+| `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. |
@@ -166,11 +168,12 @@ Rules of a durable function:
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
-| `await ctx.patch_applies(PATCH)` | True in runs that started after the patch was declared. |
+| `await ctx.patch_applies(PATCH)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
 | `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
+List in `waits_on` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` does not report a missing entry: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It returns the outcome types of the app without `Maybe...`, `DeployError` and `TransientError`.
 
 ```python
@@ -197,12 +200,29 @@ async def parallel_sizes(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowRe
             return failure
 ```
 
+A database step task writes your tables and the record of the step in one transaction:
+
+```python
+from horsies import AsyncCallerTransaction
+
+
+@horsies.database_step_task('record_sale', timeout=timedelta(seconds=10))
+async def record_sale(tx: AsyncCallerTransaction, input: Item) -> TaskResult[str]:
+    await tx.connection.execute('INSERT INTO sales (sku) VALUES ($1)', (input.sku,))
+    return Ok(input.sku)
+```
+
+- List it in `Definitions(tasks=(...))`. A durable body runs it with `await ctx.run_database_step(record_sale, item)`. The tables are in the horsies database.
+- `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a list of tuples. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
+- A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry=` when the body can meet one.
+- The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
+
 ### Signals
 
 - Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@horsies.signal(name, buffer_limit=1..10000)`.
   List it in `signals=(...)` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval(by='ann'), match_key=None, dedup_key=None)`. A buffered signal waits until a wait takes it.
-  `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`.
+  `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
 - `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
 - `match_key` routes: `Approval.arrival(match_key='order-1')` takes only a signal sent with that key. With no `match_key`, a wait takes only signals sent with no key.
@@ -214,10 +234,11 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.wait_published
 
 ### Versions and patches
 
-A run keeps its version. Deploy a new version beside the old one: list both in `Definitions(workflows=(...))`.
+A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions(workflows=(...))`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`.
-A replay that finds a different step than the record quarantines the run (see `monitoring.md`). `app.ops.replay_test(max_runs=...)` finds such runs before a deploy.
+Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get False and later True.
+A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
+`app.ops.replay_test(max_runs=...)` finds such runs before a deploy, and `horsies check --live` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(run, version=2, reason=...)` moves an open run to another version.
 
 ### End hooks
@@ -244,7 +265,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
     return g.end(output=order, completes_when=AllOf(order))
 ```
 
-A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met.
+A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
 A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`: `check` does not report a missing one, and the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
@@ -269,8 +290,8 @@ async def start_and_approve(app: AsyncHorsies) -> int | None:
 - `app.wait(run, max_wait=...)` gives `Completed`, a declared error, `NotCompleted(...)` or `StillOpen`. A graph adds `NotCompleted(EndJoinNotMet)`.
 - Commands: `app.pause(run, reason=)`, `app.resume`, `app.cancel(run, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason=)`,
   `app.fail(run, running_steps=, reason=)`, `app.request_end(run, window=, reason=)`, `app.unblock(run, quarantine=, reason=)`, `app.move_to_version`.
-  A pause lets running steps finish. Allowed commands depend on the state: match `await app.state(run)` with `Found(state)` and read `state.allowed_commands`.
-- A run that raises a defect in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
+  A pause lets running steps finish. Allowed commands depend on the state: match `await app.state(run)` with `Found(state)` and read `state.allowed_commands`. A run that is ending takes only a cancel.
+- A run whose body raises an exception, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
 
 ## Run it on the test runtime
 

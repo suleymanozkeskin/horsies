@@ -75,7 +75,8 @@ pub struct KeyConflict<R> {
     pub run: R,
 }
 
-/// The answer of `send_keyed`: the send happened, or the key names a run of another request.
+/// The answer of `ctx.send_keyed` in a durable body (a recorded call, certain): the send happened, or the key names a
+/// run of another request. `app.send_keyed` gives [`KeyedSendOutcome`].
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed send answers Sent or KeyConflict"]
 pub enum KeyedSent<R> {
@@ -83,7 +84,8 @@ pub enum KeyedSent<R> {
     KeyConflict(KeyConflict<R>),
 }
 
-/// The answer of `start_keyed`: the start happened, or the key names a run of another request.
+/// The answer of `ctx.start_keyed` in a durable body (a recorded call, certain): the start happened, or the key names a
+/// run of another request. `app.start_keyed` gives [`KeyedStartOutcome`].
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a keyed start answers Started or KeyConflict"]
 pub enum KeyedStarted<R> {
@@ -93,7 +95,8 @@ pub enum KeyedStarted<R> {
 
 /// A send may have committed: its reply was lost and `give_up_after` ran out. `run`: the run that it has if it
 /// exists. `reason` is [`LostReply`] (its `retry()`: `SameCallAgain` with a key, `OnlyAsRepeat` without); a
-/// `repeat` gives [`MaybeReason`]; the apply of a held call gives [`OutcomeUnknowable`].
+/// `repeat` gives [`MaybeReason`]; the apply of a held call gives [`OutcomeUnknowable`]. Not an error: it has no
+/// `std::error::Error`, and a task body returns it only when its call had a key (`MaybeSent<R, LostReply<RepairBySameCall>>`).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSent<R, M = LostReply> {
@@ -288,7 +291,8 @@ pub struct StartedWithSignal<W, R> {
     pub sent: Signaled<R>,
 }
 
-/// The answer of `signal_or_start` (always keyed): two facts of the write, and the key conflict.
+/// The answer of `ctx.signal_or_start` in a durable body (a recorded call, certain): two facts of the write, and the
+/// key conflict. `app.signal_or_start` gives [`SignalOrStartOutcome`].
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal or KeyConflict"]
 pub enum SignaledOrStarted<W, R> {
@@ -908,8 +912,9 @@ pub enum CommandApplied {
     AlreadyInTargetState,
 }
 
-/// The answer of `request_end`: the end request is recorded, or an earlier one stays with its window. A run still
-/// open at `window_ends_at` ends cancelled.
+/// The answer of `ctx.request_end` in a durable body (certain): the end request is recorded, or an earlier one stays
+/// with its window. A run still open at `window_ends_at` ends cancelled. `app.request_end` gives
+/// [`EndRequestOutcome`].
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "request_end answers EndRequestRecorded or EarlierEndRequestKept"]
 pub enum EndRequestAnswer {
@@ -1017,8 +1022,8 @@ pub struct NodeNotEnded {
 }
 
 /// The outcome of a graph node as a later node gets it: a value, a declared error `E`, a step or run that did not
-/// complete (`NotCompleted`, with the reasons of its kind), or a node that had not ended (`NodeNotEnded`). A node
-/// that runs a child graph has `N` = `GraphNodeEndReason`.
+/// complete (`NotCompleted`, with the reasons of its kind, `NodeSkipped` among them), or a node that had not ended
+/// (`NodeNotEnded`). A node that runs a child graph has `N` = `GraphNodeEndReason`.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a node outcome is Completed, Failed, NotCompleted or NodeNotEnded"]
 pub enum NodeOutcome<T, E, N = NodeEndReason> {
@@ -1113,8 +1118,8 @@ pub enum StateWaitAnswer<V> {
     NoChangeYet { state: WorkflowRunStateCode },
 }
 
-/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or one answer for two
-/// cases: no newer value came within `max_wait`, or the run ended with none. `state` says which.
+/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
+/// within `max_wait` or a run that ended with none (`state` says which).
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a published wait answers Seen or NoNewValueYet"]
 pub enum PublishedWaitAnswer<V, S> {
@@ -1402,7 +1407,7 @@ pub enum ReplayCouldNotTestReason {
     ReadFailed,
     /// The run ended while the replay ran.
     RunEndedDuringTest,
-    /// The body called `new_segment` and the call was refused during the replay.
+    /// The body called `new_segment` and the call was refused during the replay (open steps remain, or the carried value is too large or does not encode).
     BodyNewSegmentRefused,
     /// The body returned a declared workflow failure during the replay.
     BodyWorkflowFailed,
@@ -1526,7 +1531,7 @@ pub struct WorkerStopped {
     pub stopped_at: Timestamp,
 }
 
-/// The name of every outcome of the model, for a log line or a metric label. `text()` gives the stable text
+/// The name of every outcome of every call, for a log line or a metric label. `text()` gives the stable text
 /// (`"NOT_SENT"`).
 // `OutcomeKind` is exported in all three clients. The Rust outcome types do not
 // carry it: a `match` on the outcome enums names them.

@@ -134,7 +134,12 @@ async fn a_committed_group_becomes_one_feed_notice_with_the_names_of_its_registr
     assert_eq!(*sent, run);
     assert_eq!(task_name.as_str(), PLAIN_TASK);
     assert!(matches!(origin, OriginNotice::SentByCaller), "{origin:?}");
-    assert_eq!(forwarder.stats().events_offered, 1);
+    // The decoder counts an event after it put it on the queue, so the count can come after the event.
+    let stats = until_stats(&forwarder, "the event is counted", |stats| {
+        stats.events_offered > 0
+    })
+    .await;
+    assert_eq!(stats.events_offered, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

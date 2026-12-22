@@ -80,8 +80,9 @@ Rules of a definition:
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound).
   Values are stored as JSON. A type that does not meet the bound does not compile.
-  A value that serde cannot encode is refused at the call with `InvalidCall`.
-- Change a stored type with care: add a field with a default. Stored data is read strictly.
+  A value that serde cannot encode is refused at the call with `InvalidCall` and the code `INPUT_REFUSED`.
+- Change a stored type with care. Add a field with `#[serde(default)]`: a stored value that lacks a field with no default is refused, and the run ends `STORED_INPUT_UNREADABLE`.
+  serde ignores a stored field that the type does not have, so a renamed field with a default loses the old value with no error. To rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
 
 List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`DEFINITION_REFERENCED_NOT_LISTED`).
@@ -146,12 +147,14 @@ impl Task for RenderReport {
 
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
   Put blocking work in a `BlockingTask`.
+  A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, the child process drops its future.
+  No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
-- Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`.
-  Its timeout is a stop request too. A body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`), and its attempt ends `TASK_TIMEOUT`.
+- An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `IsolatedProcesses` group.
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `IsolatedProcesses` group. Give at least one worker such a group.
   With the default `Retry::none()` the run ends failed.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See `configs.md`, `Worker and execution modes`.
 
@@ -201,6 +204,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `FailedOutcomeReturned` retries only when listed. `create` refuses a policy that names `UnhandledMaybeOutcome` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
   `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome (`#[horsies::task]` denies `unused_must_use` on the task body `run`, and `#[horsies::workflow]` denies it on the `run` and `build` bodies it owns).
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- Do not name a code of 0.8 such as `WorkerCrashed`, `TaskException` or `TaskBlockedLoop`: `create` accepts it, and it never starts a retry. Name `AttemptCrashedItsChildProcess` with `PROCESS_LOSS_CODES`, `UnhandledException` or `TaskBlockedEventLoop`.
 - `attempt.operation_key()` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token()` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -244,7 +248,8 @@ impl Task for SyncAccount {
 - `Retention::days(n)` (1 to 18,250) or `Retention::forever()` sets how long an ended run is kept. `Definitions::default_retention(...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
   `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
-  `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run.
+  `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `.place_reuse_delay(..)` keeps a place taken for at least that time after it was taken. It is not a pause between two runs: for a pause, the body waits at its end.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
 
 ## The attempt
@@ -256,7 +261,8 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.operation_key()` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
 | `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id, the worker id. |
-| `attempt.origin()`, `attempt.root_origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. |
 | `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. Another size is a defect. It gives no outcome. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. |
@@ -354,8 +360,9 @@ pub async fn send_charge_once(app: &Client, order_id: &str) -> String {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`.
   Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end.
-- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
-  the repaired same call answers `Sent` with `already_sent: false`.
+- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as an instant that the code computes again. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input: a `HashMap` or a `HashSet` has another order in each process, and that is another input.
+- A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
+  `Sent` with `already_sent: false`.
 - A lost reply of a keyed send is repaired by the same call again. `app.repeat` does not take a keyed maybe: it does not compile.
 - `app.run_for_key(ChargeCard::definition(), "key-text")` reads the run that a key names (`RunForKeyAnswer::Found(KeyedRun::Open(..) | KeyedRun::Ended(..))` or `NoRunForKey`).
 
@@ -378,7 +385,8 @@ pub async fn send_charge_batch(app: &Client, accounts: Vec<String>) -> String {
 ```
 
 `app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`.
-The outcome is `BatchSent` with one `Sent` per item, in input order, or one `NotSent` for the whole batch.
+The outcome is `BatchSent` with one `Sent` per item, in input order, or one `NotSent` for the whole batch: a batch commits every item or none.
+These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` (`cause`), `BatchItemKeyConflict` (`existing`: the run that the key names) and `BatchItemRunLimitFull` (`limit`).
 
 ## Wait and read
 
@@ -411,6 +419,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.
 - Reads: `app.state(&run)`, `app.input(&run)`, `app.attempts(&run)`. `app.history(&run, page)` takes a workflow run only: a task run has no history call, read its attempts. A read gives `Result<value, reason>`. See `monitoring.md`.
+- A stored id: `text.parse::<TaskRunId>()` reads it, and `ChargeCard::ref_of(id)` makes the typed ref for `app.wait` and the reads. `TaskRunRef::of_id(id)` is for a tool that has no definition: it leaves the values encoded.
 
 ## Lost replies
 

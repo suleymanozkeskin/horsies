@@ -15,7 +15,7 @@ rule_files:
 scrape_configs:
   - job_name: horsies-worker # the metrics port of the Worker, on the host of the worker
     static_configs:
-      - targets: ['127.0.0.1:9464']
+      - targets: ['localhost:9464']
   - job_name: horsies-fleet # the /metrics route of the web handler
     static_configs:
       - targets: ['metrics.internal:9465']

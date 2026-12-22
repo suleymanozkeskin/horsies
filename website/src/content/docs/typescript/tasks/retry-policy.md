@@ -215,6 +215,15 @@ bun producer.ts
 
 ```text
 check passed: 4 definitions, 0 builders
+[DEFAULT] queue (task flaky): default (priority 50)
+[DEFAULT] cancel_grace (task flaky): 5 s
+[DEFAULT] queue (task hopeless): default (priority 50)
+[DEFAULT] cancel_grace (task hopeless): 5 s
+[DEFAULT] queue (task crashy): default (priority 50)
+[DEFAULT] cancel_grace (task crashy): 5 s
+[DEFAULT] queue (task no_retry): default (priority 50)
+[DEFAULT] retry (task no_retry): none (at most one attempt)
+[DEFAULT] cancel_grace (task no_retry): 5 s
 flaky: job on attempt 3 | attempts: 3
 hopeless: UNAVAILABLE from attempt 3 | attempts: 3
 crashy: job on attempt 2 | attempts: 2
@@ -246,6 +255,13 @@ no_retry: ended on the first error | attempts: 1
 A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. A policy that retries after a timeout names both codes. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Horsies.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+
+`Horsies.create` and `horsies check` also refuse these policies:
+
+- A policy that names `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
+- A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+
+`BuiltInCode` also holds codes of 0.8 that 0.9.0 never writes, for example `WORKER_CRASHED`. A policy that names one is accepted, and the name never starts a retry. The [Errors Reference](/horsies/typescript/tasks/errors/#failure-codes-builtincode) lists these codes and the codes to name now.
 
 ## A Retried Body Must Be Safe to Run Again
 

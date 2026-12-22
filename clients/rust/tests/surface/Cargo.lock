@@ -788,7 +788,9 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "horsies",
+ "proc-macro2",
  "serde",
+ "syn 2.0.119",
 ]
 
 [[package]]

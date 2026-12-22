@@ -105,7 +105,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 }
 ```
 
-`Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults`. `Err(InvalidConfig)` lists every problem in `problems`; a `ConfigProblem` has `code` (`CheckProblemCode`), `severity`, `subject` and `detail`. A finding never refuses `create`.
+`Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults`. `Err(InvalidConfig)` lists every problem in `problems`; a `ConfigProblem` has `code` (`CheckProblemCode`), `severity`, `subject`, `detail` and `location` (`ProblemLocation`: the place in the source, or the cause why there is none). A finding never refuses `create`.
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. Run the replay test before a deploy.
 

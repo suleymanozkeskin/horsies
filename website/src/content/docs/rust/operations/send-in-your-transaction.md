@@ -75,7 +75,18 @@ then writes one outbox row in that transaction; a worker relays the row to the h
 
 The first worker (`serve`) installs the schema of the horsies database, or validates the schema that is there. A client
 with no worker installs nothing. `Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
-before the first outbox transaction on it. The live check reports an outbox schema that is missing or old.
+before the first outbox transaction on it. The live check reports an outbox table that is missing
+(`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the horsies database
+(`APP_DATABASE_IS_HORSIES_DATABASE`) and one that cannot be read (`APP_DATABASE_UNREADABLE`).
+
+A worker compares the installation id of each app database with the id of the horsies database at its start. The same
+id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`. An app database that the worker cannot read does not stop
+the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger
+`horsies.worker`.
+
+A durable function writes your rows in a
+[database step](/horsies/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller
+transaction on the horsies database.
 
 The reasons and their retry conditions are on [Errors Reference](/horsies/tasks/errors/). The shared behaviour of
-caller transactions is on [Send in the Caller Transaction](/horsies/tasks/sending-tasks/).
+caller transactions is on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).

@@ -52,10 +52,6 @@ A module that throws when it is imported writes its stack, and then the line `AP
 horsies check app.ts
 ```
 
-```text
-check passed: 1 definitions, 0 builders
-```
-
 The check runs the definitions and the builders of the graphs on their check inputs. It opens no database connection. After the passed line, each default that a definition uses is one line on stdout: `[DEFAULT] <option> (<subject>): <value>`. A definition uses a default when it does not set the option. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `defaultRetention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s).
 
 ```text
@@ -66,15 +62,17 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] cancel_grace (task charge): 5 s
 ```
 
-Each finding is three lines on stderr:
+Each problem and each finding is three lines on stderr:
 
 ```text
-[PROBLEM] EXECUTION_MODE_BODY_KIND_MISMATCH (task slow): a shared thread definition needs a blocking body
-  --> src/tasks.ts:12:14
-  = fix: Match the body to its execution mode: an async body for a shared async definition, a blocking body for a shared thread definition.
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.ts:5:16
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
 ```
 
-The first line has the severity, the code, the subject in parentheses and the detail. The second line has the place of the definition, or `no source:` and the cause. The third line says what to do. A finding of the severity `FINDING` has the same form.
+1. The severity (`PROBLEM` or `FINDING`), the code, the subject in parentheses and the detail.
+2. The place where you change the code: `<file>:<line>:<column>`, with the file relative to the current directory when it is inside it. A problem with no place in the code gives `no source:` and its cause, for example `no source: a setting of the database server`. The problems that the client finds itself (a scan of a durable body or of a graph builder, a value that does not fit its type) give `no source: the client could not read the site`.
+3. The suggested fix of the code.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -100,8 +98,8 @@ live check passed
 | Result | Output | Exit code |
 |--------|--------|-----------|
 | Passed | `installation id: <id>` and `live check passed` on stdout | 0 |
-| Findings only | the `installation id` line on stdout and the lines of each finding on stderr | 1 |
-| At least one problem | the `installation id` line on stdout and the lines of each problem on stderr | 2 |
+| Findings only | the `installation id` line on stdout and three lines per finding on stderr | 1 |
+| At least one problem | the `installation id` line on stdout and three lines per problem and finding on stderr | 2 |
 | The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 3 |
 | The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 2 |
 | No `app` export | a message on stderr | 64 |
