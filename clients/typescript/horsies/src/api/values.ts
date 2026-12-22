@@ -163,6 +163,7 @@ export const Duration: T.DurationApi = engine_Duration;
 export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
+
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
@@ -173,6 +174,7 @@ export const WorkerId: T.WorkerIdApi = engine_WorkerId;
 export const FeedPosition: T.FeedPositionApi = engine_FeedPosition;
 export const ChangeToken: T.ChangeTokenApi = engine_ChangeToken;
 export const PageCursor: T.PageCursorApi = engine_PageCursor;
+
 /** A ref from the id alone names the form of the run, because the two forms take different calls. No
  * definition check; values are left encoded. A call by it refuses a run of the other form
  * (`RUN_OF_ANOTHER_DEFINITION`). */
@@ -182,8 +184,10 @@ export const Cap: T.CapApi = engine_Cap;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
 export const Retention: T.RetentionApi = engine_Retention;
+
 /** The execution kinds that the TypeScript client runs. */
 export const SUPPORTED_EXECUTION_KINDS: T.SUPPORTED_EXECUTION_KINDSApi = engine_SUPPORTED_EXECUTION_KINDS;
+
 /** Declares an error with no data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name.
  *
  * Declares an error with typed data: its code and its data schema (no field named `kind`). */
@@ -193,45 +197,56 @@ export const Deadline: T.DeadlineApi = engine_Deadline;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;
+
 /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
  * may wait in the buffer of one run. */
 export const defineSignal: T.defineSignalApi = engine_defineSignal;
+
 /** The built-in end request of a durable-function run (`app.requestEnd`). It is not a signal definition, so a graph
  * signal wait cannot name it. */
 export const EndRequest: T.EndRequestApi = engine_EndRequest;
 export const Patch: T.PatchApi = engine_Patch;
 export const EndHook: T.EndHookApi = engine_EndHook;
+
 /** Declares a task. Give the body with `implement(task, async (attempt, input): Promise<TaskResult<O, E>> => ...)`.
  * `horsies check` prints every default that a definition uses. */
 export const defineTask: T.defineTaskApi = engine_defineTask;
+
 /** Declares a database step task. Its body `implement(task, async (tx, input) => ...)` runs in the step transaction
  * of the horsies database; `tx.connection` runs application SQL in it. `timeout` stays below the wake-up time limit.
  * `retry` (absent: none) rolls back to a savepoint on a retryable error or a timeout. */
 export const defineDatabaseStepTask: T.defineDatabaseStepTaskApi = engine_defineDatabaseStepTask;
+
 /** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
  * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
  * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
  * targets that the scan of the body cannot see (for the run-limit cycle check). */
 export const defineDurableFunction: T.defineDurableFunctionApi = engine_defineDurableFunction;
+
 /** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
  * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
  * inputs and its builder with `implement`. */
 export const defineGraph: T.defineGraphApi = engine_defineGraph;
+
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
  * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
 export const Definitions: T.DefinitionsApi = engine_Definitions;
+
 /** Wait members that watch another run inside `ctx.waitFirst` and `ctx.waitAll`. Each answers as the matching wait of
  * the app; a recorded wait answers no passing fault. */
 export const ChangeOf: T.ChangeOfApi = engine_ChangeOf;
 export const AllOf: T.AllOfApi = engine_AllOf;
 export const AnyOf: T.AnyOfApi = engine_AnyOf;
+
 /** Holds when at least `minCompleted` members hold. */
 export const QuorumOf: T.QuorumOfApi = engine_QuorumOf;
+
 /** A stand-in for the outcomes of `nodes`, in order, only for a field of the input of another node. */
 export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
+
 /** A stand-in for the values of `nodes`, in order, only for a field of the input of another node (each one a completed
  * dependency). */
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
