@@ -3220,9 +3220,7 @@ impl DurableContext {
                         deadline,
                     )
                     .await
-                    .map_err(|err| {
-                        DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
-                    })?;
+                    .map_err(BrokerError::from)?;
 
                     let mut applied_seqs: Vec<i32> = Vec::new();
                     for (tid, item_out) in &batch_out.results {
@@ -5691,7 +5689,7 @@ where
             outcome: suspend_or_linger(
                 &pool,
                 log,
-                &leaves.steps_leaf,
+                &leaves,
                 begun,
                 options.linger,
                 &sig,
@@ -6938,8 +6936,7 @@ async fn drive_ending_drain(
                         EndBatchOptions::of_run_locked_at(db_now),
                         deadline,
                     )
-                    .await
-                    .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+                    .await?;
                     emitted_notices |= batch_out.emitted_notices;
 
                     let mut applied_seqs: Vec<i32> = Vec::new();
@@ -8053,14 +8050,16 @@ struct SuspendFacts {
 async fn suspend_or_linger(
     pool: &CorePool,
     log: StatementLog,
-    steps_leaf: &str,
+    leaves: &LeafNames,
     begun: &BegunWakeUp,
     linger: LingerWindow,
     sig: &DurableSuspendSignal,
     facts: SuspendFacts,
 ) -> Result<DurableTurnOutcome, BrokerError> {
     let reading = match linger {
-        LingerWindow::Open => read_linger(pool, log, steps_leaf, begun, sig.step_seq).await?,
+        LingerWindow::Open => {
+            read_linger(pool, log, leaves, begun, sig.step_seq, facts.next_due_at).await?
+        }
         LingerWindow::Closed => LingerReading::Suspend,
     };
     match reading {

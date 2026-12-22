@@ -644,6 +644,30 @@ impl From<RowDecodeError> for TerminalizationError {
     }
 }
 
+impl From<TerminalizationError> for BrokerError {
+    /// A broker error keeps its own cause, so a caller still sees whether a
+    /// failed statement may clear. Every other variant is a call that broke
+    /// the contract of the end batch: the same call meets it again.
+    fn from(error: TerminalizationError) -> Self {
+        match error {
+            TerminalizationError::Broker(broker) => broker,
+            other @ (TerminalizationError::BatchTooLarge { .. }
+            | TerminalizationError::DuplicateTaskRunId { .. }
+            | TerminalizationError::MissingFence { .. }
+            | TerminalizationError::FenceTaskRunIdMismatch { .. }
+            | TerminalizationError::MissingSeatEnd { .. }
+            | TerminalizationError::ExitFacts { .. }
+            | TerminalizationError::InvalidErrorCode { .. }
+            | TerminalizationError::RetryDelayOverflow { .. }
+            | TerminalizationError::SuspectCountOutOfRange { .. }
+            | TerminalizationError::ValueCodec { .. }
+            | TerminalizationError::Decode { .. }) => {
+                BrokerError::TerminalizationContract(other.to_string())
+            }
+        }
+    }
+}
+
 /// Truncates `text` on a valid UTF-8 character boundary so its byte length is
 /// at most `max_bytes`.
 pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
@@ -3127,5 +3151,28 @@ mod tests {
             validate_error_code(run, ""),
             Err(TerminalizationError::InvalidErrorCode { .. })
         ));
+    }
+
+    /// The error of a failed end write says whether it may clear: a failed
+    /// statement keeps its class, and a call that broke the contract of the
+    /// end batch keeps its text and never clears.
+    #[test]
+    fn a_failed_end_write_keeps_the_class_of_its_cause() {
+        let lost = StatementFailure::NotSent {
+            statement: "end",
+            cause: crate::db::NotSentCause::ConnectionClosed,
+        };
+        assert!(BrokerError::from(TerminalizationError::from(lost)).is_retryable());
+
+        let broken = TerminalizationError::DuplicateTaskRunId {
+            task_run_id: Uuid::nil(),
+        };
+        let text = broken.to_string();
+        let error = BrokerError::from(broken);
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, BrokerError::TerminalizationContract(found) if *found == text),
+            "{error}"
+        );
     }
 }
