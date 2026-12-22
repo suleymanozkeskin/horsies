@@ -154,6 +154,9 @@ pub enum StandInResult {
     /// The plain output bytes of the run.
     Completed(Vec<u8>),
     Failed(StandInFailure),
+    /// The body returned a stop request. It ends as the registered body of the
+    /// task with the same return.
+    StopRequested,
 }
 
 /// The future of an async stand-in body.
@@ -336,6 +339,7 @@ fn raw_result_of(result: StandInResult) -> RawTaskResult {
             }
         }
         StandInResult::Failed(failure) => RawTaskResult::Err(task_error_of(failure)),
+        StandInResult::StopRequested => RawTaskResult::StopRequested,
     }
 }
 

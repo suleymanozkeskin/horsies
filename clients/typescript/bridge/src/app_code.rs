@@ -1185,6 +1185,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 Err(refused) => stand_in_unhandled(&refused),
             }
         }
+        "STOP_REQUESTED" => StandInResult::StopRequested,
         other => stand_in_unhandled(&format!("unknown stand-in answer kind {other:?}")),
     }
 }
@@ -1228,6 +1229,11 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
             }
         }
+        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+            "a database step body returned StopRequested: only the body of a task attempt can \
+             stop at a stop request"
+                .to_owned(),
+        )),
         other => Err(DatabaseStepBodyError::Unhandled(format!(
             "unknown database step answer kind {other:?}"
         ))),
@@ -1465,6 +1471,24 @@ mod tests {
             ),
             "expected RawTaskResult::StopRequested"
         );
+    }
+
+    #[test]
+    fn a_stand_in_that_returns_a_stop_gives_the_result_of_a_registered_body_with_that_return() {
+        assert_eq!(
+            decode_stand_in_answer(task_answer("STOP_REQUESTED")),
+            StandInResult::StopRequested
+        );
+    }
+
+    #[test]
+    fn a_database_step_that_returns_a_stop_is_told_that_no_stop_request_reaches_it() {
+        match decode_db_step_answer(task_answer("STOP_REQUESTED")) {
+            Err(DatabaseStepBodyError::Unhandled(text)) => {
+                assert!(text.contains("returned StopRequested"), "{text}");
+            }
+            other => panic!("the step does not fail as unhandled: {other:?}"),
+        }
     }
 
     #[test]

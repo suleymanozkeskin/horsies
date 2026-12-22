@@ -1570,11 +1570,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             }),
             Err(refused) => stand_in_unhandled(&refused),
         },
-        // No stop reaches a run of the test runtime: the end that the core gives
-        // a registered body with the same return.
-        "STOP_REQUESTED" => stand_in_unhandled(
-            "the body returned StopRequested, and no stop request reached its run",
-        ),
+        "STOP_REQUESTED" => StandInResult::StopRequested,
         other => stand_in_unhandled(&format!("unknown stand-in result kind {other:?}")),
     }
 }

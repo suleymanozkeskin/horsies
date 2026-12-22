@@ -537,13 +537,7 @@ fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
                 Some(data),
             )
         }
-        Err(AttemptStop::Stopped(requested)) => crate::link::defect(
-            "AttemptStop::Stopped".to_owned(),
-            format!(
-                "the stand-in ended cleanly after the stop request {:?}; the core has no clean end after a stop request yet",
-                requested.cause
-            ),
-        ),
+        Err(AttemptStop::Stopped(_requested)) => StandInResult::StopRequested,
     }
 }
 
@@ -1031,6 +1025,18 @@ mod stand_in_mapping_tests {
             }
             other => panic!("not a failure: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_stand_in_that_returns_its_stop_request_ends_as_a_registered_body_with_that_return() {
+        let stop = crate::runs::StopRequested {
+            cause: crate::runs::StopCause::TimeoutPassed,
+            requested_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
+        };
+        assert_eq!(
+            stand_in_result_of::<u32, NoError>(Err(AttemptStop::Stopped(stop))),
+            StandInResult::StopRequested
+        );
     }
 
     #[test]

@@ -761,13 +761,7 @@ fn stand_in_result_of(task_name: &str, result: RawTaskResult) -> StandInResult {
         RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => above_the_bound(),
         RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
         RawTaskResult::OverBound(_over) => above_the_bound(),
-        RawTaskResult::StopRequested => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
-            error_message: Some(
-                "the body returned StopRequested, and no stop request reached its run".to_owned(),
-            ),
-            error_data: None,
-        }),
+        RawTaskResult::StopRequested => StandInResult::StopRequested,
         RawTaskResult::Err(error) => failed_as_a_stand_in(error),
     }
 }
@@ -811,21 +805,36 @@ fn graph_registry_of(code: &AppCode) -> GraphBuilderRegistry {
 /// with the retry that the stored retry policy of `task` admits. Pure but
 /// for the jitter of the policy.
 fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
-    match result {
-        StandInResult::Completed(result_bytes) => ReadEnd::Completed { result_bytes },
-        StandInResult::Failed(StandInFailure {
-            error_code,
-            error_message,
-            error_data,
-        }) => ReadEnd::Failed {
-            seat_end: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            retry_delay: compute_retry_delay(task, Some(&error_code)),
-            error_code,
-            error_message,
-            error_data,
-            retry_placement: RetryPlacement::SameClass,
-        },
+    let StandInFailure {
+        error_code,
+        error_message,
+        error_data,
+    } = match result {
+        StandInResult::Completed(result_bytes) => return ReadEnd::Completed { result_bytes },
+        StandInResult::Failed(failure) => failure,
+        // A test runtime stops no queued attempt.
+        StandInResult::StopRequested => stopped_with_no_request(),
+    };
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        retry_delay: compute_retry_delay(task, Some(&error_code)),
+        error_code,
+        error_message,
+        error_data,
+        retry_placement: RetryPlacement::SameClass,
+    }
+}
+
+/// The failure of a body that returned a stop request, when none reached its
+/// run. Pure.
+fn stopped_with_no_request() -> StandInFailure {
+    StandInFailure {
+        error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
+        error_message: Some(
+            "the body returned StopRequested, and no stop request reached its run".to_owned(),
+        ),
+        error_data: None,
     }
 }
 
