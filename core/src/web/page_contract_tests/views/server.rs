@@ -3,9 +3,11 @@
 
 use super::{at_second, run_id, Example};
 use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
+use crate::catalog::ChildProcessExitKind;
 use crate::core::task::ExecutionMode;
 use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
+use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
 use crate::web::common::{ApiCode, ErrorBody};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
@@ -241,11 +243,34 @@ fn feed_group() -> GroupView {
     }
 }
 
+fn child_exits(
+    exit_kind: ChildProcessExitKind,
+    latest_exit_value: Option<i32>,
+) -> ChildExitGroupView {
+    ChildExitGroupView {
+        worker_id: 7,
+        exit_kind,
+        latest_exit_value,
+        incidents: 3,
+        latest_at: at_second(60),
+    }
+}
+
 pub(super) fn examples() -> Vec<Example> {
     vec![
         Example::of("actingMeta", "Meta", &acting_meta()),
         Example::of("metaWithoutSchema", "Meta", &meta_without_schema()),
         Example::of("health", "Health", &health()),
+        Example::of(
+            "childExits",
+            "ChildExits",
+            &ChildExitsView {
+                groups: vec![
+                    child_exits(ChildProcessExitKind::OsSignal, Some(9)),
+                    child_exits(ChildProcessExitKind::NotSeen, None),
+                ],
+            },
+        ),
         Example::of(
             "names",
             "NameList",

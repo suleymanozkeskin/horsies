@@ -32,6 +32,7 @@ use crate::refusal::{Refusal, SubjectTarget};
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
 };
+use super::child_exits;
 use super::commands;
 use super::common::{ApiCode, ApiError};
 use super::feed_stream;
@@ -41,6 +42,7 @@ use super::name_list;
 use super::ops_routes;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
+use super::schedule_fires;
 use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
@@ -228,6 +230,8 @@ pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
         .merge(ops_routes::ops_router())
         .merge(name_list::router())
+        .merge(child_exits::router())
+        .merge(schedule_fires::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

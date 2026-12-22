@@ -12,6 +12,7 @@ use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
 };
+use crate::web::schedule_fires::{FiredByView, FiredRunView, ScheduleFireView};
 use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
@@ -356,6 +357,7 @@ fn schedules() -> PageView<ScheduleView> {
         catch_up: 1,
         retention_class_id: 1,
         next_fire_at: at_second(7_200),
+        next_fires: vec![at_second(7_200), at_second(93_600)],
         last_fire_at: None,
         last_fire_subject_id: None,
         paused_at: None,
@@ -371,6 +373,7 @@ fn schedules() -> PageView<ScheduleView> {
         catch_up: 1,
         retention_class_id: 1,
         next_fire_at: at_second(7_200),
+        next_fires: Vec::new(),
         last_fire_at: Some(at_second(0)),
         last_fire_subject_id: Some(RunIdView::Task(run_id(1))),
         paused_at: Some(at_second(60)),
@@ -378,6 +381,37 @@ fn schedules() -> PageView<ScheduleView> {
         skipped_since_fire: 1,
     };
     page(vec![firing, paused])
+}
+
+fn schedule_fires() -> PageView<ScheduleFireView> {
+    let fired = |run_id, run| ScheduleFireView::Fired {
+        fire_time: at_second(0),
+        run_id,
+        target_name: "nightly_report".to_owned(),
+        fired_by: FiredByView::Scheduler,
+        run,
+        skipped_before: 0,
+    };
+    page(vec![
+        fired(
+            RunIdView::Task(run_id(1)),
+            FiredRunView::Open {
+                state: StateView::Task(TaskRunStateCode::Running),
+            },
+        ),
+        fired(
+            RunIdView::Workflow(run_id(2)),
+            FiredRunView::Ended {
+                end_kind: RunEndKind::Failed,
+                ended_at: at_second(9),
+            },
+        ),
+        ScheduleFireView::Refused {
+            fire_time: at_second(0),
+            cause: "RUN_LIMIT_FULL",
+            skipped_before: 2,
+        },
+    ])
 }
 
 pub(super) fn examples() -> Vec<Example> {
@@ -404,5 +438,6 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("limitRunsPage", "LimitRunsPage", &limit_runs()),
         Example::of("runLimitPage", "Page<RunLimit>", &run_limits()),
         Example::of("schedulePage", "Page<DataSchedule>", &schedules()),
+        Example::of("scheduleFires", "Page<ScheduleFire>", &schedule_fires()),
     ]
 }
