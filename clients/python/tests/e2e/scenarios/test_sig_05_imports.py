@@ -16,7 +16,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
-from tests.e2e.scenarios.helpers_f import child_ref, start_workflow, wait_body_started, wait_end
+from tests.e2e.scenarios.helpers_f import change_times, child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Done, Label, gate_name
 from tests.e2e.scenarios.programs.imports import (
@@ -102,6 +102,14 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
             # guarantee: D18p
             assert (await inv.state_causes(app, root)).count(ending_cause) == 1, job
+            # Both times are of the database clock. The children of JD and JG stood at their gates and their code never
+            # looked at the request, so only the window could end them; the code of JA ended it inside its window.
+            [ending_at] = change_times(events, ending_cause)
+            if cancel_code is horsies.CancelCause.END_WINDOW_PASSED:
+                # guarantee: P8-7
+                assert ending_at >= windows[job], f'{job}: the ending began at {ending_at}, before its window {windows[job]}'
+            else:
+                assert ending_at < windows[job], f'{job}: the code ended the run at {ending_at}, after its window {windows[job]}'
             if job == 'JA':
                 flush_steps = [
                     s for s in await inv.steps(app, root)

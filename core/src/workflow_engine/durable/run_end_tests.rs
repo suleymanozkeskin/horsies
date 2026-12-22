@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use super::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
-    DurableRunOptions, DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome,
-    DurableWakeUpReport,
+    DurableRunOptions, DurableStepOutcome, DurableStepState, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::{
@@ -32,7 +32,7 @@ use crate::broker::workflow_start::{
     StartMode, StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartDeadline,
     WorkflowStartItem,
 };
-use crate::catalog::{BuiltInCode, WorkflowRunState};
+use crate::catalog::{BuiltInCode, WorkflowEventKind, WorkflowRunState};
 use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
@@ -728,6 +728,18 @@ async fn a_queued_step_at_a_full_refuse_limit_fails_run_limit_full_and_replays_i
             if error_code == BuiltInCode::RunLimitFull.as_str()
     ));
     assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    let step_changes: Vec<(Option<i32>, Option<i16>)> = h
+        .read_events(run)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == WorkflowEventKind::NonTaskStepChange)
+        .map(|event| (event.step_seq, event.code))
+        .collect();
+    assert_eq!(
+        step_changes,
+        [(Some(2), Some(DurableStepState::Failed.to_db_code()))],
+        "no task run tells the end of the refused step, so the run does, once"
+    );
     h.teardown().await;
 }
 

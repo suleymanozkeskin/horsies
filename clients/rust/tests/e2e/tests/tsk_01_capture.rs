@@ -17,8 +17,9 @@ use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mod_helpers::ended_attempt;
 use horsies_e2e::programs::capture::{
-    self as program, CaptureError, CaptureIn, Captured, EVERY_ATTEMPT_START_BY,
-    FIRST_ATTEMPT_START_BY, HOLD_GATE, Held, HoldIn, PROGRESS, RETRY_BASE,
+    self as program, CAPPED_ATTEMPTS, CAPPED_JITTER_ATTEMPTS, CAPPED_MAX_DELAY, CaptureError,
+    CaptureIn, Captured, EVERY_ATTEMPT_START_BY, FIRST_ATTEMPT_START_BY, HOLD_GATE, Held, HoldIn,
+    JITTER_PERCENT, JITTER_RETRY_BASE, PROGRESS, RETRY_ATTEMPTS, RETRY_BASE, STREAM_GATE,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -482,5 +483,280 @@ scenario_per_mode!(
         Isolated => tsk_01_isolated,
         SharedAsync => tsk_01_shared_async,
         SharedThread => tsk_01_shared_thread,
+    ]
+);
+
+/// For each task run with a superseded attempt: the stored seconds from the end of each such attempt to the time that
+/// its retry became claimable, in attempt order.
+async fn retry_delays(url: &str) -> Vec<Vec<f64>> {
+    let client = match ledger::connect(url).await {
+        Ok(client) => client,
+        Err(error) => panic!("connect for the retry delays: {error}"),
+    };
+    let rows = match client
+        .query(
+            "SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8 \
+             FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt",
+            &[],
+        )
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => panic!("read the retry delays: {error}"),
+    };
+    let mut delays: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for row in rows {
+        delays
+            .entry(row.get::<_, String>(0))
+            .or_default()
+            .push(row.get::<_, f64>(1));
+    }
+    delays.into_values().collect()
+}
+
+/// The delays of the runs that used all `attempts` attempts: one delay before each retry.
+fn runs_of(delays: &[Vec<f64>], attempts: u32) -> Vec<&Vec<f64>> {
+    delays
+        .iter()
+        .filter(|run| run.len() == attempts as usize - 1)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_and_a_recorded_attempt_does_not_change()
+ {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "tsk01")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(Selection::standard(Program::Capture, mode), "w1", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, pid).await;
+
+    let send =
+        async |call: horsies::TaskCall<CaptureIn, Captured, CaptureError>| match when_range_open(
+            async || app.send(call.clone()).await,
+        )
+        .await
+        {
+            SendOutcome::Sent(sent) => sent.run,
+            other => panic!("the send: {other:?}"),
+        };
+    let input = |name: String| CaptureIn {
+        r#ref: name,
+        case: "exhausts".to_owned(),
+    };
+
+    let capped = send(program::shared_async::capture_capped_call(input(
+        "capped".to_owned(),
+    )))
+    .await;
+    let mut jittered = Vec::new();
+    for number in 0..6 {
+        let call = program::shared_async::capture_jitter_call(input(format!("jitter-{number}")));
+        jittered.push(send(call).await);
+    }
+    let first_two = wait_until(
+        async || {
+            let ended: Vec<AttemptFacts> = invariants::attempts(&app, &capped)
+                .await
+                .into_iter()
+                .filter(|attempt| matches!(attempt, AttemptFacts::Ended(_)))
+                .collect();
+            (ended.len() >= 2).then(|| ended[..2].to_vec())
+        },
+        STEP_BOUND,
+        "two ended attempts of the capped run",
+    )
+    .await;
+    let mut capped_jittered = Vec::new();
+    for number in 0..6 {
+        let call = program::shared_async::capture_capped_jitter_call(input(format!(
+            "capped-jitter-{number}"
+        )));
+        capped_jittered.push(send(call).await);
+    }
+    for run in std::iter::once(&capped)
+        .chain(&jittered)
+        .chain(&capped_jittered)
+    {
+        match app.wait(run, STEP_BOUND * 2).await {
+            Err(WaitError::Failed(CaptureError::GatewayBusy { .. })) => {}
+            other => panic!("an exhausting run: {other:?}"),
+        }
+    }
+    let last = invariants::attempts(&app, &capped).await;
+    assert_eq!(last.len(), CAPPED_ATTEMPTS as usize, "{last:?}");
+    // The later attempts and the end of the run left the two recorded attempts as they were.
+    // guarantee: R3
+    assert_eq!(last[..2], first_two[..], "a recorded attempt changed");
+
+    let delays = retry_delays(&url).await;
+    let capped_delays = runs_of(&delays, CAPPED_ATTEMPTS);
+    let jitter_delays = runs_of(&delays, RETRY_ATTEMPTS);
+    let capped_jitter_delays = runs_of(&delays, CAPPED_JITTER_ATTEMPTS);
+    assert!(
+        capped_delays.len() == 1 && jitter_delays.len() == jittered.len(),
+        "{delays:?}"
+    );
+    assert_eq!(
+        capped_jitter_delays.len(),
+        capped_jittered.len(),
+        "{delays:?}"
+    );
+    let maximum = CAPPED_MAX_DELAY.as_secs_f64();
+    let base = RETRY_BASE.as_secs_f64();
+    let expected: Vec<f64> = (0..CAPPED_ATTEMPTS - 1)
+        .map(|doublings| (base * f64::from(1_u32 << doublings)).min(maximum))
+        .collect();
+    // guarantee: R4
+    assert_eq!(*capped_delays[0], expected, "the delays under the maximum");
+    let share = f64::from(JITTER_PERCENT) / 100.0;
+    let jitter_base = JITTER_RETRY_BASE.as_secs_f64();
+    let ratios: Vec<f64> = jitter_delays
+        .iter()
+        .flat_map(|run| {
+            run.iter()
+                .zip(0_u32..)
+                .map(|(seconds, doublings)| seconds / (jitter_base * f64::from(1_u32 << doublings)))
+        })
+        .collect();
+    // guarantee: R4
+    assert!(
+        ratios
+            .iter()
+            .all(|ratio| (1.0 - share..=1.0 + share).contains(ratio)),
+        "a delay outside the jitter band: {ratios:?}"
+    );
+    let lowest = ratios.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // 18 uniform draws over a band of width 1.0 lie within 0.1 of each other with a chance below 1 in 10**15.
+    // guarantee: R4
+    assert!(
+        highest - lowest > 0.1,
+        "the jitter does not vary: {ratios:?}"
+    );
+    // The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
+    // maximum: each delay lies in the band around the maximum.
+    let at_maximum: Vec<f64> = capped_jitter_delays
+        .iter()
+        .flat_map(|run| run.iter().skip(1).copied())
+        .collect();
+    // guarantee: R4
+    assert!(
+        at_maximum.iter().all(|seconds| {
+            ((1.0 - share) * maximum..=(1.0 + share) * maximum).contains(seconds)
+        }),
+        "a delay outside the band around the maximum: {at_maximum:?}"
+    );
+    // A jitter applied before the maximum would leave no delay above it. Each of the 24 draws is above it with
+    // chance 1/2, so all 24 stay below it with a chance of 1 in 16 million.
+    // guarantee: R4
+    assert!(
+        at_maximum.iter().any(|seconds| *seconds > maximum),
+        "no delay above the maximum: {at_maximum:?}"
+    );
+    invariants::check_no_stuck_run(&app).await;
+
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+async fn output_while_running(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "tsk01")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(Selection::standard(Program::Capture, mode), "w1", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, pid).await;
+
+    let call = program::stream_call(
+        mode,
+        HoldIn {
+            r#ref: "stream".to_owned(),
+        },
+    );
+    let run = match when_range_open(async || app.send(call.clone()).await).await {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the stream send: {other:?}"),
+    };
+    wait_until(
+        async || {
+            (!invariants::ledger_starts(&url, Some("stream"))
+                .await
+                .is_empty())
+            .then_some(())
+        },
+        STEP_BOUND,
+        "the stream body at its gate after chunk 1",
+    )
+    .await;
+    let read = app.wait_output(&run, None, STEP_BOUND).await;
+    let read_data: Option<Vec<Vec<u8>>> = match &read {
+        Ok(OutputWaitAnswer::OutputRead { chunks, .. }) => {
+            Some(chunks.iter().map(|chunk| chunk.data.clone()).collect())
+        }
+        Ok(OutputWaitAnswer::OutputDone { .. } | OutputWaitAnswer::NoOutputYet { .. }) | Err(_) => {
+            None
+        }
+    };
+    // guarantee: E19p
+    assert_eq!(
+        read_data,
+        Some(vec![program::chunk_text(1, 1)]),
+        "the read while the attempt runs: {read:?}"
+    );
+    let state = app.state(&run).await.expect("the state of the stream run");
+    assert!(
+        matches!(state.state, TaskRunStatus::Open(_)),
+        "{:?}",
+        state.state
+    );
+    match ledger::open_gate(&url, STREAM_GATE).await {
+        Ok(()) => {}
+        Err(error) => panic!("open the stream gate: {error}"),
+    }
+    match app.wait(&run, STEP_BOUND).await {
+        Ok(WaitAnswer::Completed(value)) => assert_eq!(
+            value,
+            Held {
+                r#ref: "stream".to_owned()
+            }
+        ),
+        other => panic!("the stream end: {other:?}"),
+    }
+    let after = OutputPosition {
+        attempt: 1,
+        number: 1,
+    };
+    match app.wait_output(&run, Some(after), STEP_BOUND).await {
+        Ok(OutputWaitAnswer::OutputRead { chunks, .. }) => {
+            let data: Vec<Vec<u8>> = chunks.into_iter().map(|chunk| chunk.data).collect();
+            assert_eq!(data, vec![program::chunk_text(1, 2)]);
+        }
+        other => panic!("the read after chunk 1: {other:?}"),
+    }
+    invariants::check_no_stuck_run(&app).await;
+
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+scenario_per_mode!(
+    output_while_running,
+    [
+        Isolated => tsk_01_an_output_chunk_is_read_while_its_attempt_runs_isolated,
+        SharedAsync => tsk_01_an_output_chunk_is_read_while_its_attempt_runs_shared_async,
+        SharedThread => tsk_01_an_output_chunk_is_read_while_its_attempt_runs_shared_thread,
     ]
 );

@@ -211,7 +211,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
 
             assert.equal(financeOutcome.kind, "NOT_COMPLETED", JSON.stringify(financeOutcome));
             assert.equal(financeOutcome.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(financeOutcome));
-            assert.equal(financeOutcome.reason?.code, "SIGNAL_WAIT_TIMED_OUT", JSON.stringify(financeOutcome));
+            assert.equal(financeOutcome.reason?.code, "SIGNAL_WAIT_TIMED_OUT", `code of the timed out signal wait: ${JSON.stringify(financeOutcome)}`);
           }
 
           const book = await nodeFacts(app, run, "book");

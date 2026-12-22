@@ -7,12 +7,19 @@ use serde_json::json;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunEventRecord;
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use crate::broker::workflow_reads::{
+    StepSelector, WorkflowRunEventRecord, WorkflowStepReadOutcome, WorkflowStepState,
+};
 use crate::catalog::{WorkflowEventKind, WorkflowRunState};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
+};
 use crate::workflow_engine::steps::execute_graph_wake_up;
 
 /// The events of `kind` among `events`.
@@ -77,6 +84,142 @@ async fn a_sleep_step_that_ends_writes_its_change_and_a_task_step_writes_none() 
     assert!(
         generation.iter().all(|length| *length == Some(10)),
         "the data of each change is the 8 bytes of the wake-up generation and the 2 bytes of the step kind"
+    );
+    h.teardown().await;
+}
+
+/// The stored kind of a step that a task run carries, as the last two bytes
+/// of the data of its change.
+const TASK_STEP_KIND_BYTES: [u8; 2] = [0, 1];
+
+/// The step changes of `run_id`: the step, its state after the change, and
+/// the two bytes of its kind.
+async fn step_changes_of(
+    h: &GraphTestHarness,
+    run_id: uuid::Uuid,
+) -> Vec<(Option<i32>, Option<i16>, Vec<u8>)> {
+    events_of(
+        &h.read_events(run_id).await,
+        WorkflowEventKind::NonTaskStepChange,
+    )
+    .into_iter()
+    .map(|event| {
+        let data = event.data.as_deref().expect("a step change has data");
+        (event.step_seq, event.code, data[8..].to_vec())
+    })
+    .collect()
+}
+
+/// The state of the step `node_id`, and whether a task run was made for it.
+async fn state_and_task_run_of(
+    h: &GraphTestHarness,
+    run_id: uuid::Uuid,
+    node_id: &str,
+) -> (WorkflowStepState, bool) {
+    match h
+        .read_step(run_id, &StepSelector::ByNodeId(node_id.to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(step) => (step.state, step.task_run_id.is_some()),
+        other => panic!("expected Found {node_id}, got {other:?}"),
+    }
+}
+
+/// A skipped task step never gets a task run, so no task run event tells its
+/// end: the run writes the change. The failed step before it has a task run,
+/// so the run writes nothing for it.
+#[tokio::test]
+async fn a_skipped_task_step_writes_its_end_and_a_step_with_a_task_run_writes_none() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| {
+        TaskHandlerOutcome::fail("BOOM", "the first step fails")
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "fails", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "skipped",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        })
+    });
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        state_and_task_run_of(&h, run_id, "fails").await,
+        (WorkflowStepState::Failed, true)
+    );
+    assert_eq!(
+        state_and_task_run_of(&h, run_id, "skipped").await,
+        (WorkflowStepState::Skipped, false)
+    );
+
+    assert_eq!(
+        step_changes_of(&h, run_id).await,
+        [(
+            Some(2),
+            Some(WorkflowStepState::Skipped as i16),
+            TASK_STEP_KIND_BYTES.to_vec()
+        )]
+    );
+    h.teardown().await;
+}
+
+/// A full limit that refuses fails the task step before a task run is made:
+/// the run writes the change. The step that has the place is open and has a
+/// task run, so the run writes nothing for it.
+#[tokio::test]
+async fn a_task_step_that_a_full_run_limit_refuses_writes_its_end() {
+    let config = HarnessConfig::default()
+        .with_run_limit(RunLimitDeclaration {
+            name: "lim.refuse".to_owned(),
+            initial_max_open: 1,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Refuse,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        })
+        .with_task(
+            "t.limited",
+            Some(RunLimitBinding {
+                limit_name: "lim.refuse".to_owned(),
+                scope: RunLimitScope::WholeLimit,
+            }),
+        );
+    let mut h = GraphTestHarness::new(config).await;
+    h.on_task("t.limited", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "placed", GraphTaskNodeSpec::new("t.limited"), vec![]),
+                GraphNodeSpec::task(2, "refused", GraphTaskNodeSpec::new("t.limited"), vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
+        })
+    });
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 30).await;
+    assert_eq!(
+        state_and_task_run_of(&h, run_id, "placed").await,
+        (WorkflowStepState::Started, true)
+    );
+    assert_eq!(
+        state_and_task_run_of(&h, run_id, "refused").await,
+        (WorkflowStepState::Failed, false)
+    );
+
+    assert_eq!(
+        step_changes_of(&h, run_id).await,
+        [(
+            Some(2),
+            Some(WorkflowStepState::Failed as i16),
+            TASK_STEP_KIND_BYTES.to_vec()
+        )]
     );
     h.teardown().await;
 }

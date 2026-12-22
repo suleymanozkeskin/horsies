@@ -43,6 +43,7 @@ EXPECTED_ENDS: Final = {
     'too_large': 'RESULT_TOO_LARGE',
     'drops_refusal': 'UNHANDLED_FAILED_OUTCOME',
     'returns_refusal': 'FAILED_OUTCOME_RETURNED',
+    'drops_maybe': 'UNHANDLED_MAYBE_OUTCOME',
     'exhausts': 'FLAKY',
     'blocked_by_deadline': 'LATE',
 }
@@ -50,7 +51,7 @@ EXPECTED_ENDS: Final = {
 # `blocked_by_deadline` is refused by its deadline.
 EXPECTED_ATTEMPTS: Final = {
     'raises': 1, 'wrong_type': 1, 'unencodable': 1, 'returns_none': 1, 'times_out': 1, 'too_large': 1,
-    'drops_refusal': 1, 'returns_refusal': 1, 'exhausts': EXHAUST_ATTEMPTS, 'blocked_by_deadline': 1,
+    'drops_refusal': 1, 'returns_refusal': 1, 'drops_maybe': 1, 'exhausts': EXHAUST_ATTEMPTS, 'blocked_by_deadline': 1,
 }
 WORKING_STEPS: Final = (
     'raises', 'times_out', 'drops_refusal', 'returns_refusal', 'exhausts', 'blocked_by_deadline',
@@ -152,6 +153,7 @@ async def test_dur_06_type_failures_of_a_return_value_reach_the_durable_body_typ
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         problems: list[str] = []
+        too_large_run: horsies.AnyDurableRunRef | None = None
         for name in TYPE_STEPS:
             try:
                 run, end = await run_names(app, prog, (name,), bound=STEP_BOUND)
@@ -160,5 +162,39 @@ async def test_dur_06_type_failures_of_a_return_value_reach_the_durable_body_typ
                 continue
             if end != horsies.Completed(Catalogue(ends=(expected_end(name, mode),))):
                 problems.append(f'{name}: {end}: {await describe_run(app, run)}')
+            if name == 'too_large':
+                too_large_run = run
         assert problems == [], problems
+        assert too_large_run is not None
+        # Even though too_large names RESULT_TOO_LARGE in its retry policy, the worker never retries it:
+        # exactly one attempt ends AttemptEndedByHorsies with RESULT_TOO_LARGE and one body start is recorded.
+        too_large_starts = await check_steps(app, prog, too_large_run, ('too_large',), mode)
+        # guarantee: T04p
+        assert too_large_starts == {('too_large', 'step'): 1}, too_large_starts
+        inv.check_body_starts(scenario.url, {('wrong_type', 'step'): 1, ('unencodable', 'step'): 1, ('returns_none', 'step'): 1, ('too_large', 'step'): 1})
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_and_the_run(
+    scenario: Scenario, mode: Mode, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('DATABASE_URL', scenario.url)
+    prog = program(mode)
+    created = await horsies.TestRuntime.create(prog.definitions, url=scenario.url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        app = rt.app
+        started = await app.start(prog.failure_catalogue, CatalogueIn(names=('drops_maybe',)))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        rt.lose_next_reply(horsies.CallName.SEND)
+        idle = await rt.run_until_idle(max_steps=500)
+        assert isinstance(idle, horsies.Ok), idle
+        end = await app.wait(run, max_wait=timedelta(seconds=5))
+        # guarantee: B07
+        assert end == horsies.Completed(Catalogue(ends=('UNHANDLED_MAYBE_OUTCOME',))), end
+        await check_steps(app, prog, run, ('drops_maybe',), mode)
         await inv.check_no_stuck_run(app)

@@ -13,7 +13,7 @@ use horsies::{
     BlockingTask, BlockingTaskSpec, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, Once, RunStop, SendOutcome, StartOutcome,
-    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,10 @@ use crate::programs::common::{
 use crate::selection::Mode;
 
 pub const DIGEST_GATE: &str = "digest";
+/// The day whose email bodies stand at the gate `EMAIL3_GATE` before their effect, so a sent run is open when the
+/// digest returns.
+pub const HELD_EMAIL_DAY: &str = "email3_held";
+pub const EMAIL3_GATE: &str = "email3";
 pub const WAIT_PROBE: Duration = Duration::from_secs(1);
 pub const EMAILS: u32 = 3;
 pub const ISOLATED_PROCESSES: u32 = 4;
@@ -94,20 +98,40 @@ macro_rules! async_program {
             use super::*;
             use crate::invariants::origin_text;
 
-            async_effect_task!(
-                SendEmail,
-                name = "cmp09_send_email",
-                input = EmailIn,
-                output = Emailed,
-                body = "email",
-                key = |input: &EmailIn| email_key(input),
-                result = |input: EmailIn| Emailed {
-                    day: input.day,
-                    number: input.number
-                },
-                gate = None,
-                spec = TaskSpec::new($execution, BODY_TIMEOUT),
-            );
+            pub struct SendEmail;
+
+            #[horsies::task]
+            impl Task for SendEmail {
+                const NAME: &'static str = "cmp09_send_email";
+                type Input = EmailIn;
+                type Output = Emailed;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: EmailIn,
+                ) -> Result<Emailed, AttemptStop<NoError>> {
+                    let key = email_key(&input);
+                    start_only("email", &key, &attempt).await;
+                    if input.day == HELD_EMAIL_DAY {
+                        wait_at_gate("email", &key, EMAIL3_GATE).await;
+                        let stop = match attempt.stop_request() {
+                            StopRequestAnswer::StopRequested(_) => "stop",
+                            _ => "none",
+                        };
+                        apply("email3_stop", &format!("{}|{stop}", input.day), &attempt).await;
+                    }
+                    apply("email", &key, &attempt).await;
+                    Ok(Emailed {
+                        day: input.day,
+                        number: input.number,
+                    })
+                }
+            }
 
             async_effect_task!(
                 CleanupStep,
@@ -362,20 +386,40 @@ pub mod shared_thread {
     use super::*;
     use crate::invariants::origin_text;
 
-    blocking_effect_task!(
-        SendEmail,
-        name = "cmp09_send_email",
-        input = EmailIn,
-        output = Emailed,
-        body = "email",
-        key = |input: &EmailIn| email_key(input),
-        result = |input: EmailIn| Emailed {
-            day: input.day,
-            number: input.number
-        },
-        gate = None,
-        spec = BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT),
-    );
+    pub struct SendEmail;
+
+    #[horsies::task]
+    impl BlockingTask for SendEmail {
+        const NAME: &'static str = "cmp09_send_email";
+        type Input = EmailIn;
+        type Output = Emailed;
+        type Error = NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+        }
+
+        fn run(
+            attempt: blocking::Attempt,
+            input: EmailIn,
+        ) -> Result<Emailed, AttemptStop<NoError>> {
+            let key = email_key(&input);
+            start_only_blocking("email", &key, &attempt);
+            if input.day == HELD_EMAIL_DAY {
+                wait_at_gate_blocking("email", &key, EMAIL3_GATE);
+                let stop = match attempt.stop_request() {
+                    StopRequestAnswer::StopRequested(_) => "stop",
+                    _ => "none",
+                };
+                apply_blocking("email3_stop", &format!("{}|{stop}", input.day), &attempt);
+            }
+            apply_blocking("email", &key, &attempt);
+            Ok(Emailed {
+                day: input.day,
+                number: input.number,
+            })
+        }
+    }
 
     blocking_effect_task!(
         CleanupStep,

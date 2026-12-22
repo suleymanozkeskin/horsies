@@ -51,6 +51,8 @@ pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
 #[cfg(test)]
+mod linger_due_time_tests;
+#[cfg(test)]
 mod lost_inline_end_tests;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
@@ -146,7 +148,7 @@ pub use inline_step::{
     InlineStepRequest, LostInlineRecoveryReport,
 };
 pub use invalid_call::{CodedArgument, InvalidDurableCall, RefusalEffect, StepHandleArgument};
-pub(crate) use linger::{LingerWait, LingerWindow};
+pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub(crate) use origin::{OriginFacts, RunLineage};
 pub use replay::{

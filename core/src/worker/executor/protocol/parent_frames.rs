@@ -25,7 +25,7 @@ use super::metadata::{
     ProtocolCheck, ProtocolMismatch,
 };
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
-use super::run_workflow::{RunWorkflow, WorkflowNodeIndex};
+use super::run_workflow::RunWorkflow;
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::registries::SegmentStepLimit;
@@ -39,7 +39,9 @@ use crate::core::mask_database_url;
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::CodecRoot;
-use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::events::{
+    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
@@ -1014,7 +1016,7 @@ enum WorkflowWire {
     NotInWorkflow,
     InWorkflow {
         workflow_id: Uuid,
-        node_index: i32,
+        step_seq: u32,
         root_workflow_id: Uuid,
     },
 }
@@ -1157,11 +1159,11 @@ fn workflow_wire(workflow: RunWorkflow) -> WorkflowWire {
         RunWorkflow::NotInWorkflow => WorkflowWire::NotInWorkflow,
         RunWorkflow::InWorkflow {
             workflow_id,
-            node_index,
+            step_seq,
             root_workflow_id,
         } => WorkflowWire::InWorkflow {
             workflow_id,
-            node_index: node_index.as_i32(),
+            step_seq: step_seq.get(),
             root_workflow_id,
         },
     }
@@ -1705,12 +1707,12 @@ fn decode_workflow(workflow: &Fields<'_>) -> Result<RunWorkflow, MalformedFrame>
             Ok(RunWorkflow::NotInWorkflow)
         }
         "in_workflow" => {
-            workflow.only(&["kind", "workflow_id", "node_index", "root_workflow_id"])?;
-            let node_index = WorkflowNodeIndex::try_from(workflow.non_negative_i32("node_index")?)
-                .map_err(|_negative| workflow.out_of_bounds("node_index"))?;
+            workflow.only(&["kind", "workflow_id", "step_seq", "root_workflow_id"])?;
+            let step_seq = StepNumber::try_from(workflow.positive_i32("step_seq")?.unsigned_abs())
+                .map_err(|_outside| workflow.out_of_bounds("step_seq"))?;
             Ok(RunWorkflow::InWorkflow {
                 workflow_id: workflow.task_id("workflow_id")?,
-                node_index,
+                step_seq,
                 root_workflow_id: workflow.task_id("root_workflow_id")?,
             })
         }

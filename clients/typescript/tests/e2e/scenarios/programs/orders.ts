@@ -89,6 +89,8 @@ export interface Program {
   readonly releaseStock: TaskDefinition<{ readonly orderId: string }, { readonly orderId: string }, never>;
   readonly refundPayment: TaskDefinition<{ readonly orderId: string }, { readonly orderId: string }, never>;
   readonly shipOrder: TaskDefinition<{ readonly orderId: string; readonly carrierRejects: boolean }, Shipment, ReturnType<typeof CarrierRejected>>;
+  readonly openStep: TaskDefinition<{ readonly orderId: string }, { readonly orderId: string }, never>;
+  readonly errAfterStart: DurableFunctionDefinition<{ readonly orderId: string }, Shipment, ReturnType<typeof ShippingFailed>>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -294,9 +296,74 @@ export function program(mode: Mode): Program {
     return outcome;
   });
 
+  const openStep = defineTask({
+    name: "dur01_open_step",
+    input: h.object({ orderId: h.string() }),
+    output: h.object({ orderId: h.string() }),
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retention: RETENTION,
+  });
+
+  const openStepBody = implement(openStep, async (attempt, value) => {
+    const facts = factsOf(attempt);
+
+    await ledger.recordStart("open_step", value.orderId, facts);
+
+    const closed = await ledger.waitGateOrStop(
+      `open_step:${value.orderId}`,
+      () => attempt.stopRequest().kind === "STOP_REQUESTED",
+    );
+
+    if (closed !== undefined && closed.kind === "GATE_STOPPED") {
+      const req = attempt.stopRequest();
+      const cause = req.kind === "STOP_REQUESTED" ? req.cause : "NONE";
+
+      await ledger.applyEffect("open_step_stop", `${value.orderId}:${cause}`, facts);
+
+      return ok({ orderId: value.orderId });
+    }
+
+    if (closed !== undefined) {
+      throw new Error(`open_step ${value.orderId}: the gate ${closed.gate} was never opened`);
+    }
+
+    await ledger.applyEffect("open_step", value.orderId, facts);
+
+    return ok({ orderId: value.orderId });
+  });
+
+  const errAfterStart = defineDurableFunction({
+    name: "dur01_err_after_start",
+    version: 1,
+    input: h.object({ orderId: h.string() }),
+    output: h.object({ orderId: h.string() }),
+    errors: [ShippingFailed],
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    signals: [PaymentConfirmed],
+    waitsOn: [openStep],
+    retention: RETENTION,
+  });
+
+  const errAfterStartBody = implement(errAfterStart, async (ctx, value) => {
+    await ctx.startStep(openStep, value);
+
+    const first = await ctx.waitFirst(
+      [PaymentConfirmed.arrival({ matchKey: value.orderId })],
+      { until: Duration.seconds(PAID_ORDER_WINDOW_SECONDS) },
+    );
+
+    if (first.kind === "FIRST") {
+      return err(ShippingFailed({ orderId: value.orderId }));
+    }
+
+    throw new Error(`err_after_start ${value.orderId}: signal never arrived`);
+  });
+
   const definitions = scenarioDefinitions({
-    tasks: [reserveBody, releaseBody, refundBody, shipBody],
-    workflows: [processBody],
+    tasks: [reserveBody, releaseBody, refundBody, shipBody, openStepBody],
+    workflows: [processBody, errAfterStartBody],
   });
 
   const result: Program = {
@@ -307,6 +374,8 @@ export function program(mode: Mode): Program {
     releaseStock,
     refundPayment,
     shipOrder,
+    openStep,
+    errAfterStart,
   };
 
   programs.set(mode, result);

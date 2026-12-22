@@ -6,20 +6,26 @@
 //! `notify_charge`, waits for a `Release` signal, and has two run end hooks: the durable function `audit_trail` and
 //! the task `slow_hook`. `slow_hook` holds the one place of a `RunLimit(1, Refuse)` and stands at the gate `hook`
 //! (retry on loss codes), so the end hook of a second order is refused.
+//!
+//! `order_flow` also starts the step `pack` (step end hook `notify_pack`); its body stands at a gate until a stop
+//! request when `hold_pack` is set. Graph `late_graph` has one node with a first-attempt deadline on the queue
+//! `hok01_late`, and graph `boom_graph` has one node whose body panics; each node has a node end hook.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, BuiltInCode, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError, NoError,
-    Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal, StepEnd, StepEndHookInput,
-    StepError, Task, TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BuiltInCode, Deadline, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, FirstOf1, Graph,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
+    NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal, StepEnd,
+    StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WhenFull, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::flt_helpers::mixed_worker_seats;
+use crate::ledger::{self, StoppableGateAnswer};
 use crate::programs::common::{
     BODY_TIMEOUT, GATED_BODY_TIMEOUT, LOSS_CODES, RETRY_DELAY, WORKFLOW_DEADLINE, apply,
     start_only, wait_at_gate,
@@ -27,6 +33,14 @@ use crate::programs::common::{
 use crate::selection::Mode;
 
 pub const HOOK_GATE: &str = "hook";
+pub const PACK_GATE: &str = "hok01_pack_gate";
+pub const LATE_QUEUE_NAME: &str = "hok01_late";
+pub const LATE_QUEUE: Queue = Queue::new(LATE_QUEUE_NAME, 50);
+pub const LATE_START_BY: Duration = Duration::from_secs(1);
+
+pub fn pack_gate(order_id: &str) -> String {
+    format!("{PACK_GATE}:{order_id}")
+}
 pub const RELEASE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const ISOLATED_PROCESSES: u32 = 4;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 8;
@@ -51,6 +65,8 @@ pub struct Dispatched {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderIn {
     pub order_id: String,
+    /// The body of `pack` stands at its gate until the run asks it to stop.
+    pub hold_pack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +88,8 @@ pub struct Receipt {
 pub struct AuditIn {
     pub order_id: String,
     pub end_kind: String,
+    pub outcome_tag: String,
+    pub cause: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,28 +152,38 @@ pub fn order_outcome_tag(
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(failure)) => match failure.reason {
             horsies::DurableRunEndReason::Cancelled(_) => "cancelled",
+            horsies::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
             horsies::DurableRunEndReason::SystemFailure(_)
-            | horsies::DurableRunEndReason::FailedOutcomeReturned(_)
-            | horsies::DurableRunEndReason::DeadlinePassed(_) => "not_completed",
+            | horsies::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
         },
     }
 }
 
-pub fn step_outcome_tag<T, E, N: Reason>(
-    end: &StepEnd<T, E, N>,
-    declared: &'static str,
-) -> &'static str {
+/// The cause code of a run that did not complete, or its outcome tag for another end.
+pub fn order_outcome_cause(
+    end: &Result<Receipt, StepError<NoError, horsies::DurableRunEndReason>>,
+) -> String {
     match end {
-        StepEnd::ChildReleased { .. } => "child_released",
-        StepEnd::Ended(Ok(_)) => "completed",
-        StepEnd::Ended(Err(StepError::Failed(_))) => declared,
+        Err(StepError::NotCompleted(failure)) => Reason::code(&failure.reason).to_string(),
+        Ok(_) | Err(StepError::Failed(_)) => order_outcome_tag(end).to_owned(),
+    }
+}
+
+pub fn step_outcome_tag<T, E, N: Reason>(end: &StepEnd<T, E, N>, declared: &'static str) -> String {
+    match end {
+        StepEnd::ChildReleased { .. } => "child_released".to_owned(),
+        StepEnd::Ended(Ok(_)) => "completed".to_owned(),
+        StepEnd::Ended(Err(StepError::Failed(_))) => declared.to_owned(),
         StepEnd::Ended(Err(StepError::NotCompleted(failure))) => {
-            if Reason::code(&failure.reason) == horsies::ReasonCode::CancelledByOperator
-                || Reason::code(&failure.reason) == horsies::ReasonCode::CancelledByWorkflowEnding
+            let code = Reason::code(&failure.reason);
+            if code == horsies::ReasonCode::CancelledByOperator
+                || code == horsies::ReasonCode::CancelledByWorkflowEnding
             {
-                "cancelled"
+                "cancelled".to_owned()
+            } else if code.to_string().starts_with("DEADLINE_PASSED") {
+                "deadline_passed".to_owned()
             } else {
-                "not_completed"
+                code.to_string()
             }
         }
     }
@@ -169,6 +197,39 @@ pub fn step_end_kind_text(kind: horsies::StepEndKind) -> &'static str {
         horsies::StepEndKind::DeadlinePassed => "DEADLINE_PASSED",
         horsies::StepEndKind::ChildReleased => "CHILD_RELEASED",
     }
+}
+
+/// A step end hook task that records the end of its subject: `<order id>|<end kind>|<outcome tag>`.
+macro_rules! step_hook_task {
+    ($execution:expr, $struct:ident, $name:literal, $input:ty, $output:ty, $effect:literal, $hook:literal) => {
+        pub struct $struct;
+
+        #[horsies::task]
+        impl Task for $struct {
+            const NAME: &'static str = $name;
+            type Input = StepEndHookInput<$input, $output, NoError>;
+            type Output = HookDone;
+            type Error = NoError;
+
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new($execution, BODY_TIMEOUT)
+            }
+
+            async fn run(
+                attempt: Attempt,
+                value: StepEndHookInput<$input, $output, NoError>,
+            ) -> Result<HookDone, AttemptStop<NoError>> {
+                start_only($effect, &value.input.order_id, &attempt).await;
+                let kind = step_end_kind_text(value.end_kind());
+                let tag = step_outcome_tag(&value.end, "unexpected");
+                let key = format!("{}|{kind}|{tag}", value.input.order_id);
+                apply($effect, &key, &attempt).await;
+                Ok(HookDone {
+                    hook: $hook.to_owned(),
+                })
+            }
+        }
+    };
 }
 
 macro_rules! async_program {
@@ -232,6 +293,175 @@ macro_rules! async_program {
                 gate = None,
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
             );
+
+            pub struct PackTask;
+            #[horsies::task]
+            impl Task for PackTask {
+                const NAME: &'static str = "hok01_pack";
+                type Input = OrderIn;
+                type Output = Charged;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: OrderIn,
+                ) -> Result<Charged, AttemptStop<NoError>> {
+                    start_only("pack", &value.order_id, &attempt).await;
+                    if value.hold_pack {
+                        let gate = pack_gate(&value.order_id);
+                        let stopped = || {
+                            matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
+                        };
+                        match ledger::wait_gate_or_stop(&gate, stopped).await {
+                            Ok(StoppableGateAnswer::Stopped(_)) => {
+                                return Ok(Charged {
+                                    order_id: value.order_id,
+                                });
+                            }
+                            other => panic!("pack {}: the gate answered {other:?}", value.order_id),
+                        }
+                    }
+                    apply("pack", &value.order_id, &attempt).await;
+                    Ok(Charged {
+                        order_id: value.order_id,
+                    })
+                }
+            }
+
+            pub struct LateLabelTask;
+            #[horsies::task]
+            impl Task for LateLabelTask {
+                const NAME: &'static str = "hok01_late_label";
+                type Input = ShipIn;
+                type Output = Labelled;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT).queue(LATE_QUEUE)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: ShipIn,
+                ) -> Result<Labelled, AttemptStop<NoError>> {
+                    start_only("late_label", &value.order_id, &attempt).await;
+                    Ok(Labelled {
+                        order_id: value.order_id,
+                    })
+                }
+            }
+
+            pub struct BoomLabelTask;
+            #[horsies::task]
+            impl Task for BoomLabelTask {
+                const NAME: &'static str = "hok01_boom_label";
+                type Input = ShipIn;
+                type Output = Labelled;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: ShipIn,
+                ) -> Result<Labelled, AttemptStop<NoError>> {
+                    start_only("boom_label", &value.order_id, &attempt).await;
+                    panic!("boom_label always fails");
+                }
+            }
+
+            step_hook_task!(
+                $execution,
+                NotifyPack,
+                "hok01_notify_pack",
+                OrderIn,
+                Charged,
+                "pack_hook",
+                "pack"
+            );
+            step_hook_task!(
+                $execution,
+                NotifyLate,
+                "hok01_notify_late",
+                ShipIn,
+                Labelled,
+                "late_hook",
+                "late"
+            );
+            step_hook_task!(
+                $execution,
+                NotifyBoom,
+                "hok01_notify_boom",
+                ShipIn,
+                Labelled,
+                "boom_hook",
+                "boom"
+            );
+
+            pub struct LateGraph;
+            #[horsies::workflow]
+            impl Graph for LateGraph {
+                const NAME: &'static str = "hok01_late_graph";
+                const VERSION: u16 = 1;
+                type Input = ShipIn;
+                type Output = Labelled;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new(
+                        $execution,
+                        WORKFLOW_DEADLINE,
+                        ShipIn {
+                            order_id: "check".to_owned(),
+                            label_fails: false,
+                        },
+                    )
+                }
+
+                fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
+                    let late = g.task_with_end_hooks(
+                        "late_label",
+                        LateLabelTask::call(value)
+                            .deadline(Deadline::first_attempt_start_by(LATE_START_BY)),
+                        [EndHook::task(NotifyLate::definition(), None)],
+                    );
+                    g.end(&late, AllOf::new().completed(&late))
+                }
+            }
+
+            pub struct BoomGraph;
+            #[horsies::workflow]
+            impl Graph for BoomGraph {
+                const NAME: &'static str = "hok01_boom_graph";
+                const VERSION: u16 = 1;
+                type Input = ShipIn;
+                type Output = Labelled;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new(
+                        $execution,
+                        WORKFLOW_DEADLINE,
+                        ShipIn {
+                            order_id: "check".to_owned(),
+                            label_fails: false,
+                        },
+                    )
+                }
+
+                fn build(g: &mut GraphBuilder, value: ShipIn) -> GraphEnd<Labelled> {
+                    let boom = g.task_with_end_hooks(
+                        "boom_label",
+                        BoomLabelTask::call(value),
+                        [EndHook::task(NotifyBoom::definition(), None)],
+                    );
+                    g.end(&boom, AllOf::new().completed(&boom))
+                }
+            }
 
             pub struct NotifyGraphEnd;
             #[horsies::task]
@@ -371,7 +601,10 @@ macro_rules! async_program {
                     value: AuditIn,
                 ) -> Result<Audited, AttemptStop<NoError>> {
                     start_only("audit", &value.order_id, &attempt).await;
-                    let key = format!("{}:{}", value.order_id, value.end_kind);
+                    let key = format!(
+                        "{}:{}:{}:{}",
+                        value.order_id, value.end_kind, value.outcome_tag, value.cause
+                    );
                     apply("audit", &key, &attempt).await;
                     Ok(Audited {
                         order_id: value.order_id,
@@ -398,6 +631,8 @@ macro_rules! async_program {
                 ) -> Result<Audited, RunStop<NoError>> {
                     let end_kind = end_kind_text(value.end_kind()).to_owned();
                     let audit = AuditIn {
+                        outcome_tag: order_outcome_tag(&value.end).to_owned(),
+                        cause: order_outcome_cause(&value.end),
                         order_id: value.input.order_id,
                         end_kind,
                     };
@@ -420,6 +655,8 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .signal(RELEASE)
+                        .waits_on(ChargeTask::definition())
+                        .waits_on(PackTask::definition())
                         .end_hook(EndHook::workflow(AuditTrail::definition()))
                         .end_hook(EndHook::task(SlowHook::definition(), None))
                 }
@@ -441,6 +678,12 @@ macro_rules! async_program {
                         Ok(_) => {}
                         Err(failure) => return Err(failure.into()),
                     }
+                    let _pack = ctx
+                        .start_step_with_end_hooks(
+                            PackTask::call(value),
+                            [EndHook::task(NotifyPack::definition(), None)],
+                        )
+                        .await;
                     match ctx
                         .wait_first((RELEASE.arrival_matching(&order_id),), RELEASE_WINDOW)
                         .await
@@ -502,13 +745,27 @@ macro_rules! async_program {
                     .task::<NotifyCharge>()
                     .task::<SlowHook>()
                     .task::<AuditStep>()
+                    .task::<PackTask>()
+                    .task::<LateLabelTask>()
+                    .task::<BoomLabelTask>()
+                    .task::<NotifyPack>()
+                    .task::<NotifyLate>()
+                    .task::<NotifyBoom>()
                     .graph::<Shipment>()
+                    .graph::<LateGraph>()
+                    .graph::<BoomGraph>()
                     .durable_function::<OrderFlow>()
                     .durable_function::<AuditTrail>()
             }
 
             pub fn shipment_call(input: ShipIn) -> GraphCall<ShipIn, Dispatched> {
                 Shipment::call(input)
+            }
+            pub fn late_graph_call(input: ShipIn) -> GraphCall<ShipIn, Labelled> {
+                LateGraph::call(input)
+            }
+            pub fn boom_graph_call(input: ShipIn) -> GraphCall<ShipIn, Labelled> {
+                BoomGraph::call(input)
             }
             pub fn order_flow_call(
                 input: OrderIn,
@@ -548,6 +805,22 @@ pub fn shipment_call(mode: Mode, input: ShipIn) -> GraphCall<ShipIn, Dispatched>
     match mode {
         Mode::Isolated => isolated::shipment_call(input),
         Mode::SharedAsync => shared_async::shipment_call(input),
+        Mode::SharedThread => panic!("HOK-01 runs on isolated and shared_async"),
+    }
+}
+
+pub fn late_graph_call(mode: Mode, input: ShipIn) -> GraphCall<ShipIn, Labelled> {
+    match mode {
+        Mode::Isolated => isolated::late_graph_call(input),
+        Mode::SharedAsync => shared_async::late_graph_call(input),
+        Mode::SharedThread => panic!("HOK-01 runs on isolated and shared_async"),
+    }
+}
+
+pub fn boom_graph_call(mode: Mode, input: ShipIn) -> GraphCall<ShipIn, Labelled> {
+    match mode {
+        Mode::Isolated => isolated::boom_graph_call(input),
+        Mode::SharedAsync => shared_async::boom_graph_call(input),
         Mode::SharedThread => panic!("HOK-01 runs on isolated and shared_async"),
     }
 }
@@ -609,6 +882,27 @@ pub fn notify_graph_end_ref(id: horsies::TaskRunId) -> NotifyGraphEndRef {
 
 pub fn notify_label_ref(id: horsies::TaskRunId) -> NotifyLabelRef {
     isolated::NotifyLabel::ref_of(id)
+}
+
+pub type NotifyPackRef = TaskRunRef<StepEndHookInput<OrderIn, Charged, NoError>, HookDone, NoError>;
+pub type NotifyShipRef = TaskRunRef<StepEndHookInput<ShipIn, Labelled, NoError>, HookDone, NoError>;
+
+pub type LateLabelTaskRef = TaskRunRef<ShipIn, Labelled, NoError>;
+
+pub fn late_label_task_ref(id: horsies::TaskRunId) -> LateLabelTaskRef {
+    isolated::LateLabelTask::ref_of(id)
+}
+
+pub fn notify_pack_ref(id: horsies::TaskRunId) -> NotifyPackRef {
+    isolated::NotifyPack::ref_of(id)
+}
+
+pub fn notify_late_ref(id: horsies::TaskRunId) -> NotifyShipRef {
+    isolated::NotifyLate::ref_of(id)
+}
+
+pub fn notify_boom_ref(id: horsies::TaskRunId) -> NotifyShipRef {
+    isolated::NotifyBoom::ref_of(id)
 }
 
 pub fn notify_charge_ref(id: horsies::TaskRunId) -> NotifyChargeRef {

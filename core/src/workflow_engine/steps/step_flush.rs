@@ -44,8 +44,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::step_events::{
-    events_leaf_of, record_step_changes_in, StepEventScope, StepStateChange,
+    events_leaf_of, record_step_changes_in, step_change_has_own_event, StepEventScope,
+    StepStateChange,
 };
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -553,15 +555,31 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     Ok(())
 }
 
-/// The kind of the step rows that a task run carries.
-const TASK_STEP_KIND: i16 = 1;
-
-/// Writes the event of each step with no task run whose state differs from
-/// its state in the leaf, and sets that state to the new one. A step that a
-/// task run carries is not a step with no task run: its task run has its own
-/// events.
+/// The kind and the state of `step`, from its stored codes.
 ///
-/// Errors: a statement failed; the transaction is aborted then.
+/// Errors: [`BrokerError::HistoryReadContract`] when a code names no kind or
+/// no state.
+fn kind_and_state_of(step: &StepRow) -> Result<(DurableStepKind, DurableStepState), BrokerError> {
+    let unknown = |what: &str, code: i16| {
+        BrokerError::HistoryReadContract(format!(
+            "step {} of a graph run has the {what} code {code}, which names none",
+            step.step_seq
+        ))
+    };
+    let kind =
+        DurableStepKind::from_db_code(step.kind).ok_or_else(|| unknown("kind", step.kind))?;
+    let state =
+        DurableStepState::from_db_code(step.state).ok_or_else(|| unknown("state", step.state))?;
+    Ok((kind, state))
+}
+
+/// Writes the event of each step whose state differs from its state in the
+/// leaf and whose change has an event of its own
+/// ([`step_change_has_own_event`]), and sets the state in the leaf to the new
+/// one.
+///
+/// Errors: a stored code of a step names nothing ([`kind_and_state_of`]), or a
+/// statement failed; the transaction is aborted then.
 async fn record_step_changes(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -575,7 +593,8 @@ async fn record_step_changes(
             continue;
         }
         step.state_in_leaf = step.state;
-        if step.kind != TASK_STEP_KIND {
+        let (kind, state) = kind_and_state_of(step)?;
+        if step_change_has_own_event(kind, step.task_run_id, state) {
             changes.push(StepStateChange {
                 step_seq: step.step_seq,
                 step_kind: step.kind,

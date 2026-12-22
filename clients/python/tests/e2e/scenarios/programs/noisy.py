@@ -11,7 +11,8 @@ seat of the same child at the same gate. The task `culprit` then spoils the chil
 
 Every body records its start in the ledger and the first apply of its effect under the run's key. The worker of this
 program has `wake_up_crash_limit` 1: one counted wake-up crash quarantines the run, so a wake-up that the worker kills
-as a neighbour must not be counted.
+as a neighbour must not be counted. The task `quick` records its start and completes: new work that arrives while a
+child drains.
 """
 
 from __future__ import annotations
@@ -59,6 +60,26 @@ ISOLATED_PROCESSES: Final = 2
 
 
 @dataclass(frozen=True)
+class DrainTimes:
+    """The drain bound of the shared children, and the two times of the program that must stay on their side of it."""
+
+    max_drain_time: timedelta
+    culprit_blocks_for: timedelta
+    """Above `max_drain_time`: the worker kills the child while the culprit still blocks it."""
+    inline_step_timeout: timedelta
+    """Above `max_drain_time`, so the inline step is a neighbour and not a second stuck body; below the wake-up time limit
+    of the worker (60 s)."""
+
+
+CATALOG_DRAIN: Final = DrainTimes(MAX_DRAIN_TIME, timedelta(seconds=BLOCK_SECONDS), INLINE_STEP_TIMEOUT)
+SNAPSHOT_SEEN_DRAIN: Final = DrainTimes(
+    max_drain_time=timedelta(seconds=40), culprit_blocks_for=timedelta(seconds=120),
+    inline_step_timeout=timedelta(seconds=55),
+)
+"""A drain that lasts longer than the 30 s between two snapshots of a worker, so `ops.health` shows the draining child."""
+
+
+@dataclass(frozen=True)
 class Hold:
     key: str
 
@@ -100,6 +121,7 @@ class Program:
     held_step: horsies.Task[Hold, Held, None]
     held_inline: horsies.Task[Hold, Held, None]
     culprit: horsies.Task[Spoil, Spoiled, None]
+    quick: horsies.Task[Hold, Held, None]
 
 
 def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost:
@@ -115,7 +137,7 @@ def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost
 
 
 @functools.cache
-def program(mode: Mode) -> Program:
+def program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN) -> Program:
     match mode:
         case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
             pass
@@ -140,7 +162,7 @@ def program(mode: Mode) -> Program:
             ledger.apply_effect('step', value.key, facts_of(attempt))
             return horsies.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_held_inline', execution=execution, timeout=INLINE_STEP_TIMEOUT)
+        @horsies.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
         def held_inline(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
             ledger.record_start('inline', value.key, facts_of(attempt))
             closed = ledger.wait_gate(HOLD_GATE)
@@ -149,11 +171,16 @@ def program(mode: Mode) -> Program:
             ledger.apply_effect('inline', value.key, facts_of(attempt))
             return horsies.Ok(Held(key=value.key))
 
+        @horsies.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def quick(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+            ledger.record_start('quick', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
         @horsies.task('mod02_culprit', execution=execution, timeout=THREAD_CULPRIT_TIMEOUT, retry=culprit_retry)
         def culprit(attempt: horsies.Attempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
             ledger.record_start('culprit', value.key, facts_of(attempt))
             if attempt.number == 1:
-                time.sleep(BLOCK_SECONDS)  # a thread seat cannot be stopped: this ignores the timeout
+                time.sleep(drain.culprit_blocks_for.total_seconds())  # a thread seat cannot be stopped: this ignores the timeout
             ledger.apply_effect('culprit', value.key, facts_of(attempt))
             return horsies.Ok(Spoiled(key=value.key))
 
@@ -168,7 +195,7 @@ def program(mode: Mode) -> Program:
             await ledger.apply_effect_async('step', value.key, facts_of(attempt))
             return horsies.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_held_inline', execution=execution, timeout=INLINE_STEP_TIMEOUT)
+        @horsies.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
         async def held_inline(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
             await ledger.record_start_async('inline', value.key, facts_of(attempt))
             closed = await ledger.wait_gate_async(HOLD_GATE)
@@ -177,11 +204,16 @@ def program(mode: Mode) -> Program:
             await ledger.apply_effect_async('inline', value.key, facts_of(attempt))
             return horsies.Ok(Held(key=value.key))
 
+        @horsies.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def quick(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+            await ledger.record_start_async('quick', value.key, facts_of(attempt))
+            return horsies.Ok(Held(key=value.key))
+
         @horsies.task('mod02_culprit', execution=execution, timeout=ASYNC_CULPRIT_TIMEOUT, retry=culprit_retry)
         async def culprit(attempt: horsies.AsyncAttempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
             await ledger.record_start_async('culprit', value.key, facts_of(attempt))
             if attempt.number == 1:
-                time.sleep(BLOCK_SECONDS)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
+                time.sleep(drain.culprit_blocks_for.total_seconds())  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
             await ledger.apply_effect_async('culprit', value.key, facts_of(attempt))
             return horsies.Ok(Spoiled(key=value.key))
 
@@ -211,20 +243,21 @@ def program(mode: Mode) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(tasks=(held_step, held_inline, culprit), workflows=(watch,))
+    definitions = horsies.Definitions(tasks=(held_step, held_inline, culprit, quick), workflows=(watch,))
     return Program(
-        mode=mode, definitions=definitions, watch=watch, held_step=held_step, held_inline=held_inline, culprit=culprit
+        mode=mode, definitions=definitions, watch=watch, held_step=held_step, held_inline=held_inline, culprit=culprit,
+        quick=quick,
     )
 
 
-def _worker(mode: Mode) -> horsies.Worker:
+def _worker(mode: Mode, drain: DrainTimes) -> horsies.Worker:
     """One shared child of the mode under test, and isolated children for the retry of the culprit; the crash limit is
     `WAKE_UP_CRASH_LIMIT`."""
     shared_async = horsies.SharedAsyncProcesses(
-        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
+        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=drain.max_drain_time
     )
     shared_thread = horsies.SharedThreadProcesses(
-        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
+        count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=drain.max_drain_time
     )
     return horsies.Worker(
         f'mod02-{mode.value}',
@@ -241,9 +274,11 @@ def _worker(mode: Mode) -> horsies.Worker:
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    """`app_<mode>`: the worker app of one shared mode (locator `tests.e2e.scenarios.programs.noisy:app_shared_async`)."""
+    """`app_<mode>`: the worker app of one shared mode (locator `tests.e2e.scenarios.programs.noisy:app_shared_async`);
+    `app_<mode>_long_drain`: the same with `SNAPSHOT_SEEN_DRAIN`."""
     for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD):
-        if name == f'app_{mode.value}':
-            return worker_app(program(mode).definitions, _worker(mode))
+        for suffix, drain in (('', CATALOG_DRAIN), ('_long_drain', SNAPSHOT_SEEN_DRAIN)):
+            if name == f'app_{mode.value}{suffix}':
+                return worker_app(program(mode, drain).definitions, _worker(mode, drain))
     raise AttributeError(name)
 

@@ -22,16 +22,20 @@ from tests.e2e.scenarios.helpers_g import (
     fires_of,
     history_of,
     pass_database_time,
+    pids_of,
     wait_fires,
 )
 from tests.e2e.scenarios.programs.back_office import (
     EVERY,
     QUOTA_HOLD_GATE,
     QUOTA_LIMIT_NAME,
+    ROLLUP_QUEUE,
+    create_rollup_builds,
     SYNC_CATCH_UP,
     Done,
     QuotaIn,
     program,
+    rollup_build_pids,
 )
 from tests.e2e.scenarios.programs.common import Mode
 
@@ -54,6 +58,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 ) -> None:
     prog = program(Mode.SHARED_ASYNC)
     locator = 'tests.e2e.scenarios.programs.back_office:app_shared_async'
+    create_rollup_builds(scenario.url)
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, first.pid)
@@ -74,7 +79,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 
         async def caught_up() -> list[horsies.FiredRun] | None:
             after = [f for f in await fires_of(app, 'sync') if f.fire_time > last_before]
-            return after if len(after) >= SYNC_CATCH_UP else None
+            return after if len(after) >= SYNC_CATCH_UP + 1 else None
 
         after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of sync after the restart')
         await check_catch_up(app, prog.sync_accounts, after, last_before, EVERY, SYNC_CATCH_UP, subject='sync')
@@ -117,6 +122,28 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         same_time = [e for e in await history_of(app, 'quota') if e.fire_time == refusal.fire_time]
         # guarantee: T08p
         assert len(same_time) == 1 and isinstance(same_time[0], horsies.FireRefused), same_time
+
+        # The scheduler fires `rollup` while no worker can take its wake-up: the run is committed and its graph is not
+        # built. A worker builds it after the queue resumes.
+        paused_rollup = await app.queues.pause(ROLLUP_QUEUE.name, reason='sch01: no worker builds the rollup graph')
+        assert isinstance(paused_rollup, horsies.Applied), paused_rollup
+        paused_at = await database_time(app)
+
+        async def fired_while_paused() -> horsies.FiredRun | None:
+            return next((f for f in await fires_of(app, 'rollup') if f.fire_time > paused_at), None)
+
+        unbuilt_fire = await wait_until(fired_while_paused, bound=STEP_BOUND, what='a rollup fire while its queue is paused')
+        assert isinstance(unbuilt_fire.run, horsies.WorkflowRunId), unbuilt_fire
+        unbuilt_ref = prog.daily_rollup.ref(unbuilt_fire.run)
+        builds_while_paused = len(rollup_build_pids(scenario.url))
+        unbuilt_step = await app.step(unbuilt_ref, 'roll', prog.rollup_node)
+        # guarantee: T06p
+        assert isinstance(unbuilt_step, horsies.NotRead) and isinstance(unbuilt_step.reason, horsies.GraphNotBuiltYet), unbuilt_step
+        resumed_rollup = await app.queues.resume(ROLLUP_QUEUE.name, reason='sch01: a worker builds the rollup graph')
+        assert isinstance(resumed_rollup, horsies.Applied), resumed_rollup
+        assert await app.wait(unbuilt_ref, max_wait=STEP_BOUND) == horsies.Completed(Done(label='rollup'))
+        # guarantee: T06p
+        assert len(rollup_build_pids(scenario.url)) > builds_while_paused, builds_while_paused
 
         # Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
         for name in SCHEDULES:
@@ -190,5 +217,18 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, hook_end)
             fresh_reads.append((ref, hook_end))
         assert origins == ended_quota_runs, (origins, ended_quota_runs)
+
+        # Every rollup graph build ran in a worker child process, never in the scheduler parent process.
+        build_records = rollup_build_pids(scenario.url)
+        assert len(build_records) >= len(fired['rollup']), (build_records, len(fired['rollup']))
+        parent_pids = {first.pid, second.pid}
+        worker_child_pids = pids_of(second) - {second.pid}
+        for _label, build_pid in build_records:
+            # guarantee: T06p
+            assert build_pid not in parent_pids, (build_pid, parent_pids)
+        assert any(build_pid in worker_child_pids for _label, build_pid in build_records), (
+            build_records, worker_child_pids
+        )
+
         await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         await inv.check_no_stuck_run(app)

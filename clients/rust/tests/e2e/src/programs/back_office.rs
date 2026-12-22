@@ -8,6 +8,8 @@
 //!   `quota_check` with `hold = true` stands at the gate `quota_hold` in its step. `quota_check` has the run end hook
 //!   `quota_report` (a durable function), which runs one step `report_step` per ended run.
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono_tz::UTC;
@@ -15,12 +17,13 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin,
-    RunEndHookInput, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler, Task, TaskRunRef,
-    TaskSpec, WhenFull, Worker, WorkflowContext,
+    Queue, RunEndHookInput, RunLimit, RunStop, Schedule, SchedulePattern, Scheduler, Task,
+    TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::flt_helpers::mixed_worker_seats;
+use crate::ledger::DATABASE_URL_VARIABLE;
 use crate::programs::common::{
     BODY_TIMEOUT, GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, start_only, wait_at_gate,
 };
@@ -36,6 +39,9 @@ pub const SEATS_PER_SHARED_PROCESS: u32 = 8;
 pub const SCHEDULER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub const QUOTA: RunLimit = RunLimit::new(QUOTA_LIMIT_NAME, 1, WhenFull::Refuse);
+/// The queue of the `daily_rollup` wake-ups: a pause of it keeps a fired graph unbuilt.
+pub const ROLLUP_QUEUE_NAME: &str = "sch01_rollup";
+pub const ROLLUP_QUEUE: Queue = Queue::new(ROLLUP_QUEUE_NAME, 50);
 pub const QUOTA_STEP: RunLimit = RunLimit::new("sch01_quota_step", 3, WhenFull::Wait);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,9 +173,11 @@ impl Graph for DailyRollup {
                 label: "check".to_owned(),
             },
         )
+        .queue(ROLLUP_QUEUE)
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
+        record_rollup_build(&value.label);
         let roll = g.task("roll", RollupNode::call(Label { label: value.label }));
         g.end(&roll, AllOf::new().completed(&roll))
     }
@@ -248,6 +256,42 @@ impl DurableFunction for QuotaCheck {
             Ok(done) => Ok(done),
             Err(failure) => Err(failure.into()),
         }
+    }
+}
+
+/// The file that records the process of each `daily_rollup` graph build of one scenario database.
+fn rollup_build_file(url: &str) -> PathBuf {
+    let database = url.rsplit('/').next().unwrap_or(url);
+    let database = database.split('?').next().unwrap_or(database);
+    std::env::temp_dir().join(format!("sch01_rollup_builds_{database}"))
+}
+
+fn record_rollup_build(label: &str) {
+    if label == "check" {
+        return;
+    }
+    let url = match std::env::var(DATABASE_URL_VARIABLE) {
+        Ok(url) => url,
+        Err(std::env::VarError::NotPresent) => return,
+        Err(cause) => panic!("the database URL of the builder: {cause}"),
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(rollup_build_file(&url))
+        .expect("the build record file");
+    writeln!(file, "{}", std::process::id()).expect("the build record");
+}
+
+/// The process id of each recorded `daily_rollup` graph build.
+pub fn rollup_build_pids(url: &str) -> Vec<u32> {
+    match std::fs::read_to_string(rollup_build_file(url)) {
+        Ok(text) => text
+            .lines()
+            .map(|line| line.parse().expect("a recorded process id"))
+            .collect(),
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(cause) => panic!("the build record file: {cause}"),
     }
 }
 
@@ -379,6 +423,10 @@ pub fn quota_step_ref(id: horsies::TaskRunId) -> QuotaStepRef {
 
 pub fn report_step_ref(id: horsies::TaskRunId) -> ReportStepRef {
     ReportStep::ref_of(id)
+}
+
+pub fn rollup_node_definition() -> horsies::DefinitionRef<RollupNodeRef> {
+    RollupNode::definition()
 }
 
 pub fn quota_report_definition() -> horsies::DefinitionRef<QuotaReportRef> {

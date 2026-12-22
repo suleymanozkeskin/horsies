@@ -46,7 +46,6 @@ async function startWorkflow(
 ): Promise<any> {
   const started = await harness.whenRangeOpen(() => (app.start as any).call(app, workflow, input) as Promise<any>);
 
-  // guarantee: P8-7
   assert.equal(started.kind, "STARTED", String(started.kind));
 
   return started.run;
@@ -189,6 +188,24 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               1,
               job,
             );
+
+            // Both times are of the database clock. The children of JD and JG stood at their gates and their code never
+            // looked at the request, so only the window could end them; the code of JA ended it inside its window.
+            const endingAt = events.find(
+              (entry) => entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT" && entry.event.cause === endingCause,
+            )?.at;
+
+            const windowEndsAt = windows.get(job);
+
+            assert.ok(endingAt !== undefined && windowEndsAt !== undefined, `${job}: no ending or no window`);
+            const times = `the ending began at ${endingAt.toISOString()}, its window ends at ${windowEndsAt.toISOString()}`;
+
+            if (cancelCode === "END_WINDOW_PASSED") {
+              // guarantee: P8-7
+              assert.ok(endingAt.getTime() >= windowEndsAt.getTime(), `${job}: before its window: ${times}`);
+            } else {
+              assert.ok(endingAt.getTime() < windowEndsAt.getTime(), `${job}: after its window: ${times}`);
+            }
 
             if (job === "JA") {
               const flushSteps = (await invariants.steps(app, root)).filter(

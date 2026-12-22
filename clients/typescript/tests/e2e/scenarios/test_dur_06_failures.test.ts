@@ -13,6 +13,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import {
@@ -36,6 +37,7 @@ const EXPECTED_ENDS: Readonly<Record<string, string>> = {
   too_large: "RESULT_TOO_LARGE",
   drops_refusal: "UNHANDLED_FAILED_OUTCOME",
   returns_refusal: "FAILED_OUTCOME_RETURNED",
+  drops_maybe: "UNHANDLED_MAYBE_OUTCOME",
   exhausts: "FLAKY",
   blocked_by_deadline: "LATE",
 };
@@ -51,6 +53,7 @@ const EXPECTED_ATTEMPTS: Readonly<Record<string, number>> = {
   too_large: 1,
   drops_refusal: 1,
   returns_refusal: 1,
+  drops_maybe: 1,
   exhausts: EXHAUST_ATTEMPTS,
   blocked_by_deadline: 1,
 };
@@ -239,10 +242,15 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
           const problems: string[] = [];
+          let tooLargeRun: H.DurableRunRef<CatalogueIn, Catalogue, never> | undefined;
 
           for (const name of TYPE_STEPS) {
             try {
               const { run, end } = await runNames(app, prog, [name], { bound: harness.STEP_BOUND });
+
+              if (name === "too_large") {
+                tooLargeRun = run;
+              }
 
               const value = end as {
                 readonly kind: string;
@@ -263,9 +271,60 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
           }
 
           assert.deepEqual(problems, [], JSON.stringify(problems));
+          assert.ok(tooLargeRun !== undefined, "no run of too_large");
+          // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+          const tooLargeStarts = await checkSteps(app, prog, tooLargeRun as H.DurableRunRef<CatalogueIn, Catalogue, never>, ["too_large"]);
+
+          // guarantee: T04p
+          assert.deepEqual(tooLargeStarts, { [invariants.pairKey("too_large", "step")]: 1 }, `starts of the oversized result: ${JSON.stringify(tooLargeStarts)}`);
+          await invariants.checkBodyStarts(url, Object.fromEntries(TYPE_STEPS.map((name) => [invariants.pairKey(name, "step"), 1])));
           await invariants.checkNoStuckRun(app);
         });
       });
     }, 360_000);
+
+    test(`dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_and_the_run [${mode}]`, async () => {
+      await harness.withScenario(`dur06_maybe_${mode}`, async ({ url }) => {
+        const prog = program(mode);
+        const before = process.env[ledger.DATABASE_URL_VARIABLE];
+
+        process.env[ledger.DATABASE_URL_VARIABLE] = url;
+
+        try {
+          const created = await H.TestRuntime.create(prog.definitions, { url });
+
+          assert.equal(created.kind, "OK", JSON.stringify(created));
+
+          if (created.kind !== "OK") {
+            return;
+          }
+
+          await using runtime = created.value;
+          const started = await runtime.app.start(prog.failureCatalogue, { names: ["drops_maybe"] });
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          runtime.loseNextReply("SEND");
+          const idle = await runtime.runUntilIdle({ maxSteps: 500 });
+
+          assert.equal(idle.kind, "OK", JSON.stringify(idle));
+          const end = await helpers.waitForEnd(runtime.app, started.run, { bound: harness.STEP_BOUND });
+
+          // guarantee: B07
+          assert.deepEqual(end, { kind: "COMPLETED", value: { ends: ["UNHANDLED_MAYBE_OUTCOME"] } }, `end for an unhandled maybe outcome: ${JSON.stringify(end)}`);
+          await checkSteps(runtime.app, prog, started.run, ["drops_maybe"]);
+        } finally {
+          if (before === undefined) {
+            delete process.env[ledger.DATABASE_URL_VARIABLE];
+          } else {
+            process.env[ledger.DATABASE_URL_VARIABLE] = before;
+          }
+        }
+      });
+    }, 120_000);
   }
 });

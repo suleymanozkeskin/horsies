@@ -15,11 +15,12 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES } from "./programs/common.ts";
+import { BEAT_INTERVAL, MODES } from "./programs/common.ts";
 import {
   BUDGET_VARIABLE,
   FAULT_VARIABLE,
   HANG_SECONDS,
+  HOOK_PID_FILE,
   program,
   type BootFault,
   type Program,
@@ -208,6 +209,15 @@ describe("MOD-06 boot faults", () => {
               seconds < HANG_SECONDS / 2,
               `${tag}: the worker waited ${seconds.toFixed(1)} s: the hook was not cut at its bound`,
             );
+            const hookPid = Number(readFileSync(path.join(path.dirname(budget), HOOK_PID_FILE), "ascii"));
+
+            // The docs give no order between the exit of the worker and the end of the child. On Linux the kernel kills
+            // a child when its worker ends (PR_SET_PDEATHSIG); one beat interval covers the delivery on a loaded host.
+            await new Promise<void>((resolve) => setTimeout(resolve, BEAT_INTERVAL.microseconds / 1_000));
+            // guarantee: L13
+            assert.equal(helpers.processAlive(hookPid), false, `${tag}: the child of the failed start hook ${String(hookPid)}`);
+            // guarantee: L13
+            assert.equal(code, DEPLOYMENT_PROBLEM_EXIT_CODE, `${tag}: ${lines.join("\n")}`);
             await checkNothingClaimed(app, url, pairs[tag]);
           }
 

@@ -159,6 +159,13 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
                 shared_thread=SharedSeats(processes=1, seats=SHARED_ONLY_SEATS), workflows=_policy(),
             )
             return worker_app(prog.shared_definitions, worker)
+        case 'app_shared_only_every_mode':
+            worker = build_worker(
+                'mod05-shared-only-every-mode', isolated=None,
+                shared_async=SharedSeats(processes=1, seats=SHARED_ONLY_SEATS),
+                shared_thread=SharedSeats(processes=1, seats=SHARED_ONLY_SEATS), workflows=_policy(),
+            )
+            return worker_app(prog.definitions, worker)
         case 'app_mixed':
             worker = build_worker(
                 'mod05-mixed', isolated=MIXED_SEATS_OF_EACH_MODE,

@@ -787,7 +787,6 @@ name = "horsies-ended-spans-tests"
 version = "0.9.0"
 dependencies = [
  "horsies",
- "horsies-core",
  "horsies-program-test-support",
  "serde",
  "tokio",

@@ -231,6 +231,20 @@ async def hold_isolated_timeout_1s(attempt: horsies.AsyncAttempt, hold: Hold) ->
     return horsies.Ok(os.getpid())
 
 
+HELD_BYTES: Final = 1 << 30
+"""The memory that `hold_memory_timeout_3s` writes. The system frees it page by page when it kills the process, so the
+process takes tens of milliseconds to exit. An end that horsies writes before the exit is then visible."""
+
+
+@_isolated('lv_hold_memory', 3.0)
+async def hold_memory_timeout_3s(attempt: horsies.AsyncAttempt, hold: Hold) -> horsies.TaskResult[int]:
+    _ = attempt
+    held = b'\x01' * HELD_BYTES
+    append_line(hold.path, str(os.getpid()))
+    await asyncio.sleep(hold.seconds)
+    return horsies.Ok(len(held))
+
+
 @_isolated('lv_hold_def_isolated', 1.0)
 def hold_def_isolated_timeout_1s(attempt: horsies.Attempt, hold: Hold) -> horsies.TaskResult[int]:
     _ = attempt
@@ -581,6 +595,7 @@ LIVE_DEFS = horsies.Definitions(
         leaves_work,
         reads_marker,
         hold_isolated_timeout_1s,
+        hold_memory_timeout_3s,
         hold_def_isolated_timeout_1s,
         hold_long,
         hold_gil_forever,

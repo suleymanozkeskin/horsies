@@ -38,17 +38,19 @@ An inline or database step has no separate attempt span. Its step span covers it
 
 Span attributes carry names, ids, codes and times only. They carry no user payload.
 
+An id attribute holds the text form of the id of the API, the same text as `to_text()` of the id and as the [log fields](/horsies/observability/logs/): `horsies.workflow.id` and `horsies.workflow.root_id` read `wr_...`, `horsies.task.id` reads `tr_...`, and `horsies.worker.id` reads `wk_...`.
+
 Run span attributes: `horsies.workflow.id`, `horsies.workflow.name`, `horsies.workflow.form`, `horsies.workflow.version`, `horsies.workflow.root_id`, `horsies.workflow.depth`, `horsies.workflow.origin`, `horsies.workflow.end`.
 
 `horsies.workflow.version` holds the registry row id of the workflow version, not the version that the definition declares. `horsies.workflow.origin` is an integer: 1 caller start, 2 schedule fire, 3 child start, 4 rerun, 5 durable start, 6 end hook, 7 started by a task run.
 
 Wake-up span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.wake_up.generation`, `horsies.worker.id`, `horsies.wake_up.end`, `horsies.wake_up.steps_recorded`.
 
-Step span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.step.kind`, `horsies.step.end`, and `horsies.workflow.node_index` for a graph node.
+Step span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.step.kind`, `horsies.step.end`.
 
 Wait span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.wait.kind`, `horsies.wait.outcome`.
 
-Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `horsies.attempt.end`, `error.type`, and `horsies.workflow.id`, `horsies.workflow.node_index`, `horsies.workflow.root_id` when the task belongs to a workflow node.
+Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `horsies.attempt.end`, `error.type`, and `horsies.workflow.id`, `horsies.step.seq`, `horsies.workflow.root_id` when the task belongs to a workflow node. `horsies.step.seq` counts from 1: it is the step number of `app.steps`, of the log field `step_seq` and of the step span above the attempt span.
 
 A failed, cancelled or expired run, wake-up, step or wait has status `ERROR` with its end code. It has the attribute `error.type` with the same code.
 

@@ -307,13 +307,119 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct OpenStep;
+
+            #[horsies::task]
+            impl Task for OpenStep {
+                const NAME: &'static str = "dur01_open_step";
+                type Input = OrderKey;
+                type Output = Released;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    input: OrderKey,
+                ) -> Result<Released, AttemptStop<NoError>> {
+                    use crate::ledger::{self, StoppableGateAnswer};
+                    use horsies::{StopCause, StopRequestAnswer};
+
+                    start_only("open_step", &input.order_id, &attempt).await;
+                    let gate = format!("open_step:{}", input.order_id);
+                    let closed = ledger::wait_gate_or_stop(&gate, || {
+                        matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
+                    })
+                    .await
+                    .unwrap_or_else(|error| panic!("open_step wait gate {gate}: {error}"));
+                    match closed {
+                        StoppableGateAnswer::Open => {
+                            apply("open_step", &input.order_id, &attempt).await;
+                            Ok(Released {
+                                order_id: input.order_id,
+                            })
+                        }
+                        StoppableGateAnswer::Stopped(_) => {
+                            let cause = match attempt.stop_request() {
+                                StopRequestAnswer::StopRequested(req) => match req.cause {
+                                    StopCause::WorkflowRunEnding => "WORKFLOW_RUN_ENDING",
+                                    other => panic!("unexpected stop cause {other:?}"),
+                                },
+                                StopRequestAnswer::NoStopRequest => "NONE",
+                            };
+                            apply(
+                                "open_step_stop",
+                                &format!("{}:{cause}", input.order_id),
+                                &attempt,
+                            )
+                            .await;
+                            Ok(Released {
+                                order_id: input.order_id,
+                            })
+                        }
+                        StoppableGateAnswer::TimedOut(closed) => {
+                            panic!("open_step {}: gate {closed:?} timed out", input.order_id)
+                        }
+                    }
+                }
+            }
+
+            pub struct ErrAfterStart;
+
+            #[horsies::workflow]
+            impl DurableFunction for ErrAfterStart {
+                const NAME: &'static str = "dur01_err_after_start";
+                const VERSION: u16 = 1;
+                type Input = OrderKey;
+                type Output = Shipment;
+                type Error = OrderError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(PAYMENT_CONFIRMED)
+                        .waits_on(OpenStep::definition())
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    input: OrderKey,
+                ) -> Result<Shipment, RunStop<OrderError>> {
+                    let _pending = ctx.start_step(OpenStep::call(input.clone())).await;
+                    match ctx
+                        .wait_first(
+                            (PAYMENT_CONFIRMED.arrival_matching(&input.order_id),),
+                            PAID_ORDER_WINDOW,
+                        )
+                        .await
+                    {
+                        FirstOf1::First(_received) => Err(OrderError::ShippingFailed {
+                            order_id: input.order_id,
+                        }
+                        .into()),
+                        FirstOf1::TimeReached(_reached) => {
+                            panic!("err_after_start {}: signal never arrived", input.order_id)
+                        }
+                    }
+                }
+            }
+
             pub fn definitions() -> Definitions {
                 Definitions::new()
                     .task::<ReserveStock>()
                     .task::<ReleaseStock>()
                     .task::<RefundPayment>()
                     .task::<ShipOrder>()
+                    .task::<OpenStep>()
                     .durable_function::<ProcessOrder>()
+                    .durable_function::<ErrAfterStart>()
+            }
+
+            pub fn err_after_start_call(
+                input: OrderKey,
+            ) -> DurableFunctionCall<OrderKey, Shipment, OrderError> {
+                ErrAfterStart::call(input)
             }
 
             pub fn process_call(
@@ -516,6 +622,23 @@ pub fn definitions(mode: Mode) -> Definitions {
 
 pub fn worker(mode: Mode) -> Worker {
     mixed_worker(&format!("dur01-{}", mode.name()), ISOLATED_PROCESSES)
+}
+
+/// The call of the run that returns `Err` while its started step is open.
+pub fn err_after_start_call(
+    mode: Mode,
+    input: OrderKey,
+) -> DurableFunctionCall<OrderKey, Shipment, OrderError> {
+    match mode {
+        Mode::Isolated => isolated::err_after_start_call(input),
+        Mode::SharedAsync => shared_async::err_after_start_call(input),
+        Mode::SharedThread => panic!("err_after_start is async-only"),
+    }
+}
+
+/// The task run of the step that the `Err` return leaves open.
+pub fn open_step_ref(id: horsies::TaskRunId) -> TaskRunRef<OrderKey, Released, NoError> {
+    shared_async::OpenStep::ref_of(id)
 }
 
 /// The call that starts an order.

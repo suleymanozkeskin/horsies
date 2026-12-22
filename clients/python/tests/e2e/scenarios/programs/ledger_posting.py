@@ -17,6 +17,13 @@ Durable function post_ledger posts one entry through five inline steps and four 
   back), attempt 2 inserts a row and completes.
 - bad_entry: database step; inserts a row and raises: UNHANDLED_EXCEPTION, the row is rolled back, the body goes on.
 
+Durable function book_transfer books one transfer through the database step transfer: it inserts the debit row, waits at
+the gate `transfer:<id>` with the transaction open, and inserts the credit row before or after the gate (`credit`). A
+connection that breaks at the gate meets the next statement of the body, or only the write of the step's end.
+
+Durable function seal_entry writes the process of its wake-up to the ledger and then runs the inline step seal (retried
+on the loss codes; waits at the gate `seal`), in each wake-up again: the rows show the process of both.
+
 An inline step must be declared on a shared seat kind (never isolated): in the isolated mode they are async tasks that
 run on the isolated wake-up seat; on the two shared modes they follow the seat kind of the mode.
 
@@ -30,7 +37,8 @@ import asyncio
 import functools
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Final
+from enum import Enum
+from typing import Any, Final, Never
 
 import psycopg
 
@@ -75,6 +83,20 @@ GATE_POST_ENTRY: Final = 'db'
 POST_ENTRY_OPEN: Final = 'post_entry_open'
 """The ledger body that post_entry records when its transaction holds its writes and waits at the gate: the harness
 reads it to kill the worker while the transaction is open."""
+
+
+GATE_SEAL: Final = 'seal'
+SEAL_WAKE_UP: Final = 'seal_wake_up'
+"""The ledger body that seal_entry records right before it runs seal: its pid is the process of the wake-up. (The write
+is the test's instrument: the durable function of an app does no I/O.)"""
+WAKE_UP_FACTS: Final = ledger.AttemptFacts(operation_key='wake-up', attempt=0, fencing_token=0)
+"""The ledger facts of a wake-up: a durable body is not an attempt."""
+TRANSFER_OPEN: Final = 'transfer_open'
+"""The ledger body that transfer records when its transaction holds its first row and waits at the gate."""
+
+
+def transfer_gate(transfer_id: str) -> str:
+    return f'transfer:{transfer_id}'
 
 
 def open_facts(number: int) -> ledger.AttemptFacts:
@@ -209,6 +231,29 @@ class Reconciled:
 
 
 @dataclass(frozen=True)
+class Sealed:
+    entry_id: str
+
+
+class CreditRow(Enum):
+    """When transfer writes its credit row, seen from its gate."""
+
+    BEFORE_THE_GATE = 'before_the_gate'
+    AFTER_THE_GATE = 'after_the_gate'
+
+
+@dataclass(frozen=True)
+class TransferIn:
+    transfer_id: str
+    credit: CreditRow
+
+
+@dataclass(frozen=True)
+class Transferred:
+    transfer_id: str
+
+
+@dataclass(frozen=True)
 class Posted:
     """What each step of the posting gave, as text: `COMPLETED <step name>`, the code of a declared error, or the code
     of a built-in failure."""
@@ -302,6 +347,14 @@ def _stamp(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[
     return horsies.Ok(Stamped(entry_id=value.entry_id))
 
 
+def _seal(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[Sealed]:
+    ledger.record_start('seal', value.entry_id, facts)
+    closed = ledger.wait_gate(GATE_SEAL)
+    if closed is not None:
+        raise RuntimeError(f'seal: the gate {closed.gate} was never opened')
+    return horsies.Ok(Sealed(entry_id=value.entry_id))
+
+
 def _notify(facts: ledger.AttemptFacts, value: NotifyIn) -> horsies.TaskResult[Notified]:
     ledger.record_start('notify', value.entry_id, facts)
     ledger.apply_effect('notify', value.entry_id, facts)
@@ -333,6 +386,10 @@ class Program:
     reject_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, EntryRejected]
     flaky_entry: horsies.DatabaseStepTask[PostingRef, EntryFlaked, FlakyEntry]
     bad_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, Any]
+    book_transfer: horsies.DurableFunction[TransferIn, Transferred, Never]
+    transfer: horsies.DatabaseStepTask[TransferIn, Transferred, Never]
+    seal_entry: horsies.DurableFunction[PostingRef, Sealed, Never]
+    seal: horsies.Task[PostingRef, Sealed, Never]
 
 
 def _inline_tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -498,6 +555,113 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
     return {'post_entry': post_entry, 'reject_entry': reject_entry, 'flaky_entry': flaky_entry, 'bad_entry': bad_entry}
 
 
+def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferred, Never]:
+    if mode.blocking:
+
+        @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
+        def transfer(tx: horsies.CallerTransaction, value: TransferIn) -> horsies.TaskResult[Transferred]:
+            number = record_db_step_start('transfer', value.transfer_id)
+            tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
+            if value.credit is CreditRow.BEFORE_THE_GATE:
+                tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
+            ledger.record_start(TRANSFER_OPEN, value.transfer_id, open_facts(number))
+            closed = ledger.wait_gate(transfer_gate(value.transfer_id))
+            if closed is not None:
+                raise RuntimeError(f'transfer {value.transfer_id}: the gate {closed.gate} was never opened')
+            if value.credit is CreditRow.AFTER_THE_GATE:
+                tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
+            return horsies.Ok(Transferred(transfer_id=value.transfer_id))
+
+        return transfer
+
+    @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
+    async def async_transfer(tx: horsies.AsyncCallerTransaction, value: TransferIn) -> horsies.TaskResult[Transferred]:
+        number = await record_db_step_start_async('transfer', value.transfer_id)
+        await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
+        if value.credit is CreditRow.BEFORE_THE_GATE:
+            await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
+        await ledger.record_start_async(TRANSFER_OPEN, value.transfer_id, open_facts(number))
+        closed = await ledger.wait_gate_async(transfer_gate(value.transfer_id))
+        if closed is not None:
+            raise RuntimeError(f'transfer {value.transfer_id}: the gate {closed.gate} was never opened')
+        if value.credit is CreditRow.AFTER_THE_GATE:
+            await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
+        return horsies.Ok(Transferred(transfer_id=value.transfer_id))
+
+    return async_transfer
+
+
+def _book_transfer(
+    mode: Mode, transfer: horsies.DatabaseStepTask[TransferIn, Transferred, Never]
+) -> horsies.DurableFunction[TransferIn, Transferred, Never]:
+    if mode.blocking:
+
+        @horsies.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def book_transfer(ctx: horsies.WorkflowContext, value: TransferIn) -> horsies.WorkflowResult[Transferred]:
+            match ctx.run_database_step(transfer, value):
+                case horsies.Completed(done):
+                    return horsies.Ok(done)
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+        return book_transfer
+
+    @horsies.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def async_book_transfer(ctx: horsies.AsyncWorkflowContext, value: TransferIn) -> horsies.WorkflowResult[Transferred]:
+        match await ctx.run_database_step(transfer, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    return async_book_transfer
+
+
+def _seal_step(mode: Mode) -> horsies.Task[PostingRef, Sealed, Never]:
+    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    if mode.blocking:
+
+        @horsies.task('dur02_seal', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
+        def seal(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[Sealed]:
+            return _seal(facts_of(attempt), value)
+
+        return seal
+
+    @horsies.task('dur02_seal', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
+    async def async_seal(attempt: horsies.AsyncAttempt, value: PostingRef) -> horsies.TaskResult[Sealed]:
+        return await asyncio.to_thread(_seal, facts_of(attempt), value)
+
+    return async_seal
+
+
+def _seal_entry(
+    mode: Mode, seal: horsies.Task[PostingRef, Sealed, Never]
+) -> horsies.DurableFunction[PostingRef, Sealed, Never]:
+    if mode.blocking:
+
+        @horsies.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def seal_entry(ctx: horsies.WorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Sealed]:
+            ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
+            match ctx.run_inline_step(seal, value):
+                case horsies.Completed(done):
+                    return horsies.Ok(done)
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+        return seal_entry
+
+    @horsies.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def async_seal_entry(ctx: horsies.AsyncWorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Sealed]:
+        ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
+        match await ctx.run_inline_step(seal, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    return async_seal_entry
+
+
 @functools.cache
 def program(mode: Mode) -> Program:
     tasks = _inline_tasks(mode)
@@ -575,15 +739,22 @@ def program(mode: Mode) -> Program:
                 )
             )
 
+    transfer = _transfer_step(mode)
+    book_transfer = _book_transfer(mode, transfer)
+    seal = _seal_step(mode)
+    seal_entry = _seal_entry(mode, seal)
     definitions = horsies.Definitions(
-        tasks=(compute_fee, quote_fx, check_limits, sign, stamp, notify, reconcile_step, post_entry, reject_entry, flaky_entry, bad_entry),
-        workflows=(post_ledger, reconcile),
+        tasks=(
+            compute_fee, quote_fx, check_limits, sign, stamp, notify, reconcile_step, post_entry, reject_entry, flaky_entry,
+            bad_entry, transfer, seal,
+        ),
+        workflows=(post_ledger, reconcile, book_transfer, seal_entry),
     )
     return Program(
         mode=mode, definitions=definitions, post_ledger=post_ledger, reconcile=reconcile, compute_fee=compute_fee,
         quote_fx=quote_fx, check_limits=check_limits, sign=sign, stamp=stamp, notify=notify,
         reconcile_step=reconcile_step, post_entry=post_entry, reject_entry=reject_entry, flaky_entry=flaky_entry,
-        bad_entry=bad_entry,
+        bad_entry=bad_entry, book_transfer=book_transfer, transfer=transfer, seal_entry=seal_entry, seal=seal,
     )
 
 

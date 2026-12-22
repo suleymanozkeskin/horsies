@@ -105,7 +105,6 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           await harness.waitForWorkers(app, 1);
           const paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, { reason: "the hook run stays unclaimed" });
 
-          // guarantee: X12
           assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
           const root = await helpersH.startWorkflow(app, prog.reviewCase, { label: CASE });
           const stages = ["score", "notify", ...(isolated ? ["hold_killed", "hold_left"] : [])];
@@ -190,6 +189,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
               elapsedSeconds >= KILL_GRACE.microseconds / 1_000_000,
               `killed before its grace: ${String(elapsedSeconds)} s, grace ${String(KILL_GRACE.microseconds / 1_000_000)} s`,
             );
+            // guarantee: X12
             assert.equal(
               helpers.processAlive(killedStart.pid),
               false,
@@ -405,8 +405,11 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         const cancelled = await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "abandon shared async body" });
 
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-        // guarantee: X12
         await waitCancelled(app, run, "abandoned_writer");
+        const doneBeforeTheGate = await ledger.bodyStarts(url, "abandoned_late_done");
+
+        // guarantee: X12
+        assert.deepEqual(doneBeforeTheGate, [], "the body ended with its run: it was not abandoned");
 
         // Now let the abandoned promise resume on the still-living shared child and perform late writes.
         await ledger.openGate(url, `abandoned_writer:${label}`);
@@ -436,6 +439,70 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         if (neighbourSent.kind === "SENT") {
           await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
         }
+      });
+    });
+  }, 180_000);
+
+  test("ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no_attempt", async () => {
+    const ps = await import("./programs/parked_step.ts");
+
+    await harness.withScenario("ctl04_claimed_cancel", async ({ url, workers }) => {
+      const prog = ps.program();
+      const worker = workers.start("parked_prefetch:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        const blocker = await harness.whenRangeOpen(() => app.send(prog.blocker, { key: "b" }));
+
+        assert.equal(blocker.kind, "SENT", JSON.stringify(blocker));
+        // The blocker holds the only isolated seat from here on.
+        await helpers.waitBodyKeys(url, "blocker", new Set(["b"]));
+        const victim = await harness.whenRangeOpen(() => app.send(prog.step, { key: "victim" }));
+
+        assert.equal(victim.kind, "SENT", JSON.stringify(victim));
+
+        if (victim.kind !== "SENT") {
+          return;
+        }
+
+        await harness.waitUntil(
+          async () => {
+            const state = await app.state(victim.run);
+
+            return state.kind === "FOUND"
+              && state.value.state.kind === "OPEN"
+              && state.value.state.code === "CLAIMED"
+              ? true
+              : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "victim claimed ahead behind blocker" },
+        );
+        const claimed = await invariants.attempts(app, victim.run);
+        const open = claimed[0];
+
+        assert.ok(claimed.length === 1 && open?.kind === "OPEN" && open.beganAt === undefined, JSON.stringify(claimed));
+
+        const cancelled = await app.cancel(victim.run, {
+          scope: "ONLY_IF_NOT_RUNNING",
+          reason: "cancel claimed",
+        });
+
+        // guarantee: C15
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+        await waitCancelled(app, victim.run, "victim");
+        const attempts = await invariants.attempts(app, victim.run);
+
+        // guarantee: C15
+        assert.equal(attempts.length, 0, JSON.stringify(attempts));
+        await ledger.openGate(url, ps.BLOCKER_GATE);
+        const blockerEnd = await helpers.waitForEnd(app, blocker.run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(blockerEnd, { kind: "COMPLETED", value: { key: "b" } }, JSON.stringify(blockerEnd));
+        assert.ok(
+          !(await ledger.bodyStarts(url, "step")).some((start) => start.key === "victim"),
+          "victim started after cancel",
+        );
+        await worker.terminate();
       });
     });
   }, 180_000);

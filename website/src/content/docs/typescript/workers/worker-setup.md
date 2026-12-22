@@ -189,7 +189,7 @@ The seats of a worker are `count * seatsPerProcess` for a shared group, and `cou
 | `wakeUpCrashLimit` | Required. How many wake-ups of one run may crash in a row (1 to 1,000). At the limit the run is quarantined. |
 | `wakeUpTimeLimit` | The longest wall time of one wake-up (1 second to 1 hour, default 60 seconds). |
 | `wakeUpTimeSlice` | The longest slice of work before a wake-up saves its state (1 second to 10 minutes, default 10 seconds). |
-| `linger` | How long a wake-up waits for fast steps before it suspends (0 to 60 seconds, default 2 seconds). |
+| `linger` | How long a wake-up waits for fast steps before it suspends (0 to 60 seconds, default 2 seconds). It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |
 
 A worker without `workflows` that serves definitions with a workflow is refused with `WORKFLOW_POLICY_MISSING`.
 

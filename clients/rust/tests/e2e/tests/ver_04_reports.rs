@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, Client, LiveCheckAnswer, RunEndKind, SendOutcome, SignalDelivery,
-    SignalOutcome, StartOutcome, WaitAnswer, WorkflowRunEvent, WorkflowRunStatus,
+    CheckProblemCode, Client, CommandOutcome, LiveCheckAnswer, QuarantineReason, Reason,
+    ReasonCode, RunEndKind, RunningSteps, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome,
+    WaitAnswer, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
 use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, program_problem_rows};
+use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, program_problem_rows, wait_quarantined};
 use horsies_e2e::programs::monthly_report::{
     self, APPROVE, Approve, Month, MonthlyReportRef, Ping, Pong, Report,
 };
@@ -422,4 +423,147 @@ async fn scenario(mode: Mode) {
 scenario_per_mode!(
     scenario,
     [Isolated => ver_04_isolated, SharedAsync => ver_04_shared_async]
+);
+
+async fn unreadable_builder_input(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver04_bad_input")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(
+        monthly_report::definitions(mode, Build::ReportThreeSections),
+        &url,
+    )
+    .expect("the report producer");
+    // Build 1 installs the schema and registers the version, then stops: the run is started while no worker runs.
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::MonthlyReport,
+                mode,
+                build: Build::ReportThreeSections,
+            },
+            "build1",
+            &[],
+        )
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let run = start_report(&app, mode, Build::ReportThreeSections, "2027-02").await;
+    let w5 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::MonthlyReport,
+                mode,
+                build: Build::ReportBadInput,
+            },
+            "build5",
+            &[],
+        )
+        .expect("the bad-input build starts");
+    let w5_pid = scenario.workers.pid(w5);
+    let _build5_id = live_worker_id(&app, w5_pid).await;
+    let held = wait_quarantined(&app, &run, "M4 quarantined by build 5").await;
+    // guarantee: G10p
+    assert_eq!(held.reason, QuarantineReason::RecordUnreadable, "{held:?}");
+    // guarantee: G10p
+    assert!(
+        nodes_of(&app, &run).await.is_empty(),
+        "a step was built from an unreadable input"
+    );
+    let cancelled = app
+        .cancel(&run, RunningSteps::StopRunningSteps, "scenario end")
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    let _end = app.wait(&run, END_BOUND).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    unreadable_builder_input,
+    [
+        Isolated => ver_04_an_unreadable_builder_input_quarantines_isolated,
+        SharedAsync => ver_04_an_unreadable_builder_input_quarantines_shared_async,
+    ]
+);
+
+async fn no_builder(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver04_no_builder")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(
+        monthly_report::definitions(mode, Build::ReportThreeSections),
+        &url,
+    )
+    .expect("the report producer");
+    let app_no_report = producer(
+        monthly_report::definitions(mode, Build::ReportNoReport),
+        &url,
+    )
+    .expect("the no-report producer");
+    // The only build that has registered in this database has no report graph.
+    let w3 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::MonthlyReport,
+                mode,
+                build: Build::ReportNoReport,
+            },
+            "build3",
+            &[],
+        )
+        .expect("build 3 starts");
+    let w3_pid = scenario.workers.pid(w3);
+    let _build3_id = live_worker_id(&app_no_report, w3_pid).await;
+    let registered = app_no_report
+        .ops()
+        .registered_workflow(monthly_report::GRAPH_NAME, None)
+        .await;
+    // guarantee: G10p
+    assert!(
+        match &registered {
+            Ok(found) => found.versions.iter().all(|version| version.version != 1),
+            Err(_) => true,
+        },
+        "{registered:?}"
+    );
+    let call = monthly_report::monthly_report_call(
+        mode,
+        Build::ReportThreeSections,
+        Month {
+            month: M3.to_owned(),
+        },
+    );
+    let started = app.start(call).await;
+    // guarantee: G10p
+    assert!(
+        matches!(
+            &started,
+            StartOutcome::NotStarted(reason)
+                if reason.code() == ReasonCode::WorkflowVersionNotRegistered
+        ),
+        "start of an unregistered version: {started:?}"
+    );
+    invariants::check_no_stuck_run(&app_no_report).await;
+    app.close().await;
+    app_no_report.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    no_builder,
+    [
+        Isolated => ver_04_a_build_without_the_builder_registers_no_version_isolated,
+        SharedAsync => ver_04_a_build_without_the_builder_registers_no_version_shared_async,
+    ]
 );

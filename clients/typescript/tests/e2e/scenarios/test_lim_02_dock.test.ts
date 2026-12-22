@@ -10,10 +10,13 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersG from "./helpers_g.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
+import * as mix from "./mix.ts";
 import type { Mode } from "./programs/common.ts";
 import {
   COOL_NAME,
@@ -35,6 +38,10 @@ const START_BY = H.Duration.seconds(1);
 
 /** The start-by time of the unload and the deadline of the session that wait for a place. */
 const STEP_BOUND = harness.STEP_BOUND;
+
+/** How long the paused run must keep its place. The body of the waiting run begins 0.07 to 0.11 s after a place
+ * comes free (Python client, 16 cores, three test processes at once). */
+const PAUSED_FOR = H.Duration.seconds(2);
 
 type RunId = H.TaskRunId | H.WorkflowRunId;
 
@@ -806,6 +813,66 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   await invariants.checkNoStuckRun(app);
 }
 
+async function runPausedHolder(app: H.Horsies, prog: Program, url: string): Promise<void> {
+  const holder = await helpersH.startWorkflow(app, prog.doorSession, { door: "A", number: 1 });
+
+  await mix.waitBodyStarts(url, "door", "A:1", 1);
+  const waiter = await helpersH.startWorkflow(app, prog.doorSession, { door: "A", number: 2 });
+
+  await waitPlaces(app, DOOR_NAME, {
+    holding: [holder],
+    waiting: [waiter],
+    key: "A",
+    what: "one holder, one waiting run",
+  });
+  const paused = await app.pause(holder, { reason: "scenario" });
+
+  assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+
+  // The step of the paused run ends, so the run has no open work left: it stays open by its pause alone.
+  await ledger.openGate(url, doorGate("A", 1));
+  const step = await mix.taskStepRun(app, holder, 1, prog.doorHold);
+  const stepEnd = await app.wait(step, { maxWait: STEP_BOUND });
+
+  assert.deepEqual(stepEnd, { kind: "COMPLETED", value: { door: "A", number: 1 } }, JSON.stringify(stepEnd));
+  await helpersG.passDatabaseTime(app, PAUSED_FOR, "the pause");
+  const state = await app.state(holder);
+
+  assert.ok(state.kind === "FOUND" && state.value.state.kind === "PAUSED", JSON.stringify(state));
+  const held = await holders(app, DOOR_NAME, "HOLDS_PLACE", "A");
+  const waiting = await holders(app, DOOR_NAME, "WAITS_FOR_PLACE", "A");
+
+  // guarantee: R09p
+  assert.deepEqual(
+    [held.map((id) => id.toText()), waiting.map((id) => id.toText())],
+    [[holder.id.toText()], [waiter.id.toText()]],
+    "the paused run lost its place",
+  );
+  const begun = (await ledger.bodyStarts(url, "door")).map((start) => start.key);
+
+  // guarantee: R09p
+  assert.deepEqual(begun, ["A:1"], "the waiting run began");
+
+  const resumed = await app.resume(holder, { reason: "scenario" });
+
+  assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
+  const holderEnd = await helpers.waitForEnd(app, holder, { bound: STEP_BOUND });
+
+  assert.deepEqual(holderEnd, { kind: "COMPLETED", value: { door: "A", number: 1 } }, JSON.stringify(holderEnd));
+  await waitPlaces(app, DOOR_NAME, {
+    holding: [waiter],
+    waiting: [],
+    key: "A",
+    what: "the place goes to the waiting run",
+  });
+  await ledger.openGate(url, doorGate("A", 2));
+  const waiterEnd = await helpers.waitForEnd(app, waiter, { bound: STEP_BOUND });
+
+  assert.deepEqual(waiterEnd, { kind: "COMPLETED", value: { door: "A", number: 2 } }, JSON.stringify(waiterEnd));
+  await invariants.checkEffectsOnce(url, { door: new Set(["A:1", "A:2"]) });
+  await invariants.checkNoStuckRun(app);
+}
+
 describe("LIM-02 wait limits keep arrival order and honour deadlines bounds delays keys and quarantine", () => {
   for (const mode of MODES) {
     test(`lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds_delays_keys_and_quarantine [${mode}]`, async () => {
@@ -819,5 +886,17 @@ describe("LIM-02 wait limits keep arrival order and honour deadlines bounds dela
         });
       });
     }, 360_000);
+
+    test(`lim_02_a_paused_run_keeps_its_place_and_the_run_that_waits_for_it_does_not_begin [${mode}]`, async () => {
+      await harness.withScenario("lim02_paused_holder", async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`dock:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          await runPausedHolder(app, prog, url);
+        });
+      });
+    }, 240_000);
   }
 });

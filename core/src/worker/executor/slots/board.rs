@@ -49,8 +49,8 @@ pub struct DownState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotPhase {
     Booting,
-    /// A child serves with `runs` occupants: an isolated child idle (0) or
-    /// busy (1), a shared child open.
+    /// A child serves: an isolated child idle or busy, a shared child open.
+    /// `runs` occupants are on it now; an isolated child has at most one.
     Serving {
         pid: ProcessId,
         runs: u32,

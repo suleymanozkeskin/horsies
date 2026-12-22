@@ -8,10 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, CommandOutcome, Origin, PauseReason, PublishedAnswer,
-    ReasonCode, RunEndKind, RunId, RunningSteps, StepKind, WaitError, WorkerId, WorkflowRef,
+    AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunRef, HistoryRow, NoError, Origin,
+    PauseReason, PublishedAnswer, ReasonCode, RunEndKind, RunId, RunningSteps, SendOutcome,
+    StepFacts, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRef, WorkflowRunEvent,
     WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
 };
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
     child_run, last_wake_up_suspended, suspended_in_step_of_kind, wait_body_keys, wait_for_end,
@@ -21,12 +23,17 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::obs_ver_helpers::{child_run_ref, wait_suspended_in};
+use horsies_e2e::programs::nested_waits::{self, Crew, CrewDone, Crews, CrewsDone};
 use horsies_e2e::programs::onboarding::{
     self as program, MIGRATE_GATE, Migrated, Onboarded, PHASE, PHASE_PROVISIONED, SERVICE_GATE,
     ServiceReady, Smoked, Tenant, host_of,
 };
+use horsies_e2e::programs::surface_ops::origin_text;
+use horsies_e2e::programs::survey;
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::wrk_txn_helpers::wait_for_task_end;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -1017,3 +1024,361 @@ scenario_per_mode!(
         SharedThread => cmp_02_root_cancel_at_depth_three_during_the_drain_survives_a_kill_during_unwind_shared_thread,
     ]
 );
+
+/// The number of the step or node `node` in `steps`.
+fn step_number_of(steps: &[StepFacts], node: &str) -> u32 {
+    steps
+        .iter()
+        .find(|step| step.node() == Some(node))
+        .unwrap_or_else(|| panic!("no node {node} in {steps:?}"))
+        .number()
+}
+
+/// The values that shape the child graph are written after the parent graph was built and while its nodes run: the child
+/// graph has one node for each site of the north, and its report the sites of the south. The survey was started by a
+/// task run: the child graph, its durable child and the step of that child all read that start as their root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_and_every_level_reads_the_root()
+ {
+    let mut scenario = Scenario::start(WORKER, "cmp02_survey")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    survey::install_sites(&url).await;
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Survey, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(survey::definitions(), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let opener =
+        match when_range_open(async || app.send(survey::open_survey_call("s1")).await).await {
+            SendOutcome::Sent(sent) => sent.run,
+            other => panic!("the send of the opener: {other:?}"),
+        };
+    let opened = wait_for_task_end(&app, &opener, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the opener: {failure}"));
+    let root = survey::survey_ref(opened.survey_run);
+
+    // The parent graph is built and its two tasks run; nobody has written a site, and the child graph has no run.
+    wait_body_keys(&url, "list_sites", &["s1:north", "s1:south"], 1).await;
+    let root_steps = invariants::steps(&app, &root).await;
+    let nodes: Vec<Option<&str>> = root_steps.iter().map(StepFacts::node).collect();
+    assert_eq!(nodes, [Some("north"), Some("south"), Some("visits")]);
+    assert_eq!(
+        invariants::step_run_id(&app, &root, StepAddress::Node("visits")).await,
+        None
+    );
+    survey::write_sites(&url, "north", &["quay", "mill", "weir"]).await;
+    survey::write_sites(&url, "south", &["ford", "lock"]).await;
+    ledger::open_gate(&url, survey::SITES_GATE)
+        .await
+        .expect("open the gate of the sites");
+
+    let end = wait_for_end(&app, &root, END_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the survey: {failure}"));
+    let visits = child_run_ref(
+        &app,
+        &root,
+        StepAddress::Node("visits"),
+        survey::visit_sites_ref,
+        "the run of the child graph visits",
+    )
+    .await;
+    let visit_steps = invariants::steps(&app, &visits).await;
+    let nodes: Vec<Option<&str>> = visit_steps.iter().map(StepFacts::node).collect();
+    // guarantee: W1
+    assert_eq!(
+        nodes,
+        [
+            Some("visit_quay"),
+            Some("visit_mill"),
+            Some("visit_weir"),
+            Some("report")
+        ],
+        "the nodes of the child graph: {visit_steps:?}"
+    );
+    // guarantee: W1
+    assert_eq!(end.sites, ["ford", "lock"], "{end:?}");
+    let sites = ["s1:quay", "s1:mill", "s1:weir"];
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[("visit_site", &sites), ("file_report", &["s1"])]),
+    )
+    .await;
+    let mut starts: BTreeMap<invariants::BodyKey, usize> = sites
+        .iter()
+        .map(|site| (body_key("visit_site", site), 1))
+        .collect();
+    for (body, key) in [
+        ("list_sites", "s1:north"),
+        ("list_sites", "s1:south"),
+        ("file_report", "s1"),
+    ] {
+        let _previous = starts.insert(body_key(body, key), 1);
+    }
+    invariants::check_body_starts(&url, &starts).await;
+
+    // The lineage that each level read: its parent is the level above it, its root the start of the survey.
+    let report = child_run_ref(
+        &app,
+        &visits,
+        StepAddress::Node("report"),
+        survey::report_sites_ref,
+        "the run of the child function report",
+    )
+    .await;
+    let parents = [
+        Origin::SentByRun {
+            run: RunId::Workflow(root.id().clone()),
+            step: Some(step_number_of(&root_steps, "visits")),
+        },
+        Origin::SentByRun {
+            run: RunId::Workflow(visits.id().clone()),
+            step: Some(step_number_of(&visit_steps, "report")),
+        },
+        Origin::SentByRun {
+            run: RunId::Workflow(report.id().clone()),
+            step: Some(1),
+        },
+    ];
+    let started_by = Origin::SentByRun {
+        run: RunId::Task(opener.id().clone()),
+        step: None,
+    };
+    invariants::check_origin(&app, &root, &started_by).await;
+    let origins: Vec<&str> = end
+        .read_by
+        .iter()
+        .map(|read| read.origin.as_str())
+        .collect();
+    assert_eq!(origins, parents.each_ref().map(origin_text), "{end:?}");
+    let root_origins: Vec<&str> = end
+        .read_by
+        .iter()
+        .map(|read| read.root_origin.as_str())
+        .collect();
+    // guarantee: W11
+    assert_eq!(
+        root_origins,
+        parents.each_ref().map(|_| origin_text(&started_by)),
+        "the root origins that the child graph, its child function and the step of that read"
+    );
+    invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &completed_text(&end)).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// A run of `gather_crews` and its child runs, by crew.
+struct CrewRuns {
+    parent: DurableRunRef<Crews, CrewsDone, NoError>,
+    members: Vec<(&'static str, DurableRunRef<Crew, CrewDone, NoError>)>,
+}
+
+/// Start `gather_crews`; give its runs once each body stands at the gate of its crew and all the waits are open.
+async fn start_crews(app: &Client, url: &str, names: [&'static str; 2]) -> CrewRuns {
+    let parent = start_run(app, || nested_waits::gather_crews_call(&names)).await;
+    let shifts = shift_keys(&names);
+    let keys: Vec<&str> = shifts.iter().map(String::as_str).collect();
+    wait_body_keys(url, "work", &keys, 1).await;
+    let mut members = Vec::new();
+    for (number, name) in (1_u32..).zip(names) {
+        let what = format!("the run of crew {name}");
+        let member = child_run_ref(
+            app,
+            &parent,
+            StepAddress::Number(number),
+            nested_waits::gather_crew_ref,
+            &what,
+        )
+        .await;
+        let what = format!("the wait of crew {name} open");
+        wait_suspended_in(app, &member, StepKind::WaitForAll, &what).await;
+        members.push((name, member));
+    }
+    wait_suspended_in(
+        app,
+        &parent,
+        StepKind::WaitForAll,
+        "the wait of the parent open",
+    )
+    .await;
+    CrewRuns { parent, members }
+}
+
+fn shift_keys(names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .flat_map(|name| {
+            (0..nested_waits::WORKERS_PER_CREW).map(|number| nested_waits::shift_key(name, number))
+        })
+        .collect()
+}
+
+async fn open_crew_gate(url: &str, name: &str) {
+    ledger::open_gate(url, &nested_waits::crew_gate(name))
+        .await
+        .expect("open the gate of a crew");
+}
+
+/// What `gather_crews` answers for `names`.
+fn crews_done(names: [&str; 2]) -> CrewsDone {
+    CrewsDone {
+        crews: names
+            .iter()
+            .map(|name| CrewDone {
+                name: (*name).to_owned(),
+                workers: (0..nested_waits::WORKERS_PER_CREW).collect(),
+            })
+            .collect(),
+    }
+}
+
+/// The positions in the record of a run at which an event that `matches` accepts was written.
+fn positions(record: &[HistoryRow], matches: impl Fn(&WorkflowRunEvent) -> bool) -> Vec<usize> {
+    record
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches(&row.event))
+        .map(|(position, _)| position)
+        .collect()
+}
+
+/// The positions in the record of a run at which a step of `kind` succeeded.
+fn succeeded(record: &[HistoryRow], kind: StepKind) -> Vec<usize> {
+    positions(record, |event| {
+        matches!(
+            event,
+            WorkflowRunEvent::StepRecorded { kind: recorded, state: StepStateCode::Succeeded, .. }
+                if *recorded == kind
+        )
+    })
+}
+
+/// In the record of each member run, its wait resolved before the run ended; in the record of the parent, the steps of all
+/// member runs ended before its wait resolved.
+async fn check_waits_resolved_from_below(app: &Client, runs: &CrewRuns) {
+    for (name, member) in &runs.members {
+        let record = invariants::history(app, member).await;
+        let resolved = succeeded(&record, StepKind::WaitForAll);
+        let ended = positions(&record, |event| {
+            matches!(event, WorkflowRunEvent::Ended { .. })
+        });
+        // guarantee: D15p
+        assert!(
+            resolved.len() == 1 && ended.len() == 1 && resolved < ended,
+            "{name}: its run ended before its wait resolved: {record:?}"
+        );
+    }
+    let record = invariants::history(app, &runs.parent).await;
+    let resolved = succeeded(&record, StepKind::WaitForAll);
+    let ended_members = succeeded(&record, StepKind::Child);
+    // guarantee: D15p
+    assert!(
+        resolved.len() == 1
+            && ended_members.len() == runs.members.len()
+            && ended_members.iter().all(|position| *position < resolved[0]),
+        "the wait of the parent resolved before its member runs ended: {record:?}"
+    );
+
+    // The recorded times agree with that order.
+    let steps = invariants::steps(app, &runs.parent).await;
+    let wait_ended_at = steps
+        .iter()
+        .find_map(|step| match step {
+            StepFacts::Ended(ended) if ended.kind == StepKind::WaitForAll => Some(ended.ended_at),
+            StepFacts::Ended(_)
+            | StepFacts::Open(_)
+            | StepFacts::Skipped(_)
+            | StepFacts::Released(_) => None,
+        })
+        .unwrap_or_else(|| panic!("the wait of the parent has not ended: {steps:?}"));
+    for (name, member) in &runs.members {
+        let (ended_at, _) = invariants::end_event(app, member).await;
+        // guarantee: D15p
+        assert!(
+            wait_ended_at >= ended_at,
+            "{name}: its run ended at {ended_at}, after the recorded end of the wait of its parent, {wait_ended_at}"
+        );
+    }
+}
+
+/// Two child runs are the members of the wait of their parent, and each waits for its own steps. While the wait of one
+/// child is open, the end of the other child does not resolve the wait of the parent. When the members of both inner
+/// waits end together, each inner wait still resolves before the outer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cmp_02_a_wait_resolves_only_after_the_waits_of_its_member_runs() {
+    let mut scenario = Scenario::start(WORKER, "cmp02_nested_waits")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::NestedWaits, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(nested_waits::definitions(), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+
+    // The crew `early` ends while the wait of the crew `late` is open.
+    let apart = start_crews(&app, &url, ["early", "late"]).await;
+    open_crew_gate(&url, "early").await;
+    let steps = wait_until(
+        async || {
+            let steps = invariants::steps(&app, &apart.parent).await;
+            matches!(steps.first(), Some(StepFacts::Ended(_))).then_some(steps)
+        },
+        STEP_BOUND,
+        "the parent took the end of the crew early",
+    )
+    .await;
+    let (_, late) = &apart.members[1];
+    let open_waits = |steps: &[StepFacts]| -> Vec<bool> {
+        steps
+            .iter()
+            .filter(|step| step.kind() == StepKind::WaitForAll)
+            .map(|step| matches!(step, StepFacts::Open(_)))
+            .collect()
+    };
+    let late_steps = invariants::steps(&app, late).await;
+    assert_eq!(open_waits(&late_steps), [true], "{late_steps:?}");
+    // guarantee: D15p
+    assert_eq!(
+        open_waits(&steps),
+        [true],
+        "the wait of the parent while the wait of its member run is open: {steps:?}"
+    );
+    open_crew_gate(&url, "late").await;
+    let end = wait_for_end(&app, &apart.parent, END_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the crews early and late: {failure}"));
+    assert_eq!(end, crews_done(["early", "late"]));
+    check_waits_resolved_from_below(&app, &apart).await;
+
+    // Every member of both inner waits ends in one window.
+    let together = start_crews(&app, &url, ["left", "right"]).await;
+    open_crew_gate(&url, "left").await;
+    open_crew_gate(&url, "right").await;
+    let end = wait_for_end(&app, &together.parent, END_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the crews left and right: {failure}"));
+    assert_eq!(end, crews_done(["left", "right"]));
+    check_waits_resolved_from_below(&app, &together).await;
+
+    let shifts = shift_keys(&["early", "late", "left", "right"]);
+    let keys: Vec<&str> = shifts.iter().map(String::as_str).collect();
+    invariants::check_effects_once(&url, &effect_set(&[("work", &keys)])).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

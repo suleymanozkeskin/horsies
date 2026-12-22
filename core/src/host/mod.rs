@@ -103,13 +103,13 @@ pub use crate::worker::executor::child_host::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork,
     HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle,
     RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
-    WorkStopCause, WorkflowNodeIndex, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
+    WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
 // encodes what the body returned.
 pub use crate::worker::executor::child_host::{
     end_path_latch, enter_end_path, in_end_path, EndPathEntry, EndPathLatch, EndPathRefused,
-    EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
+    EndPathStep, LoopSpanDefect,
 };
 pub use crate::worker::executor::supervisor::ChildCommand;
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a

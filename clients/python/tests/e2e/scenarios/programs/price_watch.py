@@ -1,8 +1,9 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario DUR-04: price watch.
 
-Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`),
-publishes `WATCH` 1, sends the task `quote_feed` (it publishes `QUOTE` 1, 2, 3, each after the gate `quote_go_<n>`),
+Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`; the
+recorded function gives another band at each call and writes each call to the ledger), publishes `WATCH` 1, sends the
+task `quote_feed` (it publishes `QUOTE` 1, 2, 3; 2 and 3 after the gate `quote_go_<n>`),
 waits for each change of `QUOTE` (`ChangeOf.published`, with the token of the one before), starts the durable `peer`
 (a 2 s sleep) and waits for its state and then its end, runs the inline step `persist` with the recorded values (it
 stands at the gate `persist`; a lost try is repeated by the body), and publishes `WATCH` 2.
@@ -38,7 +39,7 @@ from tests.e2e.scenarios.programs.common import (
 )
 
 BAND_BASE: Final = 100
-"""The band of a sku is `BAND_BASE` plus the length of the sku."""
+"""The band of a sku is `BAND_BASE`, plus the length of the sku, plus the number of the call that computed it."""
 QUOTE_COUNT: Final = 3
 PEER_SLEEP: Final = timedelta(seconds=2)
 WAIT_WINDOW: Final = timedelta(minutes=10)
@@ -131,6 +132,17 @@ class Program:
     persist: horsies.Task[PersistIn, Persisted, Any]
 
 
+RECORDED_CALL: Final = ledger.AttemptFacts(operation_key='recorded-function', attempt=0, fencing_token=0)
+"""The ledger facts of a call of the recorded function: it runs in the durable body, not in an attempt."""
+
+
+def compute_band(sku: str) -> int:
+    """The recorded function of the band. The ledger row counts its calls, and the band carries the number of its call:
+    a replay that calls it again, instead of reading the record, changes both. (The write is the test's instrument: the
+    recorded function of an app does no I/O.)"""
+    return BAND_BASE + len(sku) + ledger.record_counted_start('band', sku, RECORDED_CALL)
+
+
 def _persist(facts: ledger.AttemptFacts, value: PersistIn) -> horsies.TaskResult[Persisted]:
     ledger.record_start('persist_args', args_key(value), facts)
     ledger.record_start('persist', value.sku, facts)
@@ -174,7 +186,7 @@ def program(mode: Mode) -> Program:
     async def price_watch(ctx: horsies.AsyncWorkflowContext, value: WatchIn) -> horsies.WorkflowResult[Watch]:
         t0 = await ctx.now()
         ref = await ctx.new_id()
-        match await ctx.record(lambda: BAND_BASE + len(value.sku)):
+        match await ctx.record(lambda: compute_band(value.sku)):
             case horsies.Ok(band):
                 pass
             case horsies.Err() as refused:

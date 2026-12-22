@@ -12,7 +12,6 @@ import { pathToFileURL } from "node:url";
 
 import { Duration, Horsies } from "horsies";
 
-import { workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { startSpanCollector, spansOfEach } from "../support/otlp_spans.ts";
@@ -252,16 +251,17 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       assert.equal(span.attributes.get("horsies.workflow.root_id"), expected.rootId);
       assert.equal(span.attributes.get("horsies.attempt.end"), "returned");
 
-      const index = span.attributes.get("horsies.workflow.node_index");
+      const index = span.attributes.get("horsies.step.seq");
 
       assert.equal(typeof index, "number");
+      assert.equal(span.attributes.has("horsies.workflow.node_index"), false);
       indexes.push(index as number);
     }
 
     const byIndex = [...nodeSpans].sort(
       (a, b) =>
-        (a.attributes.get("horsies.workflow.node_index") as number) -
-        (b.attributes.get("horsies.workflow.node_index") as number),
+        (a.attributes.get("horsies.step.seq") as number) -
+        (b.attributes.get("horsies.step.seq") as number),
     );
 
     assert.deepEqual(
@@ -283,7 +283,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const runId = workflowRunIdToUuid(started.run.id);
+      const runId = started.run.id.toText();
       const spans = await chainSpans(collector);
 
       assertChainSpansNameTheirNodes(spans, { workflowId: runId, rootId: runId });
@@ -297,7 +297,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const rootId = workflowRunIdToUuid(started.run.id);
+      const rootId = started.run.id.toText();
       const spans = await chainSpans(collector);
       const graphId = assertChainSpansNameTheirNodes(spans, { rootId });
 

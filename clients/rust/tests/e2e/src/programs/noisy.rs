@@ -3,7 +3,8 @@
 //! The durable function `watch` starts the queued step `held_step` and then runs the inline step `held_inline`: the
 //! wake-up holds its seat in the shared child while the inline step stands at a gate, and the queued step holds another
 //! seat of the same child at the same gate. The task `culprit` then spoils the child (a blocked event loop on the async
-//! seat, a thread that never ends on the thread seat).
+//! seat, a thread that never ends on the thread seat). The task `quick` records its start and completes: new work that
+//! arrives while a child drains.
 
 use std::time::Duration;
 
@@ -40,6 +41,39 @@ pub const INLINE_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const SEATS_PER_SHARED_PROCESS: u32 = 6;
 pub const ISOLATED_PROCESSES: u32 = 2;
 pub const NOISY_RETRY_ATTEMPTS: u32 = 2;
+/// Set in the environment of a worker process: its times are [`SNAPSHOT_SEEN_DRAIN`], else [`CATALOG_DRAIN`].
+pub const LONG_DRAIN_VARIABLE: &str = "E2E_NOISY_LONG_DRAIN";
+
+/// The drain bound of the shared children, and the two times of the program that must stay on their side of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrainTimes {
+    pub max_drain_time: Duration,
+    /// Above `max_drain_time`: the worker kills the child while the culprit still blocks it.
+    pub culprit_blocks_for: Duration,
+    /// Above `max_drain_time`, so the inline step is a neighbour and not a second stuck body; below the wake-up time
+    /// limit of the worker (60 s).
+    pub inline_step_timeout: Duration,
+}
+
+pub const CATALOG_DRAIN: DrainTimes = DrainTimes {
+    max_drain_time: MAX_DRAIN_TIME_SPEC,
+    culprit_blocks_for: Duration::from_secs(BLOCK_SECONDS as u64),
+    inline_step_timeout: INLINE_STEP_TIMEOUT,
+};
+
+/// A drain that lasts longer than the 30 s between two snapshots of a worker, so `ops.health` shows the draining child.
+pub const SNAPSHOT_SEEN_DRAIN: DrainTimes = DrainTimes {
+    max_drain_time: Duration::from_secs(40),
+    culprit_blocks_for: Duration::from_secs(120),
+    inline_step_timeout: Duration::from_secs(55),
+};
+
+fn drain_times() -> DrainTimes {
+    match std::env::var(LONG_DRAIN_VARIABLE) {
+        Ok(text) if !text.is_empty() => SNAPSHOT_SEEN_DRAIN,
+        Ok(_) | Err(_) => CATALOG_DRAIN,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hold {
@@ -150,11 +184,30 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> TaskSpec<Self> {
-                    TaskSpec::new(Execution::Shared, INLINE_STEP_TIMEOUT)
+                    TaskSpec::new(Execution::Shared, drain_times().inline_step_timeout)
                 }
 
                 async fn run(attempt: Attempt, value: Hold) -> Result<Held, AttemptStop<NoError>> {
                     effect_core("inline", &value.key, &attempt, Some(HOLD_GATE)).await;
+                    Ok(Held { key: value.key })
+                }
+            }
+
+            pub struct Quick;
+
+            #[horsies::task]
+            impl Task for Quick {
+                const NAME: &'static str = "mod02_quick";
+                type Input = Hold;
+                type Output = Held;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(attempt: Attempt, value: Hold) -> Result<Held, AttemptStop<NoError>> {
+                    start_only("quick", &value.key, &attempt).await;
                     Ok(Held { key: value.key })
                 }
             }
@@ -179,7 +232,7 @@ macro_rules! async_program {
                     start_only("culprit", &value.key, &attempt).await;
                     if attempt.number() == 1 {
                         // Blocks the event loop of the shared child on purpose.
-                        std::thread::sleep(Duration::from_secs_f64(BLOCK_SECONDS));
+                        std::thread::sleep(drain_times().culprit_blocks_for);
                     }
                     apply("culprit", &value.key, &attempt).await;
                     Ok(Spoiled { key: value.key })
@@ -228,6 +281,7 @@ macro_rules! async_program {
                     .task::<HeldStep>()
                     .task::<HeldInline>()
                     .task::<Culprit>()
+                    .task::<Quick>()
                     .durable_function::<Watch>()
             }
 
@@ -237,6 +291,10 @@ macro_rules! async_program {
 
             pub fn culprit_call(input: Spoil) -> TaskCall<Spoil, Spoiled, NoError> {
                 Culprit::call(input)
+            }
+
+            pub fn quick_call(input: Hold) -> TaskCall<Hold, Held, NoError> {
+                Quick::call(input)
             }
         }
     };
@@ -277,11 +335,30 @@ pub mod shared_thread {
         type Error = NoError;
 
         fn spec() -> BlockingTaskSpec<Self> {
-            BlockingTaskSpec::new(Execution::Shared, INLINE_STEP_TIMEOUT)
+            BlockingTaskSpec::new(Execution::Shared, drain_times().inline_step_timeout)
         }
 
         fn run(attempt: blocking::Attempt, value: Hold) -> Result<Held, AttemptStop<NoError>> {
             effect_core_blocking("inline", &value.key, &attempt, Some(HOLD_GATE));
+            Ok(Held { key: value.key })
+        }
+    }
+
+    pub struct Quick;
+
+    #[horsies::task]
+    impl BlockingTask for Quick {
+        const NAME: &'static str = "mod02_quick";
+        type Input = Hold;
+        type Output = Held;
+        type Error = NoError;
+
+        fn spec() -> BlockingTaskSpec<Self> {
+            BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
+        }
+
+        fn run(attempt: blocking::Attempt, value: Hold) -> Result<Held, AttemptStop<NoError>> {
+            start_only_blocking("quick", &value.key, &attempt);
             Ok(Held { key: value.key })
         }
     }
@@ -303,7 +380,7 @@ pub mod shared_thread {
             start_only_blocking("culprit", &value.key, &attempt);
             if attempt.number() == 1 {
                 // A thread seat cannot be stopped: this ignores the timeout.
-                std::thread::sleep(Duration::from_secs_f64(BLOCK_SECONDS));
+                std::thread::sleep(drain_times().culprit_blocks_for);
             }
             apply_blocking("culprit", &value.key, &attempt);
             Ok(Spoiled { key: value.key })
@@ -346,6 +423,7 @@ pub mod shared_thread {
             .blocking_task::<HeldStep>()
             .blocking_task::<HeldInline>()
             .blocking_task::<Culprit>()
+            .blocking_task::<Quick>()
             .blocking_durable_function::<Watch>()
     }
 
@@ -355,6 +433,10 @@ pub mod shared_thread {
 
     pub fn culprit_call(input: Spoil) -> TaskCall<Spoil, Spoiled, NoError> {
         Culprit::call(input)
+    }
+
+    pub fn quick_call(input: Hold) -> TaskCall<Hold, Held, NoError> {
+        Quick::call(input)
     }
 }
 
@@ -376,12 +458,12 @@ pub fn worker(mode: Mode) -> Worker {
                 .shared_async(SharedAsyncProcesses::new(shared_spec(
                     1,
                     SEATS_PER_SHARED_PROCESS,
-                    MAX_DRAIN_TIME_SPEC,
+                    drain_times().max_drain_time,
                 )))
                 .shared_thread(SharedThreadProcesses::new(shared_spec(
                     1,
                     SEATS_PER_SHARED_PROCESS,
-                    MAX_DRAIN_TIME_SPEC,
+                    drain_times().max_drain_time,
                 )))
                 .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT)),
         ),
@@ -405,6 +487,16 @@ pub fn culprit_call(mode: Mode, input: Spoil) -> TaskCall<Spoil, Spoiled, NoErro
     match mode {
         Mode::SharedAsync => shared_async::culprit_call(input),
         Mode::SharedThread => shared_thread::culprit_call(input),
+        Mode::Isolated => {
+            panic!("MOD-02 runs on shared seats only: an isolated body has no neighbour")
+        }
+    }
+}
+
+pub fn quick_call(mode: Mode, input: Hold) -> TaskCall<Hold, Held, NoError> {
+    match mode {
+        Mode::SharedAsync => shared_async::quick_call(input),
+        Mode::SharedThread => shared_thread::quick_call(input),
         Mode::Isolated => {
             panic!("MOD-02 runs on shared seats only: an isolated body has no neighbour")
         }

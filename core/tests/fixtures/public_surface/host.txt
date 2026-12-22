@@ -175,7 +175,6 @@ use MAX_RESULT_VALUE_BYTES
 use MAX_RUN_WORK
 use MoveDifference
 use NamedChildStartHook
-use NegativeWorkflowNodeIndex
 use NewSegmentError
 use NextCall
 use NoAttemptInScope
@@ -297,7 +296,6 @@ use WorkflowAbsenceReason
 use WorkflowCode
 use WorkflowCodeKey
 use WorkflowDefinitionError
-use WorkflowNodeIndex
 use WorkflowRunCommandAction
 use WorkflowRunFact
 use WorkflowRunOrigin

@@ -197,6 +197,7 @@ describe("FLT-08 lost replies", () => {
 
         taskIds.push(...batch.answers.map((answer) => answer.run.id));
 
+        // A repaired start answers that this call started the run, not that a run of an earlier start exists.
         rt.loseNextReply("START");
         const quick = await app.start(prog.quick, { label: "quick" });
 
@@ -206,6 +207,8 @@ describe("FLT-08 lost replies", () => {
           throw new Error(JSON.stringify(quick));
         }
 
+        // guarantee: D19p
+        assert.equal(quick.alreadyStarted, false, `a repaired start names an earlier start: ${JSON.stringify(quick)}`);
         workflowRuns.push(quick.run);
 
         rt.loseNextReply("START");
@@ -217,15 +220,13 @@ describe("FLT-08 lost replies", () => {
           throw new Error(JSON.stringify(graph));
         }
 
+        // guarantee: D19p
+        assert.equal(graph.alreadyStarted, false, `a repaired start of a graph names an earlier start: ${JSON.stringify(graph)}`);
         workflowRuns.push(graph.run);
 
         rt.loseNextReply("START");
-
-        const startedKeyed = await app.startKeyed(
-          prog.quick,
-          { label: "quick-keyed" },
-          { key: H.Once.forever("flt08-start-keyed") },
-        );
+        const startKey = H.Once.forever("flt08-start-keyed");
+        const startedKeyed = await app.startKeyed(prog.quick, { label: "quick-keyed" }, { key: startKey });
 
         assert.equal(startedKeyed.kind, "STARTED", JSON.stringify(startedKeyed));
 
@@ -233,6 +234,16 @@ describe("FLT-08 lost replies", () => {
           throw new Error(JSON.stringify(startedKeyed));
         }
 
+        // guarantee: D19p
+        assert.equal(startedKeyed.alreadyStarted, false, `a repaired keyed start names an earlier start: ${JSON.stringify(startedKeyed)}`);
+
+        // The same keyed start made later is another call: it names the run of the earlier one.
+        const later = await app.startKeyed(prog.quick, { label: "quick-keyed" }, { key: startKey });
+
+        assert.ok(
+          later.kind === "STARTED" && later.alreadyStarted && invariants.isSameId(later.run.id, startedKeyed.run.id),
+          JSON.stringify(later),
+        );
         workflowRuns.push(startedKeyed.run);
 
         rt.loseNextReply("START_BATCH");
@@ -248,6 +259,12 @@ describe("FLT-08 lost replies", () => {
           throw new Error(JSON.stringify(startedBatch));
         }
 
+        // guarantee: D19p
+        assert.deepEqual(
+          startedBatch.answers.map((answer) => answer.alreadyStarted),
+          [false, false],
+          `a repaired batch names earlier starts: ${JSON.stringify(startedBatch)}`,
+        );
         workflowRuns.push(...startedBatch.answers.map((answer) => answer.run));
 
         rt.loseNextReply("SIGNAL");

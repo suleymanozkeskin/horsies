@@ -1,6 +1,7 @@
 // Scenario MOD-05: worker topologies: isolated-only, shared-only and mixed, one after the other on one database.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
@@ -165,6 +166,18 @@ describe("MOD-05 worker topologies", () => {
               assert.ok(subjects.includes(UNSERVED_ISOLATED_ROUTE), JSON.stringify(live));
             }
 
+            // The control runs show that the worker made claim passes while the isolated task waited.
+            const taskRun = runs[`${mode}-b-task`] as invariants.AnyTaskRunRef;
+            const state = await app.state(taskRun);
+
+            // guarantee: L14
+            assert.ok(
+              state.kind === "FOUND"
+                && state.value.state.kind === "OPEN"
+                && state.value.state.code === "WAITING"
+                && (await invariants.attempts(app, taskRun)).length === 0,
+              `isolated task on a shared only worker: ${JSON.stringify(state)}`,
+            );
             waiting = runs;
           }
 
@@ -264,3 +277,14 @@ describe("MOD-05 worker topologies", () => {
     }, 240_000);
   }
 });
+
+test("mod_05_a_worker_without_isolated_children_refuses_definitions_with_an_isolated_task", async () => {
+  await harness.withScenario("mod05_no_isolated_seat", async ({ workers }) => {
+    const worker = workers.start("topologies_shared_only_every_mode:isolated", { name: "no-isolated-seat" });
+    const code = await worker.waitForExit(harness.WORKER_BOOT_BOUND_MS);
+    const log = readFileSync(worker.logPath, "utf8");
+
+    // guarantee: L14
+    assert.ok(code !== 0 && log.includes("WORKER_HAS_NO_SEAT_FOR_TASK_MODE"), `refusal of the missing seat: ${String(code)}: ${worker.logTail()}`);
+  });
+}, 180_000);

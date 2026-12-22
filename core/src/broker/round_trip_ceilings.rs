@@ -96,3 +96,8 @@ pub(crate) const TYPED_WORKFLOW_WAIT_LIVE: RoundTrips = 7;
 /// The same read of a workflow run that ended: the class list read, and the
 /// end cause of the run.
 pub(crate) const TYPED_WORKFLOW_WAIT_ENDED: RoundTrips = 9;
+
+/// The read of one published value of a workflow run, class found first: one
+/// statement that reads the run row, the publish row, the step and its stored
+/// value.
+pub(crate) const PUBLISHED_WORKFLOW_VALUE_READ: RoundTrips = 1;

@@ -5,20 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use horsies::{
     Client, DefinitionRef, KeyedRun, KeyedSendOutcome, KeyedStartOutcome, Once, PageRequest,
     RunEndKind, RunForKeyAnswer, RunRef, RunSummary, TaskRunId, TaskRunState, TaskRunStatus,
     WorkflowRunEvent, WorkflowRunState, WorkflowRunStatus,
 };
+use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants::{self, StepAddress, completed_text, effect_set};
+use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix_helpers::wait_step_run_id;
 use horsies_e2e::mod_helpers::{check_fresh_completed, fresh_producer};
 use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
 use horsies_e2e::programs::checkout::{
-    self as program, ChargeRef, Charged, CheckoutRef, FulfilRef, OrderIn, effect_key,
+    self as program, ChargeRef, Charged, CheckoutRef, FulfilRef, OrderIn, effect_key, hold_gate,
 };
+use horsies_e2e::sch_helpers::{database_time, pass_database_time};
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -32,9 +36,15 @@ enum Answer<R> {
 
 trait EndedCompleted {
     fn ended_completed(&self) -> bool;
+    /// When the run was made (database time).
+    fn created_at(&self) -> DateTime<Utc>;
 }
 
 impl EndedCompleted for TaskRunState {
+    fn created_at(&self) -> DateTime<Utc> {
+        self.sent_at
+    }
+
     fn ended_completed(&self) -> bool {
         match &self.state {
             TaskRunStatus::Ended(ended) => ended.end == RunEndKind::Completed,
@@ -44,6 +54,10 @@ impl EndedCompleted for TaskRunState {
 }
 
 impl EndedCompleted for WorkflowRunState {
+    fn created_at(&self) -> DateTime<Utc> {
+        self.started_at
+    }
+
     fn ended_completed(&self) -> bool {
         match &self.state {
             WorkflowRunStatus::Ended(ended) => ended.end == RunEndKind::Completed,
@@ -127,8 +141,35 @@ async fn check_run_for_key_run<R: RunRef>(
     }
 }
 
+fn run_uuid(run_id: &str) -> uuid::Uuid {
+    match TaskRunIdText::parse(run_id) {
+        Ok(parsed) => parsed.0,
+        Err(_) => {
+            WorkflowRunIdText::parse(run_id)
+                .unwrap_or_else(|cause| panic!("run id text {run_id:?}: {cause}"))
+                .0
+        }
+    }
+}
+
+/// The database time at which the key of `run_id` stops to name it.
+async fn keep_end(url: &str, run_id: &str) -> DateTime<Utc> {
+    let connection = ledger::connect(url).await.expect("a test connection");
+    let row = connection
+        .query_one(
+            "SELECT expires_at FROM horsies.horsies_idempotency_keys \
+             WHERE subject_id = $1",
+            &[&run_uuid(run_id)],
+        )
+        .await
+        .expect("the key row");
+    row.get(0)
+}
+
 async fn exercise<R>(
     app: &Client,
+    url: &str,
+    effect: &str,
     name: &str,
     definition: DefinitionRef<R>,
     call: impl AsyncFn(OrderIn, Once) -> Answer<R>,
@@ -141,14 +182,59 @@ where
     let timed = |suffix: &str| Once::keep(format!("{name}-{suffix}"), KEEP);
     let order = |suffix: &str| OrderIn {
         r#ref: format!("{name}-{suffix}"),
+        hold: false,
+    };
+    let held = || OrderIn {
+        r#ref: format!("{name}-main"),
+        hold: true,
     };
     let mut runs: Vec<(String, R)> = Vec::new();
 
+    // A key that was never used names no run.
+    let unused = app
+        .run_for_key(definition, &format!("{name}-never-used"))
+        .await
+        .expect("run_for_key");
+    // guarantee: R05p
+    assert!(
+        matches!(unused, RunForKeyAnswer::NoRunForKey),
+        "{name}: a key that was never used names a run"
+    );
+
     // key_where replay and conflict: the same request gives the first run; another input names the first run.
-    let (first, already) = made(call(order("main"), timed("main")).await);
+    let (first, already) = made(call(held(), timed("main")).await);
     // guarantee: R05p
     assert!(!already, "the first main call was already sent");
-    let (again, already) = made(call(order("main"), timed("main")).await);
+    let at_gate = async || {
+        let starts = ledger::body_starts(url, Some(effect))
+            .await
+            .expect("body starts");
+        starts
+            .iter()
+            .any(|start| start.key.starts_with(&format!("{name}-main:")))
+            .then_some(())
+    };
+    wait_until(
+        at_gate,
+        STEP_BOUND,
+        &format!("{name}: the first main run at its gate"),
+    )
+    .await;
+    // While the run is open, its key names it as open.
+    match app
+        .run_for_key(definition, &format!("{name}-main"))
+        .await
+        .expect("run_for_key")
+    {
+        RunForKeyAnswer::Found(KeyedRun::Open(open)) => {
+            // guarantee: R05p
+            assert_eq!(open.run.id().to_string(), first.id().to_string());
+        }
+        RunForKeyAnswer::Found(KeyedRun::Ended(_)) | RunForKeyAnswer::NoRunForKey => {
+            panic!("{name}: run_for_key did not name the open run")
+        }
+    }
+    let (again, already) = made(call(held(), timed("main")).await);
     // guarantee: P8-9
     assert!(already, "the replay was not already sent");
     // guarantee: S8
@@ -156,6 +242,9 @@ where
     let conflicting = conflict(call(order("other"), timed("main")).await);
     // guarantee: S20
     assert_eq!(conflicting.id().to_string(), first.id().to_string());
+    ledger::open_gate(url, &hold_gate(&format!("{name}-main")))
+        .await
+        .expect("open the gate");
     runs.push(("main".to_owned(), first.clone()));
 
     // key_where concurrent: ten callers of one key make one run.
@@ -230,7 +319,16 @@ where
         ),
         "{name}: the main run did not complete"
     );
-    let (inside, already) = made(call(order("main"), timed("main")).await);
+    // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first new run
+    // is made at the end or later.
+    let end = keep_end(url, &first.id().to_string()).await;
+    let remaining = end - chrono::Duration::seconds(2) - database_time(app).await;
+    if remaining > chrono::Duration::zero() {
+        let _now =
+            pass_database_time(app, remaining, &format!("{name}: inside the last 2 s")).await;
+    }
+    let (inside, already) = made(call(held(), timed("main")).await);
+    // guarantee: P8-9
     assert!(already, "the call inside the keep window made a new run");
     assert_eq!(inside.id().to_string(), first.id().to_string());
     check_run_for_key_ended(
@@ -242,7 +340,7 @@ where
     )
     .await;
 
-    let read = async || match call(order("main"), timed("main")).await {
+    let read = async || match call(held(), timed("main")).await {
         Answer::Made {
             run,
             already: false,
@@ -260,6 +358,13 @@ where
     )
     .await;
     assert_ne!(second.id().to_string(), first.id().to_string());
+    let state = app.state(&second).await.expect("the second run state");
+    // guarantee: P8-9
+    assert!(
+        state.created_at() >= end,
+        "{name}: the second run was made at {}, before the keep end {end}",
+        state.created_at()
+    );
     runs.push(("main".to_owned(), second.clone()));
     check_run_for_key_run(
         app,
@@ -357,6 +462,8 @@ async fn scenario() {
 
     let (keys, made_runs) = exercise(
         &app,
+        &url,
+        "charge",
         "task",
         program::charge_definition(),
         call_task,
@@ -381,6 +488,8 @@ async fn scenario() {
 
     let (keys, made_runs) = exercise(
         &app,
+        &url,
+        "fulfil",
         "graph",
         program::fulfil_definition(),
         call_graph,
@@ -430,6 +539,8 @@ async fn scenario() {
 
     let (keys, made_runs) = exercise(
         &app,
+        &url,
+        "checkout",
         "durable",
         program::checkout_definition(),
         call_durable,

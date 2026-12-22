@@ -10,11 +10,14 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
 import * as helpersH from "./helpers_h.ts";
+import * as helpersI from "./helpers_i.ts";
 import { readRows, runUuid, waitForStepAtRest, withRunLockHeld } from "./helpers_run_lock.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
+import * as mix from "./mix.ts";
+import * as qc from "./programs/queue_claims.ts";
 import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
 import {
@@ -114,7 +117,6 @@ function lostAttemptIsRecovered(
     assert.equal(end.endedBy, "RECOVERY", `${subject}: ${JSON.stringify(end)}`);
   }
 
-  // guarantee: P8-2
   assert.equal(attempt.worker.toText(), worker.toText(), `${subject}: lost on ${attempt.worker.toText()}, the killed worker is ${worker.toText()}`);
 }
 
@@ -499,6 +501,151 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
       });
     }, 300_000);
   }
+
+  test("dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits_again_and_runs_once", async () => {
+    await harness.withScenario("dur01_claimed_step", async ({ url, workers }) => {
+      const prog = qc.program();
+      const holder = workers.start("queue_claim_prefetch_long_lease:shared_async", { name: "holder" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        const holderId = await helpersH.liveWorkerId(app, holder.pid);
+
+        await mix.sendTask(app, prog.hold, { key: "h" });
+        await mix.waitBodyStarts(url, "hold", "h", 1);
+        const run = await helpersH.startWorkflow(app, prog.runQuick, { key: "q" });
+        const step = await mix.taskStepRun(app, run, 1, prog.quick);
+        const claimedStatus = await helpers.taskStatusWithin(app, step, "CLAIMED", { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(claimedStatus, { kind: "OPEN", code: "CLAIMED" }, JSON.stringify(claimedStatus));
+        const claimed = await invariants.attempts(app, step);
+
+        assert.ok(
+          claimed.length === 1 && claimed[0]?.kind === "OPEN" && claimed[0].beganAt === undefined,
+          JSON.stringify(claimed),
+        );
+
+        // The peer recovers the work of the killed worker and takes none of it, so the step keeps the state that the
+        // recovery gives it.
+        const peer = workers.start("queue_claim_peer:shared_async", { name: "peer" });
+
+        await helpersH.liveWorkerId(app, peer.pid);
+        await holder.killParent();
+        const status = await helpers.taskStatusWithin(app, step, "WAITING", { bound: harness.STEP_BOUND });
+
+        // guarantee: D05p
+        assert.deepEqual(status, { kind: "OPEN", code: "WAITING" }, JSON.stringify(status));
+        assert.equal((await helpersI.workerFacts(app, holderId)).state, "DECLARED_DEAD");
+        // guarantee: D05p
+        assert.deepEqual(
+          await invariants.attempts(app, step),
+          [],
+          "the claim of the killed worker is read as an attempt of the step",
+        );
+
+        const last = workers.start("queue_claim_one_seat:shared_async", { name: "last" });
+        const lastId = await helpersH.liveWorkerId(app, last.pid);
+
+        await ledger.openGate(url, qc.holdGate("h"));
+        const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { key: "q" } }, JSON.stringify(end));
+        await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+        const attempts = await invariants.attempts(app, step);
+
+        assert.equal(attempts.length, 1, JSON.stringify(attempts));
+        const attempt = helpersH.must(attempts[0], "the step has no attempt");
+
+        // guarantee: D05p
+        assert.equal(attempt.number, 1, JSON.stringify(attempt));
+        assert.ok(attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED", JSON.stringify(attempt));
+        assert.ok(invariants.isSameId(attempt.worker, lastId), JSON.stringify(attempt));
+        const starts = await ledger.bodyStarts(url, "quick");
+
+        assert.deepEqual(starts.map((start) => [start.key, start.attempt]), [["q", 1]], JSON.stringify(starts));
+      });
+    });
+  }, 240_000);
+
+  test("dur_01_an_err_return_stops_the_open_steps_before_the_run_fails", async () => {
+    await harness.withScenario("dur01_err_stops_open", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const worker = workers.start("orders:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        const started = await harness.whenRangeOpen(() =>
+          app.start(prog.errAfterStart, { orderId: "E1" })
+        );
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const run = started.run;
+
+        await harness.waitUntil(
+          async () =>
+            (await ledger.bodyStarts(url)).some((s) => s.body === "open_step" && s.key === "E1")
+              ? true
+              : undefined,
+          { bound: harness.STEP_BOUND, what: "open_step standing at its gate" },
+        );
+        const signaled = await app.signal(run, PaymentConfirmed, { paymentId: "pay-E1" }, { matchKey: "E1" });
+
+        assert.equal(signaled.kind, "SIGNALED", JSON.stringify(signaled));
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        // guarantee: D36p
+        assert.deepEqual(end, { kind: "SHIPPING_FAILED", orderId: "E1" }, JSON.stringify(end));
+        const stepId = await invariants.stepRunId(app, run, 1, prog.openStep);
+
+        assert.ok(stepId !== undefined, "no open_step run id");
+
+        if (stepId === undefined) {
+          return;
+        }
+
+        const stepRef = prog.openStep.ref(stepId as H.TaskRunId);
+        const stepEnd = await helpers.waitForEnd(app, stepRef, { bound: harness.STEP_BOUND });
+
+        // guarantee: D36p
+        assert.ok(
+          stepEnd.kind === "NOT_COMPLETED"
+            && typeof stepEnd.reason === "object"
+            && stepEnd.reason !== null
+            && "kind" in stepEnd.reason
+            && stepEnd.reason.kind === "CANCELLED"
+            && "code" in stepEnd.reason
+            && stepEnd.reason.code === "CANCELLED_BY_WORKFLOW_ENDING",
+          JSON.stringify(stepEnd),
+        );
+        const effects = (await ledger.effects(url)).map((e) => `${e.effect}:${e.key}`);
+
+        assert.ok(!effects.includes("open_step:E1"), JSON.stringify(effects));
+        assert.ok(effects.includes("open_step_stop:E1:WORKFLOW_RUN_ENDING"), JSON.stringify(effects));
+        const runEvents = await invariants.history(app, run);
+        const endedEntry = runEvents.find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT");
+
+        assert.ok(endedEntry !== undefined, "no WorkflowRunEndedEvent");
+        const stepAttempts = await invariants.attempts(app, stepRef);
+
+        assert.ok(stepAttempts.length === 1 && stepAttempts[0]?.kind === "ENDED", JSON.stringify(stepAttempts));
+
+        if (endedEntry !== undefined && stepAttempts[0]?.kind === "ENDED") {
+          // guarantee: D36p
+          assert.ok(
+            stepAttempts[0].end.endedAt.getTime() <= endedEntry.at.getTime(),
+            `${stepAttempts[0].end.endedAt.toISOString()} > ${endedEntry.at.toISOString()}`,
+          );
+        }
+
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 180_000);
 });
 
 /** The time of the wait of the tie. The test takes the lock of the run before it passes, and reads that it did. Measured

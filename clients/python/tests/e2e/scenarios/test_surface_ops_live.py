@@ -3,17 +3,21 @@ commands of a task body's no-wait app. Every call runs against a real worker and
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import pytest
 
 import horsies
+from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import live_worker_id
 from tests.e2e.scenarios.helpers_h import wait_suspended_in
+from tests.e2e.scenarios.programs import fault_on_signal
 from tests.e2e.scenarios.programs.surface_ops import (
     PUB,
     AdminInput,
@@ -466,8 +470,26 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
         # guarantee: P8-10
         assert isinstance(moved_end, horsies.Completed) and moved_end.value == Versioned(label=moved_label, version=2), moved_end
 
-        cleanup = await app.cancel(quarantine_run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='surface: end')
-        assert isinstance(cleanup, (horsies.Applied, horsies.AlreadyInTargetState)), cleanup
+        # The task body unblocked this run and its body faults again: the fail goes in only when the run reads a
+        # second quarantine.
+        async def quarantined_again() -> horsies.Quarantine | None:
+            current = await quarantined_now()
+            return current if current is not None and current.id != quarantine.id else None
+
+        await wait_until(quarantined_again, bound=BOUND, what='the unblocked command target quarantined again')
+        failed_quarantined = await app.fail(
+            quarantine_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='surface: fail quarantined'
+        )
+        # guarantee: R42p
+        assert isinstance(failed_quarantined, horsies.Applied), failed_quarantined
+        await wait_done(app, quarantine_run)
+        await inv.check_workflow_not_completed(
+            app,
+            quarantine_run,
+            horsies.RunEndKind.FAILED,
+            horsies.SystemFailure,
+            horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
+        )
 
 
 @pytest.mark.e2e
@@ -497,22 +519,22 @@ async def test_surface_ending_run_refuses_fail_and_resume_and_cancel_widens_poli
         assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen), state
         assert state.value.state.code is horsies.WorkflowRunStateCode.ENDING, state
 
-        # guarantee: R42p
         failed = await app.fail(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fail while ending')
+        # guarantee: R42p
         assert isinstance(failed, horsies.NotApplied), failed
         assert isinstance(failed.reason, horsies.CommandNotAllowedInState), failed
         assert failed.reason.state is horsies.WorkflowRunStateCode.ENDING, failed
 
-        # guarantee: G7
         resumed = await app.resume(run, reason='resume while ending')
+        # guarantee: G7
         assert isinstance(resumed, horsies.NotApplied), resumed
         assert isinstance(resumed.reason, horsies.CommandNotAllowedInState), resumed
         assert resumed.reason.state is horsies.WorkflowRunStateCode.ENDING, resumed
 
-        # guarantee: R42p
         widened = await app.cancel(
             run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='widen ending policy'
         )
+        # guarantee: R42p
         assert isinstance(widened, horsies.Applied), widened
 
         ledger.open_gate(url, 'score:ENDING-CMD')
@@ -520,3 +542,86 @@ async def test_surface_ending_run_refuses_fail_and_resume_and_cancel_widens_poli
         ended = await app.wait(run, max_wait=BOUND)
         assert isinstance(ended, horsies.NotCompleted), ended
         assert isinstance(ended.reason, horsies.Cancelled), ended
+
+
+REPOLL_SLICE: Final = timedelta(seconds=1)
+"""The time between two reads of a `wait_change` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
+core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice."""
+WAIT_BEGINS: Final = timedelta(milliseconds=100)
+"""Engine tuning: the pause between the call of `wait_change` and the signal, so that the wait has read the run at its
+begin. A shorter pause makes more rounds in which that read finds the quarantine: such a round shows nothing and passes. It
+never makes a round of a product with the notice fail."""
+NOTICE_ROOM: Final = REPOLL_SLICE / 2
+"""The least time that the notice of a quarantine has before the next read of a wait that hears nothing. A round whose
+quarantine came later (a loaded machine) does not show which of the two ended the wait. Measured with three test processes
+at once on 16 cores at a load of 40, five rounds: the quarantine came 0.136 to 0.149 s after the call (0.1 s of it is
+`WAIT_BEGINS`), and the wait returned 0.008 to 0.014 s after the quarantine."""
+QUARANTINE_ROUNDS: Final = 5
+"""Engine tuning: one round that shows the return is enough; more rounds make a run with none of them less likely."""
+
+
+@dataclass(frozen=True)
+class QuarantineRound:
+    """The database times of one round: before the call of `wait_change`, of the quarantine, and after its return."""
+
+    called_at: datetime
+    quarantined_at: datetime
+    returned_at: datetime
+
+
+async def _database_time(app: horsies.AsyncHorsies) -> datetime:
+    found = await app.ops.database_time()
+    assert isinstance(found, horsies.Found), found
+    return found.value
+
+
+async def _quarantine_round(
+    app: horsies.AsyncHorsies, prog: fault_on_signal.Program, label: fault_on_signal.Label
+) -> QuarantineRound:
+    """Wait for the next change of an open run, then let its code fail: the wait returns the quarantined state."""
+    started = await when_range_open(lambda: app.start(prog.fault_on_signal, label))
+    assert isinstance(started, horsies.Started), started
+    run = started.run
+    await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{label} waits for its signal')
+    seen = await app.wait_change(run, max_wait=BOUND)
+    assert isinstance(seen, horsies.Seen) and isinstance(seen.value.state, horsies.WorkflowRunOpen), seen
+
+    called_at = await _database_time(app)
+    waiting = asyncio.create_task(app.wait_change(run, after=seen.token, max_wait=BOUND))
+    await asyncio.sleep(WAIT_BEGINS.total_seconds())
+    assert not waiting.done(), f'wait_change returned before any change: {waiting.result()}'
+    failed = await app.signal(run, fault_on_signal.Fail(note='fail'))
+    assert isinstance(failed, horsies.Signaled), failed
+    change = await waiting
+    returned_at = await _database_time(app)
+    # guarantee: R47p
+    assert isinstance(change, horsies.Seen) and isinstance(change.value.state, horsies.WorkflowRunQuarantined), change
+    [quarantined_at] = [
+        at for at, event in await inv.history(app, run) if isinstance(event, horsies.WorkflowRunQuarantinedEvent)
+    ]
+    assert isinstance(await app.wait(run, max_wait=APPEARS), horsies.StillOpen)
+    ended = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='surface: end')
+    assert isinstance(ended, horsies.Applied), ended
+    return QuarantineRound(called_at=called_at, quarantined_at=quarantined_at, returned_at=returned_at)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_surface_01_wait_change_returns_at_once_when_the_run_is_quarantined(scenario: Scenario) -> None:
+    """A caller waits for the next change of a run that has not failed yet; the run is then quarantined by a fault in its
+    code. The wait returns the quarantined state at the notice of the change, before a wait that heard nothing would
+    read the run again, and `wait` on the same run goes on."""
+    prog = fault_on_signal.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.fault_on_signal:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        rounds = [
+            await _quarantine_round(app, prog, fault_on_signal.Label(label=f'round-{number}'))
+            for number in range(QUARANTINE_ROUNDS)
+        ]
+        shown = [done for done in rounds if done.quarantined_at - done.called_at < NOTICE_ROOM]
+        assert shown, f'no round quarantined its run within {NOTICE_ROOM} of the call of wait_change: {rounds}'
+        # guarantee: R47p
+        assert all(done.returned_at - done.called_at < REPOLL_SLICE for done in shown), (
+            f'wait_change returned at the next read of a wait that hears no notice: {shown}'
+        )

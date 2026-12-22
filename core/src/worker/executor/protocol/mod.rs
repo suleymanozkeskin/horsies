@@ -56,7 +56,7 @@
 //! version 17, and carries the workflow node of a run. The run frames `run`
 //! and `shared_run` and the frame `worker_ended_span` have a member
 //! `workflow`: `{"kind":"not_in_workflow"}` or `{"kind":"in_workflow",
-//! "workflow_id":..,"node_index":..,"root_workflow_id":..}`. The member
+//! "workflow_id":..,"step_seq":..,"root_workflow_id":..}`. The member
 //! `origin` of `worker_ended_span` is gone: `workflow` says more. The task
 //! child reads the member `ended_spans` of the init frame as the handler
 //! child does: it exports the span of each attempt that it ends. A peer of
@@ -320,7 +320,7 @@ pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
-pub use run_workflow::{NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex};
+pub use run_workflow::RunWorkflow;
 pub use timing::{
     END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER,
     STUCK_REPORT_DELAY,
