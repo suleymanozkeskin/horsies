@@ -60,6 +60,11 @@ groups = ["rust-workspace-clippy"]
 paths = ["clients/rust/**"]
 groups = ["rust-e2e-clippy"]
 
+# The Rust doc texts are the texts of the spec crate.
+[[lint]]
+paths = ["clients/rust/horsies/**", "spec/rust/**", "clients/rust/tests/surface/**"]
+groups = ["rust-doc-texts"]
+
 [[lint]]
 paths = ["clients/typescript/**"]
 groups = ["typescript-tsc-client", "typescript-tsc-tests", "typescript-lint", "typescript-lint-client"]
@@ -1029,4 +1034,11 @@ command = "cd clients/python && uvx --offline ruff@0.17.8 check --no-cache --sel
 timeout_seconds = 60
 runner = "shell"
 lane = "static"
+targets = []
+
+[groups.rust-doc-texts]
+command = "cargo test --offline --manifest-path clients/rust/tests/surface/Cargo.toml --test doc_texts"
+timeout_seconds = 900
+runner = "cargo"
+lane = "cargo"
 targets = []
