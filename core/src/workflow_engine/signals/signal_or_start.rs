@@ -12,9 +12,10 @@
 //!    run inside its window, else start the run with the key and the signal.
 //!
 //! A call that is made again after a lost reply first finds what its earlier
-//! copy wrote, before the key's run decides: its signal in the new run, then,
-//! under X(R), its signal in R. The key's run says nothing about that copy: it
-//! can be ending or ended, or the key can name a later run.
+//! copy wrote, before the key's run decides: its signal in the new run, then its
+//! signal in the open run that the copy signaled ([`SignaledRun`]), and, under
+//! X(R), its signal in R. The key's run says nothing about that copy: it can be
+//! ending or ended, or the key can name a later run.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,7 +26,7 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -194,7 +195,60 @@ impl From<ContractBreach> for SignalOrStartError {
     }
 }
 
-/// A validated signal-or-start call.
+/// The open run that a copy of one call signaled. The copies of the call share
+/// it in the memory of the process, because no stored fact leads from the key to
+/// that run when the key names a later run.
+///
+/// It is no part of the request: it does not count when two calls are compared.
+#[derive(Debug, Clone, Default)]
+struct SignaledRun(Arc<Mutex<NotedRun>>);
+
+/// What the copies of a call noted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum NotedRun {
+    /// No copy signaled an open run.
+    #[default]
+    NoRun,
+    /// The last copy that wrote its signal wrote it to this run. The reply of
+    /// its commit can be lost, so the signal can be there or not.
+    Signaled(WorkflowRunLocation),
+}
+
+impl PartialEq for SignaledRun {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SignaledRun {}
+
+impl SignaledRun {
+    /// Notes the run of the answer of a copy that is about to commit: after the
+    /// commit the answer can be lost. A copy that starts the new run of the call
+    /// notes nothing: each repeat looks in that run.
+    fn note(&self, answer: &SignalOrStartAnswer) {
+        match answer {
+            SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                retention_class_id,
+                ..
+            } => {
+                let run = WorkflowRunLocation {
+                    workflow_run_id: *workflow_run_id,
+                    retention_class_id: *retention_class_id,
+                };
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = NotedRun::Signaled(run);
+            }
+            SignalOrStartAnswer::StartedWithSignal { .. } => {}
+        }
+    }
+
+    fn noted(&self) -> NotedRun {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A validated signal-or-start call. A clone is another copy of the same call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSignalOrStart {
     pub(crate) start: PreparedWorkflowStart,
@@ -205,6 +259,7 @@ pub struct PreparedSignalOrStart {
     /// against the clock skew bound; an id that a durable run minted at its
     /// frontier, or that a held call carried to the relay, by its range alone.
     pub(crate) start_mode: StartMode,
+    signaled: SignaledRun,
 }
 
 impl PreparedSignalOrStart {
@@ -244,6 +299,7 @@ pub fn prepare_signal_or_start(
         key_digest,
         signal,
         start_mode: start_mode_of(sender),
+        signaled: SignaledRun::default(),
     })
 }
 
@@ -263,6 +319,7 @@ pub(crate) fn prepare_held_signal_or_start(
         start,
         signal,
         start_mode: StartMode::Repeat,
+        signaled: SignaledRun::default(),
     })
 }
 
@@ -289,9 +346,10 @@ pub async fn signal_or_start(
 /// answers what that copy wrote, or signals or starts now when it wrote
 /// nothing.
 ///
-/// Limit: a copy that signaled a run is found only while the key names that
-/// run. After the run ended and the key moved to a later run, no stored fact
-/// names it, and the call acts on the later run.
+/// Limit: the run that a copy signaled is known here when `prepared` is that
+/// copy or a clone of it. A copy of another process is found only while the key
+/// names its run. After the run ended and the key moved to a later run, no
+/// stored fact names it, and the call acts on the later run.
 pub(crate) async fn signal_or_start_again(
     pool: &CorePool,
     log: StatementLog,
@@ -346,6 +404,7 @@ async fn run_tries(
         };
         match attempt {
             SignalOrStartTry::Written(answer) => {
+                prepared.signaled.note(&answer);
                 commit_signal_tx(tx, deadline)
                     .await
                     .map_err(SignalOrStartError::Signal)?;
@@ -426,12 +485,13 @@ pub(crate) async fn signal_or_start_in_tx(
 /// One try of a call whose earlier copy can have committed: the answer of that
 /// copy, or a try of the call.
 ///
-/// The probe of the new run comes after the read of the key: when the key
-/// names a later run, the copy that started the new run committed before that
-/// read. A copy that still commits holds X(R), or the root start id lock of
-/// the new run. The try waits for that lock, and then finds the signal of the
-/// copy in R, or a key row that changed, or the id of the new run in use. The
-/// last two run the try again.
+/// The probes of the new run and of a noted run come after the read of the key:
+/// a copy locks the key row until its end, so when the key names a later run,
+/// the copy that wrote to one of these runs ended before that read. A copy that
+/// still commits holds X(R), or the root start id lock of the new run. The try
+/// waits for that lock, and then finds the signal of the copy in R, or a key row
+/// that changed, or the id of the new run in use. The last two run the try
+/// again.
 async fn signal_or_start_again_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -441,8 +501,14 @@ async fn signal_or_start_again_in_tx(
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
     let read = read_key_unlocked_in(tx, log, prepared.key_digest, deadline).await?;
     let new_run = prepared.signal.target;
-    if let Some(answer) = own_signal_in_run(tx, log, prepared, new_run, deadline).await? {
-        return Ok(SignalOrStartTry::NothingWritten(Ok(answer)));
+    let noted_run = match prepared.signaled.noted() {
+        NotedRun::NoRun => None,
+        NotedRun::Signaled(run) => Some(run),
+    };
+    for run in std::iter::once(new_run).chain(noted_run) {
+        if let Some(answer) = own_signal_in_run(tx, log, prepared, run, deadline).await? {
+            return Ok(SignalOrStartTry::NothingWritten(Ok(answer)));
+        }
     }
     if let Some(run) = read.run() {
         lock_run_exclusive_in(tx, log, run, deadline).await?;

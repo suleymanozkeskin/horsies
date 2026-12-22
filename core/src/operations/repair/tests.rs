@@ -1036,6 +1036,105 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
     h.teardown().await;
 }
 
+/// A fault that ends the run of the lost call, and then starts a later run with
+/// its key by the call `later`, before the next try.
+struct MovesTheKeyAfterTheLostTry {
+    ends: EndsARunAfterTheLostTry,
+    pool: Arc<crate::db::CorePool>,
+    later: crate::operations::sends::signals::SignalOrStartWorkflow,
+}
+
+impl sealed::Sealed for MovesTheKeyAfterTheLostTry {}
+
+impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move {
+            let tried = self.ends.guard_crash(apply).await;
+            if tried.is_err() {
+                let call = self.later.prepared();
+                let later = crate::workflow_engine::signals::signal_or_start(
+                    &self.pool,
+                    StatementLog::Off,
+                    None,
+                    None,
+                    call,
+                )
+                .await
+                .expect("the key is free again");
+                assert!(later.started_run(call.new_run_id()), "got {later:?}");
+            }
+            tried
+        })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        self.ends.take_lost_reply(call)
+    }
+
+    fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
+        self.ends.recover_after_crash(point)
+    }
+}
+
+/// The signal of the lost call is in the run that the key named then. The run
+/// ends, and the key names the run of another call before the next try.
+#[tokio::test]
+async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_is_applied_once() {
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    }
+    .with_signal("approval", 2);
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable)
+        .observing_all_definitions();
+    let h = GraphTestHarness::new(cfg).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
+    let run = first.new_run_id();
+    let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
+        .await
+        .expect("the key is free");
+    assert!(started.started_run(run), "got {started:?}");
+    let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a signal-or-start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(MovesTheKeyAfterTheLostTry {
+        ends: EndsARunAfterTheLostTry {
+            script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+            url: h.db.url().to_owned(),
+            run,
+            retention_class_id: h.workflow_class_id,
+        },
+        pool: Arc::clone(&h.pool),
+        later: keyed_signal_or_start(h.workflow_class_id, "approval-3"),
+    }));
+    let within = bound(10_000);
+    let answer =
+        dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &within.call()).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::AlreadyApplied { .. },
+                ..
+            }) if workflow_run_id == run
+        ),
+        "the lost call signaled {run}, and the call again answered {answer:?}"
+    );
+    assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
 /// The key of the lost start is kept until its run ends. The run ends before
 /// the next try: the key row still names the run, and its window passed.
 #[tokio::test]

@@ -80,9 +80,13 @@ pub struct SignalOrStartRepaired {
 /// the exact request applies now, or the key's run refuses it. The repeat
 /// skips the clock skew check of the new run id, which exists already.
 ///
-/// Limit: a first call that signaled the run of the key is not found after
-/// that run ended and the key moved to a later run, because no stored fact
-/// names the run that it signaled. The repeat then acts on the later run.
+/// The copies of one `prepared` value and of its clones share the run that they
+/// signaled, so the repeat inside one call finds it also when that run ended and
+/// the key moved to a later run.
+///
+/// Limit: the first call of another value (a call that was read from its text)
+/// is not found then, because no stored fact names the run that it signaled.
+/// The repeat then acts on the later run.
 ///
 /// Errors: [`SignalOrStartError`] as the call.
 pub async fn repeat_signal_or_start(
