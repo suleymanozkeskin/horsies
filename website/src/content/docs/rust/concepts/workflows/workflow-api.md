@@ -199,7 +199,7 @@ impl DurableFunction for SettleOrder {
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in runs that started after the patch was declared. |
-| `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. |
+| `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. A segment on another version of the workflow needs the same run limit there, and a wait for each signal in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`. |
 
 Wait members are `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`,

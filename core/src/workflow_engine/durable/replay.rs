@@ -378,7 +378,11 @@ pub struct ReplayCursor {
     segment: i32,
     segment_first_seq: i32,
     next_seq: i32,
+    /// The steps that the segment can hold.
     max_steps_per_segment: i32,
+    /// The steps that the body is told of ([`Self::segment_steps_left`]): the
+    /// same number in each replay of the segment.
+    told_step_limit: i32,
     recorded_steps: BTreeMap<i32, RecordedStepRow>,
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
@@ -417,6 +421,7 @@ impl ReplayCursor {
             segment_first_seq,
             next_seq: segment_first_seq.saturating_add(1),
             max_steps_per_segment: cap,
+            told_step_limit: cap,
             recorded_steps,
             recorded_outcomes,
             cancelled_step_causes: HashMap::new(),
@@ -424,6 +429,14 @@ impl ReplayCursor {
             before_inline_retry: false,
             new_steps_recorded: 0,
         }
+    }
+
+    /// Applies the step limit `stored` that the segment got when its body ran
+    /// first. The segment can hold the larger one of it and the declared limit,
+    /// and the body counts the steps left by the stored one.
+    pub fn keep_stored_step_limit(&mut self, stored: i32) {
+        self.told_step_limit = stored;
+        self.max_steps_per_segment = self.max_steps_per_segment.max(stored);
     }
 
     pub const fn segment(&self) -> i32 {
@@ -456,9 +469,10 @@ impl ReplayCursor {
             .max(0)
     }
 
-    /// Remaining step capacity in the active segment before `SEGMENT_FULL`.
+    /// Remaining step capacity in the active segment, by the limit that the
+    /// segment got when its body ran first.
     pub fn segment_steps_left(&self) -> i32 {
-        self.max_steps_per_segment
+        self.told_step_limit
             .saturating_sub(self.segment_steps_used())
             .max(0)
     }

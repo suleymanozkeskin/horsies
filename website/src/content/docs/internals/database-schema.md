@@ -1293,6 +1293,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `origin` | `smallint` | no | how the run started: 1 a caller's start, 2 a schedule fire (its fixed fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable function, 6 an end hook, 7 a start by a task run |
 | `hook_index` | `smallint` | yes | origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM) |
 | `fired_by` | `smallint` | yes | origin 2: 1 the scheduler, 2 a `schedules.fire` command |
+| `segment_step_limit` | `smallint` | yes | durable: the step limit that the code declared when the body of the current segment ran first (NULL: it did not run yet). A deploy with a lower limit does not cut the segment, and the count of the steps left is the same in each replay |
 | `ending_task_policy` | `smallint` | yes | set with ending_started_at: 1 waiting or claimed only, 2 include running (a stop request to each running step; its late result is dropped). Every end with no caller-given policy uses 2 |
 | `ending_cause` | `smallint` | yes | set with ending_started_at: the cause code of the state change event that entered ending (a run that ended with no ending: the cause of its end, 8 by default); the end event of the run carries it. It is never changed by a command on a run in ending. One of the ending causes of horsies_workflow_runs_ending_cause_shape, paired with the end |
 | `retention_class_id` | `smallint` | no |  |

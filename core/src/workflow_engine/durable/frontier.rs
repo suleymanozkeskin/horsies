@@ -996,6 +996,8 @@ pub(super) struct DurableRunRow {
     pub(super) next_ended_rank: i32,
     pub(super) segment: i32,
     pub(super) segment_first_seq: i32,
+    /// The step limit of the segment; none while its body did not run.
+    pub(super) segment_step_limit: Option<i16>,
     pub(super) wake_up_state: i16,
     pub(super) wake_up_worker_id: Option<i32>,
     pub(super) wake_up_generation: Option<i64>,
@@ -5555,6 +5557,7 @@ where
                 sup_leaf: &sup_leaf,
                 begun,
                 look: &look,
+                declared_step_limit: declared_step_limit(options.max_steps_per_segment),
                 deadline,
             },
         )
@@ -5698,16 +5701,18 @@ where
         }
     };
 
-    let max_cap = options
-        .max_steps_per_segment
-        .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
     let mut cursor = ReplayCursor::new(
         run.segment,
         run.segment_first_seq,
-        Some(max_cap),
+        Some(i32::from(declared_step_limit(
+            options.max_steps_per_segment,
+        ))),
         steps,
         outcomes,
     );
+    if let Some(stored) = run.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
@@ -6888,7 +6893,7 @@ pub(super) async fn load_durable_run_row_in(
              workflow_version_id, pending_version_id, state, \
              intended_end, ending_task_policy, depth, origin, \
              open_steps, failed_steps, next_ended_rank, \
-             segment, segment_first_seq, \
+             segment, segment_first_seq, segment_step_limit, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
              input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
@@ -6949,6 +6954,7 @@ pub(super) async fn load_durable_run_row_in(
         next_ended_rank: get_col(row, LOAD_DURABLE_RUN_ROW, "next_ended_rank")?,
         segment,
         segment_first_seq,
+        segment_step_limit: get_col(row, LOAD_DURABLE_RUN_ROW, "segment_step_limit")?,
         wake_up_state: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_state")?,
         wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_worker_id")?,
         wake_up_generation: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_generation")?,
@@ -6963,6 +6969,14 @@ pub(super) async fn load_durable_run_row_in(
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
+}
+
+/// The step limit of a segment that the build declares, in the range of its
+/// column. Pure.
+fn declared_step_limit(max_steps_per_segment: i32) -> i16 {
+    let limit = max_steps_per_segment.clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
+    i16::try_from(limit)
+        .unwrap_or_else(|_| unreachable!("the largest step limit of a segment fits a smallint"))
 }
 
 /// The origin and the state code of the row of `workflow_run_id`: the state is

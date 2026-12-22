@@ -13,6 +13,10 @@
 //!   `workflow_version_id` when the call names another version), and closes
 //!   the wake-up via `horsies_release_wake_up(..., ended_how = 6)` so the next
 //!   wake-up loads ONLY steps `step_seq > segment_first_seq`.
+//! - The step limit of a segment is the one that the code declared when its body
+//!   ran first (`segment_step_limit`), or the declared one of now when that is
+//!   larger. So a deploy with a lower limit stops no longer segment, and a deploy
+//!   with a higher one repairs a run that `SEGMENT_FULL` stopped.
 //! - A version move that a command recorded while the body ran is not a part
 //!   of the new segment: it stays pending. The release gives the entry the
 //!   route of the pending version, and the next wake-up replays the empty
@@ -492,6 +496,7 @@ async fn commit_new_segment_in_tx(
         "UPDATE horsies.{run_leaf} \
          SET segment = $3, \
              segment_first_seq = $4, \
+             segment_step_limit = NULL, \
              input = $5, \
              workflow_version_id = $6, \
              pending_version_id = NULLIF(pending_version_id, $6) \
@@ -604,5 +609,7 @@ where
 
 #[cfg(test)]
 mod move_tests;
+#[cfg(test)]
+mod step_limit_tests;
 #[cfg(test)]
 mod version_rule_tests;

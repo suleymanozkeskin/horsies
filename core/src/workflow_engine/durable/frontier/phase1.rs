@@ -96,6 +96,8 @@ pub(super) struct Phase1Input<'a> {
     pub(super) begun: &'a BegunWakeUp,
     /// What the wake-up read for the open wait before this transaction.
     pub(super) look: &'a EarlyLook,
+    /// The step limit of a segment that this build declares.
+    pub(super) declared_step_limit: i16,
     pub(super) deadline: WorkDeadline,
 }
 
@@ -106,6 +108,7 @@ struct Phase1Context<'a> {
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
     look: &'a EarlyLook,
+    declared_step_limit: i16,
     deadline: WorkDeadline,
     db_now: DateTime<Utc>,
 }
@@ -188,6 +191,7 @@ pub(super) async fn phase1_reconcile_in_tx(
         leaves: input.leaves,
         begun: input.begun,
         look: input.look,
+        declared_step_limit: input.declared_step_limit,
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
@@ -210,7 +214,7 @@ pub(super) async fn phase1_reconcile_in_tx(
     write_run_counters(tx, &cx, &loaded.state).await?;
     let after = match end_with_no_body(&cx, &loaded.state, &inbox, not_storable)? {
         Some(end) => AfterPhase1::Ends(end),
-        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &loaded.state).await?),
+        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &mut loaded.state).await?),
     };
     Ok(output_of(&cx, *loaded, after))
 }
@@ -498,14 +502,26 @@ async fn recover_lost_inline_steps(
         .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation }))
 }
 
-/// Reads the stored facts that the replay of the body needs beside the steps.
+/// Reads the stored facts that the replay of the body needs beside the steps. An
+/// empty segment has none; the first body of a segment stores the step limit of
+/// the segment in their place.
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
 async fn read_body_journal_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
-    state: &Phase1State,
+    state: &mut Phase1State,
 ) -> Result<BodyJournal, BrokerError> {
+    if state.steps.is_empty() {
+        if state.run.segment_step_limit.is_none() {
+            store_segment_step_limit_in(tx, cx).await?;
+            state.run.segment_step_limit = Some(cx.declared_step_limit);
+        }
+        return Ok(BodyJournal {
+            outcomes: Vec::new(),
+            cancelled_step_causes: HashMap::new(),
+        });
+    }
     let run = WorkflowRunLocation {
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
@@ -526,6 +542,38 @@ async fn read_body_journal_in(
         outcomes,
         cancelled_step_causes,
     })
+}
+
+/// Stores the declared step limit as the one of the active segment. The caller
+/// holds the row of the run.
+async fn store_segment_step_limit_in(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{} SET segment_step_limit = $3 \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    let _updated = execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_store_segment_step_limit",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.begun.retention_class_id,
+            &cx.declared_step_limit,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The output of phase 1, after which the wake-up goes on as `after` says. Pure.
