@@ -6,9 +6,8 @@
 //! compile until it has its place here.
 
 use horsies_core::host::ContextAnswer::{
-    Bool, Commanded, Done, EndRequested, Handle, Id, Read, RecordBegun, Replied, Sent,
-    SignalOrStarted, Signalled, Started, StepOutcome, StepStatement, TaskCancelled, Time, WaitAll,
-    WaitFirst,
+    Bool, Commanded, Done, EndRequested, Handle, Id, Read, RecordBegun, Sent, SignalOrStarted,
+    Signalled, Started, StepOutcome, StepStatement, TaskCancelled, Time, WaitAll, WaitFirst,
 };
 use horsies_core::host::{
     ContextAnswer, RecordedEndRequest, RecordedRead, RecordedSend, RecordedSignal, RecordedStart,
@@ -29,8 +28,8 @@ pub(crate) fn send_answer(call: CallName, answer: ContextAnswer) -> RecordedSend
         Sent(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Started(_) | Signalled(_) | SignalOrStarted(_)
-        | Replied(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_)
-        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_) | WaitFirst(_)
+        | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -39,8 +38,8 @@ pub(crate) fn start_answer(call: CallName, answer: ContextAnswer) -> RecordedSta
         Started(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Signalled(_) | SignalOrStarted(_)
-        | Replied(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_)
-        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_) | WaitFirst(_)
+        | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -49,8 +48,8 @@ pub(crate) fn signal_answer(call: CallName, answer: ContextAnswer) -> RecordedSi
         Signalled(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | SignalOrStarted(_)
-        | Replied(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_)
-        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | EndRequested(_) | Commanded(_) | TaskCancelled(_) | Read(_) | WaitFirst(_)
+        | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -59,7 +58,7 @@ pub(crate) fn end_request_answer(call: CallName, answer: ContextAnswer) -> Recor
         EndRequested(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | Commanded(_) | TaskCancelled(_) | Read(_)
+        | SignalOrStarted(_) | Commanded(_) | TaskCancelled(_) | Read(_)
         | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
@@ -69,8 +68,8 @@ pub(crate) fn command_answer(call: CallName, answer: ContextAnswer) -> RecordedW
         Commanded(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | EndRequested(_) | TaskCancelled(_)
-        | Read(_) | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | SignalOrStarted(_) | EndRequested(_) | TaskCancelled(_) | Read(_)
+        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -79,8 +78,8 @@ pub(crate) fn task_cancel_answer(call: CallName, answer: ContextAnswer) -> Recor
         TaskCancelled(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | EndRequested(_) | Commanded(_) | Read(_)
-        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | SignalOrStarted(_) | EndRequested(_) | Commanded(_) | Read(_) | WaitFirst(_)
+        | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -89,8 +88,8 @@ pub(crate) fn read_answer(call: CallName, answer: ContextAnswer) -> RecordedRead
         Read(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | EndRequested(_) | Commanded(_)
-        | TaskCancelled(_) | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | SignalOrStarted(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_)
+        | WaitFirst(_) | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -99,8 +98,8 @@ pub(crate) fn wait_first_answer(call: CallName, answer: ContextAnswer) -> WaitFi
         WaitFirst(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | EndRequested(_) | Commanded(_)
-        | TaskCancelled(_) | Read(_) | WaitAll(_)) => answer_of_another_call(call, &other),
+        | SignalOrStarted(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_)
+        | Read(_) | WaitAll(_)) => answer_of_another_call(call, &other),
     }
 }
 
@@ -109,8 +108,8 @@ pub(crate) fn wait_all_answer(call: CallName, answer: ContextAnswer) -> WaitAllA
         WaitAll(answer) => answer,
         other @ (Done | StepOutcome(_) | Handle(_) | StepStatement(_) | Bool(_) | Time(_)
         | Id(_) | RecordBegun(_) | Sent(_) | Started(_) | Signalled(_)
-        | SignalOrStarted(_) | Replied(_) | EndRequested(_) | Commanded(_)
-        | TaskCancelled(_) | Read(_) | WaitFirst(_)) => answer_of_another_call(call, &other),
+        | SignalOrStarted(_) | EndRequested(_) | Commanded(_) | TaskCancelled(_)
+        | Read(_) | WaitFirst(_)) => answer_of_another_call(call, &other),
     }
 }
 

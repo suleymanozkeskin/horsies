@@ -919,7 +919,7 @@ mod tests {
         };
         assert!(matches!(
             expected,
-            RefDefinitionWire::Named { name } if name.0 == "echo"
+            RefDefinitionWire::Named { name } if name.as_str() == "echo"
         ));
     }
 
@@ -1359,7 +1359,7 @@ mod tests {
         let kind = WaitMemberKind::ChangePublished {
             run: task(8),
             value_name: "stage",
-            after: ChangeAfter::PublishCount(1),
+            after: ChangeAfter::Token(CoreChangeToken::of_published(id, 7, 1)),
         };
         let root = CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(id));
         let answer = ChangeAnswer::Observed(ObservedFact::TaskPublished {
@@ -1379,8 +1379,11 @@ mod tests {
     #[test]
     fn the_skipped_changes_are_the_changes_between_the_token_and_the_change_that_the_wait_saw() {
         assert_eq!(ChangeAfter::NotGiven.skipped_before(5), 0);
-        assert_eq!(ChangeAfter::PublishCount(2).skipped_before(3), 0);
-        assert_eq!(ChangeAfter::PublishCount(2).skipped_before(6), 3);
-        assert_eq!(ChangeAfter::StateChangeSeq(1).skipped_before(4), 2);
+        let run = Uuid::from_u128(8);
+        let published = ChangeAfter::Token(CoreChangeToken::of_published(run, 7, 2));
+        assert_eq!(published.skipped_before(3), 0);
+        assert_eq!(published.skipped_before(6), 3);
+        let state = ChangeAfter::Token(CoreChangeToken::of_state_change_seq(run, 1));
+        assert_eq!(state.skipped_before(4), 2);
     }
 }

@@ -982,7 +982,7 @@ mod tests {
         let mut stdout: Vec<u8> = Vec::new();
         let mut stderr: Vec<u8> = Vec::new();
         let status = execute(
-            &PanickingApp,
+            &AppOfCommand::Created(&PanickingApp),
             "prog",
             &words("check"),
             &mut Streams {

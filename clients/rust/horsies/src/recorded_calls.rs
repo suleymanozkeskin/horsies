@@ -151,7 +151,10 @@ fn send_call_of<In: Value, T, E>(
     Ok(SendCall {
         task_run_id: None,
         task_name: wire::text(name, "task", call.task_name())?,
-        queue_override: item.queue,
+        queue_override: item
+            .queue
+            .map(|queue| wire::text(name, "queue", &String::from(queue)))
+            .transpose()?,
         priority: Small(priority),
         max_attempts: Small(max_attempts),
         retention: item.retention,
