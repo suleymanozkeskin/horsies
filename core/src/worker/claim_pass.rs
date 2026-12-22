@@ -1111,8 +1111,8 @@ pub struct WakeUpClaimPassOutcome {
 ///
 /// Errors: the claim, the probe, a release or a begin failed
 /// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
-/// the worker (the reconcile after a reconnect or the reaper releases
-/// them).
+/// the worker. The worker reconciles them at the start of its next claim
+/// pass, after a listener reconnect, or the reaper releases them.
 pub async fn run_wake_up_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,

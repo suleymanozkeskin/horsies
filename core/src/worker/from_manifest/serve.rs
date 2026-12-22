@@ -500,10 +500,13 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 
 /// Claims wake-ups and attempts until `stop` is cancelled. After a wait
 /// that took a gap of a reconnect of the listener, it first reconciles the
-/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]). Each
-/// turn pokes the notice pump of the worker: a drain sends every committed
-/// owed notice of any process, so a notice that no other drain sent waits
-/// at most one claim poll.
+/// wake-ups that the worker claimed
+/// ([`reconcile_claimed_wake_ups_after_reconnect`]); the start of
+/// [`claim_wake_ups`] reconciles them after a wake-up claim, begin or end
+/// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Each turn
+/// pokes the notice pump of the worker: a drain sends every committed owed
+/// notice of any process, so a notice that no other drain sent waits at
+/// most one claim poll.
 async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
@@ -531,7 +534,7 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
                         on_own_task(async move {
                             #[cfg(test)]
                             super::loop_tasks::unit_runs(ServiceLoop::ClaimLoop);
-                            reconcile_claimed_wake_ups(&reconcile_serving).await;
+                            reconcile_claimed_wake_ups_after_reconnect(&reconcile_serving).await;
                         })
                         .await;
                     }
@@ -543,31 +546,67 @@ async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &Cancellati
     }
 }
 
-/// Releases each wake-up that the worker claimed and holds nowhere: no
-/// seat, no wait for a seat and no keep for a fresh confirmation holds it
-/// (the dispatched wake-ups, by run). A claim whose reply a dropped
-/// connection lost leaves such an entry, which no worker claims until this
-/// worker is declared dead; the release puts it back to waiting, due at
-/// once. Runs between claim steps, so no claim turn is in flight. A failed
-/// reconcile is logged with its cause; the next reconnect runs it again.
-async fn reconcile_claimed_wake_ups(serving: &Serving) {
+/// Reconciles the wake-ups that this worker claimed under its current
+/// claim generations and holds nowhere: no seat, no wait for a seat and no
+/// keep for a fresh confirmation holds it (the dispatched wake-ups, by
+/// run). The release puts each entry back to waiting, due at once; an
+/// entry whose generation changed is skipped by the release fence.
+async fn try_reconcile_claimed_wake_ups(
+    serving: &Serving,
+) -> Result<(usize, usize, usize), crate::worker::worker::WorkerCoordinatorError> {
     let held = serving.dispatched.wake_ups.held_runs();
-    match serving
+    let reconciled = serving
         .coordinator
-        .reconcile_wake_ups_after_reconnect(&held)
-        .await
-    {
-        Ok(reconciled) => tracing::info!(
-            kept = reconciled.kept_hosted,
-            released = reconciled.released_unhosted,
-            skipped = reconciled.skipped,
+        .reconcile_claimed_wake_ups(&held)
+        .await?;
+    Ok((
+        reconciled.kept_hosted,
+        reconciled.released_unhosted,
+        reconciled.skipped,
+    ))
+}
+
+/// Reconciles the claimed-but-unheld wake-ups after a reconnect of the
+/// listener. A failed reconcile is logged; the next reconnect or claim pass
+/// runs it again.
+async fn reconcile_claimed_wake_ups_after_reconnect(serving: &Serving) {
+    match try_reconcile_claimed_wake_ups(serving).await {
+        Ok((kept, released, skipped)) => tracing::info!(
+            kept,
+            released,
+            skipped,
             "the claimed wake-ups of the worker were reconciled after a reconnect"
         ),
-        Err(error) => tracing::warn!(
-            %error,
-            "the claimed wake-ups of the worker were not reconciled after a reconnect ({error}); \
-             the next reconnect reconciles them"
+        Err(error) => {
+            serving.coordinator.note_wake_up_claim_reconcile_needed();
+            tracing::warn!(
+                %error,
+                "the claimed wake-ups of the worker were not reconciled after a reconnect \
+                 ({error}); the next reconnect or claim pass reconciles them"
+            );
+        }
+    }
+}
+
+/// Reconciles the claimed-but-unheld wake-ups at the start of a claim pass
+/// after an error that followed a committed wake-up claim. A failed
+/// reconcile keeps the flag set so the next claim pass tries again.
+async fn reconcile_claimed_wake_ups_after_failed_claim(serving: &Serving) {
+    match try_reconcile_claimed_wake_ups(serving).await {
+        Ok((kept, released, skipped)) => tracing::info!(
+            kept,
+            released,
+            skipped,
+            "the claimed wake-ups of the worker were reconciled at the start of a claim pass"
         ),
+        Err(error) => {
+            serving.coordinator.note_wake_up_claim_reconcile_needed();
+            tracing::warn!(
+                %error,
+                "the claimed wake-ups of the worker were not reconciled at the start of a claim \
+                 pass ({error}); the next claim pass reconciles them"
+            );
+        }
     }
 }
 
@@ -926,6 +965,9 @@ async fn claim_wake_ups(serving: &Serving, free: FreeCapacity, stop: &Cancellati
         WakeUpService::Dispatching(dispatch) => dispatch,
         WakeUpService::NotServed => return 0,
     };
+    if serving.coordinator.take_wake_up_claim_reconcile_needed() {
+        reconcile_claimed_wake_ups_after_failed_claim(serving).await;
+    }
     let mut begun = 0_usize;
     for budget in serving.claim_plan.budgets() {
         begun =
@@ -972,9 +1014,11 @@ async fn claim_wake_ups_of(
     {
         Ok(turn) => turn,
         Err(error) => {
+            serving.coordinator.note_wake_up_claim_reconcile_needed();
             tracing::warn!(
                 %error,
-                "a wake-up claim turn of the worker failed ({error}); it claims again"
+                "a wake-up claim turn of the worker failed ({error}); it claims again and the \
+                 next claim pass reconciles the wake-ups claimed after its claim"
             );
             return 0;
         }

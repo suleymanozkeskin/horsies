@@ -70,7 +70,7 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::WAKE_UP_REPORT_MARGIN;
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::worker::recovery::TaskEndDeadWorkerReleaser;
-use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 /// The stored options of a shared async task that times out after one
@@ -348,6 +348,83 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
     .await;
     pool.close();
     worker.stop().await;
+}
+
+/// A wake-up claim whose replaced-wake-up probe loses its reply after the
+/// claim committed is not stranded: the worker releases or reconciles the
+/// claimed entry on the same healthy connection path, and a later claim
+/// pass runs the wake-up to completion without a listener reconnect or a
+/// reaper pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wake_up() {
+    let worker = ProxiedWorker::start().await;
+    let class = workflow_class(&worker.database).await;
+    let pool = session_core_pool_for_test_url(worker.database.url(), 2);
+    let warm = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    let served = ended_workflow_run(&pool, warm).await;
+    assert_eq!(
+        served.run.state,
+        WorkflowRunState::Completed,
+        "the worker serves"
+    );
+    pause_the_default_queue(&worker.database, true).await;
+    let run = start_when_open(&pool, LEAF_FLOW, class, b"{}").await;
+    worker
+        .proxy
+        .arm(WireFaultRule::ResetOnNextReplyContaining(b"seat_ends"));
+    pause_the_default_queue(&worker.database, false).await;
+
+    let detail = tokio::time::timeout(Duration::from_secs(10), ended_workflow_run(&pool, run))
+        .await
+        .expect("a transient probe failure after a wake-up claim does not strand the run");
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    pool.close();
+    worker.stop().await;
+}
+
+/// A keep-for-fresh-confirmation whose COMMIT reply is lost is not
+/// stranded: its resend answers `LOST_CLAIM` under the new generation, and
+/// the worker reconciles the entry back to its `ISOLATED` route on the same
+/// healthy worker without a listener reconnect or a reaper pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_keep_commit_reply_does_not_strand_the_wake_up() {
+    let database = TestDatabase::create_empty().await;
+    let proxy = TaskFaultProxy::start_for_url(database.url()).await;
+    let pid_directory = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let url = proxy.proxy_url_for(database.url());
+    let manifest = parsed(&manifest_document_of(&url, &command, &children, &[]));
+    let worker = RunningWorker::start(manifest, app_definitions(&[], confirmation_workflows()));
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    use_a_child_once(&pool, class).await;
+    proxy.arm(WireFaultRule::ResetOnNextCommitReply);
+    let flags = TestDir::new();
+    let flag = flags.file("crash-once");
+    std::fs::write(&flag, b"").expect("write the crash flag");
+    let input = json!({ "crash_flag": flag }).to_string();
+    let run = start_when_open(&pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
+    let waiting_isolated = (
+        Some((1, ExecutionMode::Isolated.to_db_code())),
+        vec![SeatEndCode::LostInReusedChildProcess],
+    );
+    until("the run waits on its ISOLATED route", END_WAIT, || async {
+        entry_and_records(&database, run).await == waiting_isolated
+    })
+    .await;
+    let (fired, _, _) = proxy.fired();
+    assert_eq!(fired, 1, "the keep commit reply was lost");
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let _children = assert_nothing_left(pid_directory.path(), &database).await;
+    drop(proxy);
+    database.drop().await;
 }
 
 /// The stored options of a blocking task on a shared thread seat whose

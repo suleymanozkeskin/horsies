@@ -216,6 +216,7 @@ pub(super) fn after_settled(
 /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
 pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid) {
     dispatch.dispatched.wake_ups.forget(run);
+    dispatch.coordinator.note_wake_up_run_forgotten(run);
     dispatch.freed.notify_one();
 }
 

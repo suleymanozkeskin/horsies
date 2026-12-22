@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
@@ -417,6 +418,54 @@ mod wake_up_ends;
 pub use attempt_confirmations::AttemptConfirmationBegin;
 pub use wake_up_ends::KeptWakeUpBegin;
 
+/// Records that errors after committed wake-up claims, begins or end
+/// writes left claimed entries to reconcile at the start of a claim pass.
+///
+/// An error of a held wake-up begin or end write leaves the run still held
+/// by this worker until its settle task forgets it. The flag is set only
+/// when that run is forgotten, so the reconcile sees the entry unheld.
+#[derive(Default)]
+struct WakeUpReconcile {
+    pending_after_forget: Mutex<HashSet<Uuid>>,
+    needed: AtomicBool,
+}
+
+impl WakeUpReconcile {
+    /// Notes an error after a committed wake-up claim pass, with no locally
+    /// held run to forget first.
+    fn note_claim_pass_error(&self) {
+        self.needed.store(true, Ordering::Release);
+    }
+
+    /// Notes an error of a held wake-up begin or end write for `run`: the
+    /// reconcile waits until the worker forgets the run.
+    fn note_held_error(&self, run: Uuid) {
+        let mut pending = self
+            .pending_after_forget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _new = pending.insert(run);
+    }
+
+    /// Notes that the worker forgot the held wake-up of `run`: when an error
+    /// left it claimed, the next claim pass reconciles it.
+    fn run_forgotten(&self, run: Uuid) {
+        let pending = self
+            .pending_after_forget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&run);
+        if pending {
+            self.note_claim_pass_error();
+        }
+    }
+
+    /// Consumes whether the next claim pass reconciles claimed wake-ups.
+    fn take_needed(&self) -> bool {
+        self.needed.swap(false, Ordering::AcqRel)
+    }
+}
+
 pub struct WorkerCoordinator {
     worker_id: i32,
     main_pool: Arc<CorePool>,
@@ -446,6 +495,9 @@ pub struct WorkerCoordinator {
     releaser: TaskEndDeadWorkerReleaser,
     learned_skips: Mutex<LearnedSkips>,
     live_wake_ups: LiveWakeUps,
+    /// The errors after committed wake-up claims, begins or end writes that
+    /// the next claim pass reconciles.
+    wake_up_reconcile: WakeUpReconcile,
     pass_memory: Mutex<ReaperPassMemory>,
     reaper_options: ReaperPassOptions,
 }
@@ -508,9 +560,35 @@ impl WorkerCoordinator {
             releaser,
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
+            wake_up_reconcile: WakeUpReconcile::default(),
             pass_memory: Mutex::new(ReaperPassMemory::new(config.owner_death_span)),
             reaper_options: config.reaper_options,
         }
+    }
+
+    /// Notes that a wake-up claim pass error followed its committed claim:
+    /// the next claim pass reconciles this worker's claimed-but-unheld
+    /// wake-ups.
+    pub(crate) fn note_wake_up_claim_reconcile_needed(&self) {
+        self.wake_up_reconcile.note_claim_pass_error();
+    }
+
+    /// Notes an error of a held wake-up begin or end write for `run`: the
+    /// reconcile waits until the worker forgets the run.
+    pub(crate) fn note_wake_up_held_error(&self, run: Uuid) {
+        self.wake_up_reconcile.note_held_error(run);
+    }
+
+    /// Notes that the worker forgot the held wake-up of `run`: when an error
+    /// left it claimed, the next claim pass reconciles it.
+    pub(super) fn note_wake_up_run_forgotten(&self, run: Uuid) {
+        self.wake_up_reconcile.run_forgotten(run);
+    }
+
+    /// Consumes whether an error left claimed wake-ups to reconcile at the
+    /// start of this claim pass.
+    pub(crate) fn take_wake_up_claim_reconcile_needed(&self) -> bool {
+        self.wake_up_reconcile.take_needed()
     }
 
     pub fn batcher(&self) -> &FinalizeBatcher<CoreEndBatchWriter> {
@@ -1050,7 +1128,11 @@ impl WorkerCoordinator {
             crash_limit,
             stop,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            self.note_wake_up_claim_reconcile_needed();
+            error
+        })?;
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
@@ -1085,15 +1167,17 @@ impl WorkerCoordinator {
         .await
     }
 
-    /// Reconciles the wake-up entries that this worker claimed after a
-    /// reconnect: each entry of a run that `held_runs` does not name (no
-    /// seat, no wait for a seat and no keep for a fresh confirmation of this
-    /// worker holds it) is released, due again at once; the entries of the
-    /// held runs stay untouched.
+    /// Reconciles the wake-up entries that this worker claimed: each entry
+    /// of a run that `held_runs` does not name (no seat, no wait for a seat
+    /// and no keep for a fresh confirmation of this worker holds it) is
+    /// released, due again at once; the entries of the held runs stay
+    /// untouched. Runs after a listener reconnect and at the start of a
+    /// claim pass after an error following a committed wake-up claim,
+    /// begin or end write.
     ///
     /// Errors: the read or a release failed ([`WorkerCoordinatorError`]);
     /// the entries not yet released stay claimed by this worker.
-    pub async fn reconcile_wake_ups_after_reconnect(
+    pub async fn reconcile_claimed_wake_ups(
         &self,
         held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
@@ -1464,6 +1548,26 @@ mod tests {
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::retry::read_stored_options;
+
+    /// A wake-up whose begin or end write failed while the worker still
+    /// held it is reconciled only after the worker forgets the run: the
+    /// reconcile sees the run unheld.
+    #[test]
+    fn a_failed_held_wake_up_write_reconciles_after_the_run_is_forgotten() {
+        let reconcile = WakeUpReconcile::default();
+        let run = Uuid::from_u128(11);
+        reconcile.note_held_error(run);
+        assert!(
+            !reconcile.take_needed(),
+            "no reconcile while the run is held"
+        );
+        reconcile.run_forgotten(run);
+        assert!(
+            reconcile.take_needed(),
+            "one reconcile after the run is forgotten"
+        );
+        assert!(!reconcile.take_needed(), "the reconcile runs once");
+    }
 
     /// The settle of a child exit writes one end per verdict, and a verdict
     /// that names no occupant of the exit fails loud with the task run it
@@ -2142,7 +2246,7 @@ mod tests {
         // Reconnect reconciliation keeps run 0 (named held, as the serve loop names the runs
         // of its dispatched wake-ups) and releases nothing else.
         let recon = coord
-            .reconcile_wake_ups_after_reconnect(&HashSet::from([run_ids[0]]))
+            .reconcile_claimed_wake_ups(&HashSet::from([run_ids[0]]))
             .await
             .unwrap();
         assert_eq!(recon.kept_hosted, 1);
@@ -2151,7 +2255,7 @@ mod tests {
         // Run 0 is no longer held -> reconnect reconciliation now releases run 0!
         drop(held_0);
         let recon2 = coord
-            .reconcile_wake_ups_after_reconnect(&HashSet::new())
+            .reconcile_claimed_wake_ups(&HashSet::new())
             .await
             .unwrap();
         assert_eq!(recon2.kept_hosted, 0);
