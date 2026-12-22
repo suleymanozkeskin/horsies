@@ -800,6 +800,9 @@ pub struct CorePool {
     /// The tap of the feed events that the transactions of this pool commit,
     /// when the process wants them ([`CorePool::tap_feed`]).
     feed_tap: OnceLock<Arc<FeedTap>>,
+    /// Rung after each transaction of this pool that may have committed
+    /// ([`CorePool::ring_at_commits`]).
+    commit_bell: OnceLock<Arc<tokio::sync::Notify>>,
     /// The statements that the connections of this pool sent, for the tests
     /// that pin the round trips of a path.
     #[cfg(test)]
@@ -828,6 +831,18 @@ impl CorePool {
             Ok(()) => TapFeedOutcome::Tapped,
             Err(_already_set) => TapFeedOutcome::AlreadyTapped,
         }
+    }
+
+    /// From now on, each transaction of this pool that commits, or whose
+    /// `COMMIT` has no reply, notifies one waiter of `bell`. It costs no
+    /// statement. A connection that is already checked out keeps the setting
+    /// that it had at its checkout. A pool has one bell for its lifetime: a
+    /// second call gives its bell back.
+    pub(crate) fn ring_at_commits(
+        &self,
+        bell: Arc<tokio::sync::Notify>,
+    ) -> Result<(), Arc<tokio::sync::Notify>> {
+        self.commit_bell.set(bell)
     }
 
     /// Builds a pool whose connections open and run on the process runtime
@@ -895,6 +910,7 @@ impl CorePool {
             pooling_check_passed: OnceCell::new(),
             evictions: Arc::new(OversizedEvictions::default()),
             feed_tap: OnceLock::new(),
+            commit_bell: OnceLock::new(),
             #[cfg(test)]
             statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             retention_classes: Arc::new(RetentionClassCache::default()),
@@ -1070,6 +1086,7 @@ impl CorePool {
             connect: Arc::clone(&self.connect),
             plan: self.plan,
             feed_tap: self.feed_tap.get().cloned(),
+            commit_bell: self.commit_bell.get().cloned(),
             #[cfg(test)]
             statements_sent: Arc::clone(&self.statements_sent),
             #[cfg(test)]
@@ -1280,6 +1297,8 @@ pub struct PooledConnection {
     plan: PoolPlan,
     /// The tap of the pool at the checkout of this connection.
     pub(super) feed_tap: Option<Arc<FeedTap>>,
+    /// The commit bell of the pool at the checkout of this connection.
+    pub(super) commit_bell: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)]
     statements_sent: Arc<std::sync::atomic::AtomicU64>,
     /// The server process id that the step gate of this checkout read

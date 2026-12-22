@@ -4,8 +4,9 @@
 
 use std::num::NonZeroU32;
 
+use super::frame_writer::FrameWriter;
 use super::host::child_broker_config;
-use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
+use super::wake_up_seat::{open_wake_up_database, tell_commits, StepConnections, WakeUpDatabase};
 use crate::client::AttemptAppFacts;
 use crate::db::KeptOpen;
 use crate::feed::packed::{decode_group, FeedEventKind};
@@ -107,4 +108,39 @@ async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
     let _run = send_plain_on(core.pool(), fx.period_14d_class, "one").await;
 
     assert!(core.take_notice_frames().is_empty());
+}
+
+/// A database step commits on the pool of the steps. The worker hears of that
+/// commit while the wake-up runs, as of one on the pool of the wake-up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_on_the_pool_of_the_steps_tells_the_worker_that_the_feed_has_news() {
+    let fx = feed_fixture().await;
+    let config = child_broker_config(fx.pool.url(), &ChildConnection::default(), child_pool());
+    let WakeUpDatabase::Open(core) = open_wake_up_database(
+        &config,
+        KeptOpen::NoConnections,
+        false,
+        NoticeForwarding::NotForwarded,
+        StepConnections::Own(NonZeroU32::MIN),
+        AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+    )
+    .unwrap() else {
+        panic!("a child with a database opens its pool");
+    };
+    let StepPool::Separate { pool: steps } = core.step_pool() else {
+        panic!("a child with connections for its steps opens their pool");
+    };
+    let (writer, mut queued) = FrameWriter::without_thread(8);
+
+    let _run = send_plain_on(steps, fx.period_14d_class, "one").await;
+
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            frame = queued.take() => frame,
+            never = tell_commits(&core, &writer) => match never {},
+        }
+    })
+    .await
+    .expect("the commit of the step rings the bell");
+    assert!(matches!(told, ChildFrame::FeedWritten), "{told:?}");
 }

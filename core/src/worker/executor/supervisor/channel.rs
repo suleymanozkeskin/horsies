@@ -322,6 +322,7 @@ fn run_of(frame: &ChildFrame) -> Option<FrameRun> {
         | ChildFrame::BootFailed(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::FeedWritten
         | ChildFrame::AttemptCall(_)
         | ChildFrame::HandlerStats(_) => None,
     }
@@ -374,6 +375,7 @@ pub(super) fn enqueue(
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::FeedWritten
         | ChildFrame::WakeUpEnded(_)
         | ChildFrame::WakeUpEndNotWritten(_)
         | ChildFrame::WakeUpStuck(_)
@@ -494,6 +496,11 @@ async fn read_frames(
                     notices.deliver(batch);
                     continue;
                 }
+                ChildFrame::FeedWritten => {
+                    shared.lock().reception.note_frame(Instant::now());
+                    notices.ring_feed();
+                    continue;
+                }
                 ChildFrame::AttemptCall(call) => {
                     // The calls of a body take no place in the inbox of the
                     // frames about runs: they never wait for each other.
@@ -524,9 +531,12 @@ async fn read_frames(
                 | ChildFrame::IsolatedEndPath(_)
                 | ChildFrame::LoopBlocked(_)
                 | ChildFrame::HandlerStats(_)
-                | ChildFrame::WakeUpEnded(_)
-                | ChildFrame::WakeUpEndNotWritten(_)
                 | ChildFrame::WakeUpStuck(_)) => other,
+                ended @ (ChildFrame::WakeUpEnded(_) | ChildFrame::WakeUpEndNotWritten(_)) => {
+                    // The last commit of a wake-up may have no frame of its own.
+                    notices.ring_feed();
+                    ended
+                }
             };
             let enqueued = {
                 let mut inbox = shared.lock();

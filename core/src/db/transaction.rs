@@ -454,6 +454,11 @@ impl Transaction<'_> {
                     .command(TransactionCommand::Commit, deadline)
                     .await;
                 self.state = TransactionState::Ended;
+                if let (Some(bell), Ok(()) | Err(StatementFailure::OutcomeUnknown { .. })) =
+                    (&self.connection.commit_bell, &result)
+                {
+                    bell.notify_one();
+                }
                 if let (Ok(()), Some((tap, groups))) = (&result, tapped) {
                     tap.keep(groups);
                 }
