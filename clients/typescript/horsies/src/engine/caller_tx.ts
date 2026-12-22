@@ -61,6 +61,7 @@ import {
   makeTaskRunRef,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
+  runRefFactsOf,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -68,10 +69,8 @@ import {
 import { heldRunsOfWire, makeHeldDeferredCall } from "./ids.ts";
 import type {
   HeldRunsOf,
-  TaskRunRefInternal,
   WireHeldCall,
   WireHeldDefinition,
-  WorkflowRunRefInternal,
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
@@ -197,8 +196,8 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
     return known;
   }
 
-  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-  const def = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ run as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition as
+  // SAFETY: the definition of a workflow run ref is the workflow definition that made it, or the name facts of the run.
+  const def = runRefFactsOf(run).definition as
     | { readonly name?: string }
     | undefined;
 
@@ -208,16 +207,15 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
 /** The ref of the task run `id`, a run of the task of `ref`: typed by the definition of `ref`, or with the name that it
  * has. */
 export function taskRefOfSameDefinition<I, O, E>(ref: TaskRunRef<I, O, E>, id: TaskRunId): TaskRunRef<I, O, E> {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = ref as TaskRunRefInternal<I, O, E>;
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const def = internal._definition as TaskDefinition<I, O, E> | undefined;
+  const { definition, isUntyped } = runRefFactsOf(ref);
+  // SAFETY: the definition of a run ref is the definition that made it.
+  const def = definition as TaskDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
     return def.ref(id);
   }
 
-  return makeTaskRunRef<I, O, E>(id, internal._definition ?? factsDefinitionOf(ref), internal._isUntyped);
+  return makeTaskRunRef<I, O, E>(id, definition ?? factsDefinitionOf(ref), isUntyped);
 }
 
 /** The ref of the workflow run `id`, a run of the workflow version of `ref`: typed by the definition of `ref`, or with the
@@ -226,30 +224,28 @@ export function workflowRefOfSameDefinition<I, O, E>(
   ref: WorkflowRunRef<I, O, E>,
   id: WorkflowRunId,
 ): WorkflowRunRef<I, O, E> {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = ref as WorkflowRunRefInternal<I, O, E>;
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const def = internal._definition as WorkflowDefinition<I, O, E> | undefined;
+  const { definition, isUntyped } = runRefFactsOf(ref);
+  // SAFETY: the definition of a run ref is the definition that made it.
+  const def = definition as WorkflowDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
     return def.ref(id);
   }
 
-  return makeWorkflowRunRef<I, O, E>(id, internal._definition ?? factsDefinitionOf(ref), internal._isUntyped, ref.form);
+  return makeWorkflowRunRef<I, O, E>(id, definition ?? factsDefinitionOf(ref), isUntyped, ref.form);
 }
 
 /** The ref of the run `id` that a rerun of `source` makes: typed by the definition of `source`, and of the workflow and the
  * version that the core recorded in the call. The core reruns the version of the source run, and the ref `source` can name
  * another one. A call that records no workflow (a source from an id, in an outbox) gives the names of `source`. */
 function workflowRefOfRerun<I, O, E>(source: WorkflowRunRef<I, O, E>, id: WorkflowRunId, recorded: WireHeldDefinition): WorkflowRunRef<I, O, E> {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const { _definition, _isUntyped } = source as WorkflowRunRefInternal<I, O, E>;
+  const { definition, isUntyped } = runRefFactsOf(source);
   const runsOf = heldRunsOfWire(recorded);
 
   return makeWorkflowRunRef<I, O, E>(
     id,
-    _definition ?? factsDefinitionOf(source),
-    _isUntyped,
+    definition ?? factsDefinitionOf(source),
+    isUntyped,
     source.form,
     runsOf.kind === "WORKFLOW" ? runsOf : undefined,
   );
@@ -1650,7 +1646,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
               runsOf: expectedRunsOf,
             },
             subject,
-            (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition,
+            runRefFactsOf(source).definition,
           ),
         },
         this.#env.ledger,
@@ -1711,7 +1707,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           call,
           { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
           subject,
-          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<unknown, unknown, unknown>)._definition,
+          runRefFactsOf(source).definition,
         ),
       },
       this.#env.ledger,

@@ -504,6 +504,8 @@ export interface NotKnown {
 export interface TaskRunRef<I, O, E> {
   readonly id: TaskRunId;
   readonly taskName: string | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one durable function (name and version). `form` tells it apart from a graph run, so a call that takes
@@ -513,6 +515,8 @@ export interface DurableRunRef<I, O, E> {
   readonly id: WorkflowRunId;
   readonly workflowName: string | NotKnown;
   readonly workflowVersion: number | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
@@ -521,6 +525,8 @@ export interface GraphRunRef<I, O> {
   readonly id: WorkflowRunId;
   readonly workflowName: string | NotKnown;
   readonly workflowVersion: number | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O];
 }
 /** A run of a workflow of either form. A call that takes it is valid for both forms. */

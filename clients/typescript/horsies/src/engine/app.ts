@@ -203,13 +203,12 @@ import {
   UTF8_ENCODER,
   DurableRunRef as DurableRunRefValue,
   GraphRunRef as GraphRunRefValue,
+  runRefFactsOf,
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
   DeferredCallInternal,
   DeferredVerb,
-  TaskRunRefInternal,
-  WorkflowRunRefInternal,
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
@@ -1527,16 +1526,15 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
 } {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = ref as unknown as TaskRunRefInternal<unknown, unknown, unknown>;
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const def = internal._definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
+  const { definition, isUntyped } = runRefFactsOf(ref);
+  // SAFETY: the definition of a task run ref is the task definition that made it.
+  const def = definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
 
-  if (internal._isUntyped || def === undefined) {
+  if (isUntyped || def === undefined) {
     const name = knownTaskName(ref) ?? null;
 
     return {
-      expected: internal._isUntyped ? null : name,
+      expected: isUntyped ? null : name,
       declaredErrors: [],
       isUntyped: true,
     };
@@ -1558,20 +1556,19 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
 } {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = ref as unknown as WorkflowRunRefInternal<unknown, unknown, unknown>;
+  const { definition, isUntyped } = runRefFactsOf(ref);
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const def = internal._definition as
+  // SAFETY: the definition of a workflow run ref is the workflow definition that made it.
+  const def = definition as
     | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
     | GraphDefinitionInternal<unknown, unknown>
     | undefined;
 
-  if (internal._isUntyped || def === undefined) {
+  if (isUntyped || def === undefined) {
     const name = knownWorkflowName(ref) ?? null;
 
     return {
-      expected: internal._isUntyped ? null : name,
+      expected: isUntyped ? null : name,
       declaredErrors: [],
       isUntyped: true,
     };

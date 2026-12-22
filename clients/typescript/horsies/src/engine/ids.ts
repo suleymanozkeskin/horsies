@@ -61,16 +61,70 @@ interface TextBrandedInternal {
   readonly _uuid?: string | undefined;
 }
 
-export interface TaskRunRefInternal<I, O, E> extends TaskRunRefType<I, O, E> {
-  readonly _definition?: unknown;
-  readonly _isUntyped?: boolean | undefined;
+/** What a run ref keeps for the package alone: the definition that made it (`undefined` for a ref from an id, or the name
+ * facts read from a run), and whether its values stay encoded. */
+export interface RunRefFacts {
+  readonly definition: unknown;
+  readonly isUntyped: boolean | undefined;
 }
 
-/** A workflow run ref with the definition that made it (absent for a ref from an id). */
-export type WorkflowRunRefInternal<I, O, E> = WorkflowRunRefType<I, O, E> & {
-  readonly _definition?: unknown;
-  readonly _isUntyped?: boolean | undefined;
-};
+type AnyRunRefType = TaskRunRefType<unknown, unknown, unknown> | WorkflowRunRefType<unknown, unknown, unknown>;
+
+/** A run ref. The facts of the package are private: a definition can name itself, and no text, log or comparison of an
+ * answer may walk into it. */
+class RunRefValue<Id extends TaskRunIdType | WorkflowRunIdType> {
+  readonly id: Id;
+  readonly #facts: RunRefFacts;
+
+  constructor(id: Id, facts: RunRefFacts) {
+    this.id = id;
+    this.#facts = facts;
+  }
+
+  static factsOf(ref: object): RunRefFacts | undefined {
+    return #facts in ref ? ref.#facts : undefined;
+  }
+
+  /** The id of the run in its text form (`tr_...`, `wr_...`), so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string {
+    return this.id.toText();
+  }
+}
+
+class TaskRunRefValue extends RunRefValue<TaskRunIdType> {
+  readonly taskName: TaskRunRefType<unknown, unknown, unknown>["taskName"];
+
+  constructor(id: TaskRunIdType, taskName: string | undefined, facts: RunRefFacts) {
+    super(id, facts);
+    this.taskName = taskName ?? NOT_KNOWN;
+    Object.freeze(this);
+  }
+}
+
+class WorkflowRunRefValue extends RunRefValue<WorkflowRunIdType> {
+  readonly form: "DURABLE_FUNCTION" | "GRAPH";
+  readonly workflowName: WorkflowRunRefType<unknown, unknown, unknown>["workflowName"];
+  readonly workflowVersion: WorkflowRunRefType<unknown, unknown, unknown>["workflowVersion"];
+
+  constructor(
+    id: WorkflowRunIdType,
+    named: { readonly form: "DURABLE_FUNCTION" | "GRAPH"; readonly name: string | undefined; readonly version: number | undefined },
+    facts: RunRefFacts,
+  ) {
+    super(id, facts);
+    this.form = named.form;
+    this.workflowName = named.name ?? NOT_KNOWN;
+    this.workflowVersion = named.version ?? NOT_KNOWN;
+    Object.freeze(this);
+  }
+}
+
+const NO_FACTS: RunRefFacts = Object.freeze({ definition: undefined, isUntyped: undefined });
+
+/** The private facts of `ref`. An object that this package did not make has none, so its values stay encoded. Pure. */
+export function runRefFactsOf(ref: AnyRunRefType): RunRefFacts {
+  return RunRefValue.factsOf(ref) ?? NO_FACTS;
+}
 
 /** The kind of a held call: one per held verb (`SEND`, `SEND_KEYED`, ...). */
 export type DeferredVerb = DeferredCallType["kind"];
@@ -600,23 +654,12 @@ export function makeTaskRunRef<I, O, E>(
   // SAFETY: a definition (or the name facts read from a run) is an object with an optional `name`.
   const name = taskName ?? (definition as { readonly name?: string } | undefined)?.name;
 
-  const ref: object = {
-    id,
-    taskName: name ?? NOT_KNOWN,
-    _definition: definition,
-    _isUntyped: isUntyped,
-  };
-
-  // SAFETY: the object has the fields of the task run ref type.
-  return Object.freeze(ref) as unknown as TaskRunRefType<I, O, E>;
+  return new TaskRunRefValue(id, name, { definition, isUntyped });
 }
 
 /** The facts that a copy of `ref` takes as its definition when `ref` has none: its name (and version), or none. Pure. */
 export function factsDefinitionOf(ref: TaskRunRefType<unknown, unknown, unknown> | WorkflowRunRefType<unknown, unknown, unknown>): { readonly name: string; readonly version?: number } | undefined {
-  // SAFETY: every run ref is made by `makeTaskRunRef` or `makeWorkflowRunRef`, which give it the internal members.
-  const internal = ref as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>;
-
-  if (internal._definition !== undefined) {
+  if (runRefFactsOf(ref).definition !== undefined) {
     return undefined;
   }
 
@@ -678,17 +721,18 @@ export function makeWorkflowRunRef<I, O, E>(
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
 
-  const ref: object = {
-    form: form ?? formOf(defObj),
+  const ref = new WorkflowRunRefValue(
     id,
-    workflowName: named?.workflowName ?? defObj?.name ?? NOT_KNOWN,
-    workflowVersion: (named === undefined ? defObj?.version : named.workflowVersion) ?? NOT_KNOWN,
-    _definition: definition,
-    _isUntyped: isUntyped,
-  };
+    {
+      form: form ?? formOf(defObj),
+      name: named?.workflowName ?? defObj?.name,
+      version: named === undefined ? defObj?.version : named.workflowVersion,
+    },
+    { definition, isUntyped },
+  );
 
   // SAFETY: the object has the fields of the ref type of its form.
-  return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;
+  return ref as WorkflowRunRefType<I, O, E>;
 }
 
 /** A deferred call of one held verb whose runs are runs of `runsOf`. */
@@ -703,12 +747,14 @@ export function makeDeferredCall(
     kind,
     _text: text,
     _runsOf: runsOf,
-    _targetDef: targetDef,
-    _signalDef: signalDef,
     toText(): string {
       return text;
     },
   };
+
+  // Not enumerable: a definition can name itself, and no text of an answer may walk into it.
+  Object.defineProperty(call, "_targetDef", { value: targetDef });
+  Object.defineProperty(call, "_signalDef", { value: signalDef });
 
   return Object.freeze(call);
 }

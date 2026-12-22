@@ -81,3 +81,9 @@ source = "StepEnded.state is the one value \"ENDED\": the state word of an ended
 
 [types]
 RunRefOf = "RunRefOf<typeof definition>: the ref type of a task, durable-function or graph definition, a type name and not a call; definition.ref(id) is the call"
+
+[[member]]
+owners = ["TaskRunRef", "DurableRunRef", "GraphRunRef"]
+names = ["toJSON"]
+text = "run.toJSON(): the id of the run in its text form, which JSON.stringify of an answer writes for its run"
+source = "a TypeScript language member, not a model call (JSON.stringify calls it)"

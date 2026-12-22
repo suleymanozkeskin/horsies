@@ -122,11 +122,11 @@ import {
   makeWorkflowRunIdFromUuid,
   knownTaskName,
   knownWorkflowName,
+  runRefFactsOf,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
@@ -474,17 +474,15 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 function getRefDefinition(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): unknown {
-  return (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ run as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>)
-    ._definition;
+  return runRefFactsOf(run).definition;
 }
 
 function getRefIsUntyped(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): boolean {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = run as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>;
+  const { definition, isUntyped } = runRefFactsOf(run);
 
-  return internal._isUntyped === true || internal._definition === undefined;
+  return isUntyped === true || definition === undefined;
 }
 
 /** A fact of a reference, a hook or a change member that its constructor always sets. A missing fact is a defect. */
