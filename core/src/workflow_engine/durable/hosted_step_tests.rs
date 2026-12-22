@@ -1540,6 +1540,21 @@ impl DatabaseStepBody for MeetsAConflictOnce {
     }
 }
 
+/// The body `body` as a host runs it: after a call that failed, the host waits
+/// for the end of the wake-up and returns nothing.
+fn as_a_host_runs_it(body: impl DurableBody + 'static) -> impl DurableBody {
+    let body = Arc::new(body);
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let body = Arc::clone(&body);
+        Box::pin(async move {
+            match body.run(ctx).await {
+                Ok(result) => Ok(result),
+                Err(_failed_call) => std::future::pending().await,
+            }
+        })
+    }
+}
+
 /// A deadlock in the body of a client reaches the core as an unhandled error.
 /// The server aborted the transaction with the SQLSTATE class 40, so the step
 /// uses no attempt, and the next wake-up runs it again.
@@ -1553,7 +1568,7 @@ async fn a_conflict_in_the_body_of_a_client_uses_no_attempt() {
     let code = app_with(TaskRegistry::new(), steps);
     let _run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let run_body = db_step_run_body(b"{}".to_vec());
+    let run_body = as_a_host_runs_it(db_step_run_body(b"{}".to_vec()));
     let lost = wake_up_result(&fx, &begun, &code, &run_body).await;
     assert!(
         matches!(&lost, Err(error) if error.is_retryable()),

@@ -568,7 +568,10 @@ fn a_step_failure_is_a_transient_refusal_or_a_defect() {
         payload,
         DefectSubject::Component(CoreComponent::TestRuntime),
     );
-    assert!(matches!(defect.cause, DefectCause::ContractBroken { .. }));
+    assert!(
+        matches!(defect.cause, DefectCause::TestRuntimeStepFailed { .. }),
+        "{defect}"
+    );
     let recovery = StepFailure::RecoveryFailed {
         point: CrashPoint::AfterSendCommit,
         cause: "a cause".to_owned(),

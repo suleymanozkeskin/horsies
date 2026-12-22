@@ -35,13 +35,7 @@ async fn run_of(
 ) -> Uuid {
     let run = h.start_graph("dur.main", 1, b"{}").await;
     let client = crate::test_support::connect(h.db.url()).await;
-    client
-        .execute(
-            "UPDATE horsies.horsies_workflow_runs SET depth = $2 WHERE id = $1",
-            &[&run, &depth],
-        )
-        .await
-        .expect("set the depth of the run");
+    crate::test_support::set_run_depth(&client, run, depth).await;
     let begun = begin_durable(h).await;
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),

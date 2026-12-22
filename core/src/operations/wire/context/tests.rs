@@ -19,7 +19,7 @@ use crate::refusal::CallField;
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
 /// the new number.
-const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 75_120_527;
+const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 92_310_527;
 
 /// The most bytes of the metadata of a call of `schema` alone. Test only: it
 /// leaks one variant to give the shape its static slice.

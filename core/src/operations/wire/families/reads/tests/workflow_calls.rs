@@ -50,8 +50,9 @@ async fn a_workflow_state_crosses_its_form_its_state_and_its_allowed_commands() 
 #[tokio::test]
 async fn the_definition_of_a_run_crosses_its_workflow_its_version_and_its_form() {
     let world = WorkflowWorld::new().await;
-    let durable = world.h.start_graph("dur.w", 1, b"{}").await;
+    // The graph run first: its helper runs each wake-up that waits, and it has no body for a durable function.
     let graph = world.ended_graph_run().await;
+    let durable = world.h.start_graph("dur.w", 1, b"{}").await;
     for (run, name, form) in [
         (durable, "dur.w", "DURABLE_FUNCTION"),
         (graph, "wf.main", "GRAPH"),

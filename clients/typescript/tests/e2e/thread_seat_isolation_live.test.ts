@@ -203,7 +203,7 @@ const implementations = [
 const METADATA_FAULT_SOURCE = [
   `  const addon = getAddon();`,
   `  const nativeServeChild = addon.serveChild.bind(addon);`,
-  `  addon.serveChild = (socketFd, workerPid, manifest, callbacks, noticeNames, noticeCallback, flushBound, extra) => {`,
+  `  addon.serveChild = (socketFd, workerPid, client, manifest, callbacks, ...others) => {`,
   `    const taskBody = callbacks.taskBody;`,
   `    const faulty = (inv) => ({`,
   `      taskName: inv.taskName,`,
@@ -215,7 +215,7 @@ const METADATA_FAULT_SOURCE = [
   `      },`,
   `    });`,
   `    const wrapped = { ...callbacks, taskBody: (callId, inv) => taskBody(callId, inv.taskName === ${JSON.stringify(METADATA_FAULT_TASK)} ? faulty(inv) : inv) };`,
-  `    return nativeServeChild(socketFd, workerPid, manifest, wrapped, noticeNames, noticeCallback, flushBound, extra);`,
+  `    return nativeServeChild(socketFd, workerPid, client, manifest, wrapped, ...others);`,
   `  };`,
 ].join("\n");
 

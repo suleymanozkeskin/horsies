@@ -832,15 +832,7 @@ async fn a_wait_after_a_token_that_is_not_of_its_run_and_fact_is_refused_at_once
 async fn the_start_of_a_refused_child_tells_the_refusal_and_a_replay_tells_the_same() {
     let env = NotKnownEnv::new().await;
     let parent = env.fx.start_parent(b"{}").await;
-    env.fx
-        .db
-        .client()
-        .execute(
-            "UPDATE horsies.horsies_workflow_runs SET depth = 32 WHERE id = $1",
-            &[&parent],
-        )
-        .await
-        .expect("set the depth of the parent");
+    crate::test_support::set_run_depth(env.fx.db.client(), parent, 32).await;
     let answers: Arc<Mutex<Vec<Value>>> = Arc::default();
     let body = {
         let answers = Arc::clone(&answers);

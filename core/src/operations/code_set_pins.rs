@@ -287,10 +287,18 @@ const REASON_OF_A_WORKFLOW_RUN_ONLY: (&str, &str) =
 /// (`lift_refusal`).
 const REASON_OF_A_CONNECT_BEFORE_ITS_LIFT: &str = "TRANSIENT_ERROR";
 
+/// Only a repeat of a command gives this reason: the record of its command id is
+/// gone. A client repeats a command through `repeat`, whose calls list the
+/// reason. The web action routes repeat a command by its id in the operation of
+/// the command itself, and no call of the model is such a route.
+const REASON_OF_A_REPEAT: &str = "OUTCOME_UNKNOWABLE";
+
 /// Codes that the core gives only to a request that no client writes, by
 /// operation. A client reads a text form (a change token, a feed position, a
-/// quarantine id) before the call, and refuses a wrong text there.
+/// quarantine id, a deferred call) before the call, and refuses a wrong text
+/// there.
 const CODES_OF_A_HAND_MADE_REQUEST: &[(&str, &str)] = &[
+    ("call_answer", "TEXT_FORM_MALFORMED"),
     ("read_feed", "TEXT_OF_ANOTHER_KIND"),
     ("unblock_workflow_run", "COUNT_OUT_OF_RANGE"),
     ("wait_change_after", "TEXT_FORM_MALFORMED"),
@@ -478,6 +486,9 @@ fn missing_in_the_model(operation: &str, kind: &RefusalKind) -> Option<String> {
         return None;
     }
     let reason = answer_name(kind.code());
+    if reason == REASON_OF_A_REPEAT {
+        return None;
+    }
     if !listed(operation, &ANSWERS).contains(reason) {
         return Some(format!("the reason {reason}"));
     }
