@@ -408,10 +408,9 @@ impl CommandCount {
         match rows_affected {
             None => CommandCount::NoCount,
             Some(0) => {
-                let word = first_word(sql);
                 let counted = COUNTED_COMMAND_WORDS
                     .into_iter()
-                    .any(|command| command.eq_ignore_ascii_case(word));
+                    .any(|word| starts_with_words(sql, word));
                 match counted {
                     true => CommandCount::Rows(0),
                     false => CommandCount::NoCount,
@@ -422,10 +421,22 @@ impl CommandCount {
     }
 }
 
-/// The first word of the command `sql`, or an empty text when it has none.
-/// White space, comments, empty statements (`;`) and opening parentheses
-/// before the word are left out. Pure.
-pub(crate) fn first_word(sql: &str) -> &str {
+/// Whether the command `sql` starts with `words`, one or more words with a
+/// space between them, in letters of any case. What [`next_word`] leaves out
+/// can stand before each word. Pure.
+pub(crate) fn starts_with_words(sql: &str, words: &str) -> bool {
+    let mut rest = sql;
+    words.split(' ').all(|word| {
+        let (found, after) = next_word(rest);
+        rest = after;
+        found.eq_ignore_ascii_case(word)
+    })
+}
+
+/// The first word of `sql` and the text after it. The word is empty when the
+/// text has none. White space, comments, empty statements (`;`) and opening
+/// parentheses before the word are left out. Pure.
+fn next_word(sql: &str) -> (&str, &str) {
     let mut rest = sql;
     // Each round but the last drops the two characters that open a comment.
     let command = loop {
@@ -438,10 +449,10 @@ pub(crate) fn first_word(sql: &str) -> &str {
             (None, None) => break text,
         };
     };
-    command
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default()
+    let end = command
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(command.len());
+    command.split_at(end)
 }
 
 /// The text after a block comment. `comment` is the text after its `/*`.
@@ -767,7 +778,29 @@ mod tests {
             ("-- no command", ""),
             ("", ""),
         ] {
-            assert_eq!(first_word(sql), word, "{sql}");
+            assert_eq!(next_word(sql).0, word, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_command_are_compared_one_by_one() {
+        for (sql, words, starts) in [
+            ("PREPARE TRANSACTION 'x'", "PREPARE TRANSACTION", true),
+            (
+                "prepare/* a */\n-- b\ntransaction 'x'",
+                "PREPARE TRANSACTION",
+                true,
+            ),
+            (
+                "PREPARE find_order AS SELECT 1",
+                "PREPARE TRANSACTION",
+                false,
+            ),
+            ("PREPARE", "PREPARE TRANSACTION", false),
+            ("PREPARE TRANSACTION 'x'", "PREPARE", true),
+            ("COMMITTED", "COMMIT", false),
+        ] {
+            assert_eq!(starts_with_words(sql, words), starts, "{sql}");
         }
     }
 
