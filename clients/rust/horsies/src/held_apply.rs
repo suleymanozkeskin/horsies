@@ -16,7 +16,8 @@ use horsies_core::operations::sends::keyed::AppliedCommandOutcome;
 use uuid::Uuid;
 
 use crate::code_sets::{
-    HeldNewRunReason, HeldRerunReason, HeldSignalOrStartReason, HeldSignalReason,
+    HeldKeyedRerunReason, HeldNewRunReason, HeldRerunReason, HeldSignalOrStartReason,
+    HeldSignalReason,
 };
 use crate::outcomes::EncodedWorkflowRunRef;
 use crate::outcomes::*;
@@ -610,7 +611,7 @@ impl<R: HeldRun> Decode<'_, R> {
     pub(crate) async fn rerun_keyed(
         &self,
         applied: AppliedOrRefused,
-    ) -> KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable> {
+    ) -> KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable> {
         match applied {
             AppliedOrRefused::Applied(applied) => {
                 let (id, already_rerun, form) = Self::rerun_of(&applied, true);
@@ -619,7 +620,8 @@ impl<R: HeldRun> Decode<'_, R> {
                     already_rerun,
                 })
             }
-            AppliedOrRefused::Refused(refusal) => match failure_of::<HeldRerunReason>(refusal) {
+            AppliedOrRefused::Refused(refusal) => match failure_of::<HeldKeyedRerunReason>(refusal)
+            {
                 Failure::Reason(reason) => KeyedRerunOutcome::NotRerun(reason),
                 Failure::KeyConflict(existing) => KeyedRerunOutcome::KeyConflict(KeyConflict {
                     run: self.run(existing).await,
@@ -1037,9 +1039,7 @@ mod tests {
         assert!(answer.starts_with("NotRerun("), "{answer}");
     }
 
-    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held send do not list it.
     #[tokio::test]
-    #[should_panic(expected = "the core answered VALUE_ERASED")]
     async fn a_held_send_whose_input_was_erased_is_not_sent() {
         let refusal = AnyRefusal::ValueErased(crate::ValueErased {
             subject: subject(),

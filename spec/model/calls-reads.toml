@@ -290,7 +290,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoChangeYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_change"]
+codes = ["wait_change_after"]
 
 [[call]]
 id = "app.wait_reply"
@@ -325,7 +325,7 @@ targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "run", type = "a run ref" }, { name = "published", type = "PublishedValue[V]" }, { name = "after", type = "ChangeToken" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
 outcomes = ["Seen", "NoNewValueYet", { name = "NotRead", reasons = ["TokenOfAnotherRun", "@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
-codes = ["wait_published"]
+codes = ["wait_published_after"]
 
 [[call]]
 id = "app.wait_output"

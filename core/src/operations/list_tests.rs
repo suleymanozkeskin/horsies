@@ -1,6 +1,6 @@
-//! The operation list against the call names, the bounds and the v9 unions.
+//! The operation list against the call names and the bounds.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::wire::schema::OperationSchema;
@@ -263,110 +263,6 @@ fn the_worst_case_of_every_operation_fits_the_frame_metadata_bound() {
             "{} takes {} bytes of metadata, the frame holds {bound}",
             schema.name,
             schema.max_meta_bytes()
-        );
-    }
-}
-
-fn screaming(class: &str) -> String {
-    let mut out = String::new();
-    for (index, character) in class.chars().enumerate() {
-        if character.is_ascii_uppercase() && index > 0 {
-            out.push('_');
-        }
-        out.push(character.to_ascii_uppercase());
-    }
-    out
-}
-
-fn codes_of_class(class: &str) -> Vec<crate::refusal::RefusalCode> {
-    use crate::catalog::CodeEnum;
-    use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
-    match class {
-        "InvalidCall" => INVALID_CALL_CODES.to_vec(),
-        "DeployError" => DEPLOY_CODES.to_vec(),
-        "TransientError" => TRANSIENT_CODES.to_vec(),
-        domain => {
-            let wanted = screaming(domain);
-            let found: Vec<_> = crate::refusal::RefusalCode::VARIANTS
-                .iter()
-                .copied()
-                .filter(|code| code.wire_value() == wanted)
-                .collect();
-            assert_eq!(found.len(), 1, "{domain} is no domain class");
-            found
-        }
-    }
-}
-
-/// The operations of v10 that have no v9 refusal union: their exact refusal
-/// set is the v10 call profile, not a union of whole v9 classes.
-const OPERATIONS_WITHOUT_EXPECTED_UNION: [&str; 1] = ["InstallOutbox"];
-
-/// The classes of the refusal union of `rust_type` in v9. `Repeat` holds the
-/// fixed part of v9 `repeat` and the refusal `R` of every repeatable call:
-/// the `RepeatOf*` entries.
-fn expected_classes_of(rust_type: &str) -> Vec<&'static str> {
-    use crate::operations::wire::expected_unions::EXPECTED_UNIONS;
-    let held: BTreeMap<&str, &[&str]> = EXPECTED_UNIONS.iter().copied().collect();
-    let own = held
-        .get(rust_type)
-        .unwrap_or_else(|| panic!("{rust_type} has no v9 union"));
-    let mut classes: Vec<&'static str> = own.to_vec();
-    if rust_type == "Repeat" {
-        for (name, repeated) in EXPECTED_UNIONS {
-            if name.starts_with("RepeatOf") {
-                classes.extend(repeated.iter().copied());
-            }
-        }
-    }
-    classes
-}
-
-/// The three classes of v9 whose codes depend on the catalog, not on the call.
-const CLASS_GROUPS: [&str; 3] = ["InvalidCall", "DeployError", "TransientError"];
-
-#[test]
-fn the_refusal_set_of_every_operation_equals_its_expected_union() {
-    use crate::operations::refusal_sets::INVALID_CALL_CODES;
-    for schema in OPERATION_SCHEMAS {
-        if OPERATIONS_WITHOUT_EXPECTED_UNION.contains(&schema.rust_type) {
-            continue;
-        }
-        let classes = expected_classes_of(schema.rust_type);
-        let held: HashSet<_> = schema.refusals.iter().copied().collect();
-        // A domain class is one code: the set holds exactly the codes of the
-        // domain classes of the union.
-        let domain: HashSet<_> = classes
-            .iter()
-            .filter(|class| !CLASS_GROUPS.contains(class))
-            .flat_map(|class| codes_of_class(class))
-            .collect();
-        let groups: HashSet<_> = CLASS_GROUPS
-            .iter()
-            .flat_map(|class| codes_of_class(class))
-            .collect();
-        let held_domain: HashSet<_> = held.difference(&groups).copied().collect();
-        assert_eq!(held_domain, domain, "{}: domain refusals", schema.rust_type);
-        // `DeployError` and `TransientError` are the whole class, or absent.
-        for class in ["DeployError", "TransientError"] {
-            let codes: HashSet<_> = codes_of_class(class).into_iter().collect();
-            let held_class: HashSet<_> = held.intersection(&codes).copied().collect();
-            let expected = match classes.contains(&class) {
-                true => codes,
-                false => HashSet::new(),
-            };
-            assert_eq!(held_class, expected, "{}: {class}", schema.rust_type);
-        }
-        // `InvalidCall` carries its code: the set lists the codes that the
-        // call can answer, so it holds at least one when the union has the
-        // class, and none when it does not.
-        let invalid: HashSet<_> = INVALID_CALL_CODES.iter().copied().collect();
-        let held_invalid = held.intersection(&invalid).count();
-        assert_eq!(
-            held_invalid > 0,
-            classes.contains(&"InvalidCall"),
-            "{}: InvalidCall",
-            schema.rust_type
         );
     }
 }

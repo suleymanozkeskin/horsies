@@ -166,7 +166,6 @@ const BATCH_REFUSALS: &[RefusalCode] = &[
 ];
 
 const BATCH_KEYED_REFUSALS: &[RefusalCode] = &[
-    RefusalCode::BatchItemRefused,
     RefusalCode::BatchItemKeyConflict,
     RefusalCode::BatchItemRunLimitFull,
     RefusalCode::IdRangeClosed,
@@ -625,7 +624,6 @@ impl CoreOperation for CallAnswer {
             RefusalCode::KeyRunEnding,
             RefusalCode::KeyRunEndedInsideWindow,
             RefusalCode::KeyRunEndedKeyKeptForever,
-            RefusalCode::BatchItemRefused,
             RefusalCode::BatchItemKeyConflict,
             RefusalCode::BatchItemRunLimitFull,
             RefusalCode::RerunRefusedSourceCompleted,

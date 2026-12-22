@@ -442,6 +442,8 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         };
         let result = result.map_err(lift_refusal);
         self.end_refused_call(&result);
+        #[cfg(test)]
+        crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
         reply_of(result, family)
     }
 

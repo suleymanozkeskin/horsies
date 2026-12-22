@@ -833,10 +833,7 @@ async fn a_graph_node_reads_the_completed_outcome_of_a_node_with_no_value() {
     );
 }
 
-/// Expected failure: no end profile of a node lists the code of a signal wait that timed out, so the node that takes
-/// the outcome cannot read it and the run fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "reason: EndJoinNotMet(EndJoinNotMet")]
 async fn a_graph_node_reads_the_outcome_of_a_signal_wait_that_timed_out() {
     let database = TestDatabase::create().await;
     let answer: Result<String, TestRuntimeReason> = TestRuntime::run(

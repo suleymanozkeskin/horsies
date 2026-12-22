@@ -55,6 +55,9 @@ def expand(profiles, families, name, seen=()):
     sets = {}
     if "from" in p:
         sets = {k: list(v) for k, v in expand(profiles, families, p["from"], seen + (name,)).items()}
+    # A class that the profile drops from the copied one can come back with its own list.
+    for cls in p.get("drop", []):
+        sets.pop(cls, None)
     for k, v in p.items():
         if k in ("from", "drop"):
             continue
@@ -67,8 +70,6 @@ def expand(profiles, families, name, seen=()):
             sets[k] = []
             for fam in v:
                 sets[k].extend(families[fam]["codes"])
-    for cls in p.get("drop", []):
-        sets.pop(cls, None)
     # keep order, drop repeats
     return {k: list(dict.fromkeys(v)) for k, v in sets.items()}
 

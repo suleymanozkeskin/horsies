@@ -322,6 +322,8 @@ impl ClientCore {
             Err(refusal) => Err(refusal),
         };
         self.faults.end_of_call(O::CALL);
+        #[cfg(test)]
+        crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&result);
         result
     }
 

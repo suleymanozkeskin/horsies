@@ -674,10 +674,10 @@ impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerun<R> {
     type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
-held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun_keyed);
+held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>, rerun_keyed);
 /// A held keyed rerun.
 impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerunKeyed<R> {
-    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
 /// A held signal. `R`: the reply type of the signal.

@@ -127,7 +127,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
             }
         }
     };
-    settle(
+    let answered = settle(
         applied,
         O::CALL,
         subject,
@@ -136,7 +136,10 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
         faults,
         None,
     )
-    .await
+    .await;
+    #[cfg(test)]
+    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
+    answered
 }
 
 /// Starts the watch of what the caller's transaction of `commit` owes at its
