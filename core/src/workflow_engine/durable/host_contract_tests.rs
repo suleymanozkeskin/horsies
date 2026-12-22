@@ -35,7 +35,6 @@ use crate::host::{
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
-use crate::workflow_engine::durable::InvalidDurableCall;
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
 
@@ -718,16 +717,14 @@ async fn an_oversized_carry_quarantines_as_raised_at_the_commit() {
 }
 
 /// `stop_steps` takes 1 to 1,000 members: none and 1,001 are refused before
-/// any step is written.
+/// any step is written, and the refusal quarantines the run.
 #[tokio::test]
 async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
+    assert_eq!(crate::core::defaults::STOP_STEPS_MAXIMUM, 1_000);
     let fx = DurableFixture::new().await;
-    let run = fx.start_parent(b"{}").await;
-    let refusals = Arc::new(Mutex::new(Vec::new()));
-    let body = {
-        let refusals = Arc::clone(&refusals);
-        move |ctx: DurableContextHandle| -> DurableBodyFuture {
-            let refusals = Arc::clone(&refusals);
+    for given in [0, 1_001] {
+        let run = fx.start_parent(b"{}").await;
+        let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
             Box::pin(async move {
                 let handle = DurableHandle {
                     step_seq: 1,
@@ -735,36 +732,30 @@ async fn stop_steps_refuses_no_member_and_more_than_a_thousand() {
                     task_run_id: None,
                     child_workflow_run_id: None,
                 };
-                let none = ctx.stop_steps(Vec::new()).await;
-                let many = ctx.stop_steps(vec![handle; 1_001]).await;
-                *refusals.lock().expect("the refusal lock") = vec![none, many];
+                let _refused = ctx.stop_steps(vec![handle; given]).await;
                 Ok(DurableBodyResult::Completed(b"ok".to_vec()))
             })
-        }
-    };
-    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
-    assert!(matches!(
-        report.outcome,
-        DurableTurnOutcome::Completed { .. }
-    ));
-    for (refusal, given) in refusals
-        .lock()
-        .expect("the refusal lock")
-        .iter()
-        .zip([0, 1_001])
-    {
-        match refusal {
-            Err(DurableBodyError::InvalidCall(cause)) => {
-                assert_eq!(
-                    cause,
-                    &InvalidDurableCall::StopStepsCountOutOfRange { given },
-                );
-            }
-            other => panic!("the call is refused as invalid: {other:?}"),
-        }
+        };
+        let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::WorkflowCodeRaised,
+                    ..
+                }
+            ),
+            "{given} members: {:?}",
+            report.outcome
+        );
+        let detail = fx.quarantine_text(run).await;
+        let refused = format!(
+            "ctx.stop_steps is refused: stop_steps takes 1..=1000 handles, got {given} \
+             (COUNT_OUT_OF_RANGE)"
+        );
+        assert!(detail.contains(&refused), "{detail}");
+        assert!(journal(&fx, run).await.is_empty());
     }
-    assert!(journal(&fx, run).await.is_empty());
-    assert_eq!(crate::core::defaults::STOP_STEPS_MAXIMUM, 1_000);
 }
 
 /// The wire entry runs the same calls as the typed methods: two runs, one

@@ -244,23 +244,31 @@ impl From<crate::broker::core_rows::RowDecodeError> for CommandError {
     }
 }
 
-/// Validates a command at the client boundary. Pure.
-pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
-    let bytes = command.operator_reason.len();
+/// Checks the action and the reason of a command, whoever gives it. Pure.
+pub(crate) fn check_command_arguments(
+    action: WorkflowRunCommandAction,
+    reason: &str,
+) -> Result<(), CommandValidationError> {
+    let bytes = reason.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
         return Err(CommandValidationError::ReasonLength { bytes });
     }
-    match command.action {
+    match action {
         WorkflowRunCommandAction::MoveToVersion { version } if version < 1 => {
-            return Err(CommandValidationError::VersionNotPositive { version });
+            Err(CommandValidationError::VersionNotPositive { version })
         }
         WorkflowRunCommandAction::MoveToVersion { .. }
         | WorkflowRunCommandAction::Pause
         | WorkflowRunCommandAction::Resume
         | WorkflowRunCommandAction::Unblock { .. }
         | WorkflowRunCommandAction::Fail { .. }
-        | WorkflowRunCommandAction::Cancel { .. } => {}
+        | WorkflowRunCommandAction::Cancel { .. } => Ok(()),
     }
+}
+
+/// Validates a command at the client boundary. Pure.
+pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
+    check_command_arguments(command.action, &command.operator_reason)?;
     let needs_client_id = match command.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,

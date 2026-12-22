@@ -54,21 +54,6 @@ impl StepHandleArgument {
     }
 }
 
-/// What the refusal of a call does to the wake-up. The journal has no record
-/// of a refusal, so each replay makes the call again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusalEffect {
-    /// The body sees the refusal and can go on: the cause is in the call, so a
-    /// replay meets the same refusal at the same place.
-    BodyGoesOn,
-    /// The wake-up ends: the value codec did not encode a value, and it can
-    /// encode the value later.
-    CodecRefusalEndsWakeUp,
-    /// The wake-up ends: a deploy can clear the cause (the stored value limit,
-    /// a registered definition, the code of the step).
-    DeployCauseEndsWakeUp,
-}
-
 /// One cause for which a durable context call refuses its argument.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidDurableCall {
@@ -174,44 +159,22 @@ pub enum InvalidDurableCall {
 }
 
 impl InvalidDurableCall {
-    /// What the refusal does to the wake-up. A cause that can clear ends it. A
-    /// body that went on would record later steps, and after the cause cleared,
-    /// a replay would record this call in front of them. Pure.
-    pub const fn effect(&self) -> RefusalEffect {
-        match self {
-            Self::StepInputRefusedByCodec { .. } | Self::ReplyValueRefusedByCodec { .. } => {
-                RefusalEffect::CodecRefusalEndsWakeUp
-            }
-            Self::StepInputTooLarge { .. }
-            | Self::ReplyValueTooLarge { .. }
-            | Self::SignalMemberNotDeclared { .. }
-            | Self::RunLimitKeyMissingAtRun { .. }
-            | Self::DeclaredErrorCodeRefused(_)
-            | Self::EndHookTargetNotQueuedTask { .. }
-            | Self::EndHookTargetKeyedByInputField { .. } => RefusalEffect::DeployCauseEndsWakeUp,
-            // `ctx.published` answers this cause to the body, so it cannot end
-            // the wake-up, although a deploy can declare the value.
-            Self::PublishedValueNotDeclared { .. }
-            // The journal holds a publish over the limit as a failed step.
-            | Self::PublishedValueTooLarge { .. }
-            | Self::SleepNotAboveZero
-            | Self::StopStepsCountOutOfRange { .. }
-            | Self::StepDeadlineNotAfterDueTime { .. }
-            | Self::SignalRefused(_)
-            | Self::EndRequestRefused(_)
-            | Self::CommandRefused(_)
-            | Self::CancelRefused(_)
-            | Self::WaitMemberCountOutOfRange { .. }
-            | Self::WaitAllWithoutMainMember
-            | Self::WaitUntilNotAboveZero
-            | Self::WaitOtherRunsAboveFrontier { .. }
-            | Self::EndHooksAboveMaximum { .. }
-            | Self::EndHookDeadlineRefused { .. }
-            | Self::WireValueRefused { .. }
-            | Self::StepHandleNotInSegment { .. }
-            | Self::WaitOutsideMemberWithoutUntil
-            | Self::WaitAllSignalNotEarly => RefusalEffect::BodyGoesOn,
+    /// Whether the value codec refused a value: it can encode the value later.
+    /// Pure.
+    pub const fn is_codec_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::StepInputRefusedByCodec { .. } | Self::ReplyValueRefusedByCodec { .. }
+        )
+    }
+
+    /// The text of the cause, which ends with its code. Pure.
+    pub fn text_with_code(&self) -> String {
+        if matches!(self, Self::WireValueRefused { .. }) {
+            // The text of a refused wire value ends with the code already.
+            return self.to_string();
         }
+        format!("{self} ({})", self.coded_argument().code.as_str())
     }
 
     /// The code and the argument of the cause. Pure.

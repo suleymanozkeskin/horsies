@@ -60,10 +60,11 @@ use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
 };
 use crate::workflow_engine::signals::{
-    apply_signal_locked_in_tx, classify_found_signal, prepare_signal, request_end_locked_in_tx,
-    EndRequestAnswer, EndRequestCommand, EndRequestError, EndRequestIssuer, EndRequestOutcome,
-    EndRequestRefusal, RunLockMode, SentSignalRef, SignalApplyOutcome, SignalRefusal,
-    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
+    apply_signal_locked_in_tx, check_end_request_arguments, classify_found_signal, prepare_signal,
+    request_end_locked_in_tx, EndRequestAnswer, EndRequestCommand, EndRequestError,
+    EndRequestIssuer, EndRequestOutcome, EndRequestRefusal, RunLockMode, SentSignalRef,
+    SignalApplyOutcome, SignalArguments, SignalRefusal, SignalSendAnswer, SignalSendError,
+    SignalSendRequest, SignalSender,
 };
 
 mod command;
@@ -275,6 +276,7 @@ enum RecordedRefusalCode {
     RunDroppedByRetention,
     RunOfAnotherDefinition,
     ValueNotPublished,
+    ValueNotDeclared,
 }
 
 impl RecordedRefusalCode {
@@ -297,6 +299,7 @@ impl RecordedRefusalCode {
             Self::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
             Self::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
             Self::ValueNotPublished => "VALUE_NOT_PUBLISHED",
+            Self::ValueNotDeclared => "PUBLISHED_VALUE_NOT_DECLARED",
         }
     }
 }
@@ -698,10 +701,22 @@ impl DurableContext {
 
     /// Sends a signal to a target whose retention class may be `not_known`.
     /// Checks replay before locating the target.
+    ///
+    /// Errors: [`InvalidDurableCall::SignalRefused`] for an argument that the
+    /// signal rules refuse; the call takes no step number then, so each replay
+    /// gives the same answer.
     pub async fn signal_at_target(
         &mut self,
         request: SignalTargetRequest,
     ) -> Result<RecordedSignal, DurableBodyError> {
+        SignalArguments {
+            name: &request.signal_name,
+            match_key: &request.match_key,
+            dedup: &request.dedup,
+            request_id: request.request_id,
+        }
+        .check()
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
         let target = request.target;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
@@ -1243,12 +1258,19 @@ impl DurableContext {
 
     /// Requests the end of a workflow run whose retention class may be `not_known`.
     /// Checks replay before locating the target.
+    ///
+    /// Errors: [`InvalidDurableCall::EndRequestRefused`] for a window or a
+    /// reason outside its bounds; the call takes no step number then, so each
+    /// replay gives the same answer.
     pub async fn request_end_at_target(
         &mut self,
         target: WorkflowRunTarget,
         window: Duration,
         reason: &str,
     ) -> Result<RecordedEndRequest, DurableBodyError> {
+        check_end_request_arguments(window, reason).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
+        })?;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
         let mut digest_input = window.as_micros().to_be_bytes().to_vec();
@@ -1320,9 +1342,6 @@ impl DurableContext {
                         step_seq,
                     },
                 };
-                crate::workflow_engine::signals::validate_end_request(&command).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
-                })?;
                 let outcome = request_end_locked_in_tx(
                     tx,
                     self.log,

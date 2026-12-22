@@ -1318,6 +1318,22 @@ impl DurableContext {
         &self.registry_cache
     }
 
+    /// The last step number that the cursor gave, when nothing holds it: no
+    /// step row of the journal, no refusal of `new_segment` that waits for its
+    /// record, and no recorded value that waits for its end. `None`: the
+    /// journal has no hole at its end. Pure.
+    pub(crate) fn step_without_record(&self) -> Option<i32> {
+        let last = self.cursor.next_seq() - 1;
+        let held = last == self.cursor.segment_first_seq()
+            || self.cursor.step(last).is_some()
+            || self.pending_record == Some(last)
+            || self
+                .staged_segment_refusals
+                .iter()
+                .any(|refusal| refusal.step_seq == last);
+        (!held).then_some(last)
+    }
+
     /// The scope of the body that uses this context.
     pub(crate) fn body_work(&self) -> Arc<WakeUpBodyScope> {
         Arc::clone(&self.work)

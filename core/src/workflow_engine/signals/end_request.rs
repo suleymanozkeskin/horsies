@@ -286,20 +286,28 @@ pub(crate) fn decode_end_request_payload(plain: &[u8]) -> Result<EndRequested, S
     })
 }
 
-/// Validates an end request command. Pure.
-pub fn validate_end_request(command: &EndRequestCommand) -> Result<(), EndRequestValidationError> {
-    if command.window.is_zero() {
+/// Checks the window and the reason of an end request, whoever requests it.
+/// Pure.
+pub(crate) fn check_end_request_arguments(
+    window: Duration,
+    reason: &str,
+) -> Result<(), EndRequestValidationError> {
+    if window.is_zero() {
         return Err(EndRequestValidationError::WindowNotPositive);
     }
-    if chrono::Duration::from_std(command.window).is_err() {
-        return Err(EndRequestValidationError::WindowNotRepresentable {
-            window: command.window,
-        });
+    if chrono::Duration::from_std(window).is_err() {
+        return Err(EndRequestValidationError::WindowNotRepresentable { window });
     }
-    let bytes = command.operator_reason.len();
-    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
-        return Err(EndRequestValidationError::ReasonLength { bytes });
+    let bytes = reason.len();
+    match (1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        true => Ok(()),
+        false => Err(EndRequestValidationError::ReasonLength { bytes }),
     }
+}
+
+/// Validates an end request command. Pure.
+pub fn validate_end_request(command: &EndRequestCommand) -> Result<(), EndRequestValidationError> {
+    check_end_request_arguments(command.window, &command.operator_reason)?;
     let needs_client_id = match command.issuer {
         EndRequestIssuer::Operator | EndRequestIssuer::TaskRun { .. } => true,
         EndRequestIssuer::DurableRun { .. } => false,
