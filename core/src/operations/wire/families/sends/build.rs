@@ -386,7 +386,6 @@ pub(crate) async fn task_rerun(
     );
     rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
     rerun.once = request.key.map(|key| key.0);
-    rerun.declared_run_limit = source.run_limit;
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun, source.task_name).map_err(BuildFailure::Refused)
 }

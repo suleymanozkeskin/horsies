@@ -162,7 +162,7 @@ pub async fn cancel_then_rerun(
 ```
 
 - `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
-- `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun keeps the run limit of its definition. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
+- `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 - Workflow commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
 ## Quarantine

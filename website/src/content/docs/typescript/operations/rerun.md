@@ -7,7 +7,7 @@ tags: [typescript, rerun, rerunKeyed, repeat, origin, caller transaction]
 
 # Rerun
 
-`app.rerun(source, { reason })` makes a new run from the input of a run that failed, was cancelled or passed its deadline. The new run has the origin `RERUN_OF` and keeps the run limit of its source. The source run is not changed.
+`app.rerun(source, { reason })` makes a new run from the input of a run that failed, was cancelled or passed its deadline. The new run has the origin `RERUN_OF`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. The source run is not changed.
 
 ## A Rerun
 

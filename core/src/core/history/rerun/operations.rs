@@ -31,6 +31,7 @@ use crate::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
+use super::definition::read_rerun_definition_in;
 use super::steps::{
     prepare_task_rerun_from_source, rerun_retention, validate_operator_reason,
     PrepareTaskRerunOutcome, PreparedTaskRerun, RerunRetention, RerunSourceSnapshot,
@@ -127,15 +128,17 @@ pub(crate) async fn read_rerun_source_on_pool(
     source
 }
 
-/// Loads the source task run and (when `request.input_override` is `None`) its
-/// decoded stored input in the open transaction `tx`, using leaf-named by-id
-/// reads. The input is decoded under the context of the source's stored input
-/// (a scheduled source under its schedule's synthetic root), with the root of
+/// Loads the source task run, its decoded stored input (when
+/// `request.input_override` is `None`) and what its task registers now, in the
+/// open transaction `tx`; the run and its input with leaf-named by-id reads. The
+/// input is decoded under the context of the source's stored input (a scheduled
+/// source under its schedule's synthetic root), with the root of
 /// `request.source_codec_root_override` when the caller names one. Reads only,
 /// and does not end `tx`.
 ///
 /// Errors: a failed statement (`tx` is then aborted), a stored row outside its
-/// contract, a value that the codec cannot read.
+/// contract, a value that the codec cannot read, and the refusals of
+/// [`read_rerun_definition_in`] for a source that a rerun can be made of.
 pub(crate) async fn read_rerun_source_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -169,6 +172,11 @@ pub(crate) async fn read_rerun_source_in(
                 state_code: live.state_code,
             });
         }
+        TaskRunLifecycleState::Ended(end) if end.outcome == RunEndKind::Completed => {
+            return Ok(RerunSourceSnapshot::Completed {
+                source_task_run_id: detail.run.task_run_id,
+            });
+        }
         TaskRunLifecycleState::Ended(end) => end,
     };
 
@@ -193,10 +201,12 @@ pub(crate) async fn read_rerun_source_in(
         }
     };
 
+    let definition = read_rerun_definition_in(tx, log, &detail.run, request, deadline).await?;
     Ok(RerunSourceSnapshot::Ended {
         run: Box::new(detail.run),
         end,
         decoded_input,
+        definition: Box::new(definition),
     })
 }
 

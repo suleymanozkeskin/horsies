@@ -425,11 +425,9 @@ async fn a_repeated_task_rerun_that_meets_the_late_commit_of_its_first_copy_answ
     keyed.once = Some(SendOnce::new("rerun", 3_600).expect("a key"));
     assert_repeat_finds_task_rerun(&fx, &keyed).await;
 
-    let refusing = DeclaredRunLimitBinding::whole("refuse_whole");
     let mut item = TaskSendItem::new("refuse_whole_task", fx.period_14d_class, b"{}".to_vec());
-    item.declared_run_limit = Some(refusing.clone());
-    let mut limited = rerun_of(&fx, failed_run_of(&fx, &item).await);
-    limited.declared_run_limit = Some(refusing);
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
+    let limited = rerun_of(&fx, failed_run_of(&fx, &item).await);
     assert_repeat_finds_task_rerun(&fx, &limited).await;
 }
 

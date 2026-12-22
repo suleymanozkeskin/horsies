@@ -752,6 +752,46 @@ async fn a_rerun_keeps_the_retention_class_of_its_source() {
     assert_eq!(class_of(source).await, fixture.period_14d_class);
 }
 
+/// A deploy moved the task to another queue and gave it a retry policy and a
+/// run limit. The rerun of a run from before the deploy is a run of the task as
+/// it is now: a worker serves its queue, and its run limit is no refusal.
+#[tokio::test]
+async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_that_the_task_has_now()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let _deployed = sql::query(
+        "UPDATE horsies.horsies_task_names t \
+         SET queue_id = q.queue_id, options_id = o.options_id, \
+             run_limit_id = l.run_limit_id, run_limit_scope = l.scope \
+         FROM horsies.horsies_queues q, horsies.horsies_task_names o, \
+              horsies.horsies_run_limits l \
+         WHERE t.name = 'plain_task' AND q.name = 'capped' AND o.name = $1 \
+           AND l.name = 'wait_whole'",
+    )
+    .bind(RETRYING_TASK)
+    .execute(&fixture.pool)
+    .await
+    .expect("deploy");
+    let (answer, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    assert_eq!(answer["kind"], "enqueued", "{answer}");
+    let run = run_of(&answer);
+    assert_eq!(priority_and_attempts_of(&fixture, run).await, (30, 3));
+    let (queue, limit): (String, String) = sql::query_as(
+        "SELECT q.name, l.name FROM horsies.horsies_task_runs r \
+         JOIN horsies.horsies_claim_routes c ON c.route_id = r.route_id \
+         JOIN horsies.horsies_queues q ON q.queue_id = c.queue_id \
+         JOIN horsies.horsies_run_limits l ON l.run_limit_id = r.run_limit_id \
+         WHERE r.id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the queue and the run limit of the rerun");
+    assert_eq!((queue.as_str(), limit.as_str()), ("capped", "wait_whole"));
+}
+
 #[tokio::test]
 async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_still_commit() {
     let fixture = TaskSendFixture::new().await;

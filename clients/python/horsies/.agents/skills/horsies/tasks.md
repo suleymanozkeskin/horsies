@@ -355,7 +355,7 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 
 - `CancelScope.STOP_IF_RUNNING` stops a running attempt (it gets a stop request). `CancelScope.ONLY_IF_NOT_RUNNING` cancels only a waiting run.
 - `app.rerun(run, reason=...)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin` `RerunOf`.
-  `rerun_keyed` takes a `Once`. A rerun keeps the run limit of its definition.
+  `rerun_keyed` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions

@@ -207,7 +207,6 @@ fn task_rerun_request(command: Option<Uuid>, new_run: Option<Uuid>) -> TaskRerun
         due: TaskSendDue::Immediate,
         deadline: None,
         once: None,
-        declared_run_limit: None,
         trace: None,
         sent_at: None,
     }
