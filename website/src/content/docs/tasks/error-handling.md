@@ -275,7 +275,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 ## Stop Requests
 
-A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout of a shared task passes, or the worker drains. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
+A stop request reaches a running attempt when an operator cancels the run, a workflow run ends, the timeout of a shared task passes, or the worker drains. The attempt of an inline step gets one at its own timeout only. `attempt.stop_request()` gives `StopRequested` or `NoStopRequest`. A body that sees a request returns the `StopRequested` value. The result depends on the cause:
 
 - A cancel ends the run as cancelled with the cause of the request.
 - `WORKER_DRAINING` releases the attempt. It is no failure and starts no retry. Another worker claims the run.
