@@ -7,6 +7,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
+use crate::catalog::ChildProcessExitKind;
+use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
@@ -234,11 +236,9 @@ pub enum CancelledEnd {
     /// child reported the end: the hard stop after the cancel grace of an
     /// isolated run, the deadline, the drain deadline, a frame out of turn,
     /// a slot defect, or the kill of a shared child that no run in it had
-    /// time left for.
+    /// time left for. A child that was lost with no kill of its slot makes the
+    /// run an occupant of its exit ([`AttemptEnd::LostWithChild`]).
     ChildKilled,
-    /// The child was lost after the worker sent the cancel and before it
-    /// reported the end.
-    ChildLost,
 }
 
 impl CancelledEnd {
@@ -300,12 +300,14 @@ pub enum AttemptEnd {
         cancel: TimeoutCancel,
         seen: TimeoutSeen,
     },
-    /// The child exited, with its exit seen, while the run was in it with
-    /// no end of its own: the run ends with the child's exit, which the
-    /// worker settles once for every occupant of the child.
+    /// The child exited while the run was in it with no end of its own: the
+    /// run ends with the child's exit, which the worker settles once for
+    /// every occupant of the child. The exit was seen, or it was not seen
+    /// until the seat lease of the child ended ([`super::SeatLeaseBound`]).
     LostWithChild(ChildExitShare),
-    /// The child was killed and its exit was not seen. Nothing is written:
-    /// stale recovery or the claim lease decides the row.
+    /// The worker stops while the exit of the killed child is not seen: the
+    /// child may still run the task. Nothing is written: a reaper ends the
+    /// attempt after the worker is declared dead.
     EndUnknown { pid: ProcessId },
     /// The body returned at a worker drain: it saw the stop request of the
     /// drain and left its attempt unfinished. The worker releases the begun
@@ -339,6 +341,23 @@ pub enum TimeoutSeen {
     /// The worker killed the child at the deadline: the child sent no
     /// result frame for the run, and its attempt span never ended.
     AtKill,
+    /// As [`TimeoutSeen::AtKill`], and the exit of the child was not seen
+    /// until its seat lease ended.
+    AtKillExitNotSeen,
+}
+
+impl TimeoutSeen {
+    /// The exit of the child that the end of the attempt stores beside its
+    /// timeout: an exit that was not seen. Pure.
+    pub const fn stored_exit(self) -> Option<ExitFacts> {
+        match self {
+            Self::ReportedByChild { .. } | Self::AtKill => None,
+            Self::AtKillExitNotSeen => Some(ExitFacts {
+                kind: ChildProcessExitKind::NotSeen,
+                value: None,
+            }),
+        }
+    }
 }
 
 /// The start of the loss text of a child lost with its exit seen: the error
@@ -432,7 +451,8 @@ pub enum Settlement {
     Written(WrittenEnd),
     /// The statement found the row not held by this claim and wrote nothing.
     NotHeld,
-    /// Nothing was written: stale recovery or the lease decides the row.
+    /// Nothing was written: the worker stops, and a reaper ends the attempt
+    /// after the worker is declared dead.
     LeftToRecovery,
     /// A stop request (a cancel, an ending, stop steps) reached the task
     /// while it ran, and its body stopped: the worker wrote the end, and the

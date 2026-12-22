@@ -35,8 +35,8 @@ use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 // ---------------------------------------------------------------------------
 
 /// After the kill at a deadline, the slot waits at most as long as the
-/// worker parent waits for the exit of a killed child (`slots/isolated.rs`,
-/// `end_after_kill`): one value, `CHILD_KILL_WAIT_MICROS`.
+/// worker parent waits for the exit of a killed child
+/// ([`super::booting::lost_after_kill`]): one value, `CHILD_KILL_WAIT_MICROS`.
 #[test]
 fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
     assert_eq!(

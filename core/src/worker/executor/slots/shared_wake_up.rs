@@ -18,7 +18,8 @@
 //!   once to each running wake-up.
 //! - A child exit ends every wake-up of it through the one child exit
 //!   path: each is an occupant of the one report of the exit, beside the
-//!   task runs; a kill whose exit is not seen leaves its end unknown.
+//!   task runs, also when the exit is seen late or not at all
+//!   ([`super::unseen_exit`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -65,7 +66,8 @@ pub(super) struct SeatWakeUp {
     key: WakeUpFenceKey,
     dispatch: DispatchNumber,
     answer: WakeUpAnswer,
-    /// The entry of the registry of held wake-ups, until a kill is sent.
+    /// The entry of the registry of held wake-ups, until a kill is sent or
+    /// the child is lost.
     held: Option<HeldWakeUp>,
     /// When its time limit passes, from the send of its frame.
     time_limit_at: Instant,
@@ -392,7 +394,8 @@ impl SeatWakeUps {
         Ok(())
     }
 
-    /// At a kill of the child: the held entries end (no lease, no signal).
+    /// At a kill or a loss of the child: the held entries end (no lease, no
+    /// signal).
     pub(super) fn end_holds(&mut self) {
         for wake_up in &mut self.wake_ups {
             drop(wake_up.held.take());
@@ -423,60 +426,21 @@ pub(super) fn finish_with_exit(wake_ups: Vec<SeatWakeUp>, report: &Arc<ChildExit
     }
 }
 
-/// Answers each wake-up of `wake_ups`, whose child was killed and whose
-/// exit was not seen, with an unknown end: the child may still run it.
-pub(super) fn finish_unknown(wake_ups: Vec<SeatWakeUp>, pid: ProcessId) {
-    for wake_up in wake_ups {
-        wake_up.finish(WakeUpEnd::EndUnknown { pid });
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::scripted::wake_up_frame;
     use super::*;
-    use crate::broker::registries::WorkflowForm;
-    use crate::catalog::{SeatEndCode, WorkflowRunState};
+    use crate::catalog::SeatEndCode;
+    use crate::worker::cancel_router::SeatLease;
     use crate::worker::executor::protocol::WakeUpPhase;
     use tokio::sync::oneshot;
 
     struct NoChild;
 
     impl HeldChildControl for NoChild {
-        fn update_seat_lease(&self, _lease: Option<Duration>) {}
+        fn update_seat_lease(&self, _lease: SeatLease) {}
         fn kill_for_self_stop(&self) -> bool {
             false
-        }
-    }
-
-    fn frame(run: u128) -> WakeUpFrame {
-        WakeUpFrame {
-            workflow_run_id: Uuid::from_u128(run),
-            retention_class_id: 2,
-            workflow_version_id: 11,
-            pending_version_id: None,
-            workflow_name: "app.flows.order".to_owned(),
-            workflow_version: 1,
-            form: WorkflowForm::DurableFunction,
-            max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
-            run_state: WorkflowRunState::Active,
-            wake_up_placement: 1,
-            wake_up_crash_count: 0,
-            wake_up_suspect_count: 0,
-            deadline: None,
-            end_window_ends_at: None,
-            had_older_running_defect: false,
-            worker_id: 5,
-            claim_generation: 3,
-            began_at: chrono::Utc::now(),
-            wake_up_time_limit_micros: 30_000_000,
-            wake_up_time_slice_micros: 10_000_000,
-            wake_up_linger_micros: 2_000_000,
-            cancel_grace_micros: 1_000_000,
-            wake_up_crash_limit: 3,
-            trace: crate::events::RunTrace::NoCarrier,
-            run_trace_id: Uuid::from_u128(0x33),
-            run_span_id: 11,
-            wake_up_span_id: 12,
         }
     }
 
@@ -484,7 +448,7 @@ mod tests {
         let (sender, receiver) = oneshot::channel();
         let queued = QueuedSeatWakeUp {
             dispatch: DispatchNumber::new(dispatch).expect("a dispatch number"),
-            frame: frame(run),
+            frame: wake_up_frame(run),
             answer: WakeUpAnswer::new(sender),
         };
         (queued, receiver)

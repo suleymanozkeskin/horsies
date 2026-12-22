@@ -21,6 +21,9 @@
 //!   does not blame immediately (`SeatEndCode::LostInReusedChildProcess`,
 //!   `ended_how = 16`); its next retry runs alone in a fresh isolated child
 //!   (`occupants_done == 0`) to confirm guilt or clear probation.
+//! - An occupant that died beside stuck occupants was not alone: in a fresh
+//!   child it is a suspect (`ended_how = 11`), in a reused child it is
+//!   confirmed as above (`ended_how = 16`). It is never blamed.
 
 use std::collections::BTreeMap;
 
@@ -278,6 +281,8 @@ pub fn classify_child_exit(
 /// wake-ups at once, and the rules count the occupants of both kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitScope {
+    /// The occupants of the exit, of both kinds.
+    pub occupants: usize,
     /// The occupants of the exit that were not stuck, of both kinds.
     pub non_stuck: usize,
     /// Whether the culprit that a blocked event loop names is an occupant
@@ -323,8 +328,21 @@ impl ExitScope {
             | ChildExitTrigger::DrainingKill { .. } => false,
         };
         Self {
+            occupants: attempts.len().saturating_add(wake_ups.len()),
             non_stuck,
             culprit_in_exit,
+        }
+    }
+
+    /// The seat end of the one occupant that was not stuck when a child died
+    /// with no named culprit, after `occupants_done` earlier occupants. Only
+    /// the occupant that was alone in a fresh child is a certain culprit
+    /// ([`SeatEndCode::CrashedAloneInFreshChildProcess`], blamed). Pure.
+    const fn end_of_lone_non_stuck(self, occupants_done: u64) -> SeatEndCode {
+        match (occupants_done, self.occupants) {
+            (0, 0 | 1) => SeatEndCode::CrashedAloneInFreshChildProcess,
+            (0, 2..) => SeatEndCode::LostWithSharedChildProcess,
+            (1.., _) => SeatEndCode::LostInReusedChildProcess,
         }
     }
 }
@@ -524,28 +542,16 @@ fn classify_unexplained_death(
         return ChildExitClassification { verdicts, incident };
     }
 
-    // 0 or 1 non-stuck occupant (isolated child or lone non-stuck occupant in shared child):
-    // - Fresh child (occupants_done == 0): certain culprit -> blamed (code 8).
-    // - Reused child (occupants_done >= 1): not blamed -> fresh confirmation (code 16).
+    // 0 or 1 non-stuck occupant: an isolated child, or a shared child whose
+    // other occupants, if any, were stuck.
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
     let verdicts = occupants
         .iter()
         .map(|occ| {
             if occ.is_stuck {
                 make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
-            } else if occupants_done == 0 {
-                make_verdict(
-                    occ,
-                    SeatEndCode::CrashedAloneInFreshChildProcess,
-                    exit_facts,
-                    true,
-                )
             } else {
-                make_verdict(
-                    occ,
-                    SeatEndCode::LostInReusedChildProcess,
-                    exit_facts,
-                    false,
-                )
+                make_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
             }
         })
         .collect();
@@ -1037,25 +1043,14 @@ fn classify_unexplained_wake_up_death(
         return WakeUpExitClassification { verdicts, incident };
     }
 
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
     let verdicts = occupants
         .iter()
         .map(|occ| {
             if occ.is_stuck {
                 make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
-            } else if occupants_done == 0 {
-                make_wake_up_verdict(
-                    occ,
-                    SeatEndCode::CrashedAloneInFreshChildProcess,
-                    exit_facts,
-                    true,
-                )
             } else {
-                make_wake_up_verdict(
-                    occ,
-                    SeatEndCode::LostInReusedChildProcess,
-                    exit_facts,
-                    false,
-                )
+                make_wake_up_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
             }
         })
         .collect();
@@ -1250,6 +1245,64 @@ mod tests {
             SeatEndCode::KilledAsNeighbourOfBlockedLoop
         );
         assert_eq!(mixed.incident, None);
+    }
+
+    /// An occupant that ran beside a stuck occupant was not alone when their
+    /// fresh shared child died: it is a suspect, never blamed for the death,
+    /// whatever the kind of the two occupants. The stuck one keeps its own
+    /// verdict. One suspect owes no incident.
+    #[test]
+    fn a_neighbour_of_a_stuck_occupant_is_not_blamed_for_the_death_of_a_fresh_child() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let death = ChildExitTrigger::UnexpectedDeath {
+            exit_facts: sigkill,
+        };
+        let mode = ExecutionMode::SharedThread;
+        let stuck = ChildOccupantFacts {
+            is_stuck: true,
+            ..sample_occ(1, 10, "stuck", 0)
+        };
+        let stuck_wake_up = WakeUpOccupantFacts {
+            is_stuck: true,
+            ..sample_wake_up(1)
+        };
+
+        let attempts = classify_child_exit(
+            mode,
+            0,
+            death,
+            &[stuck.clone(), sample_occ(2, 20, "next", 0)],
+        );
+        assert_eq!(attempts.verdicts[0].seat_end, SeatEndCode::StuckChildKilled);
+        assert_eq!(
+            attempts.verdicts[1].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the attempt beside the stuck attempt was not alone"
+        );
+        assert!(!attempts.verdicts[1].blamed);
+        assert_eq!(attempts.incident, None);
+
+        let beside_a_wake_up = classify_child_exit_with_wake_ups(
+            mode,
+            0,
+            death,
+            &[sample_occ(2, 20, "next", 0)],
+            &[stuck_wake_up],
+        );
+        assert_eq!(
+            beside_a_wake_up.attempts[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the attempt beside the stuck wake-up was not alone"
+        );
+        let beside_an_attempt =
+            classify_child_exit_with_wake_ups(mode, 0, death, &[stuck], &[sample_wake_up(2)]);
+        assert_eq!(
+            beside_an_attempt.wake_ups[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the wake-up beside the stuck attempt was not alone"
+        );
+        assert!(!beside_an_attempt.wake_ups[0].blamed);
+        assert_eq!(beside_an_attempt.incident, None);
     }
 
     #[test]

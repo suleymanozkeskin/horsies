@@ -153,7 +153,7 @@ FROM A WORKFLOW
 | `isolated` | A group of isolated child processes. |
 | `workflows` | The policy for workflow wake-ups. Required when the definitions hold a graph or a durable function. |
 | `prefetchBuffer` | Attempts claimed ahead of free seats. Absent: no prefetch. Not allowed with a `clusterCap`. |
-| `childProcessStart` | `{ run, maxDuration }`. `run` runs once in each new child process before any work. A `run` that rejects, or that runs longer than `maxDuration`, fails the child start (`CHILD_START_HOOK_FAILED`). |
+| `childProcessStart` | `{ run, maxDuration }`. `run` runs once in each new child process before any work. A `run` that rejects, or that runs longer than `maxDuration`, fails the child start (`CHILD_START_HOOK_FAILED`): the worker refuses to start, and a running worker stops. |
 | `cluster` | The cluster settings. See [App Config](/horsies/typescript/configuration/app-config/#cluster-settings). |
 | `claimLease` | How long a claimed attempt belongs to this worker before recovery (1 second to 1 hour, default 60 seconds). |
 | `beatInterval` | How often the worker sends a heartbeat (1 second to 2 minutes, default 30 seconds). |
@@ -240,7 +240,7 @@ horsies worker app.ts
 | 0 | The worker stopped on a signal or a drain request (`STOPPED`). |
 | 1 | The worker was refused for its settings (`CONFIG_INVALID`). |
 | 2 | No `app` export, or `WORKER_CONFIG_MISSING`. |
-| 3 | A deployment problem (a `DeployError`), for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). The refusal text goes to standard error. |
+| 3 | A deployment problem (a `DeployError`), for example a missing database, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). The refusal text goes to standard error. |
 | 4 | The database could not be reached (`DATABASE_UNREACHABLE`). |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |

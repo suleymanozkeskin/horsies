@@ -15,8 +15,10 @@
 //!   ([`settle_wake_up_exit_share`]), and a wake-up kept for its fresh
 //!   confirmation goes to the confirmations of the worker; a wake-up that
 //!   never reached a child (the stop of the pools) is released unhosted,
-//!   due again at once for any worker ([`UnhostedWakeUps`]); a wake-up whose
-//!   child was killed and whose exit was not seen is left to the reaper.
+//!   due again at once for any worker and with no wake-up record
+//!   ([`UnhostedWakeUps`]); a wake-up whose child was killed ends once the
+//!   exit is seen, or at the seat lease bound, and only a worker that stops
+//!   before that leaves it to the reaper.
 
 #![deny(
     clippy::too_many_lines,
@@ -246,10 +248,13 @@ pub(super) async fn settle_end(
             tracing::error!(
                 workflow_run_id = %wake_up.workflow_run_id,
                 pid = pid.get(),
-                "the child of the wake-up was killed and its exit was not seen; it may still run \
-                 the wake-up, so nothing is written, and the reaper releases its entry once the \
-                 worker is declared dead"
+                "the worker stops while the exit of the killed child of the wake-up is not seen; \
+                 the child may still run the wake-up, so nothing is written, and the reaper \
+                 releases its entry once the worker is declared dead"
             );
+            dispatch
+                .coordinator
+                .note_wake_up_may_still_run(wake_up.workflow_run_id);
             AfterWakeUp::Settled
         }
         WakeUpEnd::NotBegun => panic!(

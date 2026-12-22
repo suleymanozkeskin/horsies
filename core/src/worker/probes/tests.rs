@@ -24,6 +24,7 @@ fn booting_board() -> Arc<PoolBoard> {
 fn serving_phase() -> SlotPhase {
     SlotPhase::Serving {
         pid: ProcessId::new(4242).expect("4242 is a process id"),
+        runs: 0,
     }
 }
 

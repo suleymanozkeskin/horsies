@@ -56,7 +56,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
 | 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. `worker refused (<CODE>): <detail>` or the reason is on stderr. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, or a stored schema that serves only newer builds at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |

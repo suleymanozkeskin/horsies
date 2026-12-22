@@ -121,6 +121,7 @@ pub(super) async fn write_first_snapshot(
     let board = BoardFacts {
         seats: declared_seats_of(profile),
         seats_down: ClassCounts::default(),
+        slots_down: ClassCounts::default(),
         children: Vec::new(),
     };
     let held = HeldWork {
@@ -385,7 +386,8 @@ impl SnapshotLoop {
 
     /// The snapshot gauges with the values of the row.
     fn record_gauges(&self, board: &BoardFacts, held: HeldWork, resources: ResourceMetrics) {
-        self.telemetry.slots_read(board.seats, board.seats_down);
+        self.telemetry
+            .slots_read(board.seats_in_service(), board.slots_down);
         self.telemetry
             .held_rows_read(crate::telemetry::worker::SeatsInUse::Counted(held.attempts));
         self.telemetry
@@ -454,6 +456,11 @@ mod tests {
                 shared_thread: 0,
             },
             seats_down: ClassCounts {
+                isolated: 1,
+                shared_async: 0,
+                shared_thread: 0,
+            },
+            slots_down: ClassCounts {
                 isolated: 1,
                 shared_async: 0,
                 shared_thread: 0,

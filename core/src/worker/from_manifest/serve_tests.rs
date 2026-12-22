@@ -181,6 +181,9 @@ impl RunningWorker {
             WorkerRunEnd::SchemaStopped { stop, .. } => {
                 panic!("the schema stopped the worker: {stop}")
             }
+            WorkerRunEnd::ChildrenFailed { failure, .. } => {
+                panic!("the children of the worker failed: {failure}")
+            }
         }
     }
 }

@@ -115,6 +115,17 @@ static CALL_RELEASE_UNREACHED_CONFIRMATION: TypedStatement = TypedStatement::new
     ],
 );
 
+static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
+    "wake_up_call_release_unreached_wake_up",
+    "SELECT horsies.horsies_release_unreached_wake_up($1, $2, $3, $4) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
     "wake_up_call_keep_for_fresh_confirmation",
     "SELECT keep_status, new_claim_generation \
@@ -1032,19 +1043,69 @@ pub async fn release_unreached_confirmation(
     worker_id: i32,
     claim_generation: i64,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let claim = UnreachedClaim {
+        workflow_run_id,
+        retention_class_id,
+        worker_id,
+        claim_generation,
+    };
+    release_with_no_record(pool, log, &CALL_RELEASE_UNREACHED_CONFIRMATION, &claim).await
+}
+
+/// Releases the begun wake-up `claim_generation` of `workflow_run_id`, which
+/// no child process took, with no wake-up record
+/// (`horsies_release_unreached_wake_up`): none of its code ran. The begun
+/// generation of the run goes back to the generation of its last record, or
+/// to none, so no read shows that it began; the entry waits again on its
+/// route, due at once, with its permits returned.
+///
+/// Outcomes and errors: as [`release_unreached_confirmation`].
+pub async fn release_unreached_wake_up(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    worker_id: i32,
+    claim_generation: i64,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let claim = UnreachedClaim {
+        workflow_run_id,
+        retention_class_id,
+        worker_id,
+        claim_generation,
+    };
+    release_with_no_record(pool, log, &CALL_RELEASE_UNREACHED_WAKE_UP, &claim).await
+}
+
+/// The claim of a wake-up that no child process took.
+struct UnreachedClaim {
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    worker_id: i32,
+    claim_generation: i64,
+}
+
+/// Calls `statement`, a release of `claim` that writes no wake-up record, in
+/// a transaction of its own, and reads its status.
+async fn release_with_no_record(
+    pool: &CorePool,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    claim: &UnreachedClaim,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &CALL_RELEASE_UNREACHED_CONFIRMATION, deadline).await?;
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let stmt = CALL_RELEASE_UNREACHED_CONFIRMATION
+    let stmt = statement
         .bind()
-        .value(&workflow_run_id)
-        .value(&retention_class_id)
-        .value(&worker_id)
-        .value(&claim_generation)
+        .value(&claim.workflow_run_id)
+        .value(&claim.retention_class_id)
+        .value(&claim.worker_id)
+        .value(&claim.claim_generation)
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
-    let row = one_row(rows, &CALL_RELEASE_UNREACHED_CONFIRMATION)?;
-    let status: String = column(&row, &CALL_RELEASE_UNREACHED_CONFIRMATION, "status")?;
+    let row = one_row(rows, statement)?;
+    let status: String = column(&row, statement, "status")?;
     tx.commit(deadline).await?;
     match status.as_str() {
         "RELEASED" => Ok(WakeUpReleaseOutcome::Released),
@@ -1053,8 +1114,8 @@ pub async fn release_unreached_confirmation(
         "WAKE_UP_ABSENT" => Ok(WakeUpReleaseOutcome::WakeUpAbsent),
         "RUN_ABSENT" => Ok(WakeUpReleaseOutcome::RunAbsent),
         other => Err(RowDecodeError::Shape {
-            statement: CALL_RELEASE_UNREACHED_CONFIRMATION.name(),
-            reason: format!("unknown horsies_release_unreached_confirmation status {other:?}"),
+            statement: statement.name(),
+            reason: format!("unknown status {other:?} of a release with no record"),
         }
         .into()),
     }
@@ -3400,3 +3461,6 @@ mod clean_release_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod unreached_release_tests;

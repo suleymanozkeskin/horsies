@@ -134,7 +134,8 @@ pub enum ReadEnd {
     /// The body returned at a worker drain: its begun attempt is released to
     /// the queue with no retry used.
     ReleasedAtDrain,
-    /// The child exit was not seen; leave the row for lease/reaper recovery.
+    /// The worker stopped before the child exit was seen; leave the row for
+    /// the reaper.
     EndUnknown,
     /// The body stopped at a stop request (its row is stop requested): the
     /// worker writes the end with the seat end `StoppedAtStopRequest`, and
@@ -175,12 +176,17 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
             let text = envelope.to_text();
             decode_result_envelope(task, text.as_ref(), policy)
         }
-        AttemptEnd::TimedOut { timeout, retry, .. } => {
+        AttemptEnd::TimedOut {
+            timeout,
+            retry,
+            seen,
+            ..
+        } => {
             let code = BuiltInCode::TaskTimeout.as_str().to_owned();
             let retry_delay = compute_retry_delay(task, Some(&code));
             ReadEnd::Failed {
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
-                exit_facts: None,
+                exit_facts: seen.stored_exit(),
                 error_code: code,
                 error_message: Some(format!(
                     "Task timed out after {} microseconds",

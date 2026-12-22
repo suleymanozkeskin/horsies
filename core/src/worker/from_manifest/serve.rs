@@ -73,7 +73,10 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
 use super::confirmations::{dispatch_confirmation, Confirmation};
-use super::notices::{relay_held_commands_at_notices, HeldCommandRelayEnd, ServingNotices};
+use super::notices::{
+    relay_held_commands_at_notices, wake_waiting_runs_at_notices, HeldCommandRelayEnd,
+    ServingNotices, WaitingRunNotices,
+};
 use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
@@ -101,9 +104,9 @@ use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans}
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
-    watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ClaimRead, ClaimedTask,
-    ExecutionMode, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter, PlacementReceipt,
-    Settlement, Submitted, TimeoutSeen,
+    watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ChildrenServeFailed, ClaimRead,
+    ClaimedTask, ExecutionMode, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter,
+    PlacementReceipt, Settlement, Submitted, TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
@@ -164,12 +167,24 @@ struct ServicesEnd {
     linger_wakes: LingerWakeEnd,
 }
 
+/// Whether the children could serve on when the serve stop was raised.
+#[derive(Debug)]
+enum ChildrenAtServeStop {
+    /// Another cause raised the serve stop.
+    Serving,
+    /// The children could not serve on, and that raised the serve stop.
+    Failed(ChildrenServeFailed),
+}
+
 /// Serves `booted` until `stop` is cancelled, an operator asks the drain
-/// of the worker, a service loop dies ([`Supervision`]), or a beat asks the
-/// schema stop, then stops it ([`stop_serving`]). A worker that stopped for
-/// a death ends as [`WorkerRunEnd::ServiceLoopDied`], with the first loop
-/// that died. A worker that stopped for a schema stop ends as
-/// [`WorkerRunEnd::SchemaStopped`], and the schema stop wins over a death:
+/// of the worker, a service loop dies ([`Supervision`]), the children cannot
+/// serve on, or a beat asks the schema stop, then stops it
+/// ([`stop_serving`]). A worker that stopped for a death ends as
+/// [`WorkerRunEnd::ServiceLoopDied`], with the first loop that died. A
+/// worker that stopped for its children ends as
+/// [`WorkerRunEnd::ChildrenFailed`]; a loop that dies during that stop does
+/// not change the end. A worker that stopped for a schema stop ends as
+/// [`WorkerRunEnd::SchemaStopped`], and the schema stop wins over both:
 /// the watchdog killed the held children before the loops ended.
 pub(super) async fn serve_until_stopped(
     mut booted: BootedWorker,
@@ -203,12 +218,16 @@ pub(super) async fn serve_until_stopped(
     let endpoint_thread = endpoint.start();
     let snapshots = snapshot_loop_of(&booted, &shared);
     open_probes(&booted.serving, &booted.beats);
-    let services = run_services(&mut booted, &shared, snapshots, stop, fault).await;
+    let (children, services) = run_services(&mut booted, &shared, snapshots, stop, fault).await;
     let schema_stop = booted.beats.liveness.schema_stop();
     let death = deaths.first();
-    let own_stop = match (&schema_stop, &death) {
-        (None, None) => OwnStopPolicy::WriteWhenHoldingNothing,
-        (Some(_), _) | (_, Some(_)) => OwnStopPolicy::LeaveToTheReaper,
+    let own_stop = match (&schema_stop, &children, &death) {
+        (None, ChildrenAtServeStop::Failed(_), _) | (None, ChildrenAtServeStop::Serving, None) => {
+            OwnStopPolicy::WriteWhenHoldingNothing
+        }
+        (Some(_), _, _) | (None, ChildrenAtServeStop::Serving, Some(_)) => {
+            OwnStopPolicy::LeaveToTheReaper
+        }
     };
     let stopped = stop_serving(
         booted,
@@ -220,10 +239,15 @@ pub(super) async fn serve_until_stopped(
     )
     .await;
     endpoint_thread.stop().await;
-    match (schema_stop, death) {
-        (Some(stop), _) => WorkerRunEnd::SchemaStopped { stop, stopped },
-        (None, None) => WorkerRunEnd::Stopped(stopped),
-        (None, Some(death)) => WorkerRunEnd::ServiceLoopDied { death, stopped },
+    match (schema_stop, children, death) {
+        (Some(stop), _, _) => WorkerRunEnd::SchemaStopped { stop, stopped },
+        (None, ChildrenAtServeStop::Failed(failure), _) => {
+            WorkerRunEnd::ChildrenFailed { failure, stopped }
+        }
+        (None, ChildrenAtServeStop::Serving, None) => WorkerRunEnd::Stopped(stopped),
+        (None, ChildrenAtServeStop::Serving, Some(death)) => {
+            WorkerRunEnd::ServiceLoopDied { death, stopped }
+        }
     }
 }
 
@@ -232,9 +256,9 @@ pub(super) async fn serve_until_stopped(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnStopPolicy {
     /// A stop that the token or a drain asked for, also one that came while
-    /// the first children booted: the worker writes its stop once its beats
-    /// ended; the statement matches only while it holds no claimed or begun
-    /// entry.
+    /// the first children booted, or a stop of a worker whose children could
+    /// not serve on: the worker writes its stop once its beats ended; the
+    /// statement matches only while it holds no claimed or begun entry.
     WriteWhenHoldingNothing,
     /// A stop that a death of a service loop or a schema stop caused: the
     /// worker writes nothing, and the reaper path stays.
@@ -277,15 +301,15 @@ fn serving_of(
 }
 
 /// Runs the service loops of `booted` beside each other, each under
-/// [`Supervision`], until `stop`, the drain, or the first death of a loop
-/// cancels the serve stop and every loop ends.
+/// [`Supervision`], until `stop`, the drain, the first death of a loop or a
+/// failure of the children cancels the serve stop and every loop ends.
 async fn run_services(
     booted: &mut BootedWorker,
     shared: &ServeShared<'_>,
     snapshots: SnapshotLoop,
     stop: &CancellationToken,
     fault: LoopFault,
-) -> ServicesEnd {
+) -> (ChildrenAtServeStop, ServicesEnd) {
     #[cfg(test)]
     let _serve_task = super::loop_tasks::ServeTaskMark::here();
     let liveness = &booted.beats.liveness;
@@ -310,7 +334,13 @@ async fn run_services(
     let snapshots_loop =
         super::loop_tasks::reporting(ServiceLoop::WorkerStateSnapshots, snapshots_loop);
     let joined = tokio::join!(
-        Box::pin(raise_serve_stop(stop, liveness, shared.deaths, &serve_stop)),
+        Box::pin(raise_serve_stop(
+            stop,
+            liveness,
+            shared.deaths,
+            &serving.children,
+            &serve_stop
+        )),
         Box::pin(supervision.run(
             ServiceLoop::ClaimLoop,
             claim_loop(&serving, claim_wakes, &serve_stop)
@@ -346,7 +376,7 @@ async fn run_services(
         Box::pin(notices.run(&supervision)),
     );
     parts.telemetry.endpoint.stopping();
-    joined.8
+    (joined.0, joined.8)
 }
 
 /// The claim wakes of the claim loop, and the services that read the other
@@ -360,11 +390,13 @@ fn notice_services_of<'a>(
     let ServingNotices {
         claim_wakes,
         held_commands,
+        waiting_runs,
         linger_wakes,
     } = notices;
     let services = NoticeServices {
         coordinator,
         held_commands,
+        waiting_runs,
         linger_wakes,
         live_wake_ups,
         router,
@@ -407,37 +439,44 @@ fn open_probes(parts: &ServingParts, beats: &StartedBeats) {
 fn open_probes(_parts: &ServingParts, _beats: &StartedBeats) {}
 
 /// Cancels `serve_stop` when `stop` is cancelled, the operator asks the
-/// `drain`, or a service loop of `deaths` died.
+/// `drain`, a beat asks the schema stop, a service loop of `deaths` died, or
+/// `children` cannot serve on. Returns whether the children raised it: a
+/// cause that came with a failure of the children wins over it.
 async fn raise_serve_stop(
     stop: &CancellationToken,
     liveness: &LivenessState,
     deaths: &ServiceDeaths,
+    children: &WorkerChildren,
     serve_stop: &CancellationToken,
-) {
+) -> ChildrenAtServeStop {
     let drain = liveness.drain_token();
     let schema_stop = liveness.schema_stop_token();
-    tokio::select! {
-        () = stop.cancelled() => {}
-        () = drain.cancelled() => {}
-        () = schema_stop.cancelled() => {}
-        () = deaths.raised() => {}
-    }
+    let at_stop = tokio::select! {
+        biased;
+        () = stop.cancelled() => ChildrenAtServeStop::Serving,
+        () = drain.cancelled() => ChildrenAtServeStop::Serving,
+        () = schema_stop.cancelled() => ChildrenAtServeStop::Serving,
+        () = deaths.raised() => ChildrenAtServeStop::Serving,
+        failure = children.failed_while_serving() => ChildrenAtServeStop::Failed(failure),
+    };
     serve_stop.cancel();
+    at_stop
 }
 
 /// The service loops that read notices (and the pump that sends them): the
-/// relays, the held command relay, the linger wake router, the stop notice
-/// router and the notice pump.
+/// relays, the held command relay, the wakes of the waiting runs, the linger
+/// wake router, the stop notice router and the notice pump.
 struct NoticeServices<'a> {
     coordinator: &'a Arc<WorkerCoordinator>,
     held_commands: &'a WakeSubscription,
+    waiting_runs: &'a WaitingRunNotices,
     linger_wakes: &'a Arc<LingerWakeNotices>,
     live_wake_ups: &'a LiveWakeUps,
     router: &'a mut StopNoticeRouter,
 }
 
 impl NoticeServices<'_> {
-    /// Runs the five loops beside each other under `supervision`, until the
+    /// Runs the six loops beside each other under `supervision`, until the
     /// serve stop or a death. Gives how the three that return an end ended.
     async fn run(self, supervision: &Supervision<'_>) -> ServicesEnd {
         let serve_stop = supervision.serve_stop;
@@ -448,7 +487,7 @@ impl NoticeServices<'_> {
         );
         #[cfg(test)]
         let linger_router = super::loop_tasks::reporting(ServiceLoop::LingerWakes, linger_router);
-        let (relays, held, linger, _router, _pump) = tokio::join!(
+        let (relays, held, linger, _waiting_runs, _router, _pump) = tokio::join!(
             supervision.run(
                 ServiceLoop::AppOutboxRelays,
                 run_relays(self.coordinator, serve_stop)
@@ -458,6 +497,15 @@ impl NoticeServices<'_> {
                 relay_held_commands_at_notices(self.coordinator, self.held_commands, serve_stop)
             ),
             supervision.run(ServiceLoop::LingerWakes, on_own_task(linger_router)),
+            supervision.run(
+                ServiceLoop::WaitingRunWakes,
+                // Boxed: a debug build keeps stack slots for each loop future that the serve holds.
+                Box::pin(wake_waiting_runs_at_notices(
+                    self.coordinator,
+                    self.waiting_runs,
+                    serve_stop
+                ))
+            ),
             supervision.run(
                 ServiceLoop::StopNoticeRouter,
                 watch_router(self.router, supervision)
@@ -780,7 +828,7 @@ async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usi
             task_run_id = %attempt.read.claimed.task_run_id,
             attempt = i64::from(attempt.read.claimed.attempt),
             execution_mode = %attempt.read.claimed.execution_mode,
-            "a claimed attempt could not begin within the hold bound; its claim is released"
+            "a claimed attempt could not begin within the hold bound; the worker releases its claim"
         );
         release_on_a_task(serving, UnbegunClaim::of_waiting(attempt));
     }
@@ -1122,19 +1170,13 @@ fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
 }
 
 /// Releases the claim `unbegun`, which no child took, held and sent by the
-/// resend rule of the end path ([`OutcomeWriter::release_unreached`]), and
-/// logs what came of it. The worker holds the claim until the release ended.
+/// resend rule of the end path ([`OutcomeWriter::release_unreached`], which
+/// logs what came of it). The worker holds the claim until the release ended.
 async fn release_unbegun(writer: OutcomeWriter, unbegun: UnbegunClaim) {
     let UnbegunClaim { claimed, hold, due } = unbegun;
     hold.stop_renewing();
     let settlement = writer.release_unreached(&claimed, due).await;
     hold.settled_as(settlement);
-    tracing::info!(
-        task_run_id = %claimed.task_run_id,
-        attempt = i64::from(claimed.attempt),
-        settlement = ?settlement,
-        "the worker released the claim of an attempt that no child took"
-    );
 }
 
 /// Sends one begun attempt to the pool of its class, and starts the task
@@ -1273,7 +1315,7 @@ async fn settle_attempt(
             let killed_at_deadline = matches!(
                 own,
                 AttemptEnd::TimedOut {
-                    seen: TimeoutSeen::AtKill,
+                    seen: TimeoutSeen::AtKill | TimeoutSeen::AtKillExitNotSeen,
                     ..
                 }
             );

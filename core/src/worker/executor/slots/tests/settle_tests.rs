@@ -1,8 +1,8 @@
 //! The write of each attempt end where the database cannot be reached, and
 //! the ends that send no statement:
 //!
-//! - an end that writes nothing (a lost claim, an exit not seen) sends no
-//!   statement and is never held;
+//! - an end that writes nothing (a lost claim, an end that is not known at
+//!   the stop of the worker) sends no statement and is never held;
 //! - an end write and a release that cannot reach the database are held and
 //!   sent again until they were held for the self-stop bound `T_self`; then
 //!   the worker is asked to stop by the liveness rule, and the log names the
@@ -141,10 +141,10 @@ async fn a_claim_lost_end_sends_no_statement() {
     assert!(started.elapsed() < END_RESEND_FIRST_WAIT);
 }
 
-/// An end whose child exit was not seen writes nothing: the seat occupant
-/// lease bound decides the row.
+/// An end that is not known (the worker stopped before the exit of the child
+/// was seen) writes nothing: a reaper decides the row.
 #[tokio::test]
-async fn an_end_whose_exit_was_not_seen_is_left_to_recovery() {
+async fn an_end_that_is_not_known_is_left_to_recovery() {
     let state = liveness();
     let (writer, ends) = unreachable_writer(&state);
     let settled = writer

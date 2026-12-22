@@ -285,11 +285,66 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
     let _ = Uuid::nil();
 }
 
+/// The end of a timeout whose child was killed and never seen to exit stores
+/// that fact (exit kind 5, no value) beside its seat end 9; an exit that was
+/// seen stores nothing there.
+#[tokio::test]
+async fn a_timeout_stores_an_exit_of_its_killed_child_that_was_not_seen() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    for (seen, exit_kind) in [
+        (TimeoutSeen::AtKillExitNotSeen, Some(5_i16)),
+        (TimeoutSeen::AtKill, None),
+    ] {
+        let task = make_claimed_task(&fx, 3, 1, None).await;
+        let end = AttemptEnd::TimedOut {
+            timeout: crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000)
+                .expect("a timeout of one second"),
+            retry: RetryPlacement::SameClass,
+            cancel: TimeoutCancel::NoSignal,
+            seen,
+        };
+
+        let settled = writer.settle(&task, end).await;
+
+        assert_eq!(
+            settled,
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed)),
+            "{seen:?}"
+        );
+        let stored: (Option<i16>, Option<i16>, Option<i32>) = sql::query_as(
+            "SELECT ended_how, exit_kind, exit_value FROM horsies.horsies_task_run_ends \
+             WHERE task_run_id = $1 AND retention_class_id = $2",
+        )
+        .bind(task.task_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, (Some(9), exit_kind, None), "{seen:?}");
+    }
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
 /// A run whose stop request reached it while it ran ends cancelled once its
 /// body stopped: the writer writes the end of the stopped attempt (seat end
-/// `StoppedAtStopRequest`), whether the child reported the end or was killed
-/// or lost after the cancel, and the run ends cancelled with the stopper's
-/// cause. A writer that wrote nothing left the run stop requested for ever.
+/// `StoppedAtStopRequest`), also when the worker killed the child after the
+/// cancel, and the run ends cancelled with the stopper's cause. A writer that
+/// wrote nothing left the run stop requested for ever.
 #[tokio::test]
 async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
     let fx = TaskSendFixture::new().await;
@@ -305,10 +360,8 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
         crate::worker::held_ends::test_held_ends(),
     );
-    for (stop_cause, end) in [
-        (3_i16, AttemptEnd::Cancelled(CancelledEnd::ChildKilled)),
-        (7_i16, AttemptEnd::Cancelled(CancelledEnd::ChildLost)),
-    ] {
+    for stop_cause in [3_i16, 7_i16] {
+        let end = AttemptEnd::Cancelled(CancelledEnd::ChildKilled);
         let task = make_claimed_task(&fx, 3, 3, None).await;
         sql::query(
             "UPDATE horsies.horsies_attempt_queue \
@@ -322,7 +375,7 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         .await
         .unwrap();
 
-        let label = format!("{end:?}");
+        let label = format!("stop cause {stop_cause}, {end:?}");
         assert_eq!(
             writer.settle(&task, end).await,
             Settlement::RecordedByCancel,
