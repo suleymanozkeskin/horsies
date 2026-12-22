@@ -24,6 +24,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::history_reads::read_task_run_definition;
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying,
@@ -32,12 +33,14 @@ use crate::broker::outbox::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::reads::TaskReadOutcome;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{
     location_of_refused_run, read_refused_run_facts, signal_refusal_kind_of_stored,
     stored_answer_site,
 };
+use crate::operations::sends::task_send::convert::absent_source_failure;
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
     StatementAccess,
@@ -375,15 +378,47 @@ async fn limit_full(
     }
 }
 
-/// The definition of the workflow run `run` of `call`, for the class
-/// `RunOfAnotherDefinition`. A run that retention dropped since the refusal
-/// answers as the facts read answers it.
+/// The definition of the run `run` that refused `call`, for the class
+/// `RunOfAnotherDefinition`: the task of the source of a task rerun, else the
+/// workflow of the run. A run that retention dropped since the refusal answers
+/// as a read of it.
 async fn another_definition(
     pool: &CorePool,
     log: StatementLog,
     call: &DeferredCallRecord,
     run: Uuid,
 ) -> Result<RefusalKind, Failure> {
+    let (kind, name) = match names_task_runs(call.verb.kind()) {
+        true => (NameKind::Task, task_name_of(pool, log, run).await?),
+        false => (
+            NameKind::Workflow,
+            workflow_name_of(pool, log, call, run).await?,
+        ),
+    };
+    let name = RegisteredName::new(name).map_err(|_| stored_corrupt(StoredWhat::RowShape))?;
+    Ok(RefusalKind::RunOfAnotherDefinition {
+        found: NamedTarget { kind, name },
+    })
+}
+
+/// The name of the task of the task run `run`.
+async fn task_name_of(pool: &CorePool, log: StatementLog, run: Uuid) -> Result<String, Failure> {
+    let read = read_task_run_definition(pool, log, run)
+        .await
+        .map_err(|error| error.failure(&stored_answer_site()))?;
+    match read {
+        TaskReadOutcome::Found(name) => Ok(name),
+        TaskReadOutcome::Absent { reason, .. } => Err(absent_source_failure(reason)),
+    }
+}
+
+/// The name of the workflow of the workflow run `run`, which `call` names.
+async fn workflow_name_of(
+    pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    run: Uuid,
+) -> Result<String, Failure> {
     let entry = call
         .run_entries
         .iter()
@@ -396,14 +431,7 @@ async fn another_definition(
     let facts = read_refused_run_facts(pool, log, location)
         .await
         .map_err(|error| error.failure(&stored_answer_site()))?;
-    let name = RegisteredName::new(facts.workflow_name)
-        .map_err(|_| stored_corrupt(StoredWhat::RowShape))?;
-    Ok(RefusalKind::RunOfAnotherDefinition {
-        found: NamedTarget {
-            kind: NameKind::Workflow,
-            name,
-        },
-    })
+    Ok(facts.workflow_name)
 }
 
 /// What the class of a stored refusal needs: nothing, or one read.

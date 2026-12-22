@@ -31,7 +31,10 @@ use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
+use crate::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
+};
+use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -1188,6 +1191,120 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     h.teardown().await;
 }
 
+/// One relay pass over the outbox of `app`, on the horsies pool `horsies`.
+async fn relay_pass(horsies: &CorePool, app: &AppOutboxFixture) -> RelayPassReport {
+    relay_app_outbox(
+        horsies,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("a relay pass")
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_that_names_another_task_is_refused_and_its_answer_names_the_task() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    defs.tasks[0].name = "another_task".to_owned();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_task_run(&fx).await;
+    let call = json!({ "source": source.to_string(), "reason": "again", "task": "another_task" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_pass(&fx.core, &app).await;
+    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    let reader = answer_client(fx.pool.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&reader, &record).await;
+    assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
+    assert_eq!(refusal["found"]["name"], "plain_task", "{refusal}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_that_names_another_workflow_is_refused_and_its_answer_names_the_workflow(
+) {
+    if !in_own_process() {
+        return;
+    }
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_run(&h).await;
+    let call = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": { "name": "wf.app", "version": 1, "form": { "kind": "graph" } },
+        "form": { "kind": "graph" },
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_pass(&h.pool, &app).await;
+    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    let reader = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&reader, &record).await;
+    assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
+    assert_eq!(refusal["found"]["name"], DURABLE, "{refusal}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its_connection() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_task_run(&fx).await;
+    let call = json!({ "source": source.to_string(), "reason": "again" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let through_proxy = session_core_pool_for_test_url(&proxy.proxy_url_for(fx.pool.url()), 4);
+    // The first reply that holds the name of the task is the reply of the read of the source.
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"plain_task"));
+    let cut = relay_pass(&through_proxy, &app).await;
+    assert_eq!(proxy.fired().0, 1, "the read of the source lost its reply");
+    assert_eq!((cut.applied, cut.refused), (0, 0), "{cut:?}");
+    assert_eq!(app.row_count().await, 1, "the call stays queued");
+    let next = relay_pass(&fx.core, &app).await;
+    assert_eq!((next.applied, next.refused), (1, 0), "{next:?}");
+    assert_eq!(
+        call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
+            .await
+            .expect("call_answer after the next pass"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
+            new_task_run_id: record.command_id,
+            source_task_run_id: source,
+            rerun_root_task_run_id: source,
+        })
+    );
+    app.close().await;
+}
+
 #[tokio::test]
 async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
     if !in_own_process() {
@@ -1290,12 +1407,27 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
             json!({
                 "source": source.to_string(),
                 "reason": "id-only-wf-ok",
-                "form": { "kind": "graph" },
+                "form": { "kind": "durable_function" },
             }),
             &[],
         )
         .await;
     assert_eq!(ok_answer["kind"], "deferred", "{ok_answer}");
+    // A ref made from an id names the form of its run and no workflow: a source
+    // of the other form is refused.
+    let (graph_record, graph_answer) = app
+        .call_wire(
+            &client,
+            "rerun_workflow_run_in_caller",
+            json!({
+                "source": source.to_string(),
+                "reason": "id-only-wf-graph",
+                "form": { "kind": "graph" },
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(graph_answer["kind"], "deferred", "{graph_answer}");
     let (absent_record, absent_answer) = app
         .call_wire(
             &client,
@@ -1319,8 +1451,22 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
         RELAY_BATCH,
     )
     .await
-    .expect("the relay handles both id-only workflow reruns");
-    assert_eq!((report.applied, report.refused), (1, 1));
+    .expect("the relay handles the id-only workflow reruns");
+    assert_eq!((report.applied, report.refused), (1, 2));
+    assert_eq!(
+        call_answer_outbox(
+            &h.pool,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &graph_record
+        )
+        .await
+        .expect("call_answer of the rerun by a graph ref"),
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunOfAnotherDefinition {
+            target_id: source,
+        })
+    );
     assert_eq!(
         call_answer_outbox(
             &h.pool,
