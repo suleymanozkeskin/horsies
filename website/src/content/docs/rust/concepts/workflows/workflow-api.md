@@ -288,8 +288,8 @@ in `Definitions`. Do not remove a version that has open runs (`VERSION_WITH_OPEN
 `Patch::new("name")` and list it with `.patch(PATCH)` for a small change of an existing body; branch on
 `ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own
 place in the record, so one run can get false at the first place and true at a later place.
-A replay that finds a different step than the record quarantines the run with `JOURNAL_MISMATCH`, and a recorded value
-that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
+A replay that finds a different step than the record quarantines the run with `JOURNAL_MISMATCH`. A run
+input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of
 a task, a step or a workflow version as `STORED_OUTCOME_TYPE_CHANGED`. A rerun runs the version of its source. `app.move_to_version(&run, version, reason)` moves
 an open durable-function run to another version; a graph run has no version move.

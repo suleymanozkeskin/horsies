@@ -90,7 +90,7 @@ horsies stores the input and the output of a run as JSON. Each read decodes the 
 | The value that a build refuses | Result |
 |--------------------------------|--------|
 | The input of a task run | The run ends `FAILED` with `STORED_INPUT_UNREADABLE`. No retry policy can name this code. |
-| The input or a recorded value of a workflow run | The run is quarantined. Unblock it on a build that reads the value. |
+| The input or a recorded value of a workflow run | The run is quarantined with `RECORD_UNREADABLE`. Unblock it on a build that reads the value. |
 | A result that a process reads | `NotRead` with `RUN_VALUE_UNREADABLE`. The result stays stored. |
 | The input of a data schedule | The fire is refused with `STORED_INPUT_UNREADABLE`. |
 

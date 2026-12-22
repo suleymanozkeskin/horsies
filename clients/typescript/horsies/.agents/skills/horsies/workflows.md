@@ -296,7 +296,7 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.waitPublished(
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions({ workflows: [...] })`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
 Declare a `Patch("name")` in `patches: [...]` for a small change of an existing body, and branch on `await ctx.patchApplies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false and later true.
-A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A recorded value that does not decode into the schema of this build quarantines it with `RECORD_UNREADABLE`.
+A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the schema of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replayTest({ maxRuns })` finds such runs before a deploy, and `horsies check --live` reports a changed output schema of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.moveToVersion(run, { version: 2, reason })` moves an open durable-function run to another version.
 
