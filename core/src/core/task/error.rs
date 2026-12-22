@@ -939,7 +939,7 @@ fn is_stored_error_key(key: &str, is_sub_workflow: bool) -> bool {
 }
 
 /// The text of the member `key` of a stored error, or `None` when it has no such member. Pure.
-fn member<'a>(members: &[(String, &'a RawValue)], key: &str) -> Option<&'a RawValue> {
+fn member<'a>(members: &[(String, &'a str)], key: &str) -> Option<&'a str> {
     members
         .iter()
         .find(|(name, _value)| name.as_str() == key)
@@ -948,7 +948,7 @@ fn member<'a>(members: &[(String, &'a RawValue)], key: &str) -> Option<&'a RawVa
 
 /// A field that a stored error must have, decoded from its text. Pure.
 fn required_field<T: DeserializeOwned>(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
     field: &'static str,
 ) -> Result<T, StoredErrorRefused> {
     let text = member(members, field).ok_or(StoredErrorRefused::MissingField(field))?;
@@ -957,7 +957,7 @@ fn required_field<T: DeserializeOwned>(
 
 /// A field that a stored error may leave out or set to `null`, decoded from its text. Pure.
 fn optional_field<T: DeserializeOwned>(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
     field: &'static str,
 ) -> Result<Option<T>, StoredErrorRefused> {
     match member(members, field) {
@@ -968,10 +968,10 @@ fn optional_field<T: DeserializeOwned>(
 
 /// The value of one field from its text. Pure.
 fn decode_field<T: DeserializeOwned>(
-    text: &RawValue,
+    text: &str,
     field: &'static str,
 ) -> Result<T, StoredErrorRefused> {
-    serde_json::from_str(text.get()).map_err(|error| StoredErrorRefused::FieldInvalid {
+    serde_json::from_str(text).map_err(|error| StoredErrorRefused::FieldInvalid {
         field,
         cause: error.to_string(),
     })
@@ -979,10 +979,10 @@ fn decode_field<T: DeserializeOwned>(
 
 /// The `data` of a stored error as its stored text, `None` when it is missing or `null`. It follows the rules of
 /// a user value with [`ERROR_DATA_DEPTH_LIMIT`] levels. Pure.
-fn stored_data(members: &[(String, &RawValue)]) -> Result<Option<JsonText>, StoredErrorRefused> {
+fn stored_data(members: &[(String, &str)]) -> Result<Option<JsonText>, StoredErrorRefused> {
     let data = match member(members, DATA_KEY) {
         None => return Ok(None),
-        Some(text) if text.get() == "null" => return Ok(None),
+        Some(text) if text == "null" => return Ok(None),
         Some(text) => JsonText::of_checked_part(text),
     };
     check_user_value_text(&data, ERROR_DATA_DEPTH_LIMIT).map_err(|refusal| {
@@ -995,7 +995,7 @@ fn stored_data(members: &[(String, &RawValue)]) -> Result<Option<JsonText>, Stor
 }
 
 fn read_sub_workflow_failure(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
 ) -> Result<SubWorkflowFailure, StoredErrorRefused> {
     let sub_workflow_id: uuid::Uuid = required_field(members, SUB_WORKFLOW_ID_KEY)?;
     let sub_workflow_summary: SubWorkflowSummary =

@@ -63,7 +63,7 @@ fn each_text_reads_back_to_its_slot() {
                     .strip_prefix(r#"{"__h_task_result__":true,"ok":"#)
                     .and_then(|rest| rest.strip_suffix(r#","err":null}"#))
                     .unwrap_or_else(|| panic!("{name}: Python's ok envelope has another layout"));
-                assert_eq!(raw.get(), expected, "{name}");
+                assert_eq!(raw, expected, "{name}");
             }
             (TaskResultText::Err(error), Some(notation)) => assert_eq!(
                 error,

@@ -33,6 +33,7 @@
 //! offset where the text breaks the rule.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 
@@ -222,6 +223,8 @@ fn read_source<S: ByteSource>(source: S, rule: TextRule) -> Result<TextShape, St
         rule,
         deepest: 0,
         engine_key: None,
+        members: None,
+        array_items: None,
     };
     reader.skip_whitespace();
     reader.value(0)?;
@@ -233,6 +236,72 @@ fn read_source<S: ByteSource>(source: S, rule: TextRule) -> Result<TextShape, St
         }),
         false => Err(reader.syntax(SyntaxReason::TrailingData)),
     }
+}
+
+/// The member keys and value byte ranges of the top-level JSON object `text`
+/// that passed the strict read rule. One reader checks the text and finds the
+/// member text; no second JSON parser reads it. Pure.
+pub(crate) fn stored_object_member_ranges(
+    text: &str,
+) -> Result<Vec<(String, Range<usize>)>, StrictJsonError> {
+    if text.is_empty() {
+        return Err(StrictJsonError::Empty);
+    }
+    let mut reader = Reader {
+        source: SliceSource::new(text.as_bytes()),
+        rule: TextRule::Stored,
+        deepest: 0,
+        engine_key: None,
+        members: Some(Vec::new()),
+        array_items: None,
+    };
+    reader.skip_whitespace();
+    if reader.peek() != Some(b'{') {
+        return Err(reader.syntax(SyntaxReason::UnexpectedCharacter));
+    }
+    reader.value(0)?;
+    reader.skip_whitespace();
+    if reader.peek().is_some() {
+        return Err(reader.syntax(SyntaxReason::TrailingData));
+    }
+    Ok(reader
+        .members
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, start, end)| (key, start..end))
+        .collect())
+}
+
+/// The byte ranges of the items of the top-level JSON array `text` that
+/// passed the strict read rule. One reader checks the text and finds the item
+/// text. Pure.
+pub(crate) fn stored_array_item_ranges(text: &str) -> Result<Vec<Range<usize>>, StrictJsonError> {
+    if text.is_empty() {
+        return Err(StrictJsonError::Empty);
+    }
+    let mut reader = Reader {
+        source: SliceSource::new(text.as_bytes()),
+        rule: TextRule::Stored,
+        deepest: 0,
+        engine_key: None,
+        members: None,
+        array_items: Some(Vec::new()),
+    };
+    reader.skip_whitespace();
+    if reader.peek() != Some(b'[') {
+        return Err(reader.syntax(SyntaxReason::UnexpectedCharacter));
+    }
+    reader.value(0)?;
+    reader.skip_whitespace();
+    if reader.peek().is_some() {
+        return Err(reader.syntax(SyntaxReason::TrailingData));
+    }
+    Ok(reader
+        .array_items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(start, end)| start..end)
+        .collect())
 }
 
 /// Where a reader takes its bytes from: a text in memory, or a stream that
@@ -360,6 +429,10 @@ struct Reader<S: ByteSource> {
     deepest: usize,
     /// The first key read so far that only the engine writes.
     engine_key: Option<String>,
+    /// When set, the keys and value byte ranges of the top-level object.
+    members: Option<Vec<(String, usize, usize)>>,
+    /// When set, the byte ranges of the items of the top-level array.
+    array_items: Option<Vec<(usize, usize)>>,
 }
 
 impl<S: ByteSource> Reader<S> {
@@ -458,6 +531,10 @@ impl<S: ByteSource> Reader<S> {
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
             let key = self.key()?;
+            let recorded_key = match depth == 1 && self.members.is_some() {
+                true => Some(key.clone()),
+                false => None,
+            };
             let engine_written = is_engine_key(&key);
             if self.rule == TextRule::UserValue && engine_written {
                 return Err(StrictJsonError::EngineKey { offset: key_offset });
@@ -475,7 +552,12 @@ impl<S: ByteSource> Reader<S> {
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
             self.skip_whitespace();
+            let value_start = self.position();
             self.value(depth)?;
+            let value_end = self.position();
+            if let (Some(key), Some(members)) = (recorded_key, self.members.as_mut()) {
+                members.push((key, value_start, value_end));
+            }
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {
@@ -506,7 +588,14 @@ impl<S: ByteSource> Reader<S> {
             return Ok(());
         }
         loop {
+            let item_start = self.position();
             self.value(depth)?;
+            let item_end = self.position();
+            if depth == 1 {
+                if let Some(items) = self.array_items.as_mut() {
+                    items.push((item_start, item_end));
+                }
+            }
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => {

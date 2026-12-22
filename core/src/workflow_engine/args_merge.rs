@@ -1124,7 +1124,7 @@ fn assemble_plain_json_object(
             first = false;
             write_json_string(&mut out, &key);
             out.push(b':');
-            out.extend_from_slice(raw_val.get().as_bytes());
+            out.extend_from_slice(raw_val.as_bytes());
             static_keys.insert(key);
         }
     }
