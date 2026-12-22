@@ -213,7 +213,9 @@ async fn a_workflow_list_pages_with_a_cursor_in_text_form() {
 /// children and reruns of it.
 #[tokio::test]
 async fn a_completed_run_lists_its_steps_and_has_no_children_or_reruns() {
-    let (h, [first, second, _, _]) = four_runs().await;
+    let (mut h, [first, second, _, _]) = four_runs().await;
+    h.register_builder("wf.child", 1, |_| Ok(one_task_graph()));
+    h.register_builder("wf.grandchild", 1, |_| Ok(one_task_graph()));
     h.drive_until_quiescent(None, 20).await;
     let ended = page_of(
         &h.pool,
