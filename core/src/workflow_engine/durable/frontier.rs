@@ -6106,6 +6106,63 @@ struct DeclaredEndError<'a> {
     data_plain: Option<&'a [u8]>,
 }
 
+/// The stored form of the end that a body returned: its result, or its failure with the
+/// code, the message and the error data. `None`: the end has no value. Error data above
+/// the stored value limit is left out, as the end of a task run leaves it out
+/// (`broker::terminalization`). Calls the codec; writes nothing.
+///
+/// Errors: the quarantine of a run whose value the codec does not encode for another cause
+/// than its size.
+fn stored_end_of_return(
+    ctx: &DurableContext,
+    intended_end: i16,
+    plain_output: Option<&[u8]>,
+    error_spec: Option<DeclaredEndError<'_>>,
+) -> Result<Option<Vec<u8>>, QuarantineDetail> {
+    let encode = |plain: &[u8], role: CodecRole| {
+        let context = CodecContext {
+            root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
+            role,
+        };
+        let limit = Some(ctx.stored_value_limit);
+        encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit)
+    };
+    let refused = |value: &str, cause: ValueCodecError| {
+        QuarantineDetail::record_unreadable(
+            UnreadableRecord::ValueToStore,
+            &format!("failed to encode {value} of the run: {cause}"),
+        )
+    };
+    if intended_end == WorkflowRunState::Completed.to_db_code() {
+        return plain_output
+            .map(|plain| encode(plain, CodecRole::Output))
+            .transpose()
+            .map_err(|cause| refused("the output", cause));
+    }
+    let Some(DeclaredEndError {
+        code,
+        message,
+        data_plain,
+    }) = error_spec
+    else {
+        return Ok(None);
+    };
+    let data_stored = match data_plain.map(|plain| encode(plain, CodecRole::ErrorData)) {
+        None | Some(Err(ValueCodecError::StoredSizeExceeded { .. })) => None,
+        Some(Ok(stored)) => Some(stored),
+        Some(Err(cause)) => return Err(refused("the error data", cause)),
+    };
+    Ok(Some(encode_step_error_envelope(
+        code,
+        message,
+        data_stored.as_deref(),
+    )))
+}
+
+/// Writes what the body returned as the end of its run. With an open step the run enters
+/// its ending, which drains the step first. An open run whose codec does not encode the
+/// value is quarantined: an unblock replays the body, which returns the value again. A run
+/// that a command moved into its ending drops the return, and needs no value of it.
 #[allow(clippy::too_many_arguments)]
 async fn settle_durable_terminal_return(
     pool: &CorePool,
@@ -6119,62 +6176,7 @@ async fn settle_durable_terminal_return(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let payload: Option<Vec<u8>> = if intended_end == 7 {
-        match plain_output {
-            Some(plain) => Some(
-                encode_stored_bytes(
-                    Some(ctx.codec.as_ref()),
-                    plain,
-                    &CodecContext {
-                        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-                        role: CodecRole::Output,
-                    },
-                    Some(ctx.stored_value_limit),
-                )
-                .map_err(|cause| {
-                    let output = format!("the output of workflow run {}", begun.workflow_run_id);
-                    ContractBreach::does_not_encode(output, cause)
-                })?,
-            ),
-            None => None,
-        }
-    } else if let Some(DeclaredEndError {
-        code,
-        message: msg,
-        data_plain,
-    }) = error_spec
-    {
-        // Error data above the stored value limit is dropped, as the end of a
-        // task run drops it (`broker::terminalization`); any other encode
-        // failure is an error, never data that silently disappears.
-        let encoded_data = match data_plain {
-            Some(plain) => match encode_stored_bytes(
-                Some(ctx.codec.as_ref()),
-                plain,
-                &CodecContext {
-                    root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-                    role: CodecRole::ErrorData,
-                },
-                Some(ctx.stored_value_limit),
-            ) {
-                Ok(encoded) => Some(encoded),
-                Err(ValueCodecError::StoredSizeExceeded { .. }) => None,
-                Err(cause) => {
-                    let data = format!("the error data of workflow run {}", begun.workflow_run_id);
-                    return Err(ContractBreach::does_not_encode(data, cause).into());
-                }
-            },
-            None => None,
-        };
-        Some(encode_step_error_envelope(
-            code,
-            msg,
-            encoded_data.as_deref(),
-        ))
-    } else {
-        None
-    };
-
+    let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
     let return_cause = return_end_cause(intended_end).to_db_code();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -6189,6 +6191,29 @@ async fn settle_durable_terminal_return(
             let _ = roll_back(tx, deadline).await;
             return Err(err);
         }
+    };
+    let payload = match stored_end {
+        Ok(payload) => payload,
+        Err(detail) if meets == ReturnMeets::OpenRun => {
+            let quarantine = LastWriteQuarantine {
+                begun,
+                detail: &detail,
+                steps_recorded: StepsRecorded::Known(steps_recorded),
+                notice_pump,
+            };
+            let written = Box::pin(commit_quarantine(tx, log, &quarantine, deadline)).await?;
+            drop(conn);
+            let reason = detail.reason();
+            return Box::pin(settle_quarantine_write(
+                ctx,
+                written,
+                reason,
+                steps_recorded,
+            ))
+            .await;
+        }
+        // The run is not open: it drops the return, and with it the value.
+        Err(_) => None,
     };
     let steps_vec: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
     match meets {
