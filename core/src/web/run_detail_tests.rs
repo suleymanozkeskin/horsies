@@ -226,6 +226,18 @@ async fn the_detail_shows_what_a_run_waits_for_received_published_and_starts_at_
         members(&waiting["end_hooks"], &hook),
         [json!([1, "TASK_RUN", "t.a", {"kind": "starts_at_the_end"}])]
     );
+    assert_eq!(waiting["run"]["started_by"], json!({"kind": "APP"}));
+    let hook_run = get(
+        &handler,
+        &format!("/api/tasks/{}", hook_task_run(&h, run).await),
+    )
+    .await
+    .1;
+    let subject = workflow_run_text(run).expect("the text of a workflow run id");
+    assert_eq!(
+        hook_run["run"]["started_by"],
+        json!({"kind": "WORKFLOW_RUN", "run_id": subject, "step_seq": null})
+    );
     assert_eq!(ended["open_waits"], json!([]));
     assert_eq!(
         members(&ended["end_hooks"], &hook),

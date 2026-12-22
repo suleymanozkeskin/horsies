@@ -116,6 +116,17 @@ export interface EndedRun {
   error_data: ValueView | null;
 }
 
+/** What started a run. */
+export type StartedBy =
+  /** A call of the app, outside any run. */
+  | { kind: 'APP' }
+  | { kind: 'SCHEDULE'; name: string }
+  | { kind: 'TASK_RUN'; run_id: string }
+  /** `step_seq` is `null` for the end hook of the run itself. */
+  | { kind: 'WORKFLOW_RUN'; run_id: string; step_seq: number | null }
+  /** A rerun that no durable function made: the record names no starter. */
+  | { kind: 'NONE' };
+
 export interface TaskRun {
   task_run_id: string;
   retention_class_id: number;
@@ -127,7 +138,7 @@ export interface TaskRun {
   origin: TaskRunOrigin;
   workflow_run_id: string | null;
   step_seq: number | null;
-  sent_by_workflow_run_id: string | null;
+  started_by: StartedBy;
   rerun_of_task_run_id: string | null;
   rerun_root_task_run_id: string | null;
   trace_id: string | null;
@@ -251,6 +262,7 @@ export interface WorkflowRun {
   version: number;
   form: WorkflowForm;
   origin: WorkflowOrigin;
+  started_by: StartedBy;
   /** The run key. `null` with `idempotency_key_erased` false: the run has none. */
   idempotency_key: string | null;
   idempotency_key_erased: boolean;

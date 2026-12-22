@@ -46,7 +46,9 @@ use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
+use super::common::ApiError;
 use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
+use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{
     optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
     workflow_run_text, RunIdView,
@@ -285,8 +287,7 @@ pub(crate) struct TaskRunView {
     #[serde(serialize_with = "optional_workflow_run")]
     pub workflow_run_id: Option<Uuid>,
     pub step_seq: Option<i32>,
-    #[serde(serialize_with = "optional_workflow_run")]
-    pub sent_by_workflow_run_id: Option<Uuid>,
+    pub started_by: StartedByView,
     #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
     #[serde(serialize_with = "optional_task_run")]
@@ -301,14 +302,17 @@ pub(crate) struct TaskRunView {
     pub lifecycle: LifecycleView,
 }
 
-impl From<&TaskRunDetail> for TaskRunView {
-    fn from(detail: &TaskRunDetail) -> Self {
+impl TaskRunView {
+    /// The view of `detail`.
+    ///
+    /// Errors: `STORED_ROW_REFUSED` for a row that lacks a fact of its origin.
+    pub(crate) fn of(detail: &TaskRunDetail) -> Result<Self, ApiError> {
         let run = &detail.run;
         let lifecycle = match &detail.state {
             TaskRunLifecycleState::Live(live) => LifecycleView::Live(live.into()),
             TaskRunLifecycleState::Ended(end) => LifecycleView::Ended(end.as_ref().into()),
         };
-        Self {
+        Ok(Self {
             task_run_id: run.task_run_id,
             retention_class_id: run.retention_class_id,
             task_name: run.task_name.clone(),
@@ -319,7 +323,7 @@ impl From<&TaskRunDetail> for TaskRunView {
             origin: run.origin,
             workflow_run_id: run.workflow_run_id,
             step_seq: run.step_seq,
-            sent_by_workflow_run_id: run.sent_by_workflow_run_id,
+            started_by: task_run_starter(run)?,
             rerun_of_task_run_id: run.rerun_of_task_run_id,
             rerun_root_task_run_id: run.rerun_root_task_run_id,
             trace_id: run.trace_id,
@@ -327,7 +331,7 @@ impl From<&TaskRunDetail> for TaskRunView {
             due_at: run.due_at,
             deadline: run.deadline,
             lifecycle,
-        }
+        })
     }
 }
 
@@ -620,6 +624,7 @@ pub(crate) struct WorkflowRunView {
     pub version: i16,
     pub form: &'static str,
     pub origin: WorkflowOrigin,
+    pub started_by: StartedByView,
     pub idempotency_key: Option<String>,
     pub idempotency_key_erased: bool,
     pub depth: i16,
@@ -663,8 +668,11 @@ pub(crate) struct WorkflowRunView {
     pub failure: Option<FailureView>,
 }
 
-impl From<&WorkflowRunDetail> for WorkflowRunView {
-    fn from(detail: &WorkflowRunDetail) -> Self {
+impl WorkflowRunView {
+    /// The view of `detail`.
+    ///
+    /// Errors: `STORED_ROW_REFUSED` for a row that lacks a fact of its origin.
+    pub(crate) fn of(detail: &WorkflowRunDetail) -> Result<Self, ApiError> {
         let run = &detail.run;
         let (idempotency_key, idempotency_key_erased) = match &run.idempotency_key {
             None => (None, false),
@@ -676,7 +684,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
                 true => Some("limit place held by a quarantined run".to_owned()),
                 false => None,
             };
-        Self {
+        Ok(Self {
             workflow_run_id: run.workflow_run_id,
             root_workflow_run_id: run.root_workflow_run_id,
             parent_workflow_run_id: run.parent_workflow_run_id,
@@ -686,6 +694,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             version: run.version,
             form: form_text(run.form),
             origin: run.origin,
+            started_by: workflow_run_starter(run)?,
             idempotency_key,
             idempotency_key_erased,
             depth: run.depth,
@@ -732,7 +741,7 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             },
             result: value_of(detail.result_or_error.as_ref()),
             failure: detail.failure.as_ref().map(FailureView::from),
-        }
+        })
     }
 }
 

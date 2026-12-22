@@ -74,7 +74,11 @@ export const runningTask = {
     "origin": "WORKFLOW_STEP",
     "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
     "step_seq": 2,
-    "sent_by_workflow_run_id": null,
+    "started_by": {
+      "kind": "WORKFLOW_RUN",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "step_seq": 2
+    },
     "rerun_of_task_run_id": null,
     "rerun_root_task_run_id": null,
     "trace_id": "0190a3c0-0000-7000-8000-00000000005a",
@@ -168,7 +172,9 @@ export const failedTask = {
     "origin": "RERUN",
     "workflow_run_id": null,
     "step_seq": null,
-    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "started_by": {
+      "kind": "NONE"
+    },
     "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "trace_id": null,
@@ -246,7 +252,9 @@ export const completedTask = {
     "origin": "RERUN",
     "workflow_run_id": null,
     "step_seq": null,
-    "sent_by_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
+    "started_by": {
+      "kind": "NONE"
+    },
     "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
     "trace_id": null,
@@ -533,6 +541,9 @@ export const quarantinedDurableRun = {
     "version": 3,
     "form": "DURABLE_FUNCTION",
     "origin": "CALLER_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": "claim-R7",
     "idempotency_key_erased": false,
     "depth": 0,
@@ -779,6 +790,9 @@ export const waitingGraphRun = {
     "version": 1,
     "form": "GRAPH",
     "origin": "CHILD_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": null,
     "idempotency_key_erased": false,
     "depth": 1,
@@ -994,6 +1008,9 @@ export const failedRun = {
     "version": 3,
     "form": "DURABLE_FUNCTION",
     "origin": "CALLER_START",
+    "started_by": {
+      "kind": "APP"
+    },
     "idempotency_key": null,
     "idempotency_key_erased": true,
     "depth": 0,

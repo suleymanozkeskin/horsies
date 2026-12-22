@@ -11,6 +11,7 @@ use crate::catalog::{
     QuarantineReason, RunEndKind, WakeUpEndCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin,
     WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::web::started_by::StartedByView;
 use crate::web::view::{
     quarantined_child_wait, step_kind_text, step_state_text, FailureView, GraphEdgeView,
     GraphNodeView, PageView, QuarantineEntryView, SegmentFillWarningView, StepView, ValueView,
@@ -33,6 +34,7 @@ fn active_durable_run() -> WorkflowRunView {
         version: 3,
         form: "DURABLE_FUNCTION",
         origin: WorkflowOrigin::CallerStart,
+        started_by: StartedByView::App,
         idempotency_key: None,
         idempotency_key_erased: false,
         depth: 0,

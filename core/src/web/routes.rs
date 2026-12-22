@@ -263,7 +263,7 @@ async fn task_detail(
         }
     };
     Ok(Json(TaskDetailView {
-        run: TaskRunView::from(&detail),
+        run: TaskRunView::of(&detail)?,
         attempts,
         published_values,
     }))
@@ -378,7 +378,7 @@ async fn workflow_detail(
         GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
     let child = quarantined_child(pool, &parts.steps).await?;
-    let mut run = WorkflowRunView::from(&detail);
+    let mut run = WorkflowRunView::of(&detail)?;
     run.wait_summary = child
         .map(quarantined_child_wait)
         .transpose()

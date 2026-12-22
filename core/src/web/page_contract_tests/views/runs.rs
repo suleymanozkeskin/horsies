@@ -12,6 +12,7 @@ use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
 };
+use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
     AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
@@ -194,7 +195,10 @@ fn step_task_run(lifecycle: LifecycleView) -> TaskRunView {
         origin: TaskRunOrigin::WorkflowStep,
         workflow_run_id: Some(run_id(10)),
         step_seq: Some(2),
-        sent_by_workflow_run_id: None,
+        started_by: StartedByView::WorkflowRun {
+            run_id: run_id(10),
+            step_seq: Some(2),
+        },
         rerun_of_task_run_id: None,
         rerun_root_task_run_id: None,
         trace_id: Some(run_id(90)),
@@ -212,7 +216,7 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
         origin: TaskRunOrigin::Rerun,
         workflow_run_id: None,
         step_seq: None,
-        sent_by_workflow_run_id: Some(run_id(11)),
+        started_by: StartedByView::None,
         rerun_of_task_run_id: Some(run_id(2)),
         rerun_root_task_run_id: Some(run_id(2)),
         trace_id: None,
