@@ -55,9 +55,10 @@
 //!   `cancel_fired`, then ends the run as cancelled; the end is
 //!   `Cancelled`. A run that the parent sent the cancel to is the
 //!   stop-requested occupant of the exit at every kill or loss of its child:
-//!   the end of its row cancels it. A cancelled run is never a reason to kill
-//!   its child while it has time left, so a neighbour run is not killed
-//!   before its own deadline.
+//!   the end of its row cancels it. A cancelled run with time left is no
+//!   reason to kill its child. One that does not stop is stuck, as after its
+//!   deadline: the child drains, and a neighbour that needs longer than the
+//!   `max_drain_time` is killed with it.
 //! - A stop for a lost claim routed to a run takes the same path with the
 //!   cause `claim_lost`: an async run gets the cancel at its next `await`,
 //!   then the cancel rounds after its grace, and the child closes after the

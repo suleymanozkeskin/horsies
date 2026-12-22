@@ -20,8 +20,8 @@
 //!
 //! - [`CancelCause::Operator`] in every child kind, when the parent sends
 //!   `cancel_run` for the run with the cause `operator`: an operator
-//!   cancelled the task with the policy `INCLUDE_RUNNING`, and the cancel
-//!   statement already recorded the attempt as `CANCELLED`.
+//!   cancelled the task with the policy `INCLUDE_RUNNING`. The run ends
+//!   cancelled when its body ended or its child is gone.
 //! - [`CancelCause::ClaimLost`] in every child kind, when the parent sends
 //!   `cancel_run` for the run with the cause `claim_lost`: recovery or
 //!   another claim took the task, and the writes of the run are refused.

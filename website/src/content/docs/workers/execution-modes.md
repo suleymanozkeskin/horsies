@@ -242,6 +242,8 @@ A body can return, or raise, while work that it started goes on. The attempt the
 | It ends when it is cancelled. | The child takes no new run, and a new child replaces it. | A new child replaces the child. |
 | It goes on after the last cancel. | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. | The worker kills the child. |
 
+A body on a shared async seat that goes on after a cancel or a timeout starts the same clock. In both cases, a run beside it that needs longer than `max_drain_time` is killed with the child and ends `NEIGHBOUR_STUCK`.
+
 - A body that awaits all its work leaves none, and costs no child.
 - Every isolated run that leaves work costs its child.
 - A thread cannot be cancelled. A body that gives up a call in a thread, as `asyncio.wait_for(asyncio.to_thread(call), timeout=5)` does, leaves that call.
