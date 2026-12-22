@@ -272,6 +272,18 @@ function textToWire(value: string, path: string): SchemaResult<string> {
   return hasLoneSurrogate(value) ? doesNotFit(path, WIRE_TEXT) : schemaOk(value);
 }
 
+/** The place of an entry of a mapping, or of a member that the schema does not name: its position, counted from 0 in the order
+ * in which the mapping gives its entries. Its key is a part of the value, and the text of a refusal is stored: it holds no
+ * part of the value, because the value codec of the app does not cover it. */
+function entryPlace(path: string, position: number): string {
+  return `${path}[entry ${String(position)}]`;
+}
+
+/** Refuses the member at `position` of an object, which `fields` do not name. */
+function memberNotNamed<T = never>(path: string, position: number, fields: Readonly<Record<string, unknown>>): SchemaResult<T> {
+  return doesNotFit(entryPlace(path, position), `no member: the schema names ${Object.keys(fields).join(", ") || "no members"}`);
+}
+
 function memberMissing<T = never>(path: string, member: string): SchemaResult<T> {
   return schemaFailed({
     kind: "MEMBER_MISSING",
@@ -354,12 +366,12 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
     // SAFETY: the checks above leave a plain object.
     const members = value as Record<string, unknown>;
 
-    for (const key of [...keysInTextOrder(members)].reverse()) {
+    for (const [position, key] of [...keysInTextOrder(members).entries()].reverse()) {
       if (hasLoneSurrogate(key)) {
         return doesNotFit(path, `object whose keys are ${WIRE_TEXT}`);
       }
 
-      stack.push({ value: members[key], path: `${path}.${key}`, leaving: false });
+      stack.push({ value: members[key], path: entryPlace(path, position), leaving: false });
     }
   }
 
@@ -402,9 +414,9 @@ function reviveJsonValue(raw: unknown, rootPath: string): SchemaResult<unknown> 
       const keys = keysInTextOrder(members);
       const target: Record<string, unknown> = {};
 
-      for (const key of keys) {
+      for (const [position, key] of keys.entries()) {
         defineMember(target, key, undefined);
-        stack.push({ source: members[key], path: `${path}.${key}`, assign: (value) => { defineMember(target, key, value); } });
+        stack.push({ source: members[key], path: entryPlace(path, position), assign: (value) => { defineMember(target, key, value); } });
       }
 
       defineKeyOrder(target, keys);
@@ -435,7 +447,7 @@ function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: s
       return doesNotFit(path, `Map whose keys are ${WIRE_TEXT}`);
     }
 
-    const normalized = toWireJsonValue(valueSchema, member, `${path}[${JSON.stringify(key)}]`);
+    const normalized = toWireJsonValue(valueSchema, member, entryPlace(path, keys.length));
 
     if (!normalized.ok) {
       return normalized;
@@ -459,8 +471,8 @@ function mapFromWire(valueSchema: SchemaInternal<unknown>, raw: unknown, path: s
   const members = raw as Record<string, unknown>;
   const out = new Map<string, unknown>();
 
-  for (const key of keysInTextOrder(members)) {
-    const revived = fromWireJsonValue(valueSchema, members[key], `${path}[${JSON.stringify(key)}]`);
+  for (const [position, key] of keysInTextOrder(members).entries()) {
+    const revived = fromWireJsonValue(valueSchema, members[key], entryPlace(path, position));
 
     if (!revived.ok) {
       return revived;
@@ -604,9 +616,9 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         out[key] = normalized.value;
       }
 
-      for (const [key, member] of Object.entries(record)) {
-        if (member !== undefined && !Object.hasOwn(kind.fields, key)) {
-          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+      for (const [position, key] of keysInTextOrder(record).entries()) {
+        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+          return memberNotNamed(path, position, kind.fields);
         }
       }
 
@@ -882,9 +894,9 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         out[key] = revived.value;
       }
 
-      for (const key of Object.keys(record)) {
+      for (const [position, key] of keysInTextOrder(record).entries()) {
         if (!Object.hasOwn(kind.fields, key)) {
-          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+          return memberNotNamed(path, position, kind.fields);
         }
       }
 

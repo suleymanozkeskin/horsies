@@ -3,6 +3,9 @@
 `encode_value` answers `Ok[bytes] | Err[EncodeFailure]`. `decode_bytes` and `decode_parsed` answer
 `Ok[object] | Err[DecodeFailure]`. Each variant is one named state. `message` is the text a caller puts in
 a refusal or an end detail. It names the part of the value that fails: `order.lines[2].price: expected int, got str`.
+
+The text is stored, and the value codec of the app does not cover it. So it holds no part of the value: it names a member that
+the type declares by its name, and every other part by its position: `prices[entry 2]: expected int, got str`.
 """
 
 from __future__ import annotations
@@ -18,6 +21,17 @@ def path_under(parent: str, path: str) -> str:
     if not path:
         return parent
     return f'{parent}{path}' if path.startswith('[') else f'{parent}.{path}'
+
+
+def entry_place(position: int) -> str:
+    """The place of an entry of a mapping, or of a member that the type does not name: its position, counted from 0 in the
+    order in which the mapping gives its entries. The key is a part of the value."""
+    return f'[entry {position}]'
+
+
+def key_place(position: int) -> str:
+    """The place of the key of the entry at `position`, for a key that does not fit the declared key type."""
+    return f'[key of entry {position}]'
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -156,7 +170,8 @@ class CoreRefusedValue(_FailureOfAPart):
 @dataclass(frozen=True, slots=True)
 class MemberNotInType:
     """A record has a member that its type does not name (an attribute set after construction, or an extra member of a
-    model that allows them). `path` is the member from the encoded root, for example `order.line.note`."""
+    model that allows them). `path` is the place of the member from the encoded root, for example `order.line[entry 3]`:
+    the name of the member is a part of the value (`entry_place`)."""
 
     path: str
 

@@ -34,17 +34,17 @@ class BookingModel(pydantic.BaseModel):
 @pytest.mark.parametrize(
     ('value', 'declared', 'path'),
     [
-        pytest.param({'seat': 1, 'extra': 2}, Ticket, 'extra', id='key'),
-        pytest.param(Booking(cast('Ticket', {'seat': 1, 'x': 2}), []), Booking, 'main.x', id='dataclass-field'),  # SAFETY: the raw mapping carries an undeclared key; the dataclass constructor does not check its fields at runtime
-        pytest.param(Booking({'seat': 1}, [cast('Ticket', {'seat': 1}), cast('Ticket', {'seat': 2, 'x': 3})]), Booking, 'others[1].x', id='list-in-record'),  # SAFETY: the raw mappings carry an undeclared key; the dataclass constructor does not check its fields at runtime
-        pytest.param(BookingModel.model_construct(main={'seat': 1, 'x': 2}), BookingModel, 'main.x', id='pydantic-field'),
-        pytest.param([{'seat': 1, 'x': 2}], list[Ticket], '[0].x', id='list'),
-        pytest.param(({'seat': 1}, {'seat': 1, 'x': 2}), tuple[Ticket, Ticket], '[1].x', id='tuple'),
-        pytest.param({'a': {'seat': 1, 'x': 2}}, dict[str, Ticket], 'a.x', id='mapping-value'),
-        pytest.param({'seat': 1, 'x': 2}, Ticket | None, 'x', id='optional'),
+        pytest.param({'seat': 1, 'extra': 2}, Ticket, '[entry 1]', id='key'),
+        pytest.param(Booking(cast('Ticket', {'seat': 1, 'x': 2}), []), Booking, 'main[entry 1]', id='dataclass-field'),  # SAFETY: the raw mapping carries an undeclared key; the dataclass constructor does not check its fields at runtime
+        pytest.param(Booking({'seat': 1}, [cast('Ticket', {'seat': 1}), cast('Ticket', {'seat': 2, 'x': 3})]), Booking, 'others[1][entry 1]', id='list-in-record'),  # SAFETY: the raw mappings carry an undeclared key; the dataclass constructor does not check its fields at runtime
+        pytest.param(BookingModel.model_construct(main={'seat': 1, 'x': 2}), BookingModel, 'main[entry 1]', id='pydantic-field'),
+        pytest.param([{'seat': 1, 'x': 2}], list[Ticket], '[0][entry 1]', id='list'),
+        pytest.param(({'seat': 1}, {'seat': 1, 'x': 2}), tuple[Ticket, Ticket], '[1][entry 1]', id='tuple'),
+        pytest.param({'a': {'seat': 1, 'x': 2}}, dict[str, Ticket], '[entry 0][entry 1]', id='mapping-value'),
+        pytest.param({'seat': 1, 'x': 2}, Ticket | None, '[entry 1]', id='optional'),
     ],
 )
-def test_the_first_key_that_the_type_does_not_name_is_found_with_its_path(value: object, declared: object, path: str) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
+def test_the_first_key_that_the_type_does_not_name_is_found_with_its_place(value: object, declared: object, path: str) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
     refused = encode_as_declared(value, declared)
     assert refused == horsies.Err(MemberNotInType(path)), refused
 
@@ -69,7 +69,7 @@ def test_a_union_of_two_typed_dicts_accepts_a_value_that_one_of_them_names_compl
     assert isinstance(encode_as_declared({'x': 1}, Ticket | Other), horsies.Ok)
     refused = encode_as_declared({'seat': 1, 'y': 1}, Ticket | Other)
     assert isinstance(refused, horsies.Err) and isinstance(refused.error, NoUnionBranch), refused
-    assert 'y: the member is not named by its type' in refused.error.message
+    assert '[entry 1]: the member is not named by its type' in refused.error.message
 
 
 def test_a_send_builder_refuses_a_typed_dict_key_that_the_task_input_type_does_not_name() -> None:
@@ -90,4 +90,4 @@ def test_a_send_builder_refuses_a_typed_dict_key_that_the_task_input_type_does_n
     )
     assert isinstance(refused, horsies.InvalidCall)
     assert refused.code is horsies.InvalidCallCode.INPUT_REFUSED
-    assert 'x' in refused.detail
+    assert '[entry 1]: the member is not named by its type' in refused.detail

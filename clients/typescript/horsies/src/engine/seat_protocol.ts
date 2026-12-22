@@ -75,9 +75,14 @@ export function seatFailureText(cause: unknown): string {
   return cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
 }
 
+/** The kind of a member of a message, for the text of a defect. The member itself can hold a value of the program. */
+function foundKind(value: unknown): string {
+  return value === null ? "null" : typeof value;
+}
+
 function recordField(value: unknown, subject: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null) {
-    throw new HorsiesDefect(subject, `the message is not an object: ${JSON.stringify(value)}`);
+    throw new HorsiesDefect(subject, `the message is not an object (found ${foundKind(value)})`);
   }
 
   // SAFETY: the value is a non-null object; its members are read as unknown and checked.
@@ -92,7 +97,7 @@ function textOf(record: Record<string, unknown>, field: string, subject: string)
   const value = record[field];
 
   if (typeof value !== "string") {
-    throw new HorsiesDefect(subject, `the field ${field} is not a string: ${JSON.stringify(value)}`);
+    throw new HorsiesDefect(subject, `the field ${field} is not a string (found ${foundKind(value)})`);
   }
 
   return value;
@@ -102,7 +107,7 @@ function numberField(record: Record<string, unknown>, field: string, subject: st
   const value = record[field];
 
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new HorsiesDefect(subject, `the field ${field} is not a whole number from 0: ${JSON.stringify(value)}`);
+    throw new HorsiesDefect(subject, `the field ${field} is not a whole number from 0 (found ${foundKind(value)})`);
   }
 
   return value;

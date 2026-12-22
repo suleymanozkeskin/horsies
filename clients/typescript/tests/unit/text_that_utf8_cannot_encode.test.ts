@@ -24,9 +24,9 @@ const VALUES: readonly (readonly [string, Schema<never>, unknown, string])[] = [
   ["a low half alone", h.string() as Schema<never>, "\udc00", "$: "],
   ["a member of an object", h.object({ note: h.string() }) as Schema<never>, { note: LONE }, "$.note: "],
   ["an item of an array", h.array(h.string()) as Schema<never>, ["fits", LONE], "$[1]: "],
-  ["a text in a JSON value", h.json() as Schema<never>, { a: [1, LONE] }, "$.a[1]: "],
-  ["a key in a JSON value", h.json() as Schema<never>, { a: { [LONE]: 1 } }, "$.a: "],
-  ["a value of a map", h.map(h.string()) as Schema<never>, new Map([["k", LONE]]), '$["k"]: '],
+  ["a text in a JSON value", h.json() as Schema<never>, { a: [1, LONE] }, "$[entry 0][1]: "],
+  ["a key in a JSON value", h.json() as Schema<never>, { a: { [LONE]: 1 } }, "$[entry 0]: "],
+  ["a value of a map", h.map(h.string()) as Schema<never>, new Map([["k", LONE]]), "$[entry 0]: "],
   ["a key of a map", h.map(h.int()) as Schema<never>, new Map([[LONE, 1]]), "$: "],
 ];
 

@@ -194,12 +194,13 @@ def _basket_with_a_note() -> Basket:
 
 
 @pytest.mark.parametrize('kind', ['pydantic', 'dataclass'])
-def test_a_node_input_with_a_member_that_its_type_does_not_name_is_a_builder_refusal_that_names_the_member(kind: str) -> None:
+def test_a_node_input_with_a_member_that_its_type_does_not_name_is_a_builder_refusal_that_names_its_place(kind: str) -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         node = g.task('open', _open_task, _open_note()) if kind == 'pydantic' else g.task('open', _basket_task, _basket_with_a_note())
         return g.end(output=node, completes_when=AllOf(node))
 
-    with pytest.raises(horsies.HorsiesDefect, match='note: the member is not named by its type'):
+    place = r'\[entry 1\]' if kind == 'pydantic' else r'\[entry 2\]'
+    with pytest.raises(horsies.HorsiesDefect, match=f'{place}: the member is not named by its type'):
         _ = _build_graph_json(_graph('pgap_open_input', build), _StepIn(label='x', value=1))
 
 

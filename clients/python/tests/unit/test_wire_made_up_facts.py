@@ -46,8 +46,8 @@ ALLOWED: dict[Key, str] = {
         'A pydantic model that allows no extra members has `model_extra` `None`: the empty mapping is the true value, a '
         'model with no extra member, not a fact of the core.'
     ),
-    ('core/codec.py', 'model_problems', SiteKind.OR_LITERAL, "'.'.join((str(part) for part in cast('list[object]', p['loc']))) or '<root>'"): (
-        'A pydantic problem of the model itself has an empty location; `<root>` is the name of that place in the text of '
+    ('core/codec.py', 'model_problems', SiteKind.OR_LITERAL, "place or '<root>'"): (
+        'A pydantic problem of the model itself has an empty place; `<root>` is the name of that place in the text of '
         'the problem, not a fact of the core.'
     ),
     ('core/codec.py', '_types_of_fields', SiteKind.GET_DEFAULT, "getattr(cls, '__annotations__', {})"): _REFLECTION,

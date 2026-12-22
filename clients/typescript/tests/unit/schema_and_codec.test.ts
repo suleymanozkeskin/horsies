@@ -786,11 +786,11 @@ describe("a node that has not ended, as the core writes it", () => {
 describe("h.object refuses an input member that its schema does not name", () => {
   const schema = h.object({ a: h.int(), note: h.optional(h.string()) });
 
-  it("a value with an unnamed member does not fit, and names the member", () => {
+  it("a value with an unnamed member does not fit, and names the place of the member", () => {
     const result = toWireJsonValueResult(schema, { a: 1, extra: 2 });
 
     assert.equal(result.ok, false);
-    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$[entry 1]: "));
   });
 
   it("a value with exactly the named members fits, and an absent optional member fits", () => {
@@ -802,14 +802,14 @@ describe("h.object refuses an input member that its schema does not name", () =>
     const nested = h.object({ inner: h.object({ n: h.int() }) });
     const result = toWireJsonValueResult(nested, { inner: { n: 1, m: 2 } });
 
-    assert.ok(!result.ok && result.error.message.startsWith("$.inner.m: "));
+    assert.ok(!result.ok && result.error.message.startsWith("$.inner[entry 1]: "));
   });
 
-  it("a decoded value with an unnamed member does not fit, and names the member", () => {
+  it("a decoded value with an unnamed member does not fit, and names the place of the member", () => {
     const result = fromWireJsonValueResult(schema, { a: 1, extra: 2 });
 
     assert.equal(result.ok, false);
-    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$[entry 1]: "));
   });
 
   it("a decoded value with exactly the named members fits", () => {

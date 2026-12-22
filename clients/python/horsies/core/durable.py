@@ -2606,7 +2606,7 @@ def decode_recorded_value(outcome: _RecordedOutcome, declared: object) -> Ok[obj
             | wc.CtxRecordFinishAnsCancelled()
             | wc.CtxRecordFinishAnsReleased()
         ):
-            raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {outcome!r}')
+            raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {type(outcome).__name__}')
         case _:
             assert_never(outcome)
 

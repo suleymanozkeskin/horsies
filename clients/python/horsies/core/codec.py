@@ -12,6 +12,7 @@ import inspect
 import json
 import math
 import re
+import sys
 import types
 import typing
 import uuid
@@ -71,8 +72,11 @@ from horsies.core.codec_failures import (
     ValueRefused,
     WrongJsonKind,
     decode_failure_of_encode,
+    entry_place,
+    key_place,
     path_under,
 )
+from horsies.core.pydantic_rules import rule_text
 from horsies._runs import StepEndKind
 from horsies._runs import (
     ChangeToken,
@@ -402,18 +406,18 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     try:
         return Ok(_core.encode_user_value(native.value))
     except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_path_of_a_text_that_is_not_utf8(native.value)))
+        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
 
 
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
 """Half of a UTF-16 pair. A Python text has one only alone, and UTF-8 has no form for it."""
 
 
-# SAFETY: `native` is a JSON-native value that `to_json_native` made.
-def _path_of_a_text_that_is_not_utf8(native: object) -> str:
-    """Where the first text stands that UTF-8 cannot write: the text itself, or the object that has it as a key. Empty for the
+# SAFETY: `value` is a user value of any type that `to_json_native` converted: only its parts and its texts are read.
+def _place_of_a_text_that_is_not_utf8(value: object) -> str:
+    """Where the first text stands that UTF-8 cannot write: the text itself, or the mapping that has it as a key. Empty for the
     value itself. Such a text is what the core refuses in a JSON-native value, and the place is looked for only then."""
-    waiting: list[tuple[str, object]] = [('', native)]
+    waiting: list[tuple[str, object]] = [('', value)]
     while waiting:
         path, part = waiting.pop()
         parts, texts = _parts_and_texts(part)
@@ -423,19 +427,30 @@ def _path_of_a_text_that_is_not_utf8(native: object) -> str:
     return ''
 
 
-# SAFETY: `part` is a JSON-native value, and so is each part of it.
+# SAFETY: `part` is a user value of any type, and so is each part of it: the function reads the parts that `to_json_native` writes.
 def _parts_and_texts(part: object) -> tuple[list[tuple[str, object]], list[str]]:
-    """The items or the members of a JSON value, each with its name in a path, and the texts of the value itself: a text, or
-    the keys of an object."""
-    if isinstance(part, dict):
-        # SAFETY: `isinstance(part, dict)` above; the keys of a JSON object are texts.
-        members = cast('dict[str, object]', part)
-        return list(members.items()), list(members)
-    if isinstance(part, list):
-        # SAFETY: `isinstance(part, list)` above.
-        return [(f'[{index}]', item) for index, item in enumerate(cast('list[object]', part))], []
+    """The parts of a value, each with its place in a path, and the texts of the value itself: a text, or the keys of a
+    mapping."""
+    if isinstance(part, enum.Enum):
+        return _parts_and_texts(part.value)
     if isinstance(part, str):
-        return [], [part]
+        return [], [str.__str__(part)]
+    if isinstance(part, Mapping):
+        # SAFETY: `isinstance(part, Mapping)` above; a key is read only when it is a text.
+        entries = cast('Mapping[object, object]', part)
+        return [(entry_place(position), member) for position, member in enumerate(entries.values())], [key for key in entries if isinstance(key, str)]
+    if isinstance(part, (list, tuple, set, frozenset)):
+        # SAFETY: the `isinstance` check above; the items are user values of any type.
+        return [(f'[{index}]', item) for index, item in enumerate(cast('Sequence[object]', part))], []
+    if isinstance(part, Completed):
+        # SAFETY: `isinstance(part, Completed)` above; the payload is a user value of any type.
+        return [('value', cast('Completed[object]', part).value)], []
+    if dataclasses.is_dataclass(part) and not isinstance(part, type):
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
+        return [(field.name, getattr(part, field.name)) for field in dataclasses.fields(part)], []
+    if _is_pydantic_model_instance(part):
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
+        return [(name, getattr(part, name)) for name in type(part).model_fields], []
     return [], []
 
 
@@ -497,6 +512,7 @@ def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | 
 
 # SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
 def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
+    """The JSON members of a record. A failure names the field, which the type declares."""
     # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that `to_json_native` made.
     out: dict[str, object] = {}
     for name, item in fields.items():
@@ -507,38 +523,50 @@ def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, 
     return Ok(out)
 
 
-# SAFETY: `items` holds JSON-native values that `to_json_native` made; the function orders them and changes none.
-def _in_text_order(items: list[object]) -> Ok[object] | Err[EncodeFailure]:
-    """The JSON items of a set, ordered by their JSON texts.
+# SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
+def _native_entries(entries: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
+    """The JSON members of a mapping. A failure names the position of the entry: its key is a part of the value."""
+    # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that `to_json_native` made.
+    out: dict[str, object] = {}
+    for position, (key, item) in enumerate(entries.items()):
+        native = to_json_native(item, depth=depth + 1)
+        if isinstance(native, Err):
+            return Err(native.error.under(entry_place(position)))
+        out[key] = native.value
+    return Ok(out)
+
+
+# SAFETY: `items` are the user values of a set, and `native` holds the JSON-native value of each one: the function orders them and changes none.
+def _in_text_order(items: Sequence[object], native: list[object]) -> Ok[object] | Err[EncodeFailure]:
+    """The JSON items `native` of a set, ordered by their JSON texts.
 
     A set has no order, and its iteration order differs from process to process. The wire form needs one order: a replay
     of a durable run compares the encoded input of each step with the recorded one."""
     try:
-        return Ok(sorted(items, key=_core.encode_user_value))
+        return Ok(sorted(native, key=_core.encode_user_value))
     except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_path_of_a_text_that_is_not_utf8(items)))
+        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(items)))
 
 
-# SAFETY: `present` maps the member names of a value to the member values; the function reads only the names.
-def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) -> list[str]:
-    return [name for name in present if name not in declared]
+def _undeclared_place(declared: Sequence[str], present: Sequence[str]) -> str | None:
+    """The place of the first name of `present` that `declared` does not hold, or `None`."""
+    return next((entry_place(position) for position, name in enumerate(present) if name not in declared), None)
 
 
 # SAFETY: `value` is a user value of any type; the function reads members of a dataclass instance and of a pydantic model instance only.
 def undeclared_member(value: object) -> str | None:
-    """The first member of a record that the type of the record does not name, or `None`: an attribute set after
+    """The place of the first member of a record that the type of the record does not name, or `None`: an attribute set after
     construction, or an extra member of a model that allows them. The wire form holds the named members only, so a write of
-    the record would drop it."""
+    the record would drop it. The place is a position in the members of the record, its extra members last: the name of the
+    member is a part of the value."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         names = [f.name for f in dataclasses.fields(value)]
         # SAFETY: an instance `__dict__` maps member names (text) to values.
-        extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
-        return extra[0] if extra else None
+        return _undeclared_place(names, list(cast('Mapping[str, object]', getattr(value, '__dict__', {}))))
     if _is_pydantic_model_instance(value):
         # SAFETY: `model_extra` of a pydantic model instance maps the names of its extra members (text) to their values, or is `None` when the model keeps none.
         extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
-        extra = [*extra_members, *_undeclared_members([*type(value).model_fields, *extra_members], vars(value))]
-        return extra[0] if extra else None
+        return _undeclared_place(list(type(value).model_fields), [*vars(value), *extra_members])
     return None
 
 
@@ -567,20 +595,21 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         return _native_items(cast('Sequence[object]', value), depth=depth)
     if isinstance(value, (frozenset, set)):
         # SAFETY: `isinstance(value, (frozenset, set))` above; the elements go to `to_json_native`, which accepts any object.
-        members = _native_items(list(cast('set[object] | frozenset[object]', value)), depth=depth)
+        items = list(cast('set[object] | frozenset[object]', value))
+        members = _native_items(items, depth=depth)
         if isinstance(members, Err):
             return members
-        return _in_text_order(members.value)
+        return _in_text_order(items, members.value)
     if isinstance(value, Mapping):
         # SAFETY: `isinstance(value, Mapping)` above; every key is checked to be a `str` before use.
         mapping = cast('Mapping[object, object]', value)
-        # SAFETY: the values are user values of any type; `_native_fields` converts each one.
+        # SAFETY: the values are user values of any type; `_native_entries` converts each one.
         text_keyed: dict[str, object] = {}
         for k, v in mapping.items():
             if not isinstance(k, str):
                 return Err(ObjectKeyNotText(type(k).__name__))
             text_keyed[k] = v
-        return _native_fields(text_keyed, depth=depth)
+        return _native_entries(text_keyed, depth=depth)
     if isinstance(value, Completed):
         # SAFETY: `isinstance(value, Completed)` above; the payload type is unknown here and checked by `to_json_native`.
         inner = to_json_native(cast('Completed[object]', value).value, depth=depth + 1)
@@ -715,6 +744,8 @@ def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     (`sys.get_int_max_str_digits`), which are all a `ValueError`; and a text that nests too deep for the parser."""
     try:
         return Ok(json.loads(raw.decode('utf-8')))
+    except UnicodeDecodeError as err:
+        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
     except (ValueError, RecursionError) as err:
         return Err(BytesNotJson(str(err)))
 
@@ -1362,13 +1393,13 @@ def _mapping_reader(args: tuple[object, ...]) -> _Reader:
         read_key, read_member = key_part.get(), member_part.get()
         out: dict[object, object] = {}
         # SAFETY: `isinstance(value, dict)` above.
-        for key, member in cast('dict[object, object]', value).items():
+        for position, (key, member) in enumerate(cast('dict[object, object]', value).items()):
             decoded_key = read_key(key, errors)
             if isinstance(decoded_key, Err):
-                return decoded_key
+                return Err(decoded_key.error.under(key_place(position)))
             decoded = read_member(member, errors)
             if isinstance(decoded, Err):
-                return Err(decoded.error.under(str(key)))
+                return Err(decoded.error.under(entry_place(position)))
             out[decoded_key.value] = decoded.value
         return Ok(out)
 
@@ -1414,6 +1445,8 @@ def _read_bytes(value: object, _errors: Mapping[str, type] | None) -> Ok[object]
         return Err(WrongJsonKind('base64 str for bytes', _found(value)))
     try:
         return Ok(base64.b64decode(value.encode('ascii'), validate=True))
+    except UnicodeEncodeError:
+        return Err(ValueRefused('bytes', 'invalid base64 bytes: a character that is not ASCII'))
     except ValueError as err:
         return Err(ValueRefused('bytes', f'invalid base64 bytes: {err}'))
 
@@ -1516,18 +1549,141 @@ def _id_reader(cls: type[_ParsedId]) -> _Reader:
 # --- Records
 
 
-def model_problems(err: ValueError) -> str:
-    """The places and the rules of a model refusal (a pydantic `ValidationError` is a `ValueError`). The refused input
-    and the chained error are left out. A `ValueError` that has no `errors()` gives no detail."""
+def is_model_refusal(err: ValueError) -> bool:
+    """True for a pydantic `ValidationError` (a `ValueError` of the module `pydantic_core`)."""
+    return type(err).__module__.startswith('pydantic_core') and type(err).__name__ == 'ValidationError'
+
+
+# SAFETY: `value` is what the class refused, of any type: only its shape is read.
+def _refusal_of_a_class(err: ValueError, cls: type[object], value: object) -> str:
+    """Why the constructor of the class `cls` refused `value`: the words of the class, or the places and the rules of a
+    pydantic refusal, whose own text shows the value."""
+    if not is_model_refusal(err):
+        return str(err)
+    return model_problems(err, (cls, *loaded_models(err)), value)
+
+
+# SAFETY: `value` is what the model refused, of any type, or `None` when the caller does not have it: only its shape is read.
+def model_problems(err: ValueError, models: Sequence[type[object]], value: object) -> str:
+    """The place and the rule of each problem of a model refusal (a pydantic `ValidationError` is a `ValueError`), with no part
+    of the refused value. `models` are the classes that can have refused it: the place goes as far as one of them declares
+    it. The refused input and the chained error are left out. A `ValueError` that has no `errors()` gives no detail."""
     errors = getattr(err, 'errors', None)
     if not callable(errors):
         return 'the model refused the value'
-    # SAFETY: `ValidationError.errors()` of pydantic gives a list of dicts with the keys `loc`, `msg` and `type`.
-    problems = cast('list[dict[str, Any]]', errors(include_url=False, include_context=False, include_input=False))
-    return '; '.join(
-        # SAFETY: the `loc` of a pydantic error is a tuple of the parts of the path to the refused member.
-        f'{".".join(str(part) for part in cast("list[object]", p["loc"])) or "<root>"}: {p["msg"]}' for p in problems
-    )
+    # SAFETY: `ValidationError.errors()` of pydantic gives a list of dicts with the keys `loc`, `msg`, `type` and, for a rule with facts, `ctx`.
+    problems = cast('list[dict[str, Any]]', errors(include_url=False, include_input=False))
+    texts: list[str] = []
+    for problem in problems:
+        place = ''
+        for model in models:
+            # SAFETY: the `loc` of a pydantic error is a tuple of the parts of the path to the refused member.
+            place = max(place, _declared_place(model, cast('tuple[object, ...]', problem['loc']), value), key=len)
+        texts.append(f'{place or "<root>"}: {rule_text(problem)}')
+    return '; '.join(texts)
+
+
+# SAFETY: `declared` is a Python type expression, `loc` holds the parts of a pydantic place, and `value` is a refused value of any type or `None`.
+def _declared_place(declared: object, loc: Sequence[object], value: object) -> str:
+    """The place `loc` of a pydantic problem, as far as `declared` names it: a field by its name, an item by its position, an
+    entry of a mapping by its position in `value`. It ends at the first part that the type does not declare."""
+    place, below, held = '', declared, value
+    for part in loc:
+        step = _declared_step(below, part, held)
+        if step is None:
+            break
+        name, below, held = step
+        place = path_under(place, name) if place else name
+    return place
+
+
+# SAFETY: as in `_declared_place`; the answer holds the name of the part in a path, its declared type and its value (`None`: not known).
+type _DeclaredStep = tuple[str, object, object]
+
+
+# SAFETY: as in `_declared_place`: a type expression, one part of a pydantic place, and the value that has the part (`None`: not known).
+def _declared_step(declared: object, part: object, held: object) -> _DeclaredStep | None:
+    """One step of `_declared_place`, or `None` when the type does not declare the part."""
+    tp = unwrap_type(declared)
+    members = [member for member in union_members(tp) if not is_none_type(member)]
+    if len(members) == 1:
+        tp = unwrap_type(members[0])
+    cls, args = _class_of(tp), get_args(tp)
+    if cls is dict or cls is Mapping:
+        return _declared_entry(args[1] if len(args) == 2 else object, part, held)
+    if cls in _ARRAY_CLASSES and isinstance(part, int):
+        has_places = cls is tuple and Ellipsis not in args
+        types_from_here = args[part:] if has_places else args
+        return _declared_item(types_from_here[0] if types_from_here else object, part, held)
+    if is_record_class(cls) and isinstance(part, str):
+        return _declared_field(_names_of_fields(cls, args), part, held)
+    return None
+
+
+# SAFETY: as in `_declared_step`.
+def _declared_entry(below: object, key: object, held: object) -> _DeclaredStep:
+    if isinstance(held, Mapping):
+        # SAFETY: the `isinstance` check; the keys and the values are of any type.
+        entries = cast('Mapping[object, object]', held)
+        if key in entries:
+            return entry_place(list(entries).index(key)), below, entries[key]
+    return '[an entry]', below, None
+
+
+# SAFETY: as in `_declared_step`.
+def _declared_item(below: object, index: int, held: object) -> _DeclaredStep:
+    if isinstance(held, (list, tuple)):
+        # SAFETY: the `isinstance` check; the items are of any type.
+        items = cast('Sequence[object]', held)
+        if index < len(items):
+            return f'[{index}]', below, items[index]
+    return f'[{index}]', below, None
+
+
+# SAFETY: as in `_declared_step`; `fields` holds the declared types of the fields.
+def _declared_field(fields: Mapping[str, object], name: str, held: object) -> _DeclaredStep | None:
+    if name not in fields:
+        return None
+    if isinstance(held, Mapping):
+        # SAFETY: the `isinstance` check; the values are of any type.
+        members = cast('Mapping[object, object]', held)
+        return name, fields[name], members[name] if name in members else None
+    # kein-slop: ignore[no-dynamic-getattr] -- the name is a field that the class declares
+    return name, fields[name], getattr(held, name, None)
+
+
+# SAFETY: the type arguments and the types of the fields are type expressions, which the standard library has no type for.
+def _names_of_fields(cls: type[object], args: tuple[object, ...]) -> Mapping[str, object]:
+    """The declared types of the fields of a record class, by each name that a pydantic place can use for them."""
+    if not _is_pydantic_model_class(cls):
+        return _safe_type_hints(cls, args)
+    names: dict[str, object] = {}
+    for field in pydantic_fields(cls):
+        names[field.name] = field.field_type
+        for place in field.places:
+            names[place.key] = object if place.path else field.field_type
+    return names
+
+
+def loaded_models(refusal: ValueError) -> tuple[type[object], ...]:
+    """The pydantic models of this process that can have made the refusal `refusal`: it holds the title of its model, and not
+    the class. Empty when no loaded model has the title, as for a `TypeAdapter`."""
+    title: object = getattr(refusal, 'title', None)
+    base: object = getattr(sys.modules.get('pydantic'), 'BaseModel', None)
+    if not isinstance(title, str) or not isinstance(base, type):
+        return ()
+    found: list[type[object]] = []
+    waiting: list[type[object]] = [base]
+    seen: set[type[object]] = set()
+    while waiting:
+        cls = waiting.pop()
+        if cls in seen:
+            continue
+        seen.add(cls)
+        waiting.extend(cls.__subclasses__())
+        if _is_pydantic_model_class(cls) and title in (cls.__name__, cls.model_config.get('title')):
+            found.append(cls)
+    return tuple(found)
 
 
 _RECORD_READERS_KEPT: Final[int] = 1_024
@@ -1563,7 +1719,7 @@ class _RecordMarks:
     literals: Mapping[str, _Reader]
 
     def unknown_member(self, members: _JsonObject) -> MemberNotInType | None:
-        return next((MemberNotInType(str(key)) for key in members if key not in self.known), None)
+        return next((MemberNotInType(entry_place(position)) for position, key in enumerate(members) if key not in self.known), None)
 
     def missing_member(self, members: _JsonObject) -> MemberMissing | None:
         return next((MemberMissing(self.record, min(keys)) for keys in self.needed if keys.isdisjoint(members)), None)
@@ -1779,7 +1935,8 @@ class _DataclassReader:
         try:
             return Ok(self._cls(**arguments))
         except ValueError as err:  # the class refuses the content in its own constructor, as a pydantic model does
-            return Err(ValueRefused(self._cls.__name__, f'{self._cls.__name__} refused the value: {err}'))
+            cause = _refusal_of_a_class(err, self._cls, arguments)
+            return Err(ValueRefused(self._cls.__name__, f'{self._cls.__name__} refused the value: {cause}'))
 
 
 @final
@@ -1818,7 +1975,7 @@ class _ModelReader:
             return Ok(self._cls.model_validate(taken))
         except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
             name = self._cls.__name__
-            return Err(ValueRefused(name, f'{name} validation failed: {model_problems(err)}'))
+            return Err(ValueRefused(name, f'{name} validation failed: {model_problems(err, (self._cls,), taken)}'))
 
 
 type _RecordReader = _DataclassReader | _TypedDictReader | _ModelReader
@@ -2709,14 +2866,14 @@ def _decode_returned_failed_outcome(
     error_map: Mapping[str, type],
     ended_at: datetime | None,
 ) -> Ok[ReturnedOutcome] | Err[DecodeFailure]:
-    try:
-        parsed: object = json.loads(data_bytes.decode('utf-8'))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as cause:
-        return Err(BytesNotJson(detail=str(cause)))
-    if not isinstance(parsed, dict):
-        return Err(WrongJsonKind(expected='object', found=_found(parsed)))
+    parsed = parse_json_bytes(data_bytes)
+    if isinstance(parsed, Err):
+        return parsed
+    stored = parsed.value
+    if not isinstance(stored, dict):
+        return Err(WrongJsonKind(expected='object', found=_found(stored)))
     # SAFETY: the isinstance above proves a dict; the keys of a JSON object are text.
-    envelope = cast('dict[str, object]', parsed)
+    envelope = cast('dict[str, object]', stored)
     return _decode_returned_outcome_envelope(envelope, error_map, ended_at)
 
 
@@ -2810,7 +2967,7 @@ def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
     (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
     value = member.get(key)
     if not isinstance(value, str):
-        raise HorsiesDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {value!r})')
+        raise HorsiesDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {_found(value)})')
     return value
 
 
