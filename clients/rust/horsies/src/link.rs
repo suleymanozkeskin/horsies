@@ -19,8 +19,10 @@ use crate::HorsiesDefect;
 use crate::reasons::{CallName, InvalidCall, ReasonSubject};
 
 /// Panics with the defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
-/// returned.
+/// returned. The panic prints its subject and cause, also in a process that has created no client yet (a defect in a
+/// definition or in the settings of a test runtime).
 pub(crate) fn defect(subject: String, cause: String) -> ! {
+    crate::panics::install_defect_panic_hook();
     std::panic::panic_any(HorsiesDefect { subject, cause })
 }
 
@@ -65,21 +67,11 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
     }
 }
 
-/// The code of the client for a core `InvalidCallCode`. The client lists every code of the core (it also lists
-/// `CALLER_TRANSACTION_NOT_OPEN`, which no core refusal carries), so a code that the client does not list is a defect of
-/// this client.
+/// The code of the client for a core `InvalidCallCode`: the client lists the same codes as the core.
 pub(crate) fn invalid_call_code_of_core(
     code: horsies_core::catalog::InvalidCallCode,
 ) -> crate::reasons::InvalidCallCode {
-    match crate::mirror::invalid_call_code_of_core(code) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!(
-                "the core gave the invalid call code {code:?}, which this client does not list"
-            ),
-        ),
-    }
+    crate::mirror::invalid_call_code_of_core(code)
 }
 
 /// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.
@@ -275,6 +267,24 @@ impl Link {
                 .await
         })
         .await
+    }
+
+    /// Makes the transaction `caller` able only to roll back, because the client refused `call` itself: the core never
+    /// saw the call. A refusal of the core does the same.
+    pub(crate) async fn end_call_refused_by_client<
+        T: horsies_core::operations::caller::CallerTransaction,
+    >(
+        &self,
+        call: CallName,
+        caller: &mut T,
+    ) {
+        let Some(core_call) = crate::mirror::call_name_to_core(call) else {
+            defect(
+                format!("{call:?}"),
+                "the core has no name for this call of a caller transaction".to_owned(),
+            )
+        };
+        with_defects(self.core().end_call_refused_by_client(core_call, caller)).await;
     }
 
     /// Builds the caller-transaction operation `O` from its request and runs it on `caller`.

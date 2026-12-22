@@ -26,12 +26,14 @@ use super::{
     DurableTurnOutcome, DurableWakeUpReport, InlineStepConfig,
 };
 use crate::broker::core_rows::StatementLog;
+use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::QuarantineReason;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
+use crate::db::StatementFailure;
 use crate::host::{
     current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
     DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody, DurableBodyFuture,
@@ -43,7 +45,7 @@ use crate::operations::commands::run_commands::{CancelTaskRun, NoWait};
 use crate::operations::commands::types::{CommandId, OperatorReason};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallOrigin;
-use crate::refusal::{RefusalKind, RegisteredName, TaskRunId};
+use crate::refusal::{CallerStatementCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
@@ -52,9 +54,9 @@ use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::signals::SignalMatchKey;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
-const INLINE_TASK: &str = "work.inline";
-const DATABASE_TASK: &str = "work.db";
-const SENT_TASK: &str = "work.echo";
+pub(super) const INLINE_TASK: &str = "work.inline";
+pub(super) const DATABASE_TASK: &str = "work.db";
+pub(super) const SENT_TASK: &str = "work.echo";
 const INLINE_OUTPUT: &[u8] = b"{\"y\":49}";
 const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
 
@@ -108,7 +110,7 @@ impl AsyncTaskFn for InlineBody {
     }
 }
 
-fn app_with(
+pub(super) fn app_with(
     tasks: TaskRegistry,
     database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
 ) -> Arc<AppCode> {
@@ -139,29 +141,37 @@ fn inline_registry(seen: &Arc<InlineSeen>, task_class: i16) -> TaskRegistry {
     registry
 }
 
-async fn run_with(
+pub(super) async fn run_with(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
     code: &Arc<AppCode>,
     body: &dyn DurableBody,
 ) -> DurableWakeUpReport {
+    wake_up_result(fx, begun, code, body)
+        .await
+        .expect("the wake-up runs")
+}
+
+/// Runs the wake-up `begun` and gives its report, or the database error that
+/// ended it with no record.
+async fn wake_up_result(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    code: &Arc<AppCode>,
+    body: &dyn DurableBody,
+) -> Result<DurableWakeUpReport, BrokerError> {
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let run = run_hosted_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
         begun,
         &options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
         .await
         .expect("the wake-up ends within the wait of the test")
-        .expect("the wake-up runs")
 }
 
 /// What a blocking inline step body read of its attempt on its thread.
@@ -268,7 +278,7 @@ fn answered_step(reply: ContextReply) -> DurableStepOutcome {
     outcome
 }
 
-async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
+pub(super) async fn count_rows(fx: &DurableFixture, sql: &str) -> i64 {
     fx.db
         .client()
         .query_one(sql, &[])
@@ -360,8 +370,8 @@ async fn an_inline_step_runs_the_registered_body_with_its_fenced_attempt_and_rep
     );
 }
 
-/// A task that the app code does not register quarantines the run
-/// `WORKFLOW_CODE_RAISED`.
+/// A task that the definitions list and the app code does not register
+/// quarantines the run `WORKFLOW_CODE_RAISED`.
 #[tokio::test]
 async fn an_inline_step_with_no_registered_body_quarantines_the_run() {
     let fx = DurableFixture::new().await;
@@ -681,7 +691,7 @@ async fn a_wait_all_list_at_its_bound_suspends_and_one_member_over_it_is_refused
     );
 }
 
-fn caller_send_request(
+pub(super) fn caller_send_request(
     task_name: &str,
     input: &str,
     retention_days: i16,
@@ -862,22 +872,10 @@ impl DatabaseStepBody for TypedCallerDbStep {
         use crate::operations::caller::task_send::SendTaskInCaller;
         use crate::operations::caller::workflow_start::StartWorkflowInCaller;
         use crate::operations::wire::families::caller::database::CallerDatabaseWire;
-        use crate::refusal::RefusalCode;
 
         let target_wf_run = self.target_wf_run;
         Box::pin(async move {
             let commit = input == b"true";
-            let bad_db = tx
-                .run_caller::<SendTaskInCaller>(caller_send_request(
-                    SENT_TASK,
-                    "{\"bad\":true}",
-                    14,
-                    CallerDatabaseWire::App("other".to_owned()),
-                ))
-                .await
-                .expect_err("a separate app database is refused in a database step");
-            assert_eq!(bad_db.code(), RefusalCode::AppDatabaseNotInConfig);
-
             let _sent = tx
                 .run_caller::<SendTaskInCaller>(caller_send_request(
                     SENT_TASK,
@@ -960,6 +958,258 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
     ));
     assert_eq!(count_rows(&fx, task_sql).await, tasks_before + 1);
     assert_eq!(count_rows(&fx, cmd_sql).await, cmds_before + 2);
+}
+
+/// What makes the transaction of a database step able only to roll back
+/// before its body goes on.
+#[derive(Debug, Clone, Copy)]
+enum StepAborted {
+    /// The core refuses a typed call.
+    TypedCallRefused,
+    /// The core refuses a wire call.
+    WireCallRefused,
+    /// The client refuses a call itself and tells the core.
+    CallRefusedByTheClient,
+    /// The server refuses a statement of the body.
+    StatementFailed,
+}
+
+const STEP_ABORTED: [StepAborted; 4] = [
+    StepAborted::TypedCallRefused,
+    StepAborted::WireCallRefused,
+    StepAborted::CallRefusedByTheClient,
+    StepAborted::StatementFailed,
+];
+
+/// What the body does after the refusal: it returns an output, or it raises a
+/// declared error.
+#[derive(Debug, Clone, Copy)]
+enum AfterAbort {
+    Returns,
+    Declares,
+}
+
+/// A statement and a call of a body after its transaction can only roll back:
+/// the text of the failed statement and the refusal of the call.
+type SeenAfterAbort = Arc<Mutex<Option<(String, RefusalKind)>>>;
+
+/// A body that writes a row, meets `aborted`, tries one more statement and one
+/// more call, and then ends by `after`.
+struct GoesOnAfterAbort {
+    aborted: StepAborted,
+    after: AfterAbort,
+    seen: SeenAfterAbort,
+}
+
+const INSERT_LEDGER_ROW: &str = "INSERT INTO app_ledger (label) VALUES ('step')";
+
+/// Makes the transaction of `tx` able only to roll back, by `aborted`.
+async fn abort_step(tx: &mut DatabaseStepTx<'_, '_>, aborted: StepAborted) {
+    use crate::broker::client_family::ClientFamily;
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::{WireCall, WireReply};
+    use crate::refusal::RefusalCode;
+
+    // A database step has one database: a call on an app database is refused.
+    let refused = caller_send_request(
+        SENT_TASK,
+        "{}",
+        14,
+        CallerDatabaseWire::App("other".to_owned()),
+    );
+    match aborted {
+        StepAborted::TypedCallRefused => {
+            let refusal = tx
+                .run_caller::<SendTaskInCaller>(refused)
+                .await
+                .expect_err("a separate app database is refused in a database step");
+            assert_eq!(refusal.code(), RefusalCode::AppDatabaseNotInConfig);
+        }
+        StepAborted::WireCallRefused => {
+            let call = caller_wire_call::<SendTaskInCaller>(&refused);
+            let reply = tx.run_caller_wire(call, ClientFamily::Python).await;
+            assert!(matches!(reply, WireReply::Refused { .. }), "{reply:?}");
+        }
+        StepAborted::CallRefusedByTheClient => {
+            let call = WireCall {
+                meta: b"{\"refused_by_client\":\"SEND\"}".to_vec(),
+                values: Vec::new(),
+            };
+            let reply = tx.run_caller_wire(call, ClientFamily::TypeScript).await;
+            assert_eq!(
+                reply,
+                WireReply::Answered {
+                    meta: b"{\"answer\":{}}".to_vec(),
+                    values: Vec::new(),
+                }
+            );
+        }
+        StepAborted::StatementFailed => {
+            let failure = tx
+                .execute_sql("division", "SELECT 1 / 0", &[], &[])
+                .await
+                .expect_err("the server refuses a division by zero");
+            assert!(
+                matches!(failure, StatementFailure::StatementRefused { .. }),
+                "{failure}"
+            );
+        }
+    }
+}
+
+impl DatabaseStepBody for GoesOnAfterAbort {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        _input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        use crate::operations::caller::task_send::SendTaskInCaller;
+        use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+
+        let (aborted, after) = (self.aborted, self.after);
+        let seen = Arc::clone(&self.seen);
+        Box::pin(async move {
+            tx.execute_sql("ledger", INSERT_LEDGER_ROW, &[], &[])
+                .await?;
+            abort_step(&mut tx, aborted).await;
+            let statement = tx
+                .execute_sql("ledger", INSERT_LEDGER_ROW, &[], &[])
+                .await
+                .expect_err("a later statement of the body fails");
+            let call = tx
+                .run_caller::<SendTaskInCaller>(caller_send_request(
+                    SENT_TASK,
+                    "{}",
+                    14,
+                    CallerDatabaseWire::Horsies,
+                ))
+                .await
+                .expect_err("a later call of the body is refused");
+            *seen.lock().expect("lock") = Some((statement.to_string(), call.kind));
+            match after {
+                AfterAbort::Returns => Ok(b"\"went on\"".to_vec()),
+                AfterAbort::Declares => Err(DatabaseStepBodyError::Declared {
+                    error_code: "APP_DECLARED_ERR".to_owned(),
+                    error_message: None,
+                    error_data: None,
+                }),
+            }
+        })
+    }
+}
+
+/// A body whose call was refused, or whose statement failed, goes on: a later
+/// statement and a later call fail with the cause, and nothing of the attempt
+/// is stored, whether the body returns or raises its own error.
+#[tokio::test]
+async fn a_database_step_that_goes_on_after_a_refused_call_or_a_failed_statement_stores_nothing() {
+    for aborted in STEP_ABORTED {
+        for after in [AfterAbort::Returns, AfterAbort::Declares] {
+            let fx = DurableFixture::new().await;
+            fx.db
+                .client()
+                .batch_execute("CREATE TABLE app_ledger (label text NOT NULL)")
+                .await
+                .expect("the table of the app");
+            let seen = SeenAfterAbort::default();
+            let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+            steps.insert(
+                RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
+                Arc::new(GoesOnAfterAbort {
+                    aborted,
+                    after,
+                    seen: Arc::clone(&seen),
+                }),
+            );
+            let code = app_with(TaskRegistry::new(), steps);
+            let _run = fx.start_parent(b"{}").await;
+            let ended = wake_up_result(
+                &fx,
+                &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+                &code,
+                &db_step_run_body(b"{}".to_vec()),
+            )
+            .await;
+            let case = format!("{aborted:?}, then {after:?}: {ended:?}");
+            let (statement, call) = seen.lock().expect("lock").take().expect(&case);
+            assert!(
+                statement.contains("the transaction is aborted"),
+                "{case}: {statement}"
+            );
+            assert_eq!(
+                call,
+                RefusalKind::CallerTransactionFailed {
+                    cause: CallerStatementCause::TransactionAlreadyAborted
+                },
+                "{case}"
+            );
+            let sent = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
+            assert_eq!(count_rows(&fx, sent).await, 0, "{case}");
+            let rows = "SELECT count(*) FROM app_ledger";
+            assert_eq!(count_rows(&fx, rows).await, 0, "{case}");
+            let Ok(report) = &ended else {
+                panic!("{case}");
+            };
+            assert!(
+                matches!(report.outcome, DurableTurnOutcome::Failed { .. }),
+                "{case}"
+            );
+            let code = match after {
+                AfterAbort::Declares => "APP_DECLARED_ERR",
+                AfterAbort::Returns => "UNHANDLED_EXCEPTION",
+            };
+            let ends = format!(
+                "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes o \
+                 JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+                 WHERE c.code = '{code}'"
+            );
+            assert_eq!(count_rows(&fx, &ends).await, 1, "{case}");
+        }
+    }
+}
+
+/// A body that hides the error of a refused statement and returns an output.
+struct HidesARefusedStatement;
+
+impl DatabaseStepBody for HidesARefusedStatement {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        _input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        Box::pin(async move {
+            let _hidden = tx
+                .execute_sql("division", "SELECT 1 / 0", &[], &[])
+                .await
+                .expect_err("the server refuses a division by zero");
+            Ok(b"\"went on\"".to_vec())
+        })
+    }
+}
+
+/// Nothing but the stored failure can name the cause of an error that the body
+/// hid, so its message holds the SQLSTATE of the refused statement.
+#[tokio::test]
+async fn a_database_step_that_hides_a_refused_statement_ends_with_its_sqlstate_in_the_message() {
+    let fx = DurableFixture::new().await;
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
+        Arc::new(HidesARefusedStatement),
+    );
+    let code = app_with(TaskRegistry::new(), steps);
+    let _run = fx.start_parent(b"{}").await;
+    let ended = wake_up_result(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &db_step_run_body(b"{}".to_vec()),
+    )
+    .await;
+    let named = "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
+         WHERE position('SQLSTATE 22012'::bytea IN envelope) > 0";
+    assert_eq!(count_rows(&fx, named).await, 1, "{ended:?}");
 }
 
 struct WireCallerDbStep {

@@ -31,10 +31,11 @@ use crate::broker::{BrokerError, EnqueueRefusal};
 use crate::catalog::{DeployCode, TransientCode};
 use crate::core::config::PostgresConfigError;
 use crate::core::history::errors::HistoryError;
+use crate::core::history::rerun::SqlStateOf;
 use crate::db::{
-    parse_connection_url, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure,
-    ConnectPlanError, ConnectionEnvironment, EnvironmentError, NotSentCause, PoolRole,
-    PoolSizingError, RefusalCause, StatementFailure, UnknownOutcomeCause, UrlError,
+    parse_connection_url, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ConnectPlanError, ConnectionEnvironment, EnvironmentError, NotSentCause,
+    PoolRole, PoolSizingError, RefusalCause, StatementFailure, UnknownOutcomeCause, UrlError,
 };
 use crate::operations::{
     CallName, CallSite, LostCallRecord, LostCallText, LostReplyRepair, StatementAccess,
@@ -501,11 +502,20 @@ fn a_checkout_failure_has_the_cause_that_it_names() {
     );
 }
 
+/// The cause of a transaction whose statement the server refused with the
+/// SQLSTATE `code`.
+fn refused_statement(code: &str) -> AbortedBy {
+    AbortedBy::Statement {
+        name: "earlier",
+        state: SqlStateOf::of_database_error_code(Some(code)),
+    }
+}
+
 #[test]
-fn a_statement_on_an_aborted_transaction_is_a_defect() {
+fn a_statement_on_an_aborted_transaction_of_the_core_is_a_defect() {
     let answer = database_failure(
         &not_sent(NotSentCause::TransactionAborted {
-            failed_statement: "earlier",
+            by: refused_statement("23505"),
         }),
         &write_site(),
     );
@@ -513,6 +523,27 @@ fn a_statement_on_an_aborted_transaction_is_a_defect() {
         defect_cause(answer),
         contract(ContractDefect::StatementOnAbortedTransaction)
     );
+}
+
+/// The transaction of a database step is a transaction of the core that the
+/// body of the step writes in: a call after a failed statement, or after a
+/// refused call, answers as a call in the aborted transaction of a caller.
+#[test]
+fn a_call_in_an_aborted_database_step_transaction_is_a_failed_caller_transaction() {
+    let caller = site(
+        StatementAccess::CallerTransaction,
+        LostReplyRepair::ReadOnly,
+    );
+    for by in [refused_statement("23505"), AbortedBy::RefusedCall] {
+        let answer = database_failure(&not_sent(NotSentCause::TransactionAborted { by }), &caller);
+        assert_eq!(
+            kind_of(&answer),
+            &RefusalKind::CallerTransactionFailed {
+                cause: CallerStatementCause::TransactionAlreadyAborted
+            },
+            "{by}"
+        );
+    }
 }
 
 #[tokio::test]

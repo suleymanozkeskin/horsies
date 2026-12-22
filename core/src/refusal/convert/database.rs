@@ -86,12 +86,17 @@ fn not_sent_failure(cause: &NotSentCause, site: &CallSite, detail: &str) -> Fail
             site,
             detail,
         ),
-        NotSentCause::TransactionAborted { .. } => defect(
-            DefectCause::ContractBroken {
-                what: ContractDefect::StatementOnAbortedTransaction,
-            },
-            CoreComponent::Conversion,
-        ),
+        NotSentCause::TransactionAborted { .. } => match site.access {
+            // A call in the transaction of a database step, after a statement
+            // of the body failed or an earlier call was refused.
+            StatementAccess::CallerTransaction => transaction_already_aborted(detail),
+            StatementAccess::ReadOnly | StatementAccess::Writes => defect(
+                DefectCause::ContractBroken {
+                    what: ContractDefect::StatementOnAbortedTransaction,
+                },
+                CoreComponent::Conversion,
+            ),
+        },
     }
 }
 
