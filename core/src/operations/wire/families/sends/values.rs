@@ -25,13 +25,14 @@ use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{
-    KeyTextWire, RawBytes, SmallInt, Span, Text, TextAboveBound, UserJson, UserJsonRefused,
+    KeyTextWire, RawBytes, SmallInt, Span, Text, UserJson, UserJsonRefused,
 };
 use crate::operations::wire::shape::{
-    WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
+    Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
+use crate::telemetry::trace_carrier::log_carrier_above_bound;
 use crate::values::STORED_VALUE_MAXIMUM;
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
@@ -628,8 +629,8 @@ impl WriteWire for RunLimitWire {
 
 /// The trace of the caller's span: `{"trace_id": uuid, "carrier": slot}`.
 /// The carrier is UTF-8 text of at most [`TRACE_CARRIER_MAXIMUM`] bytes in a
-/// raw value slot, so the metadata bound stays small. Only [`TraceWire::new`]
-/// and the reader of the wire make one.
+/// raw value slot, so the metadata bound stays small. Only
+/// [`TraceWire::storable`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceWire {
     pub(crate) trace_id: Uuid,
@@ -637,17 +638,18 @@ pub struct TraceWire {
 }
 
 impl TraceWire {
-    /// The trace `trace_id` with the carrier text `carrier`.
-    ///
-    /// Errors: [`TextAboveBound`] for a carrier above
-    /// [`TRACE_CARRIER_MAXIMUM`] bytes.
-    pub fn new(trace_id: Uuid, carrier: String) -> Result<Self, TextAboveBound> {
+    /// The trace `trace_id` with the carrier text `carrier`; `None` when a
+    /// row cannot store the carrier, which has more than
+    /// [`TRACE_CARRIER_MAXIMUM`] bytes. A trace never refuses a call, so the
+    /// call goes on with no trace. The process logs its first such carrier as
+    /// one warning.
+    pub fn storable(trace_id: Uuid, carrier: String) -> Option<Self> {
         match carrier.len() > TRACE_CARRIER_MAXIMUM {
-            true => Err(TextAboveBound {
-                bytes: carrier.len(),
-                maximum: TRACE_CARRIER_MAXIMUM,
-            }),
-            false => Ok(Self { trace_id, carrier }),
+            true => {
+                log_carrier_above_bound(carrier.len());
+                None
+            }
+            false => Some(Self { trace_id, carrier }),
         }
     }
 
@@ -669,27 +671,62 @@ impl WireShape for TraceWire {
     ]);
 }
 
-impl ReadWire for TraceWire {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.only_members(&["trace_id", "carrier"])?;
-        let trace_id: Uuid = inner(from, "trace_id")?;
-        let slot = from.member("carrier")?;
-        // The slot is read at the wire maximum, so the carrier bound is the
-        // one refusal of a long carrier (`TEXT_SIZE_OUT_OF_RANGE`).
-        let bytes = slot.slot(usize::MAX)?;
-        let carrier =
-            String::from_utf8(bytes.to_vec()).map_err(|_| slot.shape(ShapeCause::SlotNotUtf8))?;
-        Self::new(trace_id, carrier)
-            .map_err(|refused| slot.refuse(refused.invalid_call(), refused.to_string()))
-    }
-}
-
 impl WriteWire for TraceWire {
     fn write(&self, out: &mut WireOut) -> Value {
         let mut object = Map::new();
         object.insert("trace_id".to_owned(), self.trace_id.write(out));
         object.insert("carrier".to_owned(), out.slot(self.carrier.as_bytes()));
         Value::Object(object)
+    }
+}
+
+/// The trace member of a request: a [`TraceWire`], or null for a caller with
+/// no span. The reader gives no trace for a carrier that a row cannot store
+/// ([`TraceWire::storable`]), so a trace never refuses a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerTrace(Option<TraceWire>);
+
+impl From<Option<TraceWire>> for CallerTrace {
+    fn from(trace: Option<TraceWire>) -> Self {
+        Self(trace)
+    }
+}
+
+impl From<CallerTrace> for Option<TraceWire> {
+    fn from(trace: CallerTrace) -> Self {
+        trace.0
+    }
+}
+
+impl WireShape for CallerTrace {
+    const SHAPE: WireType = <Option<TraceWire>>::SHAPE;
+    const PRESENCE: Presence = <Option<TraceWire>>::PRESENCE;
+}
+
+impl ReadWire for CallerTrace {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        if from.is_null() {
+            return Ok(Self(None));
+        }
+        from.only_members(&["trace_id", "carrier"])?;
+        let trace_id: Uuid = inner(from, "trace_id")?;
+        let slot = from.member("carrier")?;
+        // The slot is read at the wire maximum: the bound of the carrier
+        // leaves the trace out, and it is no refusal.
+        let bytes = slot.slot(usize::MAX)?;
+        let carrier =
+            String::from_utf8(bytes.to_vec()).map_err(|_| slot.shape(ShapeCause::SlotNotUtf8))?;
+        Ok(Self(TraceWire::storable(trace_id, carrier)))
+    }
+
+    fn read_absent() -> Option<Self> {
+        Some(Self(None))
+    }
+}
+
+impl WriteWire for CallerTrace {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.0.write(out)
     }
 }
 
@@ -707,11 +744,11 @@ pub struct PayloadRefused(pub UserJsonRefused);
 
 impl PayloadRefused {
     /// The `InvalidCall` code of the refusal: `PAYLOAD_REFUSED` for a text
-    /// that is not a user value, `BYTE_SIZE_OUT_OF_RANGE` for a text above
-    /// the bound.
+    /// that is not a user value, `VALUE_TOO_LARGE` for a text above the bound,
+    /// as an input has.
     pub const fn invalid_call(&self) -> InvalidCallCode {
         match &self.0 {
-            UserJsonRefused::AboveBound(above) => above.invalid_call(),
+            UserJsonRefused::AboveBound(_) => InvalidCallCode::ValueTooLarge,
             UserJsonRefused::NotJson(_) | UserJsonRefused::NotUserValue(_) => {
                 InvalidCallCode::PayloadRefused
             }
@@ -741,7 +778,7 @@ impl WireShape for PayloadWire {
 
 impl ReadWire for PayloadWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.to_owned())
             .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))

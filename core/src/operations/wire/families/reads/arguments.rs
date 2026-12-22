@@ -399,6 +399,9 @@ type NodeIdText = Text<GRAPH_NODE_ID_MAX_BYTES>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepAddress(pub(crate) StepSelector);
 
+/// The number of the first step of a durable function run.
+const FIRST_STEP_NUMBER: i32 = 1;
+
 impl StepAddress {
     /// The step of the graph node `node`.
     ///
@@ -455,15 +458,21 @@ impl ReadWire for StepAddress {
             STEP_NUMBER => {
                 from.only_members(&["kind", STEP_NUMBER])?;
                 let number = read_member::<StoredInteger>(from, STEP_NUMBER, CallField::Step)?;
-                i32::try_from(number.get())
-                    .map(|number| Self(StepSelector::BySeq(number)))
-                    .map_err(|_| {
-                        from.refuse(
+                match i32::try_from(number.get()) {
+                    Ok(number) if number >= FIRST_STEP_NUMBER => {
+                        Ok(Self(StepSelector::BySeq(number)))
+                    }
+                    Ok(_) | Err(_) => Err(from
+                        .refuse(
                             InvalidCallCode::CountOutOfRange,
-                            format!("the step number {} is above {}", number.get(), i32::MAX),
+                            format!(
+                                "the step number {} is not in {FIRST_STEP_NUMBER} to {}",
+                                number.get(),
+                                i32::MAX
+                            ),
                         )
-                        .in_field(CallField::Step)
-                    })
+                        .in_field(CallField::Step)),
+                }
             }
             _ => Err(kind.shape(ShapeCause::VariantUnknown)),
         }

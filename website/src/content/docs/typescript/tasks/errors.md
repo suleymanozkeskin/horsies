@@ -198,7 +198,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `GraphNotBuiltYet` | `GRAPH_NOT_BUILT_YET` | `AFTER_TARGET_STATE_CHANGE` | The graph waits for its first wake-up to build its nodes. |
 | `FeedGap` | `FEED_GAP` | `NEVER` | feed.read: retention dropped unread events; resume from lowest_position. |
 | `FeedReaderNotRegistered` | `FEED_READER_NOT_REGISTERED` | `AFTER_TARGET_STATE_CHANGE` | No feed reader has this name. |
-| `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is ahead of the highest acknowledged position of the reader. |
+| `FeedPositionAheadOfReader` | `FEED_POSITION_AHEAD_OF_READER` | `AFTER_CALL_CHANGE` | feed.read: after is a position that the feed does not have: past its last event, or past the last event of its group (a position of another database, or one saved before a restore). |
 | `WorkerNotFound` | `WORKER_NOT_FOUND` | `NEVER` | No worker has this id. |
 | `WorkerAlreadyDeclaredDead` | `WORKER_ALREADY_DECLARED_DEAD` | `NEVER` | The worker was declared dead; recovery took over its work. |
 | `StepLimitReached` | `STEP_LIMIT_REACHED` | `AFTER_CALL_CHANGE` | Test runtime: run_until_idle ran max_steps steps and work is still due. |

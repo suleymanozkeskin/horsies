@@ -505,6 +505,17 @@ static WORKFLOW_TARGET_RETENTION: TypedStatement = TypedStatement::new(
     &[ParameterType::Text, ParameterType::Int2],
 );
 
+/// The refusal of a schedule whose target cannot run: no worker registered it
+/// as a queued task, or as a workflow with this version. The store of a
+/// schedule gives the same code for the target of a call that names a
+/// retention. Pure.
+fn target_not_registered(detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::ScheduleTargetNotRegistered),
+        detail,
+    )
+}
+
 async fn task_target_retention_class_id<O: CoreOperation>(
     connected: &Connected,
     task_name: &str,
@@ -524,18 +535,16 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        ));
+        return Err(target_not_registered(&format!(
+            "task {task_name} is not registered"
+        )));
     };
     let kind: i16 = column(&row, &TASK_TARGET_RETENTION, "kind")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
     if kind != 1 {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotQueued),
-            &format!("task {task_name} is not a queued task"),
-        ));
+        return Err(target_not_registered(&format!(
+            "task {task_name} is not a queued task"
+        )));
     }
     let class_id: Option<i16> = column(&row, &TASK_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
@@ -575,10 +584,9 @@ async fn workflow_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(target_not_registered(&format!(
+            "workflow {workflow_name} version {version} is not registered"
+        )));
     };
     column(&row, &WORKFLOW_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))

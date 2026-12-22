@@ -15,11 +15,14 @@ import {
   Definitions,
   Duration,
   DurableRunRef,
+  FeedPosition,
   Horsies,
   Once,
   PageCursor,
+  Queue,
   Retention,
   Retry,
+  RunFilter,
   RunLimit,
   SchedulePattern,
   TestRuntime,
@@ -74,6 +77,17 @@ const PER_TENANT = defineTask({
   }),
 });
 
+/** A task that no worker of these tests registers. */
+const NEXT_BUILD_TASK = defineTask({
+  name: "refusals_next_build",
+  input: h.object({ label: h.string() }),
+  output: h.object({ label: h.string() }),
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(1),
+  timeout: Duration.seconds(10),
+  retry: Retry.none(),
+});
+
 /** Publishes two values and waits for a signal that no test sends. */
 const STAGES = defineDurableFunction({
   name: "refusals_stages",
@@ -122,6 +136,11 @@ const DEFINITIONS = Definitions({
 
 /** A task and no workflow: no worker registers a workflow retention class for it. */
 const ONLY_A_TASK = Definitions({ tasks: [echoes], workflows: [] });
+
+const NEXT_BUILD = Definitions({
+  tasks: [echoes, implement(NEXT_BUILD_TASK, async (_attempt, input) => ok(input))],
+  workflows: [],
+});
 
 /** A codec that turns each byte over. `keyIsGone()` true: the key of every value is destroyed. */
 function forgetfulCodec(keyIsGone: () => boolean): ValueCodec {
@@ -380,6 +399,42 @@ describe("a database that is not ready for the call", () => {
       });
     });
   });
+
+  test("a schedule of a task that no worker registered names the target", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("next_build", async (_rt, databaseUrl) => {
+      const app = assertOk(Horsies.create(NEXT_BUILD, { database: { url: databaseUrl } }));
+
+      try {
+        const created = await app.schedules.create({
+          name: "next",
+          target: NEXT_BUILD_TASK,
+          input: { label: "x" },
+          pattern: SchedulePattern.interval(Duration.days(1)),
+          timezone: "UTC",
+          catchUp: 1,
+          reason: "a schedule of the next build",
+        });
+
+        const { reason } = assertKind(created, "NOT_CREATED");
+
+        assert.ok(reason.kind === "DEPLOY_ERROR", JSON.stringify(reason));
+        assert.ok(reason.code === "SCHEDULE_TARGET_NOT_REGISTERED", JSON.stringify(reason));
+      } finally {
+        await app.close();
+      }
+    });
+  });
+
+  test("a send to a queue name above its bound names the unregistered queue", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("long_queue", async (rt) => {
+      const queue = Queue("q".repeat(256), { priority: 1 });
+      const ofSend = assertKind(await rt.app.send(ECHO, { label: "x" }, { queue }), "NOT_SENT").reason;
+      const ofBatch = assertKind(await rt.app.sendBatch(ECHO, [{ input: { label: "x" }, queue }]), "NOT_SENT").reason;
+
+      assert.ok(ofSend.kind === "DEPLOY_ERROR" && ofSend.code === "QUEUE_NOT_REGISTERED", JSON.stringify(ofSend));
+      assert.ok(ofBatch.kind === "DEPLOY_ERROR" && ofBatch.code === "QUEUE_NOT_REGISTERED", JSON.stringify(ofBatch));
+    });
+  });
 });
 
 describe("a stored value that the call cannot use", () => {
@@ -430,6 +485,24 @@ describe("a stored value that the call cannot use", () => {
       }
     });
   });
+
+  test("a client with no codec reads which workflow a run is a run of", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("no_codec", async (rt, databaseUrl) => {
+      const codec = forgetfulCodec(() => false);
+      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
+
+      try {
+        // The codec encodes the text of the key, which the state of the run holds.
+        const keyed = await app.startKeyed(STAGES, { label: "x" }, { key: Once.forever("secret") });
+        const { value: run } = assertKind(await rt.app.workflowRun(assertKind(keyed, "STARTED").run.id), "FOUND");
+
+        assert.equal(run.workflowName, "refusals_stages");
+        assert.equal(run.workflowVersion, 1);
+      } finally {
+        await app.close();
+      }
+    });
+  });
 });
 
 describe("the arguments of a read or a wait", () => {
@@ -461,18 +534,21 @@ describe("the arguments of a read or a wait", () => {
     });
   });
 
-  test("a step number and a node id above their bound are refused", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a step number and a node id outside their bounds are refused", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("step_bounds", async (rt) => {
       const run = await waitingStages(rt);
       const started = assertKind(await rt.app.start(ONE_NODE, { label: "x" }), "STARTED");
-      const step = 2 ** 31;
-      const ofStep = assertKind(await rt.app.step(run, step, ECHO), "NOT_READ").reason;
-      const ofHooks = assertKind(await rt.app.endHooks(run, { step }), "NOT_READ").reason;
       const ofNode = assertKind(await rt.app.step(started.run, "n".repeat(256), ECHO), "NOT_READ").reason;
 
-      assert.ok(ofStep.kind === "INVALID_CALL" && ofStep.code === "COUNT_OUT_OF_RANGE", JSON.stringify(ofStep));
-      assert.ok(ofHooks.kind === "INVALID_CALL" && ofHooks.code === "COUNT_OUT_OF_RANGE", JSON.stringify(ofHooks));
       assert.ok(ofNode.kind === "INVALID_CALL" && ofNode.code === "TEXT_SIZE_OUT_OF_RANGE", JSON.stringify(ofNode));
+
+      for (const step of [0, 2 ** 31]) {
+        const ofStep = assertKind(await rt.app.step(run, step, ECHO), "NOT_READ").reason;
+        const ofHooks = assertKind(await rt.app.endHooks(run, { step }), "NOT_READ").reason;
+
+        assert.ok(ofStep.kind === "INVALID_CALL" && ofStep.code === "COUNT_OUT_OF_RANGE", JSON.stringify(ofStep));
+        assert.ok(ofHooks.kind === "INVALID_CALL" && ofHooks.code === "COUNT_OUT_OF_RANGE", JSON.stringify(ofHooks));
+      }
     });
   });
 
@@ -494,6 +570,61 @@ describe("the arguments of a read or a wait", () => {
 
       assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
       assert.ok(reason.code === "INPUT_REFUSED", JSON.stringify(reason));
+    });
+  });
+
+  test("a feed position past the last event of its group is ahead of the feed", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("past_group", async (rt) => {
+      const { feed } = rt.app;
+
+      ignore(assertKind(await feed.register("reader", { start: "OLDEST", maxLag: Duration.days(1) }), "READER_REGISTERED"));
+      await waitingStages(rt);
+
+      const current = assertOk(await feed.currentPosition());
+
+      // The body of a position: the group (8 bytes), 1 for an event of the group, and the number of the event.
+      const past = withAnotherBody(current.toText(), (body) => {
+        body.writeUInt8(1, 8);
+        body.writeUInt16BE(900, 9);
+      });
+
+      const after = assertOk(FeedPosition.parse(past));
+      const { reason } = assertKind(await feed.read("reader", { after, maxWait: AT_ONCE }), "NOT_READ");
+
+      assert.equal(reason.kind, "FEED_POSITION_AHEAD_OF_READER", JSON.stringify(reason));
+    });
+  });
+
+  test("a feed reader name that is no name is refused as a name", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("reader_name", async (rt) => {
+      const { feed } = rt.app;
+
+      for (const name of ["", "n".repeat(256)]) {
+        const registered = await feed.register(name, { start: "NOW", maxLag: Duration.days(1) });
+        const ofRegister = assertKind(registered, "NOT_REGISTERED").reason;
+        const ofUnregister = assertKind(await feed.unregister(name), "NOT_REMOVED").reason;
+
+        assert.ok(ofRegister.kind === "INVALID_CALL" && ofRegister.code === "NAME_INVALID", JSON.stringify(ofRegister));
+        assert.ok(ofUnregister.kind === "INVALID_CALL" && ofUnregister.code === "NAME_INVALID", JSON.stringify(ofUnregister));
+      }
+    });
+  });
+
+  test("a page cursor of a newer horsies is refused for its format by the list of runs", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("newer_run_cursor", async (rt) => {
+      await waitingStages(rt);
+      await waitingStages(rt);
+
+      const everyRun = RunFilter.workflowRuns();
+      const { nextPage } = assertOk(await rt.app.ops.listRuns(everyRun, { pageSize: 1 }));
+
+      assert.ok(nextPage !== undefined, "the list has a second page");
+
+      const after = asANewerHorsiesWritesIt(nextPage);
+      const { reason } = assertKind(await rt.app.ops.listRuns(everyRun, { pageSize: 1, after }), "NOT_READ");
+
+      assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
+      assert.ok(reason.code === "TEXT_FROM_NEWER_FORMAT", JSON.stringify(reason));
     });
   });
 });

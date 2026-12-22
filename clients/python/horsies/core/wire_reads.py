@@ -2070,8 +2070,8 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Repl
 
 
 def build_workflow_run_of_id_call(run: WorkflowRunId) -> tuple[bytes, bytes]:
-    """`app.workflow_run(id)`: reads the state of the run with no expected name, to find its form."""
-    return wo.encode_read_workflow_state(wo.ReadWorkflowStateReq(run=run._uuid, expected=None, form='ANY'))
+    """`app.workflow_run(id)`: reads the workflow, the version and the form of the run, and no value of it."""
+    return wo.encode_read_workflow_definition(wo.ReadWorkflowDefinitionReq(run=run._uuid))
 
 
 def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunOfIdOutcome:
@@ -2079,11 +2079,11 @@ def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, 
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('WorkflowRunOfIdOutcome', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
-    state = decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE)
-    match state.form:
-        case RunForm.GRAPH:
-            return Found(GraphRunRef[Any, Any](run, state.workflow_name, state.workflow_version, None))
-        case RunForm.DURABLE_FUNCTION:
-            return Found(DurableRunRef[Any, Any, Any](run, state.workflow_name, state.workflow_version, None))
+    found = wo.decode_read_workflow_definition_answer(meta, values)
+    match found.form:
+        case 'GRAPH':
+            return Found(GraphRunRef[Any, Any](run, found.workflow_name, found.version, None))
+        case 'DURABLE_FUNCTION':
+            return Found(DurableRunRef[Any, Any, Any](run, found.workflow_name, found.version, None))
         case _:
-            assert_never(state.form)
+            assert_never(found.form)

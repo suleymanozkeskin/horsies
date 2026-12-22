@@ -373,9 +373,7 @@ impl TextMapPropagator for LongBaggage {
     }
 }
 
-/// Expected failure: a trace carrier above its bound refuses the send, and the reasons of the call do not list it.
 #[tokio::test]
-#[should_panic(expected = "Send: the core answered TEXT_SIZE_OUT_OF_RANGE")]
 async fn a_send_inside_a_span_with_a_long_baggage_answers() {
     opentelemetry::global::set_text_map_propagator(LongBaggage);
     let span = SpanContext::new(

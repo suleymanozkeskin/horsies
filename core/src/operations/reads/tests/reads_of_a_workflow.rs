@@ -13,11 +13,14 @@ use std::sync::Arc;
 
 use super::support::{connect_app, refusal_of, run, ErasableCodec, NO_RUN};
 use super::workflow_world::{durable_turn, name_of, named, publishes_one, run_id, world, yields};
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::broker::workflow_reads::StepSelector;
-use crate::catalog::{InvalidCallCode, WorkflowRunState};
+use crate::catalog::{DeployCode, InvalidCallCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::operations::reads::paging::{cursor_at, history_cursor_at, ListKind};
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::{PageSize, StepAddress, StepDefinition};
@@ -66,6 +69,66 @@ async fn a_state_read_of_an_unknown_run_is_run_not_found_and_of_a_fresh_id_may_s
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
     };
+    assert_eq!(
+        refusal_of(&on, read(NO_RUN)).await,
+        RefusalKind::RunNotFound
+    );
+    let fresh = mint_workflow_id().expect("an id");
+    assert_eq!(
+        refusal_of(&on, read(fresh)).await,
+        RefusalKind::RunNotFoundMayStillCommit
+    );
+    h.teardown().await;
+}
+
+/// The read of the definition of a run decodes no value. The state holds the
+/// output of the run, so the state needs the codec.
+#[tokio::test]
+async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of_and_not_its_state() {
+    let (h, no_codec) = world().await;
+    let codec = ErasableCodec::new();
+    let id = h
+        .start_graph_with_codec("dur.w", 1, b"{}", Some(codec.as_ref()))
+        .await;
+    let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(id));
+    let output = encode_stored_bytes(Some(codec.as_ref()), b"1", &context, None)
+        .expect("the codec encodes the output");
+    let _ = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT write_status \
+             FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+            &[&id, &h.workflow_class_id, &output],
+        )
+        .await
+        .expect("end the run with its output");
+    let found = run(&no_codec, ReadWorkflowDefinition { run: run_id(id) })
+        .await
+        .expect("the definition of the run");
+    assert_eq!(
+        found,
+        WorkflowRunDefinition {
+            workflow_name: "dur.w".to_owned(),
+            version: 1,
+            form: WorkflowForm::DurableFunction,
+        }
+    );
+    let state = ReadWorkflowState {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
+    };
+    assert_eq!(
+        refusal_of(&no_codec, state).await,
+        RefusalKind::Deploy(DeployCode::ValueCodecRefused)
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_definition_of_an_unknown_run_is_not_found_and_of_a_fresh_id_may_still_commit() {
+    let (h, on) = world().await;
+    let read = |id| ReadWorkflowDefinition { run: run_id(id) };
     assert_eq!(
         refusal_of(&on, read(NO_RUN)).await,
         RefusalKind::RunNotFound

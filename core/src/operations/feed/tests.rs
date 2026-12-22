@@ -275,7 +275,7 @@ async fn the_position_of_the_feed_is_the_end_of_its_last_group() {
 }
 
 #[test]
-fn a_gap_names_the_position_to_resume_after_and_a_position_past_a_group_end_is_malformed() {
+fn a_gap_names_the_position_to_resume_after_and_a_position_past_a_group_end_is_ahead() {
     let site = CallSite {
         call: CallName::ReadFeed,
         access: StatementAccess::ReadOnly,
@@ -300,13 +300,9 @@ fn a_gap_names_the_position_to_resume_after_and_a_position_past_a_group_end_is_m
         event_count: 2,
     };
     match past.failure(&site) {
-        Failure::Refused { kind, .. } => assert_eq!(
-            kind,
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::TextFormMalformed,
-                field: CallField::After
-            }
-        ),
+        Failure::Refused { kind, .. } => {
+            assert_eq!(kind, RefusalKind::FeedPositionAheadOfReader);
+        }
         Failure::Defect(defect) => panic!("expected a refusal, met {defect:?}"),
     }
 }

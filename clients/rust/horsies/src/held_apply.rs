@@ -1027,13 +1027,11 @@ mod tests {
         }
     }
 
-    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held rerun do not list it.
     #[tokio::test]
-    #[should_panic(expected = "the core answered RUN_NOT_FOUND_MAY_STILL_COMMIT")]
-    async fn a_held_rerun_of_a_run_that_may_still_commit_is_not_rerun() {
-        let refusal = AnyRefusal::RunNotFoundMayStillCommit(crate::RunNotFoundMayStillCommit {
+    async fn a_held_rerun_of_a_run_that_is_not_found_is_not_rerun() {
+        let refusal = AnyRefusal::RunNotFound(crate::RunNotFound {
             subject: subject(),
-            detail: "the source run is not there yet".to_owned(),
+            detail: "no run has the id of the source".to_owned(),
         });
         let answer = answered_with(refusal, "rerun").await;
         assert!(answer.starts_with("NotRerun("), "{answer}");

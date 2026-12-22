@@ -149,3 +149,35 @@ fn a_user_value_above_the_stored_bound_is_refused_with_value_too_large() {
     });
     assert_eq!(refused.invalid_call(), InvalidCallCode::ValueTooLarge);
 }
+
+#[test]
+fn a_payload_above_the_stored_bound_has_the_code_of_an_input_above_it() {
+    use crate::operations::wire::families::sends::values::PayloadRefused;
+    let above = UserJsonRefused::AboveBound(BytesAboveBound {
+        bytes: STORED_VALUE_MAXIMUM + 1,
+        maximum: STORED_VALUE_MAXIMUM,
+    });
+    assert_eq!(
+        PayloadRefused(above).invalid_call(),
+        InvalidCallCode::ValueTooLarge
+    );
+}
+
+#[test]
+fn a_slot_of_a_user_value_above_its_bound_is_a_value_that_is_too_large() {
+    let slot = json!({"offset": 0, "length": 5});
+    let reader = Reader::root(&slot, ValueArea::new(b"12345"));
+    let code_above = |read: Result<&[u8], ReadFailure>| match read {
+        Err(ReadFailure::Value(refused)) => refused.code,
+        other => panic!("five bytes are above a bound of four: {other:?}"),
+    };
+    assert_eq!(
+        code_above(reader.value_slot(4)),
+        InvalidCallCode::ValueTooLarge
+    );
+    assert_eq!(
+        code_above(reader.slot(4)),
+        InvalidCallCode::ByteSizeOutOfRange
+    );
+    assert_eq!(reader.value_slot(5).expect("five bytes fit"), b"12345");
+}

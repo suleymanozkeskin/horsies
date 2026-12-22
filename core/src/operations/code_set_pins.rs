@@ -156,10 +156,8 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
         ],
     ),
     ("read_task_state", &["app.state.task"]),
-    (
-        "read_workflow_state",
-        &["app.state.workflow", "app.workflow_run"],
-    ),
+    ("read_workflow_state", &["app.state.workflow"]),
+    ("read_workflow_definition", &["app.workflow_run"]),
     ("read_task_input", &["app.input"]),
     ("read_workflow_input", &["app.input"]),
     ("read_task_published", &["app.published"]),
@@ -293,27 +291,6 @@ const CODES_OF_A_HAND_MADE_REQUEST: &[(&str, &str)] = &[
     ("wait_task_published_after", "TEXT_FORM_MALFORMED"),
     ("wait_workflow_published_after", "TEXT_FORM_MALFORMED"),
 ];
-
-/// Codes that the core gives although they are not the name of their cause, by
-/// operation. The calls list the right code, so the change of the source
-/// removes the line.
-const CODES_OF_ANOTHER_CAUSE: &[(&str, &str)] = &[
-    ("create_schedule", "TASK_NOT_REGISTERED"),
-    ("create_schedule", "TASK_NOT_QUEUED"),
-    ("create_schedule", "WORKFLOW_VERSION_NOT_REGISTERED"),
-    ("change_schedule", "TASK_NOT_REGISTERED"),
-    ("change_schedule", "TASK_NOT_QUEUED"),
-    ("change_schedule", "WORKFLOW_VERSION_NOT_REGISTERED"),
-    ("read_feed", "TEXT_FORM_MALFORMED"),
-    ("read_feed", "TEXT_SIZE_OUT_OF_RANGE"),
-    ("register_feed_reader", "TEXT_SIZE_OUT_OF_RANGE"),
-    ("unregister_feed_reader", "TEXT_SIZE_OUT_OF_RANGE"),
-];
-
-/// A reason that the relay stores for a held rerun although the held answer of
-/// a rerun does not list it: the relay runs after the commit, when no run of
-/// an open transaction can still be the source.
-const REASON_OF_A_HELD_RERUN_BEFORE_ITS_SOURCE: &str = "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 
 /// The lines of one section of the model file: the key of the line
 /// (`reasons`, `InvalidCall`) with its texts.
@@ -501,7 +478,6 @@ fn missing_in_the_model(operation: &str, kind: &RefusalKind) -> Option<String> {
     coded_line(operation, kind)
         .filter(|coded| !coded.line.contains(coded.code))
         .filter(|coded| !CODES_OF_A_HAND_MADE_REQUEST.contains(&(operation, coded.code)))
-        .filter(|coded| !CODES_OF_ANOTHER_CAUSE.contains(&(operation, coded.code)))
         .map(|coded| format!("the code {} in {}", coded.code, coded.key))
 }
 
@@ -707,10 +683,7 @@ fn the_refusals_of_every_held_verb_are_the_reasons_of_its_answer() {
         let name = verb_of_the_model(verb);
         let sets = &MODEL.held_answer[name];
         let model = refusals_among(ANSWERS.iter().flat_map(|key| texts(sets, key)).collect());
-        let mut core = answer_names(held_refusals(verb));
-        if name.starts_with("rerun") {
-            let _ = core.remove(REASON_OF_A_HELD_RERUN_BEFORE_ITS_SOURCE);
-        }
+        let core = answer_names(held_refusals(verb));
         assert_eq!(core, model, "{name}: the core, then the model");
     }
 }

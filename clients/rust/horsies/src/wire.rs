@@ -10,10 +10,10 @@ use std::any::Any;
 
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
-    SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
-    StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem,
-    WorkflowTarget, WorkflowVersion,
+    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
+    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
+    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
+    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -590,8 +590,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         .transpose()?;
     let queue = options
         .queue
-        .map(|queue| text(name_of_call, "queue", queue.name()))
-        .transpose()?;
+        .map(|queue| QueueOption(queue.name().to_owned()));
     let retention = retention
         .map(|retention| retention_wire(name_of_call, retention))
         .transpose()?;
@@ -627,7 +626,7 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
-        trace: crate::trace_context::send_trace(name_of_call, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
     })
 }
@@ -670,8 +669,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: crate::trace_context::send_trace(call_name, "input")
-                .map_err(RefusedBatch::Whole)?,
+            trace: crate::trace_context::send_trace(),
             items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
         None => Err(RefusedBatch::Whole(invalid_call(
@@ -745,7 +743,7 @@ pub(crate) fn start_workflow_request<S: StartCall>(
     let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
     Ok(StartWorkflowRequest {
         workflow,
-        trace: crate::trace_context::send_trace(name_of_call, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
     })
 }
@@ -781,8 +779,7 @@ pub(crate) fn start_workflow_batch_request<S: StartCall>(
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: crate::trace_context::send_trace(call_name, "input")
-                .map_err(RefusedBatch::Whole)?,
+            trace: crate::trace_context::send_trace(),
             items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
         None => Err(RefusedBatch::Whole(invalid_call(
@@ -856,7 +853,7 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     let signal = signal_wire(call_name, signal)?;
     Ok(SignalOrStartWorkflowRequest {
         workflow,
-        trace: crate::trace_context::send_trace(call_name, "input")?,
+        trace: crate::trace_context::send_trace(),
         item,
         signal,
     })
@@ -879,7 +876,7 @@ pub(crate) fn rerun_task_request(
         source: source.to_core(),
         reason,
         key,
-        trace: crate::trace_context::send_trace(call, "reason")?,
+        trace: crate::trace_context::send_trace(),
         run: None,
         task,
     })
@@ -908,7 +905,7 @@ pub(crate) fn rerun_workflow_request(
         source: source.to_core(),
         reason,
         key,
-        trace: crate::trace_context::send_trace(call, "reason")?,
+        trace: crate::trace_context::send_trace(),
         run: None,
         workflow,
         form,

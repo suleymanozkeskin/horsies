@@ -158,6 +158,7 @@ fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
             | DeployCode::DatabaseReadOnly
             | DeployCode::DatabaseConfigurationLimitReached
             | DeployCode::DatabaseDropped
+            | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseConnectionSettingsUnreadable
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
@@ -237,6 +238,31 @@ mod tests {
         match driver_failure(&sqlstate, "the driver failed the statement") {
             Failure::Defect(HorsiesDefect { cause, .. }) => cause,
             Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
+        }
+    }
+
+    /// The install of the schema is the one step that reads the version of the
+    /// server, so no call in a transaction meets this code.
+    const CODE_OF_THE_INSTALL: DeployCode = DeployCode::DatabaseServerVersionUnsupported;
+
+    #[test]
+    fn every_fault_of_the_horsies_database_is_the_cause_of_the_failed_transaction() {
+        let database_codes = DeployCode::ALL
+            .iter()
+            .copied()
+            .filter(|code| code.as_str().starts_with("DATABASE_"));
+        for code in database_codes {
+            let fault = Failure::refused(RefusalKind::Deploy(code), "a fault of the database");
+            let Failure::Refused { kind, .. } = lift_horsies_database_fault(fault) else {
+                panic!("a refusal stays a refusal");
+            };
+            let expected = match code == CODE_OF_THE_INSTALL {
+                true => RefusalKind::Deploy(code),
+                false => RefusalKind::CallerTransactionFailed {
+                    cause: CallerStatementCause::Deploy(code),
+                },
+            };
+            assert_eq!(kind, expected);
         }
     }
 

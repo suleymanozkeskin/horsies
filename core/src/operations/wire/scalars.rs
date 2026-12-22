@@ -638,7 +638,7 @@ impl WireShape for UserJson {
 
 impl ReadWire for UserJson {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.to_owned())
             .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
@@ -687,7 +687,7 @@ impl WireShape for KeyTextWire {
 
 impl ReadWire for KeyTextWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let bytes = from.value_slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
         Self::new(text.as_bytes()).map_err(|refused| {
             from.refuse(

@@ -921,7 +921,8 @@ class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
 
 @final
 class FeedPositionAheadOfReader(_RetryAfterCallChange):
-    """`feed.read`: `after` is ahead of the highest acknowledged position of the reader."""
+    """`feed.read`: `after` is a position that the feed does not have: past its last event, or past the last event of
+    its group (a position of another database, or one saved before a restore)."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_POSITION_AHEAD_OF_READER]: ...
 

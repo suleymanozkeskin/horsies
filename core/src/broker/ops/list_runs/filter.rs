@@ -279,10 +279,17 @@ impl RunListCursor {
         let wrapped = PageCursorText::parse(text)?;
         let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::PageCursor);
         let version = reader.read_u8()?;
-        if version != RUN_LIST_CURSOR_VERSION {
+        if version == 0 {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::PageCursor,
-                reason: "run list cursor version is not 1",
+                reason: "run list cursor version must be >= 1",
+            }
+            .into());
+        }
+        if version > RUN_LIST_CURSOR_VERSION {
+            return Err(TextFormError::NewerFormat {
+                expected: TextFormKind::PageCursor,
+                version,
             }
             .into());
         }

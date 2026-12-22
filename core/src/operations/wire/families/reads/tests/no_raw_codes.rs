@@ -81,9 +81,10 @@ fn raw_codes_of_fields(path: &str, fields: &[WireField], found: &mut Vec<String>
 }
 
 /// The reads and the waits of the family.
-const READS: [&str; 20] = [
+const READS: [&str; 21] = [
     "read_task_state",
     "read_workflow_state",
+    "read_workflow_definition",
     "read_task_input",
     "read_workflow_input",
     "read_task_published",

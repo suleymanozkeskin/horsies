@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::reads::{
-    ExpectedDefinition, ExpectedForm, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks,
-    ReadStep, ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
-    ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState, StateChangeAnswer,
-    TaskPublishedWaitAnswer, TaskWaitAnswer, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
-    WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
-    WaitWorkflowPublishedAfter, WaitWorkflowRun, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
+    ExpectedDefinition, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep,
+    ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
+    ReadWorkflowDefinition, ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState,
+    StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WaitChange, WaitChangeAfter,
+    WaitOutput, WaitReply, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun,
+    WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
+    WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
 use serde::de::DeserializeOwned;
 
@@ -1117,22 +1118,18 @@ pub(crate) async fn history(
 // workflow_run, run_for_key
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `Client::workflow_run`: the ref of the form that a workflow run has, from its id alone.
+/// `Client::workflow_run`: the ref of the form that a workflow run has, from its id alone. The core reads no value of
+/// the run, so the client needs no value codec.
 pub(crate) async fn workflow_run(
     runner: &CallRunner,
     id: &WorkflowRunId,
 ) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-    let request = ReadWorkflowState {
-        run: id.to_core(),
-        expected: ExpectedDefinition::Any,
-        form: ExpectedForm::Any,
-    };
-    match runner.run::<ReadWorkflowState>(request).await {
-        Ok(state) => {
-            let facts = &state.run;
-            let name = facts.workflow_name.clone();
-            let version = version_of(facts.version);
-            Ok(match facts.form {
+    let request = ReadWorkflowDefinition { run: id.to_core() };
+    match runner.run::<ReadWorkflowDefinition>(request).await {
+        Ok(found) => {
+            let name = found.workflow_name;
+            let version = version_of(found.version);
+            Ok(match found.form {
                 horsies_core::definitions::WorkflowForm::Graph => {
                     EncodedWorkflowRunRef::Graph(GraphRunRef::of_parts(id.clone(), name, version))
                 }

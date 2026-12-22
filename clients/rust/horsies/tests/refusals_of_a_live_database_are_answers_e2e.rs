@@ -467,9 +467,7 @@ async fn a_change_token_of_another_wait_is_refused_by_the_waits_after_a_token() 
     .await;
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "Steps: the core answered TextFromNewerFormat")]
 async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
     let newer: PageCursor =
         horsies_core::text_forms::PageCursorText(vec![2, 6, 0, 0, 0, 0, 0, 0, 0, 1])
@@ -504,9 +502,7 @@ async fn a_page_cursor_of_a_newer_format_is_refused_by_the_lists() {
     .await;
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "ReadFeed: the core answered TEXT_FORM_MALFORMED")]
 async fn a_feed_position_past_the_end_of_its_group_is_refused_by_the_read() {
     with_runtime(
         definitions(),
@@ -725,9 +721,7 @@ impl Task for NotRegistered {
     }
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "CreateSchedule: the core answered TASK_NOT_REGISTERED")]
 async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
     with_runtime(
         definitions(),
@@ -753,7 +747,7 @@ async fn a_schedule_of_a_task_that_no_worker_registered_is_refused() {
                     .await
             })
             .await;
-            refused_with(answer, "NotRegistered");
+            refused_with(answer, "ScheduleTargetNotRegistered");
         },
     )
     .await;
@@ -916,8 +910,15 @@ async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of() {
     with_runtime(
         definitions(),
         async |rt: &TestRuntime, database: &TestDatabase| {
+            // The codec encodes the text of the key, which the state of the run holds.
             let writer = client_with_codec(database.url(), false);
-            let run = started(&writer, "secret").await;
+            let keyed = writer
+                .start_keyed(Stages::call("x".to_owned()), Once::keep("secret", DAY))
+                .await;
+            let run = match keyed {
+                horsies::KeyedStartOutcome::Started(started) => started.run,
+                other => panic!("the start: {other:?}"),
+            };
             writer.close().await;
             let client = client_of(rt);
             let id = run.id().clone();
@@ -1039,9 +1040,7 @@ async fn the_text_of_a_lost_rerun_through_an_id_only_ref_reads_back() {
 // Texts and times
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "Send: the core answered TEXT_SIZE_OUT_OF_RANGE")]
 async fn a_queue_name_above_its_bound_in_a_send_option_is_a_queue_that_no_deployment_registered() {
     with_runtime(
         definitions(),

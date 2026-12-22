@@ -55,6 +55,13 @@ async def _per_tenant(attempt: horsies.AsyncAttempt, value: _ForTenant) -> horsi
     return horsies.Ok(_tenant(value))
 
 
+@shared_task('refusals_next_build')
+async def _next_build(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
+    """A task that no worker of these tests registers."""
+    _ = attempt
+    return horsies.Ok(value)
+
+
 @horsies.durable_function(
     'refusals_stages',
     version=1,
@@ -338,6 +345,45 @@ async def test_the_answer_of_a_held_call_of_an_app_database_that_the_app_does_no
             pytest.fail(repr(read))
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_schedule_of_a_task_that_no_worker_registered_names_the_target(db_url: str) -> None:
+    """The app of the next build creates a schedule before the first worker of that build starts."""
+    next_build = horsies.Definitions(tasks=(_echo, _next_build))
+    async with await _open(db_url):
+        created = horsies.AsyncHorsies.create(next_build, database=horsies.Database(url=db_url))
+        assert isinstance(created, horsies.Ok), created
+        async with created.value as app:
+            refused = await app.schedules.create(
+                'next', _next_build, 'x', pattern=horsies.SchedulePattern.interval(DAY), timezone=UTC_ZONE, catch_up=1,
+                reason='a schedule of the next build',
+            )
+    match refused:
+        case horsies.NotCreated(
+            reason=horsies.DeployError(code=horsies.DeployCode.SCHEDULE_TARGET_NOT_REGISTERED)
+        ):
+            pass
+        case _:
+            pytest.fail(repr(refused))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_to_a_queue_name_above_its_bound_names_the_unregistered_queue(db_url: str) -> None:
+    queue = horsies.Queue('q' * 256, priority=1)
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(_echo, 'x', queue=queue)
+        batch = await rt.app.send_batch(_echo, (horsies.SendItem('x', queue=queue),))
+    match (sent, batch):
+        case (
+            horsies.NotSent(reason=horsies.DeployError(code=horsies.DeployCode.QUEUE_NOT_REGISTERED)),
+            horsies.NotSent(reason=horsies.DeployError(code=horsies.DeployCode.QUEUE_NOT_REGISTERED)),
+        ):
+            pass
+        case _:
+            pytest.fail(repr((sent, batch)))
+
+
 # --- stored values that the call cannot use
 
 
@@ -380,6 +426,26 @@ async def test_a_rerun_of_a_run_whose_input_was_erased_names_the_unreadable_valu
             pass
         case _:
             pytest.fail(repr(refused))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        created = horsies.AsyncHorsies.create(
+            DEFINITIONS, database=horsies.Database(url=db_url), value_codec=_ForgetfulCodec()
+        )
+        assert isinstance(created, horsies.Ok), created
+        async with created.value as app:
+            # The codec encodes the text of the key, which the state of the run holds.
+            started = await app.start_keyed(_stages, 'x', key=horsies.Once.forever('secret'))
+            assert isinstance(started, horsies.Started), started
+        found = await rt.app.workflow_run(started.run.id)
+    match found:
+        case horsies.Found(value=horsies.DurableRunRef() as run):
+            assert (run.workflow_name, run.workflow_version) == ('refusals_stages', 1)
+        case _:
+            pytest.fail(repr(found))
 
 
 # --- arguments of a read or a wait
@@ -439,11 +505,12 @@ async def test_a_page_cursor_of_a_newer_horsies_is_refused_for_its_format(db_url
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_step_number_and_a_node_id_above_their_bound_are_refused(db_url: str) -> None:
+@pytest.mark.parametrize('number', (0, 2**31))
+async def test_a_step_number_and_a_node_id_outside_their_bounds_are_refused(db_url: str, number: int) -> None:
     async with await _open(db_url) as rt:
         run = await _waiting_stages(rt)
-        step = await rt.app.step(run, 2**31, _echo)
-        hooks = await rt.app.end_hooks(run, step=2**31)
+        step = await rt.app.step(run, number, _echo)
+        hooks = await rt.app.end_hooks(run, step=number)
         started = await rt.app.start(_one_node, 'x')
         assert isinstance(started, horsies.Started), started
         node = await rt.app.step(started.run, 'n' * 256, _echo)
@@ -480,6 +547,61 @@ async def test_a_key_of_a_run_limit_that_is_no_text_and_no_integer_is_refused(db
         refused = await rt.app.limits.list_runs('refusals_tenants', key=True, page_size=10)
     match refused:
         case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.INPUT_REFUSED)):
+            pass
+        case _:
+            pytest.fail(repr(refused))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_feed_position_past_the_last_event_of_its_group_is_ahead_of_the_feed(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        registered = await rt.app.feed.register('reader', start=horsies.FeedStart.OLDEST, max_lag=DAY)
+        assert isinstance(registered, horsies.ReaderRegistered), registered
+        _run = await _waiting_stages(rt)
+        current = await rt.app.feed.current_position()
+        assert isinstance(current, horsies.Found), current
+        # The body of a position: the group (8 bytes), 1 for an event of the group, and the number of the event.
+        event_900 = b'\x01' + (900).to_bytes(2, 'big')
+        past = horsies.FeedPosition.parse(
+            _with_another_body(current.value.to_text(), lambda body: body[:8] + event_900)
+        )
+        assert isinstance(past, horsies.Ok), past
+        refused = await rt.app.feed.read('reader', after=past.value, max_wait=timedelta(0))
+    assert isinstance(refused, horsies.NotRead), refused
+    assert isinstance(refused.reason, horsies.FeedPositionAheadOfReader), refused
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_feed_reader_name_that_is_no_name_is_refused_as_a_name(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        for name in ('', 'n' * 256):
+            registered = await rt.app.feed.register(name, start=horsies.FeedStart.NOW, max_lag=DAY)
+            removed = await rt.app.feed.unregister(name)
+            match (registered, removed):
+                case (
+                    horsies.NotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
+                    horsies.NotRemoved(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.NAME_INVALID)),
+                ):
+                    pass
+                case _:
+                    pytest.fail(repr((registered, removed)))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_page_cursor_of_a_newer_horsies_is_refused_for_its_format_by_the_list_of_runs(db_url: str) -> None:
+    every_run = horsies.RunFilter.workflow_runs()
+    async with await _open(db_url) as rt:
+        for _ in range(2):
+            _run = await _waiting_stages(rt)
+        first = await rt.app.ops.list_runs(every_run, page_size=1)
+        assert isinstance(first, horsies.Found) and first.value.next_page is not None, first
+        newer = _as_a_newer_horsies_writes_it(first.value.next_page)
+        refused = await rt.app.ops.list_runs(every_run, page_size=1, after=newer)
+    match refused:
+        case horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_FROM_NEWER_FORMAT)):
             pass
         case _:
             pytest.fail(repr(refused))

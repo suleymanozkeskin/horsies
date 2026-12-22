@@ -41,6 +41,7 @@ import {
   decodeReadTaskStateAnswer,
   decodeReadWorkflowInputAnswer,
   decodeReadWorkflowPublishedAnswer,
+  decodeReadWorkflowDefinitionAnswer,
   decodeReadWorkflowStateAnswer,
   decodeRepeatAnswer,
   decodeRequestWorkflowEndAnswer,
@@ -83,6 +84,7 @@ import {
   encodeReadTaskState,
   encodeReadWorkflowInput,
   encodeReadWorkflowPublished,
+  encodeReadWorkflowDefinition,
   encodeReadWorkflowState,
   encodeRepeat,
   encodeRequestWorkflowEnd,
@@ -4508,7 +4510,7 @@ export function createHorsiesApp(
     },
 
     async workflowRun(id: WorkflowRunId): Promise<never> {
-      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null, form: "ANY" });
+      const call = encodeReadWorkflowDefinition({ run: workflowRunIdToUuid(id) });
       const reply = await unwrapAsync("app.workflowRun", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4516,13 +4518,13 @@ export function createHorsiesApp(
         return notReadOfRefusal(reply.meta, "app.workflowRun", ledger) as never;
       }
 
-      const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
+      const found = decodeReadWorkflowDefinitionAnswer(reply.meta, reply.values);
 
       const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
         id,
-        { name: ans.run.workflowName, version: ans.run.version },
+        { name: found.workflowName, version: found.version },
         true,
-        ans.run.form,
+        found.form,
       );
 
       // SAFETY: the answer is `FOUND` of the call.

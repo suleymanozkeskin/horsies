@@ -823,7 +823,7 @@ pub(crate) async fn list_runs(
             Err(error) => {
                 return Err(reason_of_invalid(wire::invalid_call(
                     CallName::ListRuns,
-                    InvalidCallCode::CursorOfAnotherList,
+                    crate::link::invalid_call_code_of_core(error.invalid_call_code()),
                     "after",
                     error.to_string(),
                 )));

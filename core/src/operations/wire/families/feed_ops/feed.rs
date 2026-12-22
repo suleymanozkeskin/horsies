@@ -48,12 +48,12 @@ impl WireShape for FeedReaderName {
 }
 
 impl ReadWire for FeedReaderName {
-    /// Errors: `TEXT_SIZE_OUT_OF_RANGE` for an empty name or a name above
+    /// Errors: `NAME_INVALID` for an empty name or a name above
     /// [`READER_NAME_MAX_BYTES`] bytes.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         FeedReaderName::parse(from.text()?).map_err(|error| match error {
             FeedReaderNameError::Empty | FeedReaderNameError::TooLong { .. } => {
-                from.refuse(InvalidCallCode::TextSizeOutOfRange, error.to_string())
+                from.refuse(InvalidCallCode::NameInvalid, error.to_string())
             }
         })
     }

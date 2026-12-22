@@ -297,20 +297,27 @@ async fn a_schedule_without_retention_uses_its_targets_registered_class() {
 }
 
 #[tokio::test]
-async fn a_schedule_without_retention_refuses_an_unregistered_target() {
+async fn a_schedule_of_an_unregistered_target_has_one_code_with_and_without_a_retention() {
     let fixture = WireFixture::new().await;
-    let mut task_args = definition("wire.missing_task");
-    task_args["retention"] = Value::Null;
-    task_args["target"] =
+    let task =
         json!({"kind": "task", "name": "no_such_task", "priority": null, "deadline_after": null});
-    let record = refused(fixture.call("create_schedule", task_args, INPUT).await);
-    assert_eq!(record["class"], "Deploy");
-    assert_eq!(record["code"], "TASK_NOT_REGISTERED");
-
-    let mut wf_args = definition("wire.missing_wf");
-    wf_args["retention"] = Value::Null;
-    wf_args["target"] = json!({"kind": "workflow", "name": "no_such_wf", "version": 1});
-    let record = refused(fixture.call("create_schedule", wf_args, INPUT).await);
-    assert_eq!(record["class"], "Deploy");
-    assert_eq!(record["code"], "WORKFLOW_VERSION_NOT_REGISTERED");
+    let workflow = json!({"kind": "workflow", "name": "no_such_wf", "version": 1});
+    let mut with_a_retention = definition("wire.missing_target");
+    with_a_retention["target"] = task.clone();
+    let mut calls = vec![("create_schedule", with_a_retention)];
+    for target in [task, workflow] {
+        let mut args = definition("wire.missing_target");
+        args["retention"] = Value::Null;
+        args["target"] = target;
+        calls.push(("create_schedule", args.clone()));
+        calls.push(("change_schedule", args));
+    }
+    for (operation, args) in calls {
+        let record = refused(fixture.call(operation, args.clone(), INPUT).await);
+        assert_eq!(record["class"], "Deploy", "{operation} {args}");
+        assert_eq!(
+            record["code"], "SCHEDULE_TARGET_NOT_REGISTERED",
+            "{operation} {args}"
+        );
+    }
 }
