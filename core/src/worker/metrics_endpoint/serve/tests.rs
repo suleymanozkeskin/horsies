@@ -96,6 +96,7 @@ fn serving_board() -> Arc<PoolBoard> {
         0,
         SlotPhase::Serving {
             pid: ProcessId::new(4242).expect("4242 is a process id"),
+            runs: 0,
         },
     );
     board
