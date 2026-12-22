@@ -20,6 +20,8 @@ pub enum Program {
     Audit,
     /// DUR-01: order fulfilment.
     Orders,
+    /// DUR-01: a member end or a timer against a signal.
+    SignalWindow,
     /// SIG-01: support tickets.
     Tickets,
     /// SIG-02: usage metering.
@@ -58,6 +60,8 @@ pub enum Program {
     LedgerPosting,
     /// SIG-03: expense approval graph with signal-wait nodes.
     Approvals,
+    /// SIG-03: the approval graphs on a worker with one shared async seat.
+    ApprovalsOneSeat,
     /// SIG-04: quote negotiation with signal replies.
     Quotes,
     /// DUR-06: failure catalogue of step body ends.
@@ -216,6 +220,7 @@ impl Program {
             Program::Onboarding => "onboarding",
             Program::Audit => "audit",
             Program::Orders => "orders",
+            Program::SignalWindow => "signal_window",
             Program::Tickets => "tickets",
             Program::Metering => "metering",
             Program::CatalogImport => "catalog_import",
@@ -235,6 +240,7 @@ impl Program {
             Program::MeterLarge => "dur05_meter_large",
             Program::LedgerPosting => "ledger_posting",
             Program::Approvals => "approvals",
+            Program::ApprovalsOneSeat => "approvals_one_seat",
             Program::Quotes => "quotes",
             Program::Failures => "failures",
             Program::Imports => "imports",
@@ -318,6 +324,7 @@ impl Program {
             "onboarding" => Ok(Program::Onboarding),
             "audit" => Ok(Program::Audit),
             "orders" => Ok(Program::Orders),
+            "signal_window" => Ok(Program::SignalWindow),
             "tickets" => Ok(Program::Tickets),
             "metering" => Ok(Program::Metering),
             "catalog_import" => Ok(Program::CatalogImport),
@@ -337,6 +344,7 @@ impl Program {
             "dur05_meter_large" => Ok(Program::MeterLarge),
             "ledger_posting" => Ok(Program::LedgerPosting),
             "approvals" => Ok(Program::Approvals),
+            "approvals_one_seat" => Ok(Program::ApprovalsOneSeat),
             "quotes" => Ok(Program::Quotes),
             "failures" => Ok(Program::Failures),
             "imports" => Ok(Program::Imports),

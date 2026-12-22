@@ -142,6 +142,7 @@ pub mod reviews;
 pub mod rolling_restart;
 pub mod sched_ops;
 pub mod settlement;
+pub mod signal_window;
 pub mod stops;
 pub mod storefront;
 pub mod surface_ops;
@@ -223,6 +224,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             orders::definitions(selection.mode),
             orders::worker(selection.mode),
         ),
+        Program::SignalWindow => (signal_window::definitions(), signal_window::worker()),
         Program::Tickets => (
             tickets::definitions(selection.mode),
             tickets::worker(selection.mode),
@@ -298,6 +300,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         Program::Approvals => (
             approvals::definitions(selection.mode),
             approvals::worker(selection.mode),
+        ),
+        Program::ApprovalsOneSeat => (
+            approvals::definitions(selection.mode),
+            approvals::one_seat_worker(),
         ),
         Program::Quotes => (
             quotes::definitions(selection.mode),

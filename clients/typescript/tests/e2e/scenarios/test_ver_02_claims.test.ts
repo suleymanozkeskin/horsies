@@ -640,6 +640,7 @@ describe("VER-02 a changed stored outcome type is reported by checkLive and quar
 
             assert.ok(changedProblem !== undefined, JSON.stringify(live));
             assert.equal(changedProblem.subject.text, "workflow ver02_claim_flow version 1 step ver02_assess");
+
             const cancelled = await app.cancel(run, {
               runningSteps: "STOP_RUNNING_STEPS",
               reason: "scenario end",
@@ -658,7 +659,6 @@ describe("VER-02 a changed stored outcome type is reported by checkLive and quar
     test(`ver_02_a_changed_stored_outcome_type_quarantines_record_unreadable [${mode}]`, async () => {
       await harness.withScenario("ver02_stored_outcome_unreadable", async ({ url, workers: manager }) => {
         const first = program(mode, FIRST_BUILD);
-        const changed = program(mode, OUTPUT_CHANGED_BUILD);
         const locator = `claim_flow:${mode}`;
 
         const worker = (name: string, build: number): harness.WorkerProcess =>
@@ -687,12 +687,14 @@ describe("VER-02 a changed stored outcome type is reported by checkLive and quar
           const sent = await app.signal(run, Decision, { adjuster: "changed" }, { matchKey: "R7" });
 
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+
           const held = await helpersH.waitQuarantined(app, run, {
             what: "R7 quarantined by the changed stored outcome type",
           });
 
           assert.equal(held.reason, "RECORD_UNREADABLE", JSON.stringify(held));
           assert.ok(held.detail.includes("extra"), held.detail);
+
           const cancelled = await app.cancel(run, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "scenario end",
@@ -850,6 +852,14 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
                 : undefined;
             },
             { bound: harness.STEP_BOUND, what: "the cancelled run ENDING while its inline step runs" },
+          );
+          const refusedEnding = await app.signal(run, endingPoison.EndingNote, { text: "too-late" });
+
+          // guarantee: R14p
+          assert.equal(
+            helpers.signalAnswer(refusedEnding),
+            "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
+            `the ending run took the signal: ${JSON.stringify(refusedEnding)}`,
           );
           // guarantee: R19p
           // guarantee: D66p

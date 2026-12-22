@@ -64,6 +64,7 @@ export interface Archived {
 }
 
 export const ABANDONED_GRACE = Duration.seconds(1);
+
 export const ABANDONED_PUB: PublishedValue<string> = definePublishedValue({
   name: "ctl04_abandoned_pub",
   value: h.string(),
@@ -312,6 +313,7 @@ export function program(mode: Mode): Program {
     });
 
     abandonedWriter = writer;
+
     const writerBody = implement(writer, async (attempt: Attempt, value) => {
       const facts = factsOf(attempt);
 
@@ -332,7 +334,7 @@ export function program(mode: Mode): Program {
       }
 
       try {
-        await attempt.output.write("late");
+        await attempt.output.write(new TextEncoder().encode("late"));
         await ledger.recordStart("abandoned_output_ok", value.label, facts);
       } catch (err) {
         await ledger.recordStart(`abandoned_output_err_${err instanceof Error ? err.name : "unknown"}`, value.label, facts);

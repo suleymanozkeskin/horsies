@@ -65,7 +65,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::task_caller::send_in_caller_with_origin;
 use crate::broker::outbox::{CallerSendOutcome, OutboxError};
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
+    end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
+    EndTaskRunRetry,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
@@ -1035,7 +1036,7 @@ async fn fence_run_in(
 }
 
 /// The attempts that the step used before this one, the due time of its
-/// next attempt, and the database clock.
+/// next attempt, and the database clock under the run lock.
 struct AttemptsBefore {
     attempts: i16,
     retry_due_at: Option<DateTime<Utc>>,
@@ -1073,7 +1074,7 @@ async fn attempts_before_in(
 
 static READ_ATTEMPTS_BEFORE: TypedStatement = TypedStatement::new(
     "durable_db_step_attempts_before",
-    "SELECT horsies.horsies_now() AS db_now, count(*)::smallint AS attempts, \
+    "SELECT horsies.horsies_clock_timestamp() AS db_now, count(*)::smallint AS attempts, \
             max(retry_due_at) AS retry_due_at \
      FROM horsies.horsies_task_run_superseded_attempts \
      WHERE task_run_id = $1 AND retention_class_id = $2",
@@ -1830,6 +1831,7 @@ async fn end_attempt_row_in(
         error_message: None,
         error_data: None,
         retry: None,
+        time: EndBatchTime::ReadByTheEnd,
     };
     if let AttemptRowEnd::Failed {
         failure,
@@ -2040,7 +2042,7 @@ async fn insert_task_run_in(
 }
 
 /// The columns of a step row that every insert of a database step writes.
-const STEP_ROW_COLUMNS: &str = "workflow_run_id, task_run_id, input_digest, started_at, \
+const STEP_ROW_COLUMNS: &str = "workflow_run_id, task_run_id, input_digest, started_at, recorded_at, \
                                 step_seq, segment, span_id, kind, retention_class_id, static_input, \
                                 hook_target_ids, wake_up_span_id";
 
@@ -2058,7 +2060,7 @@ async fn insert_started_step_in(
     let sql = format!(
         "WITH step AS ( \
              INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
-             VALUES ($1, $2, $3, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), 3::smallint)) \
+             VALUES ($1, $2, $3, $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), 3::smallint)) \
          UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
@@ -2115,7 +2117,7 @@ async fn insert_ended_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
-         VALUES ($1, $2, $3, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), $10, $11, $12)",
+         VALUES ($1, $2, $3, $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, horsies.horsies_active_wake_up_span_id($1, $7), $10, $11, $12)",
         step.steps_leaf
     );
     let mut types = STEP_ROW_TYPES.to_vec();

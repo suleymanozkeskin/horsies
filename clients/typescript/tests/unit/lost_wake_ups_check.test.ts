@@ -15,7 +15,7 @@ function makeIds(): {
   const formatWorker = (value: number): WorkerId => {
     const text = unwrapSync("formatWorkerId", () => addon.formatWorkerId(value)).value;
 
-    assert.ok(text !== undefined);
+    assert.ok(typeof text === "string", `formatWorkerId(${String(value)}) returned ${String(text)}`);
     const parsed = WorkerId.parse(text);
 
     assert.equal(parsed.kind, "OK");
@@ -24,7 +24,7 @@ function makeIds(): {
   };
   const runText = unwrapSync("formatWorkflowRunId", () => addon.formatWorkflowRunId("00000000-0000-0000-0000-000000000001")).value;
 
-  assert.ok(runText !== undefined);
+  assert.ok(typeof runText === "string", `formatWorkflowRunId returned ${String(runText)}`);
   const runParsed = WorkflowRunId.parse(runText);
 
   assert.equal(runParsed.kind, "OK");

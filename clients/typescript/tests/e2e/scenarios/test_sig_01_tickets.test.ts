@@ -7,16 +7,20 @@ import { describe, test } from "bun:test";
 import type * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import { unknownWorkflowRunRef } from "./helpers_unknown_runs.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import {
+  CustomerNote,
   CustomerReply,
   REPLIES_PER_TICKET,
   lastGate,
   openGate,
   program,
+  type NoteWait,
 } from "./programs/tickets.ts";
 
 const T1 = "T1";
@@ -103,6 +107,13 @@ async function sendReply(
   }
 }
 
+/** Send a note, a signal that no wait of a ticket asks for, with the match key of T1: it waits in the buffer. */
+async function sendNote(app: H.Horsies, run: invariants.AnyWorkflowRunRef, text: string): Promise<void> {
+  const sent = await app.signal(run, CustomerNote, { text }, { matchKey: T1 });
+
+  assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${text}: ${JSON.stringify(sent)}`);
+}
+
 async function waitForBody(url: string, body: string, key: string, options: { readonly what: string }): Promise<void> {
   await harness.waitUntil(
     async () => ((await ledger.bodyStarts(url, body)).some((start) => start.key === key) ? true : undefined),
@@ -148,9 +159,12 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           // guarantee: D25p
           assert.ok(runT1 !== undefined && runT2 !== undefined && textsT1 !== undefined && textsT2 !== undefined, "missing ticket runs");
 
-          // Replies before the first wait opens are buffered: two for T1 in order, and one that carries the match key
-          // of T2 (it stays in the buffer of T1: no wait of T1 asks for that key).
+          // Signals before the first wait opens are buffered: for T1 two replies in order, each after a note of another
+          // signal name (no wait asks for a note), and one reply that carries the match key of T2 (it stays in the
+          // buffer of T1: no wait of T1 asks for that key).
+          await sendNote(app, runT1, "note-1");
           await sendReply(app, runT1, textsT1[0] ?? "", { matchKey: T1, delivery: buffered });
+          await sendNote(app, runT1, "note-2");
           await sendReply(app, runT1, textsT1[1] ?? "", { matchKey: T1, delivery: buffered });
           await sendReply(app, runT1, "for-t2", { matchKey: T2, delivery: buffered });
 
@@ -164,6 +178,14 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
           await sendReply(app, runT2, textsT2[0] ?? "", { matchKey: T2, delivery: delivered });
           await sendReply(app, runT1, textsT1[2] ?? "", { matchKey: T1, delivery: delivered, dedupKey: "dup-c" });
           await sendReply(app, runT1, textsT1[2] ?? "", { matchKey: T1, delivery: "DUPLICATE", dedupKey: "dup-c" });
+          const openConflict = await app.signal(runT1, CustomerReply, { text: "other" }, { matchKey: T1, dedupKey: "dup-c" });
+
+          // guarantee: R14p
+          assert.equal(helpers.signalAnswer(openConflict), "SIGNAL_DEDUP_KEY_CONFLICT", JSON.stringify(openConflict));
+          const notFound = await app.signal(unknownWorkflowRunRef(), CustomerReply, { text: "ghost" }, { matchKey: "ghost" });
+
+          // guarantee: R14p
+          assert.equal(helpers.signalAnswer(notFound), "RUN_NOT_FOUND", JSON.stringify(notFound));
 
           // Both tickets wait with no seat (T1 for its fourth reply, T2 for its second): kill the worker tree, and
           // send one reply to each ticket while no worker lives.
@@ -210,6 +232,8 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
             };
 
             assert.ok(run !== undefined, `missing run of ${ticketId}`);
+            // guarantee: D24p
+            // guarantee: R15p
             assert.deepEqual(ends.get(ticketId), expected, `${ticketId}: ${JSON.stringify(ends.get(ticketId))}`);
             await invariants.checkWorkflowEnd(app, run, "COMPLETED", ends.get(ticketId));
           }
@@ -220,13 +244,29 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
             [...runs.entries()].map(([ticketId, run]): [invariants.AnyWorkflowRunRef, unknown] => [run, ends.get(ticketId)]),
           );
 
-          // signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the reply with
-          // the key of the other ticket and the two extra replies end unconsumed.
+          // Known dedup keys are checked before RunAlreadyEnded; a new key sees RunAlreadyEnded.
+          const endedDup = await app.signal(runT1, CustomerReply, { text: textsT1[2] ?? "" }, { matchKey: T1, dedupKey: "dup-c" });
+
+          // guarantee: R14p
+          assert.equal(helpers.signalAnswer(endedDup), "DUPLICATE", JSON.stringify(endedDup));
+          const endedConflict = await app.signal(runT1, CustomerReply, { text: "other" }, { matchKey: T1, dedupKey: "dup-c" });
+
+          // guarantee: R14p
+          assert.equal(helpers.signalAnswer(endedConflict), "SIGNAL_DEDUP_KEY_CONFLICT", JSON.stringify(endedConflict));
+          const endedNew = await app.signal(runT1, CustomerReply, { text: "late" }, { matchKey: T1, dedupKey: "after-end" });
+
+          // guarantee: R14p
+          assert.equal(helpers.signalAnswer(endedNew), "RUN_ALREADY_ENDED", JSON.stringify(endedNew));
+
+          // signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the two notes,
+          // the reply with the key of the other ticket and the two extra replies end unconsumed.
           const consumed = invariants.SignalResolution.CONSUMED;
           const left = invariants.SignalResolution.NOT_CONSUMED_AT_END;
 
           await invariants.checkSignalsOnce(app, runT1, [
+            [buffered, left],
             [buffered, consumed],
+            [buffered, left],
             [buffered, consumed],
             [buffered, left],
             [delivered, consumed],
@@ -241,7 +281,10 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
             [buffered, left],
           ]);
 
-          for (const [ticketId, left] of [[T1, 1], [T2, 2]] as const) {
+          for (const [ticketId, leftCount, expectedNames] of [
+            [T1, 3, new Set(["sig01_customer_reply", "sig01_customer_note"])],
+            [T2, 2, new Set(["sig01_customer_reply"])],
+          ] as const) {
             const run = runs.get(ticketId);
 
             assert.ok(run !== undefined, `missing run of ${ticketId}`);
@@ -250,15 +293,16 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
             const leftEvents = invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT");
 
             assert.equal(consumedEvents.length, REPLIES_PER_TICKET, ticketId);
-            assert.equal(leftEvents.length, left, ticketId);
+            assert.equal(leftEvents.length, leftCount, ticketId);
 
             const acceptedNames = new Set(
               invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT").map((event) => event.signal),
             );
 
-            assert.deepEqual(acceptedNames, new Set(["sig01_customer_reply"]), ticketId);
-            assert.deepEqual(new Set(consumedEvents.map((event) => event.signal)), acceptedNames, ticketId);
-            assert.deepEqual(new Set(leftEvents.map((event) => event.signal)), acceptedNames, ticketId);
+            assert.deepEqual(acceptedNames, expectedNames, ticketId);
+            // guarantee: R15p
+            assert.deepEqual(new Set(consumedEvents.map((event) => event.signal)), new Set(["sig01_customer_reply"]), ticketId);
+            assert.deepEqual(new Set(leftEvents.map((event) => event.signal)), expectedNames, ticketId);
           }
 
           // effects_once, bodies_bounded, history_matches_effects, no_overlap.
@@ -328,4 +372,75 @@ describe("SIG-01 tickets take buffered, matched, deduplicated and offline replie
       });
     }, 360_000);
   }
+});
+
+const KEY = "k";
+
+/** What is sent while the ticket opens, in order, and what each wait then takes: the oldest note of its own match key.
+ * A reply that carries the key of the first wait is older than every note; no wait asks for a reply. */
+interface NoteCase {
+  readonly reply: NoteWait;
+  readonly notes: readonly (NoteWait & { readonly text: string })[];
+  readonly waits: readonly NoteWait[];
+  readonly taken: readonly string[];
+}
+
+const NOTE_CASES: Readonly<Record<string, NoteCase>> = {
+  "no-key-wait-first": {
+    reply: {},
+    notes: [{ text: "keyed-1", matchKey: KEY }, { text: "plain-1" }, { text: "keyed-2", matchKey: KEY }, { text: "plain-2" }],
+    waits: [{}, { matchKey: KEY }, { matchKey: KEY }, {}],
+    taken: ["plain-1", "keyed-1", "keyed-2", "plain-2"],
+  },
+  "keyed-wait-first": {
+    reply: { matchKey: KEY },
+    notes: [{ text: "plain-1" }, { text: "keyed-1", matchKey: KEY }, { text: "plain-2" }, { text: "keyed-2", matchKey: KEY }],
+    waits: [{ matchKey: KEY }, {}, {}, { matchKey: KEY }],
+    taken: ["keyed-1", "plain-1", "plain-2", "keyed-2"],
+  },
+};
+
+function keyOptions(wait: NoteWait): { readonly matchKey?: string } {
+  return wait.matchKey === undefined ? {} : { matchKey: wait.matchKey };
+}
+
+describe("SIG-01 a wait takes the oldest signal of its own name and match key", () => {
+  test("sig_01_a_wait_takes_the_oldest_signal_of_its_own_name_and_match_key", async () => {
+    await harness.withScenario("sig01_notes", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const worker = workers.start("tickets:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        for (const [label, noteCase] of Object.entries(NOTE_CASES)) {
+          const run = await helpersH.startWorkflow(app, prog.takeNotes, { ticketId: label, waits: noteCase.waits });
+
+          await waitForBody(url, "open", label, { what: `${label}: the ticket standing at its open gate` });
+          const reply = await app.signal(run, CustomerReply, { text: "reply" }, keyOptions(noteCase.reply));
+
+          assert.equal(helpers.signalAnswer(reply), "BUFFERED", JSON.stringify(reply));
+
+          for (const note of noteCase.notes) {
+            const sent = await app.signal(run, CustomerNote, { text: note.text }, keyOptions(note));
+
+            assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${note.text}: ${JSON.stringify(sent)}`);
+          }
+
+          await ledger.openGate(url, openGate(label));
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          // guarantee: D24p
+          // guarantee: R15p
+          assert.deepEqual(end, { kind: "COMPLETED", value: { texts: noteCase.taken } }, `${label}: ${JSON.stringify(end)}`);
+          await invariants.checkSignalsOnce(app, run, [
+            ["BUFFERED", invariants.SignalResolution.NOT_CONSUMED_AT_END],
+            ...noteCase.taken.map(() => ["BUFFERED", invariants.SignalResolution.CONSUMED] as const),
+          ]);
+        }
+
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
 });

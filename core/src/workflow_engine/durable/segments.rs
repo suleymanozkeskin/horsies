@@ -42,6 +42,7 @@ use crate::db::{
 use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
@@ -82,12 +83,6 @@ static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int4,
     ],
-);
-
-static READ_DB_NOW: TypedStatement = TypedStatement::new(
-    "durable_segments_read_db_now",
-    "SELECT horsies.horsies_now() AS db_now",
-    &[],
 );
 
 // ---------------------------------------------------------------------------
@@ -503,29 +498,26 @@ async fn commit_new_segment_in_tx(
     .await?;
 
     if moved_version {
-        let now_rows = query_in(tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
-        if let Some(nrow) = now_rows.first() {
-            let db_now: chrono::DateTime<chrono::Utc> = column(nrow, &READ_DB_NOW, "db_now")?;
-            let mut moved_data = Vec::with_capacity(8);
-            moved_data.extend_from_slice(&stored_ver_id.to_be_bytes());
-            moved_data.extend_from_slice(&target_version_id.to_be_bytes());
-            let _ = insert_durable_workflow_event_in(
-                tx,
-                log,
-                events_leaf,
-                (req.workflow_run_id, req.retention_class_id),
-                &DurableWorkflowEvent {
-                    at: db_now,
-                    kind: WorkflowEventKind::VersionMoved,
-                    code: None,
-                    step_seq: None,
-                    data: Some(&moved_data),
-                    state_after: None,
-                },
-                deadline,
-            )
-            .await?;
-        }
+        let db_now = read_run_locked_clock_in(tx, log, deadline).await?;
+        let mut moved_data = Vec::with_capacity(8);
+        moved_data.extend_from_slice(&stored_ver_id.to_be_bytes());
+        moved_data.extend_from_slice(&target_version_id.to_be_bytes());
+        let _ = insert_durable_workflow_event_in(
+            tx,
+            log,
+            events_leaf,
+            (req.workflow_run_id, req.retention_class_id),
+            &DurableWorkflowEvent {
+                at: db_now,
+                kind: WorkflowEventKind::VersionMoved,
+                code: None,
+                step_seq: None,
+                data: Some(&moved_data),
+                state_after: None,
+            },
+            deadline,
+        )
+        .await?;
     }
 
     // 5. Release the wake-up with `ended_how = 6` (NewSegment), recording the

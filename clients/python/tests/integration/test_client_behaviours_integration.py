@@ -1086,7 +1086,10 @@ async def test_schedule_full_lifecycle_create_state_change_fires_remove(db_url: 
         assert isinstance(st2, horsies.Found) and st2.value.state is horsies.ScheduleStateCode.PAUSED
         assert isinstance(await rt.app.schedules.resume('int-sched', reason='back'), horsies.Applied)
 
-        fired = await rt.app.schedules.fire('int-sched', fire_time=created.schedule.first_fire_at, reason='manual')
+        # The change gave the schedule another pattern, so the first fire time of the old one is no fire time any more.
+        st3 = await rt.app.schedules.state('int-sched')
+        assert isinstance(st3, horsies.Found) and st3.value.next_fire_at is not None, st3
+        fired = await rt.app.schedules.fire('int-sched', fire_time=st3.value.next_fire_at, reason='manual')
         assert isinstance(fired, horsies.Fired), fired
 
         fires_page = await rt.app.schedules.fires('int-sched', page_size=10)

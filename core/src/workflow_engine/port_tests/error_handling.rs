@@ -438,9 +438,9 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
 mod text_builder {
     use super::*;
     use crate::workflow_engine::graph_blueprint_data::{
-        GraphTextBuilder, GraphTextFuture, TextGraphBuilder,
+        GraphTextBuilder, GraphTextFailure, GraphTextFuture, TextGraphBuilder,
     };
-    use crate::workflow_engine::graph_runtime::GraphBuildContext;
+    use crate::workflow_engine::graph_runtime::{GraphBuildContext, GraphInputUnreadable};
     use crate::workflow_engine::quarantine::QuarantineDetail;
 
     struct FixedText(String);
@@ -448,6 +448,20 @@ mod text_builder {
     impl GraphTextBuilder for FixedText {
         fn build_text<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
             Box::pin(std::future::ready(Ok(self.0.clone())))
+        }
+    }
+
+    /// A builder whose declared input type does not read the stored input.
+    struct OtherInputType;
+
+    impl GraphTextBuilder for OtherInputType {
+        fn build_text<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphTextFuture<'a> {
+            Box::pin(std::future::ready(Err(GraphTextFailure::InputUnreadable(
+                GraphInputUnreadable {
+                    declared_type: "Month".to_owned(),
+                    cause: "expected int, got str".to_owned(),
+                },
+            ))))
         }
     }
 
@@ -485,6 +499,29 @@ mod text_builder {
             },
         })
         .to_string()
+    }
+
+    #[tokio::test]
+    async fn an_input_that_the_declared_type_does_not_read_is_an_unreadable_record() {
+        let mut h = GraphTestHarness::default_harness().await;
+        h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("built")));
+        h.builders
+            .register("wf.main", 1, Arc::new(TextGraphBuilder(OtherInputType)));
+        let run = h.start_graph("wf.main", 1, b"{}").await;
+        let (_, outcome) = h.pump_one_wake_up(None).await.expect("the build wake-up");
+        assert!(
+            matches!(
+                outcome,
+                GraphWakeUpOutcome::Quarantined {
+                    reason: QuarantineReason::RecordUnreadable,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let read = h.read_run(run, None).await.run;
+        assert_eq!(read.build_stage, Some(GraphBuildStage::AwaitingBuild));
+        h.teardown().await;
     }
 
     #[tokio::test]

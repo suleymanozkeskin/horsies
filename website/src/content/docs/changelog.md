@@ -416,6 +416,11 @@ deployment.
 - **Refused graph build.** A graph builder that raises quarantines the run
   (`WORKFLOW_CODE_RAISED`). A builder that returns an invalid graph, and a
   refused blueprint text, quarantine it as `GRAPH_BUILD_REFUSED`.
+- **Stored run input of another type.** When the stored input of a graph run
+  or of a durable run does not decode into the input type that the deployed
+  build declares, no user code runs and the run is quarantined
+  (`RECORD_UNREADABLE`). Deploy a build that reads the input, then unblock the
+  run.
 - **Run limit refusal cause.** A run that a run limit refuses records the
   state change cause `REFUSED_BY_RUN_LIMIT`.
 - **Forever key on an ended run.** `signal_or_start` with `Once.forever` on

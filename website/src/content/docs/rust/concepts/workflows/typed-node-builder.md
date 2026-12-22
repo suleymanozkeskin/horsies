@@ -121,7 +121,8 @@ input reads `node.value()` or `node.outcome()` must have that node in its `waits
 when it does not wait for the node at all), and its `waits_for` must require the node to complete when it reads the value
 (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). In the body of the later node,
 `value.into_inner()` gives the real value. Any other use of a stand-in is a defect
-(`NODE_VALUE_USED_OUTSIDE_INPUT`).
+(`NODE_VALUE_USED_OUTSIDE_INPUT`). `NodeValue::of(value)` makes a node value that holds a real value: use it in the check
+input of a graph whose input has a `NodeValue` field, and in a test that calls a body with such an input.
 
 `NodeOutcome<T, E>` is an enum with four variants: `Completed(value)`, `Failed(error)` for a declared error,
 `NotCompleted(NotCompleted<..>)` and `NodeNotEnded(..)` for a node that had not ended. The reason of `NotCompleted` is a

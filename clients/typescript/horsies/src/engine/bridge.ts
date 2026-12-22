@@ -266,10 +266,6 @@ export interface NativeTaskAnswer {
   readonly outcome?: string | null;
   /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
   readonly reasonCode?: string | null;
-  /** The record and declared type of a kind `RECORD_UNREADABLE`, and its decode cause. */
-  readonly record?: string | null;
-  readonly declaredType?: string | null;
-  readonly cause?: string | null;
 }
 
 export interface NativeDurableInvocation {
@@ -295,6 +291,10 @@ export interface NativeDurableAnswer {
   readonly outcome?: string | null;
   /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
   readonly reasonCode?: string | null;
+  /** The record and declared type of a kind `RECORD_UNREADABLE`, and its decode cause. */
+  readonly record?: string | null;
+  readonly declaredType?: string | null;
+  readonly cause?: string | null;
 }
 
 export interface NativeGraphInvocation {
@@ -305,12 +305,12 @@ export interface NativeGraphInvocation {
   readonly rootOriginJson: string;
 }
 
-export interface NativeGraphAnswer {
-  readonly ok: boolean;
-  readonly blueprintJson?: string | null;
-  readonly errorType?: string | null;
-  readonly message?: string | null;
-}
+/** The answer of a graph builder: the blueprint text, the message of an error that the builder code threw, or a stored
+ * input that does not decode into the input type (then no builder code ran). */
+export type NativeGraphAnswer =
+  | { readonly kind: "BLUEPRINT"; readonly blueprintJson: string }
+  | { readonly kind: "RAISED"; readonly message: string }
+  | { readonly kind: "INPUT_UNREADABLE"; readonly declaredType: string; readonly cause: string };
 
 export interface NativeChildHookInvocation {
   readonly hookName: string;

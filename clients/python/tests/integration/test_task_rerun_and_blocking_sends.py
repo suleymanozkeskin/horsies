@@ -150,7 +150,7 @@ async def test_the_body_of_a_rerun_sees_the_source_as_its_origin(db_url: str) ->
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root(
+async def test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_as_its_root_origin(
     db_url: str,
 ) -> None:
     async with await _open(db_url) as rt:
@@ -166,7 +166,8 @@ async def test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps
         state = await rt.app.state(second.run)
         end = await rt.app.wait(second.run, max_wait=timedelta(seconds=5))
     assert isinstance(state, horsies.Found) and state.value.origin == horsies.RerunOf(source=first.run.id), state
-    assert isinstance(end, Failed) and end.seen.startswith('RerunOf|SentByCaller'), end
+    # A rerun starts a new tree: its root origin is the run that it repeats, not the send of the first run.
+    assert isinstance(end, Failed) and end.seen == f'RerunOf|RerunOf:{first.run.id}|x', end
 
 
 @pytest.mark.integration

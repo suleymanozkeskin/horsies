@@ -286,13 +286,6 @@ def _encoded_or_defect(value: object, subject: str, what: str) -> bytes:
     return encoded.value
 
 
-def _decoded_or_defect(decoded: Ok[object] | Err[DecodeFailure], subject: str, what: str) -> object:
-    """The decoded value. A stored value that does not decode where the call has no unreadable answer is a defect."""
-    if isinstance(decoded, Err):
-        raise HorsiesDefect(subject, f'{what} does not decode into its declared type: {decoded.error.message}')
-    return decoded.value
-
-
 class _UnreadableRecord(BaseException):
     """A recorded value that does not decode into its declared type. The wake-up ends as
     `RECORD_UNREADABLE` with the record, the declared type and the decode cause."""
@@ -304,7 +297,8 @@ class _UnreadableRecord(BaseException):
         super().__init__(f'{record} ({declared_type}): {cause}')
 
 
-def _type_text(tp: object) -> str:
+# SAFETY: `tp` is a Python type expression (class, alias, generic, union): the standard library has no type for it, and the function reads only its name.
+def type_text(tp: object) -> str:
     """The name of a declared Python type for the subject of an unreadable record."""
     for attr in ('__qualname__', '__name__'):
         value = getattr(tp, attr, None)
@@ -319,7 +313,7 @@ def _decoded_or_unreadable(
     """The decoded value. A recorded value that does not decode into its declared type ends the
     wake-up as an unreadable record; it is never the code raise of the body."""
     if isinstance(decoded, Err):
-        raise _UnreadableRecord(record, _type_text(declared_type), f'{what}: {decoded.error.message}')
+        raise _UnreadableRecord(record, type_text(declared_type), f'{what}: {decoded.error.message}')
     return decoded.value
 
 
@@ -2371,8 +2365,8 @@ def wrap_async_durable_body(
         ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_defect(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), f'workflow {wf.name}', 'the stored input'
+            decoded_in = _decoded_or_unreadable(
+                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = await wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)
@@ -2398,8 +2392,8 @@ def wrap_blocking_durable_body(
         ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_defect(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), f'workflow {wf.name}', 'the stored input'
+            decoded_in = _decoded_or_unreadable(
+                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)

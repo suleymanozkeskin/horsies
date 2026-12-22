@@ -29,12 +29,14 @@ use sysinfo::{Pid, System};
 use tokio_util::sync::CancellationToken;
 
 use super::child_exits::Dispatched;
+use super::claimed_ahead::ClaimedAhead;
 use crate::broker::core_rows::StatementLog;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::history::purge::read_pinned_ranges;
 use crate::db::{CorePool, OversizedEvictions};
 use crate::telemetry::worker::{PinnedReading, WorkerTelemetry};
 use crate::worker::children::{BoardFacts, ChildrenView};
+use crate::worker::claim_skips::MissingBodySnapshot;
 use crate::worker::executor::handler_child::{HandlerChildState, HandlerChildView};
 use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
@@ -50,6 +52,8 @@ pub(super) struct SnapshotLoop {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) children: ChildrenView,
     pub(super) dispatched: Arc<Dispatched>,
+    /// The attempts that the worker claimed beyond its free seats.
+    pub(super) ahead: Arc<ClaimedAhead>,
     pub(super) telemetry: WorkerTelemetry,
     pub(super) endpoint: WorkerEndpoint,
     /// The handler child of the event handlers.
@@ -122,12 +126,14 @@ pub(super) async fn write_first_snapshot(
     let held = HeldWork {
         attempts: ClassCounts::default(),
         wake_ups: 0,
+        claimed_ahead: 0,
     };
     let snapshot = snapshot_of(
         worker_id,
         facts,
         &board,
         held,
+        &MissingBodySnapshot::default(),
         parent_resource_metrics(facts.pid),
         ServiceStates {
             telemetry: telemetry_state,
@@ -179,6 +185,8 @@ pub(super) struct HeldWork {
     /// The dispatched attempts, by the class of their row.
     pub(super) attempts: ClassCounts,
     pub(super) wake_ups: usize,
+    /// The attempts that are claimed, not begun, and wait for a seat.
+    pub(super) claimed_ahead: usize,
 }
 
 /// The children RSS of the row: the sum that the row holds, so the gauge and
@@ -220,6 +228,7 @@ pub(super) fn snapshot_of(
     facts: &StaticFacts,
     board: &BoardFacts,
     held: HeldWork,
+    without_body: &MissingBodySnapshot,
     resources: ResourceMetrics,
     services: ServiceStates,
 ) -> WorkerStateSnapshot {
@@ -233,19 +242,19 @@ pub(super) fn snapshot_of(
         pid: facts.pid,
         cpu_millicores: resources.cpu_millicores,
         attempts_running: to_i32(held.attempts.total()),
-        attempts_claimed: 0,
+        attempts_claimed: i32::try_from(held.claimed_ahead).unwrap_or(i32::MAX),
         wake_ups_running: i32::try_from(held.wake_ups).unwrap_or(i32::MAX),
         seats_isolated: to_i32(board.seats.isolated),
         seats_shared_async: to_i32(board.seats.shared_async),
         seats_shared_thread: to_i32(board.seats.shared_thread),
         seats_down: to_i32(board.seats_down.total()),
         child_process_count: i32::try_from(board.children.len()).unwrap_or(i32::MAX),
-        tasks_without_body_count: 0,
+        tasks_without_body_count: i32::try_from(without_body.total_count).unwrap_or(i32::MAX),
         telemetry_state: services.telemetry,
         handler_child_state: services.handler_child,
         queue_ids: facts.queue_ids.clone(),
         children: board.children.clone(),
-        tasks_without_body: Vec::new(),
+        tasks_without_body: without_body.ids.clone(),
         hostname: facts.hostname.clone(),
         profile_name: facts.profile_name.clone(),
     }
@@ -287,6 +296,7 @@ impl SnapshotLoop {
         let held = HeldWork {
             attempts: self.dispatched.attempts.counts_by_class(),
             wake_ups: self.dispatched.wake_ups.held_count(),
+            claimed_ahead: self.ahead.len(),
         };
         // A process id below zero is no process: log it and read nothing for it.
         let pid = match u32::try_from(self.facts.pid) {
@@ -333,6 +343,7 @@ impl SnapshotLoop {
             &self.facts,
             &board,
             held,
+            &self.coordinator.tasks_without_body(),
             resources,
             ServiceStates {
                 telemetry: self.endpoint.telemetry_state(),
@@ -466,6 +477,7 @@ mod tests {
                 shared_thread: 0,
             },
             wake_ups: 4,
+            claimed_ahead: 2,
         };
 
         let snapshot = snapshot_of(
@@ -473,6 +485,10 @@ mod tests {
             &facts(),
             &board,
             held,
+            &MissingBodySnapshot {
+                ids: vec![7, 9],
+                total_count: 2,
+            },
             ResourceMetrics {
                 memory_bytes: Some(1_000),
                 children_memory_bytes: None,
@@ -487,6 +503,9 @@ mod tests {
         assert_eq!(snapshot.worker_id, 9);
         assert_eq!(snapshot.attempts_running, 3);
         assert_eq!(snapshot.wake_ups_running, 4);
+        assert_eq!(snapshot.attempts_claimed, 2);
+        assert_eq!(snapshot.tasks_without_body_count, 2);
+        assert_eq!(snapshot.tasks_without_body, vec![7, 9]);
         assert_eq!(snapshot.seats_isolated, 2);
         assert_eq!(snapshot.seats_shared_async, 8);
         assert_eq!(snapshot.seats_down, 1);
