@@ -803,17 +803,19 @@ export interface RunFilterNamespace {
    * a definition or a plain registered task name. */
   taskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilter;
   /** Lists workflow runs. `workflow`: a definition (one version) or a plain registered workflow name (all versions). */
   workflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilter;
   /** Lists quarantined workflow runs. `workflow`: a definition (one version) or a plain registered workflow name (all
    * versions). `reasons`: absent means every reason. */
   quarantined(options?: {

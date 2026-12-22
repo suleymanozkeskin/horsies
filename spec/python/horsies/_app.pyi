@@ -765,11 +765,19 @@ class RunFilter:
     ) -> RunFilter:
         """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
         passed). With `state`: the open task runs in that state. Completed task runs are read from the feed."""
+    @overload
     @staticmethod
     def workflow_runs(
         *, workflow: AnyWorkflow | str | None = None, state: WorkflowRunStateCode | None = None,
-        end: RunEndKind | None = None, before: datetime | None = None,
-    ) -> RunFilter: ...
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other."""
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *, workflow: AnyWorkflow | str | None = None, end: RunEndKind | None = None, before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended with `end`, or every one."""
     @staticmethod
     def quarantined(
         *, workflow: AnyWorkflow | str | None = None, reasons: frozenset[QuarantineReason] = ...,

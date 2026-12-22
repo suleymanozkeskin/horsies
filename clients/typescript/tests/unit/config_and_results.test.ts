@@ -885,6 +885,13 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
   const untypedWfRef = DurableRunRef.ofId(parsedWfId.value);
 
+  it("takes a state or an end of a run list, and refuses the two together", () => {
+    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
+    assert.throws(() => RunFilter.workflowRuns({ state: "ACTIVE", end: "FAILED" }), /RunFilter\.workflowRuns.*state and end/u);
+    // @ts-expect-error -- SAFETY: a run is in a state, or it ended: the options exclude each other.
+    assert.throws(() => RunFilter.taskRuns({ state: "RUNNING", end: "FAILED" }), /RunFilter\.taskRuns.*state and end/u);
+  });
+
   it("constructs all 9 RunFilter builders cleanly", () => {
     const before = new Date("2026-07-01T00:00:00.000Z");
 

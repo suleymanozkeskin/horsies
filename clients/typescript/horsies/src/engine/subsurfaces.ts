@@ -646,13 +646,24 @@ function toWorkflowTarget(
   return { kind: "one_version", name: workflow.name, version: workflow.version };
 }
 
+/** The two selections of a run list exclude each other: a run is in a state, or it ended. The types say it; a program with
+ * no type check gets the defect. */
+function refuseStateWithEnd(call: string, options: { readonly state?: unknown; readonly end?: unknown } | undefined): void {
+  if (options?.state !== undefined && options.end !== undefined) {
+    throw new HorsiesDefect(call, "the options state and end exclude each other: give one of the two");
+  }
+}
+
 export const RunFilter: RunFilterApi = Object.freeze({
   taskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilterType {
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilterType {
+    refuseStateWithEnd("RunFilter.taskRuns", options);
+
     let scope: ListRunsReqFilterTaskRunsScope;
 
     if (options?.end !== undefined) {
@@ -673,10 +684,13 @@ export const RunFilter: RunFilterApi = Object.freeze({
 
   workflowRuns(options?: {
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilterType {
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilterType {
+    refuseStateWithEnd("RunFilter.workflowRuns", options);
+
     let scope: ListRunsReqFilterWorkflowRunsScope;
 
     if (options?.end !== undefined) {

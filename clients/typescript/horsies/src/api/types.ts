@@ -5234,17 +5234,19 @@ export type RunFilterApi = {
   /** Open or not-completed task runs (completed task runs are read from the feed). `task`: a definition or a name. */
   taskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilter;
   /** Workflow runs. `workflow`: a definition (one version) or a name (every version). */
   workflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilter;
   /** Quarantined workflow runs. `reasons` absent: every reason. */
   quarantined(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
