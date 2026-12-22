@@ -55,6 +55,8 @@ interface CountedRun {
   readonly inv: NativeTaskInvocation;
   readonly stopPolls: () => number;
   readonly wireCalls: () => number;
+  /** How often the bridge was told that the body returned. */
+  readonly returns: () => number;
 }
 
 /** What `attempt.metadata()` does in a played run: it answers, throws, or answers with a thrown envelope. */
@@ -89,9 +91,20 @@ function metadataOf(behaviour: MetadataBehaviour): () => unknown {
 /** The stored input of a task whose input is `h.none()`. */
 const NONE_INPUT = new TextEncoder().encode("null");
 
-function countedRun(taskName: string, metadata: MetadataBehaviour = "ANSWERS", input: Uint8Array = new Uint8Array()): CountedRun {
+/** What the bridge answers to the return of a body. */
+type EndPathOf = () => unknown;
+
+const ENTERED: EndPathOf = () => ({ kind: "value", value: "ENTERED" });
+
+function countedRun(
+  taskName: string,
+  metadata: MetadataBehaviour = "ANSWERS",
+  input: Uint8Array = new Uint8Array(),
+  endPath: EndPathOf = ENTERED,
+): CountedRun {
   let stopPolls = 0;
   let wireCalls = 0;
+  let returns = 0;
 
   const inv = {
     taskName,
@@ -108,10 +121,15 @@ function countedRun(taskName: string, metadata: MetadataBehaviour = "ANSWERS", i
 
         return Promise.resolve({ kind: "value", value: {} });
       },
+      enterEndPath: () => {
+        returns += 1;
+
+        return endPath();
+      },
     },
   } as unknown as NativeTaskInvocation;
 
-  return { inv, stopPolls: () => stopPolls, wireCalls: () => wireCalls };
+  return { inv, stopPolls: () => stopPolls, wireCalls: () => wireCalls, returns: () => returns };
 }
 
 function playedPool(): { readonly workers: PlayedWorker[]; readonly start: SeatWorkerStarter } {
@@ -274,6 +292,76 @@ describe("the seat runner", () => {
     runner.close();
   });
 
+  test("asks the core when a body returned, and gives the seat the answer", async () => {
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
+    const run = countedRun("work", "ANSWERS", new Uint8Array(), () => ({ kind: "value", value: "ALREADY_STOPPED" }));
+    const answering = runner.run(run.inv);
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.say({ kind: "bodyReturned", jobId: 1 });
+    await tick(0);
+
+    assert.equal(run.returns(), 1);
+    assert.deepEqual(worker.posted.at(-1), { kind: "endPath", protocol: SEAT_PROTOCOL_VERSION, jobId: 1, envelope: { kind: "value", value: "ALREADY_STOPPED" } });
+
+    worker.say({ kind: "result", jobId: 1, answer: { kind: "STOP_REQUESTED" } });
+    assert.equal((await answering).kind, "STOP_REQUESTED");
+    runner.close();
+  });
+
+  test("gives the seat the defect of a question to the core that failed", async () => {
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
+
+    const failed: EndPathOf = () => {
+      throw new Error("planned");
+    };
+
+    const answering = runner.run(countedRun("work", "ANSWERS", new Uint8Array(), failed).inv);
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.say({ kind: "bodyReturned", jobId: 1 });
+    await tick(0);
+
+    assert.deepEqual(worker.posted.at(-1), {
+      kind: "endPath",
+      protocol: SEAT_PROTOCOL_VERSION,
+      jobId: 1,
+      envelope: { kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: "Error: planned" } },
+    });
+    runner.close();
+    assert.equal((await answering).kind, "UNHANDLED");
+  });
+
+  test("does not ask the core for the return of a body whose run ended", async () => {
+    const played = playedPool();
+    const runner = createSeatRunner(() => TARGET, { startWorker: played.start });
+    const first = countedRun("first");
+    const second = countedRun("second");
+    const firstAnswer = runner.run(first.inv);
+    const worker = played.workers[0];
+
+    assert.ok(worker !== undefined);
+    worker.say({ kind: "ready", seatIndex: 0 });
+    worker.say({ kind: "result", jobId: 1, answer: { kind: "OK" } });
+    await firstAnswer;
+
+    const secondAnswer = runner.run(second.inv);
+
+    worker.say({ kind: "bodyReturned", jobId: 1 });
+    await tick(0);
+
+    assert.deepEqual([first.returns(), second.returns()], [0, 0]);
+    assert.equal(worker.posted.some((message) => message["kind"] === "endPath"), false);
+    runner.close();
+    assert.equal((await secondAnswer).kind, "UNHANDLED");
+  });
+
   for (const behaviour of ["THROWS", "ANSWERS_THROWN_ENVELOPE"] as const) {
     test(`ends the child, and not the body, when the metadata of the attempt fails (${behaviour}), on a new worker`, async () => {
       const order: string[] = [];
@@ -350,7 +438,7 @@ describe("the seat runner", () => {
   });
 });
 
-type FixtureMode = "HOLD" | "RETURN_THEN_FAIL_RESULT_POST";
+type FixtureMode = "HOLD" | "RETURN" | "RETURN_THEN_FAIL_RESULT_POST";
 
 /** The longest wait of a test for the pool to end the child after a defect of a real seat worker. A bound of the test:
  * a worker that ends itself is seen within milliseconds, a swallowed defect is never seen. */
@@ -423,6 +511,23 @@ async function untilEnded(ended: readonly string[]): Promise<void> {
     await tick(10);
   }
 }
+
+describe("the return of a body in a real seat worker", () => {
+  for (const [first, answer] of [
+    ["ENTERED", { kind: "OK", output: new TextEncoder().encode("1") }],
+    ["ALREADY_STOPPED", { kind: "STOP_REQUESTED" }],
+  ] as const) {
+    test(`gives ${answer.kind} when the core answers ${first}`, async () => {
+      const seat = realSeatPool("RETURN");
+      const run = countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT, () => ({ kind: "value", value: first }));
+
+      assert.deepEqual(await seat.runner.run(run.inv), answer);
+      assert.equal(run.returns(), 1);
+      assert.deepEqual(seat.ended, []);
+      seat.runner.close();
+    });
+  }
+});
 
 describe("a defect of the protocol code of a real seat worker", () => {
   test("a message outside the protocol ends the seat worker, and the pool ends the child", async () => {

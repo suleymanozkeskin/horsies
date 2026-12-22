@@ -12,6 +12,7 @@ import { runTaskBodyAttempt, taskImplementationsOf } from "./app.ts";
 import type {
   NativeAttemptMeta,
   NativeCoreAttempt,
+  NativeEndPathAnswer,
   NativeStopRequested,
   NativeTaskAnswer,
   NativeWireReply,
@@ -45,7 +46,9 @@ interface WorkerJob {
   readonly id: number;
   readonly metadata: NativeEnvelope<NativeAttemptMeta>;
   readonly pending: Map<number, PendingWire>;
-  /** True once the body of the job returned: the attempt is over and its calls are refused. */
+  /** Takes the answer of the main thread to the return of the body; `undefined` while the seat does not wait for it. */
+  takeEndPath: ((envelope: NativeEnvelope<NativeEndPathAnswer>) => void) | undefined;
+  /** True once the result of the job is encoded: the attempt is over and its calls are refused. */
   ended: boolean;
 }
 
@@ -65,10 +68,11 @@ function endSeatWorkerOnDefect(subject: string, cause: unknown): never {
 }
 
 /** The attempt proxy of one seat run: metadata from the run message, the stop request from the shared cell, and the
- * wire calls through the parent. */
+ * return of the body and the wire calls through the parent. */
 function attemptProxy(
   job: WorkerJob,
   stopCell: SeatStopCell,
+  sayBodyReturned: (job: WorkerJob) => Promise<NativeEnvelope<NativeEndPathAnswer>>,
   requestWire: (job: WorkerJob, meta: Uint8Array, values: Uint8Array) => Promise<NativeEnvelope<NativeWireReply>>,
 ): NativeCoreAttempt {
   return {
@@ -101,6 +105,9 @@ function attemptProxy(
         default:
           return reading satisfies never;
       }
+    },
+    enterEndPath(): Promise<NativeEnvelope<NativeEndPathAnswer>> {
+      return sayBodyReturned(job);
     },
     runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>> {
       return requestWire(job, meta, values);
@@ -137,6 +144,12 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
     port.postMessage(message);
   };
 
+  const sayBodyReturned = (job: WorkerJob): Promise<NativeEnvelope<NativeEndPathAnswer>> =>
+    new Promise((resolve) => {
+      job.takeEndPath = resolve;
+      send({ kind: "bodyReturned", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
+    });
+
   const requestWire = (
     job: WorkerJob,
     meta: Uint8Array,
@@ -169,7 +182,7 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           impl,
           definitions: options.definitions,
           valueCodec: options.valueCodec,
-          nativeAttempt: attemptProxy(job, stopCell, requestWire),
+          nativeAttempt: attemptProxy(job, stopCell, sayBodyReturned, requestWire),
           input,
           loopMarks: LOOP_MARKS_OFF,
         });
@@ -178,8 +191,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
       answer = { kind: "UNHANDLED", message: seatFailureText(cause) };
     }
 
-    // The job ends with the body. A core call that the body did not await is refused, and a reply that comes later finds
-    // no pending entry.
+    // The job ends with its result. A core call that the body did not await is refused, and a reply that comes later
+    // finds no pending entry.
     job.ended = true;
 
     for (const pending of job.pending.values()) {
@@ -221,13 +234,26 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           );
         }
 
-        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), ended: false };
+        const job: WorkerJob = { id: message.jobId, metadata: message.metadata, pending: new Map(), takeEndPath: undefined, ended: false };
 
         current = job;
         // `runJob` catches what the body throws; a rejection of `runJob` itself is a defect of the protocol code.
         runJob(job, message.taskName, message.input).catch((cause: unknown) => {
           endSeatWorkerOnDefect(`the end of the run ${String(job.id)}`, cause);
         });
+
+        return;
+      }
+
+      case "endPath": {
+        const job = current;
+
+        if (job?.takeEndPath === undefined || job.id !== message.jobId) {
+          throw new HorsiesDefect("seatWorker", `the main thread answered a return of the run ${String(message.jobId)} that this seat did not report`);
+        }
+
+        job.takeEndPath(message.envelope);
+        job.takeEndPath = undefined;
 
         return;
       }

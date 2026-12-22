@@ -161,6 +161,10 @@ describe("the message protocol of a seat worker", () => {
     });
 
     assert.equal(wireError.kind === "wireError" ? wireError.jobId : -1, 5);
+
+    const endPath = { kind: "endPath", protocol: SEAT_PROTOCOL_VERSION, jobId: 6, envelope: { kind: "value", value: "ENTERED" } };
+
+    assert.deepEqual(parseMainToSeat(endPath), endPath);
     assert.throws(
       () => parseMainToSeat({ kind: "wireError", protocol: SEAT_PROTOCOL_VERSION, id: 2, message: "no job" }),
       HorsiesDefect,
@@ -195,6 +199,10 @@ describe("the message protocol of a seat worker", () => {
     assert.equal(result.kind, "result");
     assert.equal(wire.kind, "wire");
     assert.equal(wire.kind === "wire" ? wire.jobId : -1, 3);
+
+    const bodyReturned = { kind: "bodyReturned", protocol: SEAT_PROTOCOL_VERSION, jobId: 3 };
+
+    assert.deepEqual(parseSeatToMain(bodyReturned), bodyReturned);
     assert.throws(
       () => parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0 }),
       HorsiesDefect,

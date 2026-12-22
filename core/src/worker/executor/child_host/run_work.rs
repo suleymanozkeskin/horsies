@@ -459,10 +459,41 @@ pub enum CancelCause {
 ///
 /// Errors: [`EndPathRefused::NotInARun`]; nothing changed then.
 pub fn enter_end_path() -> Result<EndPathEntry, EndPathRefused> {
-    match RUN_SCOPE.try_with(RunScope::enter_end_path) {
-        Ok(entry) => Ok(entry),
+    end_path_latch().map(|latch| latch.enter())
+}
+
+/// The latch of the end path of one run ([`enter_end_path`]), for a host
+/// whose body returns outside the place where the core knows the run: on the
+/// loop of the host's runtime, or, for a blocking body, on a thread of that
+/// runtime while the thread of the run waits for the answer. The host takes
+/// it where the body starts ([`end_path_latch`]) and asks it from any
+/// thread.
+#[derive(Clone)]
+pub struct EndPathLatch {
+    cancel: RunCancelSignal,
+    latch: BlockingLatch,
+}
+
+impl EndPathLatch {
+    /// The answer of [`enter_end_path`] for the run of this latch.
+    pub fn enter(&self) -> EndPathEntry {
+        self.latch.enter(&self.cancel)
+    }
+}
+
+/// The latch of the current run, read as [`enter_end_path`] reads the run.
+/// Pure read.
+///
+/// Errors: [`EndPathRefused::NotInARun`].
+pub fn end_path_latch() -> Result<EndPathLatch, EndPathRefused> {
+    let of_async_run = RUN_SCOPE.try_with(|scope| EndPathLatch {
+        cancel: scope.cancel_signal(),
+        latch: BlockingLatch::Signal,
+    });
+    match of_async_run {
+        Ok(latch) => Ok(latch),
         Err(_outside_async_run) => match blocking_run() {
-            BlockingRun::Run { cancel, latch, .. } => Ok(latch.enter(&cancel)),
+            BlockingRun::Run { cancel, latch, .. } => Ok(EndPathLatch { cancel, latch }),
             BlockingRun::NoRun => Err(EndPathRefused::NotInARun),
         },
     }
@@ -1203,13 +1234,18 @@ pub(super) mod entry_counts {
 /// On a current-thread runtime, on a runtime of any other flavor, and
 /// outside a runtime, `work` runs in place (`block_in_place` panics there).
 /// A child always runs on a multi-thread runtime; a test that polls a body
-/// on a current-thread runtime takes the other arm.
+/// on a current-thread runtime takes the other arm. The body of a test run
+/// ([`with_test_run_scope`]) encodes in place on each runtime: the test polls
+/// it, and it may do that in a `LocalSet`, where `block_in_place` panics too.
 ///
 /// Not done: no deadline, cancel or stop is checked here, and `work` is not
 /// bounded. Pure apart from `work`.
 #[doc(hidden)]
 pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
     let _mark = EndPathMark::enter();
+    if in_a_test_run() {
+        return work();
+    }
     match tokio::runtime::Handle::try_current() {
         Ok(handle) =>
         {
@@ -1227,6 +1263,15 @@ pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
             }
         }
         Err(_no_runtime) => work(),
+    }
+}
+
+/// Whether the calling thread runs the body of a test run
+/// ([`with_test_run_scope`], [`with_test_blocking_run_scope`]). Pure read.
+fn in_a_test_run() -> bool {
+    match run_task_attempt().map(|attempt| attempt.place()) {
+        Ok(AttemptPlace::TestRun(_)) => true,
+        Ok(AttemptPlace::Claimed(_)) | Err(TaskAttemptRefused::NotInARun) => false,
     }
 }
 
@@ -2708,6 +2753,47 @@ mod tests {
         );
     }
 
+    /// A host takes the latch where its blocking body starts, and asks it
+    /// from the thread on which the body returned.
+    #[test]
+    fn the_latch_of_a_blocking_run_answers_on_another_thread() {
+        let signal = RunCancelSignal::new();
+        let enter_elsewhere = || {
+            let latch = end_path_latch().expect("the thread of the body is in its run");
+            std::thread::spawn(move || latch.enter())
+                .join()
+                .expect("the thread ends")
+        };
+        let entry = in_blocking_run(
+            test_token(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            enter_elsewhere,
+        );
+        assert_eq!(entry, EndPathEntry::Latched);
+        assert_eq!(signal.fire(CancelCause::Deadline), Fire::EndPath);
+
+        let stopped = RunCancelSignal::new();
+        assert_eq!(stopped.fire(CancelCause::Deadline), Fire::Won);
+        let entry = in_blocking_run(
+            test_token(),
+            stopped,
+            BlockingLatch::Signal,
+            enter_elsewhere,
+        );
+        assert_eq!(
+            entry,
+            EndPathEntry::AlreadyStopped {
+                cause: CancelCause::Deadline
+            }
+        );
+    }
+
+    #[test]
+    fn outside_a_run_there_is_no_latch() {
+        assert_eq!(end_path_latch().err(), Some(EndPathRefused::NotInARun));
+    }
+
     #[test]
     fn the_refusals_of_spawn_and_cancel_signal_say_a_child() {
         assert_eq!(
@@ -2863,6 +2949,21 @@ mod stop_request_tests {
             assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
             assert_eq!(signal.requested_at(), None);
             assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
+    }
+
+    /// The body of a host returns on the loop of the host, outside the run.
+    #[tokio::test]
+    async fn the_latch_of_an_async_run_answers_on_another_thread() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            let latch = end_path_latch().expect("a run");
+            let entry = std::thread::spawn(move || latch.enter())
+                .join()
+                .expect("the thread ends");
+            assert_eq!(entry, EndPathEntry::Latched);
+            assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
         })
         .await;
     }
