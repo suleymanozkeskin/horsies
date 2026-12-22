@@ -114,7 +114,6 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
@@ -813,7 +812,7 @@ struct InlineFailure {
 /// What ended a failed inline attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InlineFailureCause {
-    /// The body ended: it failed, or its result is too large to store.
+    /// The body ended: it failed, or its result cannot be stored.
     BodyEnded,
     /// The attempt passed its own timeout.
     AttemptTimeout,
@@ -860,9 +859,8 @@ impl InlineFailure {
 /// The end of attempt `attempt` of the inline step `req`, whose body run ended
 /// with `run`. Calls the codec for the values of the end; writes nothing.
 ///
-/// Errors: an output that the codec refuses for another cause than its size
-/// (the run's quarantine); a declared code that is not an [`ErrorCodeText`]
-/// (the refusal of the call).
+/// Errors: a declared code that is not an [`ErrorCodeText`] (the refusal of the
+/// call).
 fn attempt_end_of(
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
@@ -871,7 +869,7 @@ fn attempt_end_of(
 ) -> Result<InlineAttemptEnd, DurableBodyError> {
     let retry = &req.config.retry;
     let failure = match run {
-        BodyRunOutcome::Ok(plain) => return end_of_returned_body(codec, req, plain),
+        BodyRunOutcome::Ok(plain) => return Ok(end_of_returned_body(codec, req, plain)),
         BodyRunOutcome::Err(InlineStepBodyError::Declared {
             error_code,
             error_message,
@@ -922,36 +920,39 @@ fn attempt_end_of(
 
 /// The end of an inline attempt whose body returned `plain`: its result, or
 /// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
-/// limit. Calls the codec; writes nothing.
-///
-/// Errors: as [`attempt_end_of`] for a refused output.
+/// limit, or the failure `WORKER_SERIALIZATION_ERROR` for an output that the
+/// codec refuses for another cause. Neither failure starts another attempt.
+/// Calls the codec; writes nothing.
 fn end_of_returned_body(
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
     plain: Vec<u8>,
-) -> Result<InlineAttemptEnd, DurableBodyError> {
+) -> InlineAttemptEnd {
     let context = CodecContext {
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::Output,
     };
     let limit = Some(req.config.stored_value_limit);
-    match encode_stored_bytes(Some(codec), &plain, &context, limit) {
-        Ok(stored) => Ok(InlineAttemptEnd::Succeeded(InlineResult { plain, stored })),
+    let refusal = match encode_stored_bytes(Some(codec), &plain, &context, limit) {
+        Ok(stored) => return InlineAttemptEnd::Succeeded(InlineResult { plain, stored }),
         Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
-            Ok(InlineAttemptEnd::Failed(InlineFailure::of_built_in(
+            InlineFailure::of_built_in(
                 InlineFailureCause::BodyEnded,
                 BuiltInCode::ResultTooLarge,
                 format!("inline step result size {actual} exceeds limit {limit}"),
                 AfterFailure::EndStep,
-            )))
+            )
         }
-        Err(refused) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode inline step output: {refused}"),
-            ),
-        )),
-    }
+        // The body ran, so its effects are done: the attempt has an end, and no
+        // retry repeats them.
+        Err(refused) => InlineFailure::of_built_in(
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::WorkerSerializationError,
+            format!("the output of the inline step is not stored: {refused}"),
+            AfterFailure::EndStep,
+        ),
+    };
+    InlineAttemptEnd::Failed(refusal)
 }
 
 /// The error data `plain` of a declared failure as its record holds it.

@@ -1,5 +1,5 @@
 //! Tests of the rules by which an inline step ends: which stop starts another
-//! attempt. Each test runs the engine on PostgreSQL.
+//! attempt, and what an output that the codec refuses does. Each test runs the engine on PostgreSQL.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use super::step_attempt_tests::turn;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::catalog::BuiltInCode;
+use crate::core::value_codec::{CodecContext, ValueCodec};
 
 /// The time limit of a wake-up that passes in the body of its step.
 const SHORT_WAKE_UP: Duration = Duration::from_millis(200);
@@ -126,4 +128,50 @@ async fn a_stopped_inline_step_retries_only_the_codes_of_its_policy() {
         );
         assert_eq!(attempts_of(&fx, run).await, expected, "the policy: {named}");
     }
+}
+
+/// The output that [`RefusingOneValue`] does not encode.
+const REFUSED_OUTPUT: &[u8] = b"\"refused\"";
+
+/// A codec that stores each value as it is, and raises for [`REFUSED_OUTPUT`].
+struct RefusingOneValue;
+
+impl ValueCodec for RefusingOneValue {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        assert_ne!(data, REFUSED_OUTPUT, "the codec refuses the value");
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// The body of the step returned, and the codec refuses its output. The attempt
+/// ends failed, also under a policy that names the code: a retry would repeat the
+/// effects of the body. The function gets the failure and goes on.
+#[tokio::test]
+async fn an_inline_output_that_the_codec_refuses_fails_its_step() {
+    let fx = DurableFixture::new().await;
+    let options = DurableRunOptions {
+        codec: Arc::new(RefusingOneValue),
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    };
+    let code = BuiltInCode::WorkerSerializationError.as_str();
+    let run = fx.start_parent(b"{}").await;
+
+    let body = || async { Ok(REFUSED_OUTPUT.to_vec()) };
+    let ended = inline_turn(&fx, &options, retries(code), body).await;
+
+    assert!(
+        matches!(ended, DurableTurnOutcome::Completed { .. }),
+        "the function takes the failure of its step: {ended:?}"
+    );
+    assert_eq!(
+        attempts_of(&fx, run).await,
+        Attempts {
+            end: Some((Some(code.to_owned()), Some(1))),
+            superseded: 0,
+        }
+    );
 }
