@@ -32,6 +32,7 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::failed_rows::FailedRows;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{
@@ -194,18 +195,22 @@ pub async fn run_paused_queue_timer_pass(
     }
 
     let mut report = PausedQueueTimerReport::default();
+    let mut failed = FailedRows::default();
     for (run, class) in candidates {
-        match settle_candidate(pool, &mut conn, log, run, class).await? {
-            CandidateOutcome::Entered(PassedTimer::EndWindow) => {
+        match settle_candidate(pool, &mut conn, log, run, class).await {
+            Ok(CandidateOutcome::Entered(PassedTimer::EndWindow)) => {
                 report.entered_ending_by_end_window += 1;
             }
-            CandidateOutcome::Entered(PassedTimer::Deadline) => {
+            Ok(CandidateOutcome::Entered(PassedTimer::Deadline)) => {
                 report.entered_ending_by_deadline += 1;
             }
-            CandidateOutcome::Skipped => report.skipped += 1,
+            Ok(CandidateOutcome::Skipped) => report.skipped += 1,
+            Err(failure) => {
+                failed.record("timer pass of paused queues", run, failure)?;
+            }
         }
     }
-    Ok(report)
+    failed.finish(report)
 }
 
 /// The run row of `run` locked `FOR UPDATE` in its leaf, or `None` when the
@@ -251,6 +256,8 @@ async fn lock_run_timers(
     }
 }
 
+/// Settles one candidate in a transaction of its own, which every failure
+/// rolls back.
 async fn settle_candidate(
     pool: &CorePool,
     conn: &mut crate::db::PooledConnection,
@@ -260,20 +267,44 @@ async fn settle_candidate(
 ) -> Result<CandidateOutcome, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let Some(timers) = lock_run_timers(&mut tx, log, run, class, deadline).await? else {
-        roll_back(tx, deadline).await?;
+    match enter_ending_of_candidate_in(&mut tx, log, run, class, deadline).await {
+        Ok(CandidateOutcome::Entered(passed)) => {
+            tx.commit(deadline).await?;
+            Ok(CandidateOutcome::Entered(passed))
+        }
+        Ok(CandidateOutcome::Skipped) => {
+            roll_back(tx, deadline).await?;
+            Ok(CandidateOutcome::Skipped)
+        }
+        Err(failure) => {
+            // The failure is the answer; a refused rollback discards the connection.
+            let _rolled_back = roll_back(tx, deadline).await;
+            Err(failure)
+        }
+    }
+}
+
+/// Moves `run` into its ending when its timer passed while its due wake-up
+/// waits on a paused queue. It does not commit; a skipped run wrote nothing.
+async fn enter_ending_of_candidate_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: Uuid,
+    class: i16,
+    deadline: WorkDeadline,
+) -> Result<CandidateOutcome, BrokerError> {
+    let Some(timers) = lock_run_timers(tx, log, run, class, deadline).await? else {
         return Ok(CandidateOutcome::Skipped);
     };
-
     let ns = LOCK_NS_WORKFLOW_RUN;
     let lock = ACQUIRE_WORKFLOW_RUN_LOCK
         .bind()
         .value(&ns)
         .value(&run)
         .finish();
-    let _ = query_in(&mut tx, log, &lock, deadline).await?;
+    let _ = query_in(tx, log, &lock, deadline).await?;
     let entry = LOCK_PAUSED_ENTRY.bind().value(&run).finish();
-    let entry_rows = query_in(&mut tx, log, &entry, deadline).await?;
+    let entry_rows = query_in(tx, log, &entry, deadline).await?;
 
     let passed = PassedTimer::earlier_of(timers.deadline, timers.end_window_ends_at);
     let enterable = matches!(timers.state, 1 | 2 | 3 | 6);
@@ -283,7 +314,6 @@ async fn settle_candidate(
         entry_rows.is_empty(),
         timers.timer_passed,
     ) else {
-        roll_back(tx, deadline).await?;
         return Ok(CandidateOutcome::Skipped);
     };
 
@@ -298,26 +328,13 @@ async fn settle_candidate(
         .value(&task_policy)
         .value(&cause)
         .finish();
-    let status_rows = query_in(&mut tx, log, &enter, deadline).await?;
-    let answer = match EnterEndingAnswer::of_rows(status_rows, &ENTER_ENDING, run) {
-        Ok(answer) => answer,
-        Err(error) => {
-            roll_back(tx, deadline).await?;
-            return Err(error);
-        }
-    };
-    match answer {
-        EnterEndingAnswer::Entered => {
-            tx.commit(deadline).await?;
-            Ok(CandidateOutcome::Entered(passed))
-        }
+    let status_rows = query_in(tx, log, &enter, deadline).await?;
+    match EnterEndingAnswer::of_rows(status_rows, &ENTER_ENDING, run)? {
+        EnterEndingAnswer::Entered => Ok(CandidateOutcome::Entered(passed)),
         EnterEndingAnswer::RunAbsent
         | EnterEndingAnswer::AlreadyEnded
         | EnterEndingAnswer::AlreadyEnding
-        | EnterEndingAnswer::PolicyWidened => {
-            roll_back(tx, deadline).await?;
-            Ok(CandidateOutcome::Skipped)
-        }
+        | EnterEndingAnswer::PolicyWidened => Ok(CandidateOutcome::Skipped),
     }
 }
 

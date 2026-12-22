@@ -21,11 +21,14 @@ use super::workflow_world::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
+use crate::broker::workflow_waits::{ChangeAfter, ChangeToken, ChangeWaitOutcome};
 use crate::catalog::{InvalidCallCode, RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
+use crate::operations::reads::context::ReadContext;
+use crate::operations::reads::workflow_wait::state_answer;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::MaxWait;
+use crate::operations::CallName;
 use crate::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{
@@ -253,6 +256,46 @@ async fn a_state_wait_after_a_token_wakes_at_the_run_change_notice_before_its_re
         }
         StateChangeAnswer::TimedOut { .. } => panic!("the state changed"),
     }
+    h.teardown().await;
+}
+
+/// The wait wakes at one state change, and the run changes again before the
+/// answer reads it. The answer is the newer state, with the token of that
+/// state and the change that it skipped; a wait after that token does not
+/// give the same state again.
+#[tokio::test]
+async fn an_answer_that_reads_a_newer_state_than_its_wake_holds_the_token_of_the_newer_state() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    h.command_applies(id, WorkflowRunCommandAction::Pause).await;
+    let woken_at_the_pause = ChangeWaitOutcome::StateChanged {
+        state: WorkflowRunState::Paused,
+        token: ChangeToken::of_state_change_seq(id, 2),
+        skipped: 0,
+    };
+    h.command_applies(id, WorkflowRunCommandAction::Resume)
+        .await;
+
+    let call = CallName::WaitChange;
+    let ctx = ReadContext::open(&on, call).expect("an open client");
+    let after = ChangeAfter::Token(ChangeToken::of_state_change_seq(id, 1));
+    let answer = state_answer(&on, &ctx, call, (run_id(id), after), woken_at_the_pause).await;
+    let StateChangeAnswer::Changed(seen) = answer.expect("the answer of the wait") else {
+        panic!("the state changed");
+    };
+    assert_eq!(seen.value.run.state, WorkflowRunState::Active);
+    assert_eq!(
+        (seen.token, seen.skipped),
+        (ChangeToken::of_state_change_seq(id, 3), 1),
+        "the token of the resumed state, past the pause"
+    );
+    let next = wait_state_after(run_id(id), seen.token, Duration::from_millis(300));
+    assert_eq!(
+        run(&on, next).await.expect("the next wait"),
+        StateChangeAnswer::TimedOut {
+            state: WorkflowRunStateCode::Active
+        }
+    );
     h.teardown().await;
 }
 

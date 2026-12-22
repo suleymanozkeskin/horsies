@@ -66,6 +66,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
             registered_bodies: &bodies,
             codec: None,
             begin_room: BeginRoom::unbounded(),
+            held_claims: &crate::worker::held_claims::HeldClaims::default(),
         },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
@@ -496,6 +497,74 @@ async fn complete_recording(h: &GraphTestHarness, sink: &Inputs, result: &'stati
         "{report:?}"
     );
     begun.workflow_run_id
+}
+
+/// Runs the next due wake-up with a code that starts a new segment with
+/// `carry`: the run's id.
+async fn start_new_segment(h: &GraphTestHarness, carry: &'static [u8]) -> Uuid {
+    let begun = begin_durable(h).await;
+    let body = durable_body(|ctx| {
+        Box::pin(async move { ctx.new_segment(carry.to_vec(), None) }) as BodyFuture<'_>
+    });
+    let report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(h.db.url()),
+        body,
+    )
+    .await
+    .expect("wake-up");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::NewSegment { new_segment: 2, .. }
+        ),
+        "{report:?}"
+    );
+    begun.workflow_run_id
+}
+
+/// The second segment of a hook workflow run gets the carry that the first
+/// one returned. A task hook of that run gets the same carry as the input of
+/// its subject: a worker that cannot read it stops its claim loop.
+#[tokio::test]
+async fn a_new_segment_of_a_hook_workflow_run_gives_its_carry_to_the_body_and_to_the_hooks_of_the_run(
+) {
+    let cfg = harness_config()
+        .with_workflow(durable_with_run_hooks(
+            "dur.watched",
+            vec![workflow_target("dur.audit")],
+        ))
+        .with_workflow(durable_with_run_hooks(
+            "dur.audit",
+            vec![task_target("t.hook", None)],
+        ));
+    let h = GraphTestHarness::new(cfg).await;
+    let _watched = h.start_graph("dur.watched", 1, br#"{"n":1}"#).await;
+    let inputs: Inputs = Arc::default();
+    let _watched = complete_recording(&h, &inputs, b"7").await;
+
+    let audit = start_new_segment(&h, br#"{"round":2}"#).await;
+    let second = complete_recording(&h, &inputs, b"8").await;
+    assert_eq!(second, audit, "the hook run goes on in its second segment");
+    assert_eq!(
+        parsed(&inputs.lock().expect("inputs")[1]),
+        serde_json::json!({"round": 2}),
+        "the body of the second segment gets the carry"
+    );
+
+    let begun_attempts = begin_hook_attempts(&h).await;
+    assert_eq!(begun_attempts.len(), 1, "{begun_attempts:?}");
+    let task_text = parsed(
+        begun_attempts[0]
+            .decoded_input
+            .as_deref()
+            .expect("an input"),
+    );
+    assert_eq!(task_text["run_id"], audit.to_string());
+    assert_eq!(task_text["input"], serde_json::json!({"round": 2}));
+    h.teardown().await;
 }
 
 #[tokio::test]

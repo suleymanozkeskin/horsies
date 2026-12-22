@@ -2,17 +2,21 @@
 //! wait's workflow run targets (taken with lock X of the run, in ascending key),
 //! and its answer from the inbox in inbox order, then from its time.
 //!
-//! For a wait for first, the first item that ends a work member, delivers a
-//! matched signal, or carries a change past an other-run member's token answers.
-//! For a wait for all, a signal that came before the last member item answers;
-//! else each change item answers the other-run members on its run whose fact is
-//! past their token, and each such answer is stored when it arrives (a member
-//! with a stored answer is never read again, so a change that a later change
-//! undoes is not lost); the wait answers when every work member ended and every
-//! other-run member has its answer. A signal that came after the last member
-//! item stays in the buffer, as its sender read. When a change item was no
-//! answer, the wait is still open and takes that signal; with no signal its
-//! remaining count is written.
+//! The rule of `signals::matching` says whether the members or a signal come
+//! first; the sender of that signal was answered by the same rule. The items
+//! before the wait's signal are read for the members:
+//! - For a wait for first, the first item that ends a work member or carries a
+//!   change past an other-run member's token answers.
+//! - For a wait for all, each change item answers the other-run members on its
+//!   run whose fact is past their token, and each such answer is stored when it
+//!   arrives (a member with a stored answer is never read again, so a change
+//!   that a later change undoes is not lost). The wait answers when every work
+//!   member ended and every other-run member has its answer. Otherwise its
+//!   remaining count is written.
+//!
+//! When the members give no answer, the wait takes the oldest unconsumed signal
+//! that it accepts, with or without an item in this inbox. Its time answers
+//! only when no such signal is left.
 //!
 //! The lock order: the open wait is read with no lock (only the wake-up that
 //! holds the claim changes it), then lock X of the run and lock S of the wait's
@@ -44,52 +48,19 @@ use crate::workflow_engine::durable::waits::answers::{
 };
 use crate::workflow_engine::durable::waits::frontier_record::registration_of;
 use crate::workflow_engine::durable::waits::store::{
-    open_signal_wait, read_change_member_in_tx, read_signal_facts_in_tx, write_wait_answer_in_tx,
-    ChangeMemberRead, WaitAnswerWrite,
+    open_signal_wait, read_change_member_in_tx, write_wait_answer_in_tx, ChangeMemberRead,
+    WaitAnswerWrite,
 };
 use crate::workflow_engine::durable::waits::{
     RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
 };
 use crate::workflow_engine::durable::DurableStepState;
-use crate::workflow_engine::signals::matching::{UnconsumedInboxItem, UnconsumedSignal};
+use crate::workflow_engine::signals::matching::{
+    read_oldest_signals_in_tx, FirstAnswer, OpenSignalWait, UnconsumedSignal, WaitInboxItem,
+};
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 const LOAD_OPEN_WAIT: &str = "durable_waits_load_open_wait";
-
-/// One inbox item, as the open wait of phase 1 sees it. Made from the row by
-/// [`WaitInboxItem::from_row`]; the inbox CHECK fixes the columns of each kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::workflow_engine::durable) enum WaitInboxItem {
-    /// Kind 1 (a step ended) or 3 (a child ended).
-    StepEnded { step_seq: i32 },
-    /// Kind 2: a signal arrived.
-    SignalArrived { signal_seq: i64 },
-    /// Kind 5 (another run changed) or 6 (a reply arrived).
-    RunChanged { other_run_id: Uuid },
-    /// Kind 4: a command; it answers no wait.
-    Command,
-}
-
-impl WaitInboxItem {
-    /// Parses one inbox row. A kind outside 1 to 6, or a kind without its
-    /// columns, is a defect of the row (the inbox CHECK refuses both).
-    pub(in crate::workflow_engine::durable) fn from_row(
-        kind: i16,
-        step_seq: Option<i32>,
-        signal_seq: Option<i64>,
-        other_run_id: Option<Uuid>,
-    ) -> Result<Self, BrokerError> {
-        match (kind, step_seq, signal_seq, other_run_id) {
-            (1 | 3, Some(step_seq), _, _) => Ok(Self::StepEnded { step_seq }),
-            (2, _, Some(signal_seq), _) => Ok(Self::SignalArrived { signal_seq }),
-            (5 | 6, _, _, Some(other_run_id)) => Ok(Self::RunChanged { other_run_id }),
-            (4, _, _, _) => Ok(Self::Command),
-            (other, _, _, _) => Err(BrokerError::HistoryReadContract(format!(
-                "inbox item kind {other} has no wait form (or lacks the columns of its kind)"
-            ))),
-        }
-    }
-}
 
 /// The inputs of phase 1 for the open wait.
 pub(in crate::workflow_engine::durable) struct Phase1Wait<'a> {
@@ -98,6 +69,7 @@ pub(in crate::workflow_engine::durable) struct Phase1Wait<'a> {
     /// The claim generation of the wake-up that settles the wait.
     pub wake_up_generation: i64,
     pub db_now: DateTime<Utc>,
+    /// The inbox items that this phase 1 consumed, in inbox order.
     pub items: &'a [WaitInboxItem],
 }
 
@@ -223,10 +195,7 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
     let Some(open) = load_open_wait(tx, log, wait.leaves, wait.run, deadline).await? else {
         return Ok(0);
     };
-    let answered = match open.stored.kind {
-        StoredWaitKind::First => first_from_items(tx, log, wait, &open, steps, deadline).await?,
-        StoredWaitKind::All => all_from_items(tx, log, wait, &open, steps, deadline).await?,
-    };
+    let answered = answer_in_inbox_order(tx, log, wait, &open, steps, deadline).await?;
     let time_passed = open.due_at.is_some_and(|due| due <= wait.db_now);
     let draft = match answered {
         Some(draft) => draft,
@@ -263,13 +232,104 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
     Ok(1)
 }
 
+/// The members or the signal that answer the open wait: whichever comes first
+/// in inbox order ([`OpenSignalWait::first_answer`]). `None`: neither does.
+///
+/// A signal that comes first answers with no read of the members, so a signal
+/// that its sender was told is delivered always reaches the wait. When the
+/// members come first, their facts decide: a change that a member's token has
+/// seen answers nothing, and the wait then takes its signal.
+async fn answer_in_inbox_order(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    wait: &Phase1Wait<'_>,
+    open: &OpenWait,
+    steps: &mut [RecordedStepRow],
+    deadline: WorkDeadline,
+) -> Result<Option<WaitAnswerDraft>, BrokerError> {
+    let signal_wait = open_signal_wait(
+        &open.stored,
+        open.step_seq,
+        open.due_at,
+        open.remaining_members,
+    )?;
+    let signals = signals_of_wait(tx, log, wait, &signal_wait, deadline).await?;
+    match signal_wait.first_answer(&signals, wait.items) {
+        FirstAnswer::Signal(signal) => Ok(Some(signal_draft(signal))),
+        FirstAnswer::Members | FirstAnswer::NoAnswerYet => {
+            let before_its_signal = Phase1Wait {
+                items: signal_wait.items_before_its_signal(&signals, wait.items),
+                ..*wait
+            };
+            // Boxed: the members read the facts of other runs, so these futures
+            // are large, and a debug build keeps a stack slot for them in the
+            // frame of every caller of the wake-up.
+            let of_members = match open.stored.kind {
+                StoredWaitKind::First => {
+                    Box::pin(first_from_items(
+                        tx,
+                        log,
+                        &before_its_signal,
+                        open,
+                        steps,
+                        deadline,
+                    ))
+                    .await?
+                }
+                StoredWaitKind::All => {
+                    Box::pin(all_from_items(
+                        tx,
+                        log,
+                        &before_its_signal,
+                        open,
+                        steps,
+                        deadline,
+                    ))
+                    .await?
+                }
+            };
+            Ok(of_members.or_else(|| signal_wait.oldest_accepted(&signals).map(signal_draft)))
+        }
+    }
+}
+
+/// The oldest unconsumed signal that each signal member of the open wait
+/// accepts; none, with no read, for a wait with no signal member.
+async fn signals_of_wait(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    wait: &Phase1Wait<'_>,
+    signal_wait: &OpenSignalWait,
+    deadline: WorkDeadline,
+) -> Result<Vec<UnconsumedSignal>, BrokerError> {
+    if signal_wait.signal_members.is_empty() {
+        return Ok(Vec::new());
+    }
+    read_oldest_signals_in_tx(
+        tx,
+        log,
+        &wait.leaves.signals_leaf,
+        wait.run,
+        signal_wait,
+        deadline,
+    )
+    .await
+}
+
+fn signal_draft(signal: UnconsumedSignal) -> WaitAnswerDraft {
+    WaitAnswerDraft::Signal {
+        signal_seq: signal.signal_seq,
+        signal_name_id: signal.name_id,
+    }
+}
+
 fn step_ended(steps: &[RecordedStepRow], step_seq: i32) -> bool {
     steps
         .iter()
         .any(|step| step.step_seq == step_seq && step.state.is_ended())
 }
 
-/// The first inbox item that answers a wait for first.
+/// The first inbox item that ends or answers a member of a wait for first.
 async fn first_from_items(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -283,13 +343,10 @@ async fn first_from_items(
             WaitInboxItem::StepEnded { step_seq } => work_member_index(open, step_seq)
                 .filter(|_| step_ended(steps, step_seq))
                 .map(|member| WaitAnswerDraft::Recorded(RecordedWaitAnswer::StepEnded { member })),
-            WaitInboxItem::SignalArrived { signal_seq } => {
-                taken_signal(tx, log, wait, open, signal_seq, deadline).await?
-            }
             WaitInboxItem::RunChanged { other_run_id } => {
                 changed_member(tx, log, wait, open, other_run_id, deadline).await?
             }
-            WaitInboxItem::Command => None,
+            WaitInboxItem::SignalArrived { .. } | WaitInboxItem::Command => None,
         };
         if answer.is_some() {
             return Ok(answer);
@@ -298,64 +355,9 @@ async fn first_from_items(
     Ok(None)
 }
 
-/// The first signal that an open wait for all accepts, by its place among the
-/// member items: the question that its sender asked under the run lock
-/// ([`answered_first`](crate::workflow_engine::signals::matching::OpenSignalWait::answered_first)).
-enum EarlySignal {
-    /// The items before it do not complete the members: it answers the wait.
-    BeforeTheLastMember(WaitAnswerDraft),
-    /// The items before it are enough for the open members: it stays in the
-    /// buffer. It answers only a wait that those items leave open, because one
-    /// of them was no answer (a change that is not past the member's token).
-    AfterTheLastMember(WaitAnswerDraft),
-    NoSignal,
-}
-
-/// Finds the [`EarlySignal`] of the open wait among the inbox items. Reads
-/// only.
-async fn early_signal_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    wait: &Phase1Wait<'_>,
-    open: &OpenWait,
-    deadline: WorkDeadline,
-) -> Result<EarlySignal, BrokerError> {
-    let matcher = open_signal_wait(
-        &open.stored,
-        open.step_seq,
-        open.due_at,
-        open.remaining_members,
-    )?;
-    let mut member_items: Vec<UnconsumedInboxItem> = Vec::with_capacity(wait.items.len());
-    for item in wait.items {
-        match *item {
-            WaitInboxItem::StepEnded { step_seq } => {
-                member_items.push(UnconsumedInboxItem::MemberEnded { step_seq });
-            }
-            WaitInboxItem::RunChanged { other_run_id } => {
-                member_items.push(UnconsumedInboxItem::OtherRunChanged { other_run_id });
-            }
-            WaitInboxItem::Command => {}
-            WaitInboxItem::SignalArrived { signal_seq } => {
-                let taken = taken_signal(tx, log, wait, open, signal_seq, deadline).await?;
-                if let Some(answer) = taken {
-                    return Ok(if matcher.answered_first(&member_items) {
-                        EarlySignal::AfterTheLastMember(answer)
-                    } else {
-                        EarlySignal::BeforeTheLastMember(answer)
-                    });
-                }
-            }
-        }
-    }
-    Ok(EarlySignal::NoSignal)
-}
-
-/// A signal that came before the last member item answers a wait for all; else
-/// the change items answer the other-run members on their runs (each answer
-/// stored when it arrives), and the wait answers when every member answered; a
-/// wait that stays open takes a later signal, or its remaining count is
-/// written.
+/// The change items answer the other-run members of a wait for all on their
+/// runs (each answer stored when it arrives), and the wait answers when every
+/// member answered; otherwise its remaining count is written.
 async fn all_from_items(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -364,11 +366,6 @@ async fn all_from_items(
     steps: &mut [RecordedStepRow],
     deadline: WorkDeadline,
 ) -> Result<Option<WaitAnswerDraft>, BrokerError> {
-    let later_signal = match early_signal_in(tx, log, wait, open, deadline).await? {
-        EarlySignal::BeforeTheLastMember(answer) => return Ok(Some(answer)),
-        EarlySignal::AfterTheLastMember(answer) => Some(answer),
-        EarlySignal::NoSignal => None,
-    };
     let mut answered =
         load_member_answers_in_tx(tx, log, wait.run.workflow_run_id, open.step_seq, deadline)
             .await?;
@@ -389,9 +386,6 @@ async fn all_from_items(
                 changes: answered.into_iter().collect(),
             },
         )));
-    }
-    if later_signal.is_some() {
-        return Ok(later_signal);
     }
     if open.remaining_members != Some(remaining) {
         write_remaining(tx, log, wait, open.step_seq, remaining, deadline).await?;
@@ -525,43 +519,6 @@ fn work_member_index(open: &OpenWait, step_seq: i32) -> Option<usize> {
     )
 }
 
-/// The signal of a 'signal arrived' item, when the open wait accepts it.
-async fn taken_signal(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    wait: &Phase1Wait<'_>,
-    open: &OpenWait,
-    signal_seq: i64,
-    deadline: WorkDeadline,
-) -> Result<Option<WaitAnswerDraft>, BrokerError> {
-    let Some(facts) =
-        read_signal_facts_in_tx(tx, log, wait.leaves, wait.run, signal_seq, deadline).await?
-    else {
-        return Ok(None);
-    };
-    if facts.consumed {
-        return Ok(None);
-    }
-    let matcher = open_signal_wait(
-        &open.stored,
-        open.step_seq,
-        open.due_at,
-        open.remaining_members,
-    )?;
-    let candidate = UnconsumedSignal {
-        signal_seq,
-        name_id: facts.signal_name_id,
-        match_key_digest: facts.match_key_digest,
-        arrived_at: facts.arrived_at,
-    };
-    Ok(matcher
-        .accepts(&candidate)
-        .then_some(WaitAnswerDraft::Signal {
-            signal_seq,
-            signal_name_id: facts.signal_name_id,
-        }))
-}
-
 /// A change or reply item: the members on that run read their facts again, in
 /// member order; the first that answered wins, and the others wait again.
 async fn changed_member(
@@ -604,6 +561,9 @@ fn value<'row, T: tokio_postgres::types::FromSql<'row>>(
         cause,
     })
 }
+
+#[cfg(test)]
+mod signal_read_tests;
 
 #[cfg(test)]
 mod pure_tests {

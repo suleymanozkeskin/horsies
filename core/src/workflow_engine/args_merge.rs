@@ -1,21 +1,22 @@
-//! Opaque stored-bytes dataflow assembly and step error envelopes for 0.9.0
-//! graph workflows.
+//! The stored input of a graph node, made from its stored parts, and the step
+//! error envelopes of 0.9.0 graph workflows.
 //!
 //! Design invariants:
-//! - Downstream task and child inputs (`node.value()`, `values_of(...)`,
-//!   `node.outcome()`, `outcomes_of(...)`, `join_outcomes_of(...)`) copy
-//!   stored result bytes opaquely without decoding or re-encoding user values
-//!   through `serde_json::Value` or `ValueCodec`.
-//! - Plain (`0x00`) JSON stored values are spliced directly into the assembled
-//!   JSON object using raw byte slices so integers outside `i64`/`u64`, float
-//!   formatting, and escapes survive bit-for-bit.
-//! - Custom-codec (`0x01`) stored values are copied verbatim into a binary
-//!   opaque input bag (`0x01 || "HGI1"`) without calling `ValueCodec::decode`
-//!   or `ValueCodec::encode`.
+//! - The parts of a node input are its static input, the values of upstream
+//!   steps and the data of upstream errors (`node.value()`, `values_of(...)`,
+//!   `node.outcome()`, `outcomes_of(...)`, `join_outcomes_of(...)`). Each part
+//!   is decoded under the codec role and the tree root that wrote it.
+//! - The input is encoded once, for the `Input` role of the node's tree: the
+//!   one stored form of an input, which the claim of an attempt, the first
+//!   wake-up of a child run and every read of an input decode.
+//! - The plain JSON text of a part goes into the input byte for byte, never
+//!   through `serde_json::Value`, so integers outside `i64`/`u64`, float
+//!   formatting, and escapes survive.
 //! - Step errors use a compact binary envelope (`"HSTE\x01"`) matching
 //!   `horsies_end_task_run_batch` (`0004_task_functions.sql`) so `error_data`
 //!   remains raw codec-framed bytes.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -23,8 +24,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::terminalization::stored_error_message;
 use crate::catalog::{CancelCause, DeadlineCause};
-use crate::core::codec::{check_json_text, object_members};
+use crate::core::codec::{check_json_bytes, check_json_text, object_members};
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
@@ -34,10 +36,6 @@ use crate::core::value_codec::{
 /// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
 /// matching the byte layout written by `horsies_end_task_run_batch`.
 pub const STEP_ERROR_ENVELOPE_MAGIC: &[u8; 5] = b"HSTE\x01";
-
-/// Binary magic header (after the leading `0x01` codec header byte) for opaque
-/// custom-codec graph input bags (`"HGI1"`).
-pub const OPAQUE_INPUT_BAG_MAGIC: &[u8; 4] = b"HGI1";
 
 /// Binary magic header for `EndJoinNotMet` structured detail inside
 /// `StepErrorEnvelope::data_stored` (stored as plain `0x00` JSON).
@@ -55,8 +53,8 @@ pub const CHILD_STEP_RELEASED_CODE: &str = "CHILD_STEP_RELEASED";
 /// JSON whitespace bytes per RFC 8259.
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
-/// Errors returned while encoding, decoding, or assembling opaque step inputs
-/// and error envelopes.
+/// Errors returned while assembling step inputs, and while encoding or
+/// decoding error envelopes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgsMergeError {
     /// Stored byte slice is empty or starts with an unknown codec header byte.
@@ -76,7 +74,7 @@ pub enum ArgsMergeError {
     InputTooLarge { actual: usize, limit: usize },
     /// A stored value did not decode or encode with the app codec for its role.
     Codec(ValueCodecError),
-    /// Malformed binary `StepErrorEnvelope` or `GraphOpaqueInputBag`.
+    /// Malformed binary `StepErrorEnvelope`.
     MalformedEnvelope { reason: String },
 }
 
@@ -134,13 +132,19 @@ pub struct StepErrorEnvelope {
 
 /// Encodes `(code, message, data_stored)` into the binary `"HSTE\x01"` layout
 /// shared with `horsies_end_task_run_batch`.
+///
+/// The message gets the stored form of every error message
+/// ([`stored_error_message`]), so the envelope and the attempt row of one
+/// failure hold the same text, and a reader never meets a message over its
+/// bound.
 pub fn encode_step_error_envelope(
     code: &str,
     message: Option<&str>,
     data_stored: Option<&[u8]>,
 ) -> Vec<u8> {
     let code_bytes = code.as_bytes();
-    let msg_bytes = message.map(str::as_bytes);
+    let stored_message = message.map(stored_error_message);
+    let msg_bytes = stored_message.as_deref().map(str::as_bytes);
     let capacity = STEP_ERROR_ENVELOPE_MAGIC.len()
         + 4
         + code_bytes.len()
@@ -419,8 +423,12 @@ pub fn whole_value_source(
 /// Upstream step state and raw stored bytes seen by downstream input assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamStepOutcome {
-    /// Upstream step succeeded; `stored_value` carries the 1-byte codec header.
-    Succeeded { stored_value: Vec<u8> },
+    /// Upstream step succeeded; `stored_value` is its value as stored (the
+    /// 1-byte codec header and the payload), encoded under `role`.
+    Succeeded {
+        stored_value: Vec<u8>,
+        role: CodecRole,
+    },
     /// Upstream step failed; `error_envelope` carries the `"HSTE\x01"` bytes.
     Failed {
         error_envelope: Vec<u8>,
@@ -463,391 +471,37 @@ pub fn encode_plain_null_bytes() -> Vec<u8> {
     encode_plain_json_bytes("null")
 }
 
-/// Encodes an empty plain JSON object (`0x00 || "{}"`).
-pub fn encode_plain_empty_object_bytes() -> Vec<u8> {
-    encode_plain_json_bytes("{}")
-}
-
-// ---------------------------------------------------------------------------
-// Opaque custom-codec input bag (`0x01 || "HGI1"`)
-// ---------------------------------------------------------------------------
-
-/// Binding kind discriminator in [`GraphOpaqueInputBag`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum OpaqueBindingKind {
-    NodeValue = 1,
-    ValuesOf = 2,
-    NodeOutcome = 3,
-    OutcomesOf = 4,
-    JoinOutcomesOf = 5,
-}
-
-impl OpaqueBindingKind {
-    #[cfg(test)]
-    fn from_u8(v: u8) -> Result<Self, ArgsMergeError> {
-        match v {
-            1 => Ok(Self::NodeValue),
-            2 => Ok(Self::ValuesOf),
-            3 => Ok(Self::NodeOutcome),
-            4 => Ok(Self::OutcomesOf),
-            5 => Ok(Self::JoinOutcomesOf),
-            other => Err(ArgsMergeError::MalformedEnvelope {
-                reason: format!("unknown opaque binding kind {other}"),
-            }),
-        }
-    }
-}
-
-/// One bound field inside a [`GraphOpaqueInputBag`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpaqueInputField {
-    pub field: String,
-    pub kind: OpaqueBindingKind,
-    pub entries: Vec<UpstreamStepOutcome>,
-}
-
-/// Decoded representation of a custom-codec opaque graph step input bag.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphOpaqueInputBag {
-    pub static_input: Option<Vec<u8>>,
-    pub fields: Vec<OpaqueInputField>,
-}
-
-/// Returns `true` when `stored` is a binary opaque input bag (`0x01 || "HGI1"`).
-/// The tests read the bags that the worker assembled; no served path reads one
-/// back (the child decodes it).
-#[cfg(test)]
-pub fn is_opaque_input_bag(stored: &[u8]) -> bool {
-    stored.len() > OPAQUE_INPUT_BAG_MAGIC.len()
-        && stored[0] == CODEC_HEADER_CUSTOM
-        && &stored[1..5] == OPAQUE_INPUT_BAG_MAGIC
-}
-
-/// Decodes a binary opaque input bag (`0x01 || "HGI1"`).
-#[cfg(test)]
-pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, ArgsMergeError> {
-    if !is_opaque_input_bag(stored) {
-        return Err(ArgsMergeError::MalformedEnvelope {
-            reason: "missing opaque input bag header".to_owned(),
-        });
-    }
-    let mut cursor = ByteCursor::new(&stored[5..]);
-    let static_input = match cursor.read_u8("has_static")? {
-        0 => None,
-        1 => Some(cursor.read_len_prefixed_bytes("static_input")?.to_vec()),
-        other => {
-            return Err(ArgsMergeError::MalformedEnvelope {
-                reason: format!("invalid has_static flag {other}"),
-            });
-        }
-    };
-
-    let field_count = cursor.read_u32("field_count")? as usize;
-    let mut fields = Vec::with_capacity(field_count.min(1_024));
-    for _ in 0..field_count {
-        let field_bytes = cursor.read_len_prefixed_bytes("field_name")?;
-        let field = String::from_utf8(field_bytes.to_vec()).map_err(|_| {
-            ArgsMergeError::MalformedEnvelope {
-                reason: "field name is not valid UTF-8".to_owned(),
-            }
-        })?;
-        let kind = OpaqueBindingKind::from_u8(cursor.read_u8("binding_kind")?)?;
-        let entry_count = cursor.read_u32("entry_count")? as usize;
-        let mut entries = Vec::with_capacity(entry_count.min(1_024));
-        for _ in 0..entry_count {
-            let tag = cursor.read_u8("outcome_tag")?;
-            let entry = match tag {
-                1 => UpstreamStepOutcome::Succeeded {
-                    stored_value: cursor.read_len_prefixed_bytes("stored_value")?.to_vec(),
-                },
-                2 => {
-                    let error_envelope = cursor.read_len_prefixed_bytes("error_envelope")?.to_vec();
-                    let (ended_at, cancel_cause, deadline_cause) =
-                        read_opt_ended_meta(&mut cursor)?;
-                    UpstreamStepOutcome::Failed {
-                        error_envelope,
-                        ended_at,
-                        cancel_cause,
-                        deadline_cause,
-                    }
-                }
-                3..=6 => {
-                    let node_id_bytes = cursor.read_len_prefixed_bytes("node_id")?;
-                    let node_id = String::from_utf8(node_id_bytes.to_vec()).map_err(|_| {
-                        ArgsMergeError::MalformedEnvelope {
-                            reason: "node_id is not valid UTF-8".to_owned(),
-                        }
-                    })?;
-                    let step_seq = cursor.read_i32("step_seq")?;
-                    match tag {
-                        3 => UpstreamStepOutcome::Skipped { node_id, step_seq },
-                        4 => {
-                            let (ended_at, cancel_cause, deadline_cause) =
-                                read_opt_ended_meta(&mut cursor)?;
-                            UpstreamStepOutcome::Cancelled {
-                                node_id,
-                                step_seq,
-                                ended_at,
-                                cancel_cause,
-                                deadline_cause,
-                            }
-                        }
-                        5 => {
-                            let child_run = cursor.read_uuid("child_run")?;
-                            let released_at = cursor.read_instant("released_at")?;
-                            UpstreamStepOutcome::Released {
-                                node_id,
-                                step_seq,
-                                child_run,
-                                released_at,
-                            }
-                        }
-                        _ => UpstreamStepOutcome::NotEnded { node_id, step_seq },
-                    }
-                }
-                other => {
-                    return Err(ArgsMergeError::MalformedEnvelope {
-                        reason: format!("unknown opaque outcome tag {other}"),
-                    });
-                }
-            };
-            entries.push(entry);
-        }
-        fields.push(OpaqueInputField {
-            field,
-            kind,
-            entries,
-        });
-    }
-
-    if !cursor.is_empty() {
-        return Err(ArgsMergeError::MalformedEnvelope {
-            reason: format!("trailing {} bytes in opaque input bag", cursor.remaining()),
-        });
-    }
-
-    Ok(GraphOpaqueInputBag {
-        static_input,
-        fields,
-    })
-}
-
-fn encode_opaque_input_bag(static_input: Option<&[u8]>, fields: &[OpaqueInputField]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(CODEC_HEADER_CUSTOM);
-    out.extend_from_slice(OPAQUE_INPUT_BAG_MAGIC);
-
-    match static_input {
-        Some(bytes) => {
-            out.push(1);
-            push_len_prefixed(&mut out, bytes);
-        }
-        None => out.push(0),
-    }
-
-    let field_count = u32::try_from(fields.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&field_count.to_be_bytes());
-    for field in fields {
-        push_len_prefixed(&mut out, field.field.as_bytes());
-        out.push(field.kind as u8);
-        let entry_count = u32::try_from(field.entries.len()).unwrap_or(u32::MAX);
-        out.extend_from_slice(&entry_count.to_be_bytes());
-        for entry in &field.entries {
-            match entry {
-                UpstreamStepOutcome::Succeeded { stored_value } => {
-                    out.push(1);
-                    push_len_prefixed(&mut out, stored_value);
-                }
-                UpstreamStepOutcome::Failed {
-                    error_envelope,
-                    ended_at,
-                    cancel_cause,
-                    deadline_cause,
-                } => {
-                    out.push(2);
-                    push_len_prefixed(&mut out, error_envelope);
-                    push_opt_ended_meta(&mut out, *ended_at, *cancel_cause, *deadline_cause);
-                }
-                UpstreamStepOutcome::Skipped { node_id, step_seq } => {
-                    out.push(3);
-                    push_len_prefixed(&mut out, node_id.as_bytes());
-                    out.extend_from_slice(&step_seq.to_be_bytes());
-                }
-                UpstreamStepOutcome::Cancelled {
-                    node_id,
-                    step_seq,
-                    ended_at,
-                    cancel_cause,
-                    deadline_cause,
-                } => {
-                    out.push(4);
-                    push_len_prefixed(&mut out, node_id.as_bytes());
-                    out.extend_from_slice(&step_seq.to_be_bytes());
-                    push_opt_ended_meta(&mut out, *ended_at, *cancel_cause, *deadline_cause);
-                }
-                UpstreamStepOutcome::Released {
-                    node_id,
-                    step_seq,
-                    child_run,
-                    released_at,
-                } => {
-                    out.push(5);
-                    push_len_prefixed(&mut out, node_id.as_bytes());
-                    out.extend_from_slice(&step_seq.to_be_bytes());
-                    out.extend_from_slice(child_run.as_bytes());
-                    out.extend_from_slice(&released_at.timestamp_micros().to_be_bytes());
-                }
-                UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
-                    out.push(6);
-                    push_len_prefixed(&mut out, node_id.as_bytes());
-                    out.extend_from_slice(&step_seq.to_be_bytes());
-                }
-            }
-        }
-    }
-    out
-}
-
-fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn push_opt_ended_meta(
-    out: &mut Vec<u8>,
-    ended_at: Option<DateTime<Utc>>,
-    cancel_cause: Option<CancelCause>,
-    deadline_cause: Option<DeadlineCause>,
-) {
-    match ended_at {
-        Some(ts) => {
-            out.push(1);
-            out.extend_from_slice(&ts.timestamp_micros().to_be_bytes());
-        }
-        None => out.push(0),
-    }
-    match cancel_cause {
-        Some(cause) => {
-            out.push(1);
-            push_len_prefixed(out, cause.as_str().as_bytes());
-        }
-        None => out.push(0),
-    }
-    match deadline_cause {
-        Some(cause) => {
-            out.push(1);
-            push_len_prefixed(out, cause.as_str().as_bytes());
-        }
-        None => out.push(0),
-    }
-}
-
-#[cfg(test)]
-type OptEndedMeta = (
-    Option<DateTime<Utc>>,
-    Option<CancelCause>,
-    Option<DeadlineCause>,
-);
-
-#[cfg(test)]
-fn read_opt_ended_meta(cursor: &mut ByteCursor<'_>) -> Result<OptEndedMeta, ArgsMergeError> {
-    let ended_at = match cursor.read_u8("has_ended_at")? {
-        0 => None,
-        1 => {
-            let micros = cursor.read_i64("ended_at_micros")?;
-            let ts = DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(|| {
-                ArgsMergeError::MalformedEnvelope {
-                    reason: format!("invalid ended_at_micros {micros}"),
-                }
-            })?;
-            Some(ts)
-        }
-        flag => {
-            return Err(ArgsMergeError::MalformedEnvelope {
-                reason: format!("invalid has_ended_at flag {flag}"),
-            });
-        }
-    };
-    let cancel_cause = match cursor.read_u8("has_cancel_cause")? {
-        0 => None,
-        1 => {
-            let bytes = cursor.read_len_prefixed_bytes("cancel_cause")?;
-            let text =
-                std::str::from_utf8(bytes).map_err(|_| ArgsMergeError::MalformedEnvelope {
-                    reason: "cancel_cause is not UTF-8".to_owned(),
-                })?;
-            let cause = CancelCause::from_str_code(text).ok_or_else(|| {
-                ArgsMergeError::MalformedEnvelope {
-                    reason: format!("unknown cancel_cause code {text}"),
-                }
-            })?;
-            Some(cause)
-        }
-        flag => {
-            return Err(ArgsMergeError::MalformedEnvelope {
-                reason: format!("invalid has_cancel_cause flag {flag}"),
-            });
-        }
-    };
-    let deadline_cause = match cursor.read_u8("has_deadline_cause")? {
-        0 => None,
-        1 => {
-            let bytes = cursor.read_len_prefixed_bytes("deadline_cause")?;
-            let text =
-                std::str::from_utf8(bytes).map_err(|_| ArgsMergeError::MalformedEnvelope {
-                    reason: "deadline_cause is not UTF-8".to_owned(),
-                })?;
-            let cause = DeadlineCause::from_str_code(text).ok_or_else(|| {
-                ArgsMergeError::MalformedEnvelope {
-                    reason: format!("unknown deadline_cause code {text}"),
-                }
-            })?;
-            Some(cause)
-        }
-        flag => {
-            return Err(ArgsMergeError::MalformedEnvelope {
-                reason: format!("invalid has_deadline_cause flag {flag}"),
-            });
-        }
-    };
-    Ok((ended_at, cancel_cause, deadline_cause))
-}
-
 // ---------------------------------------------------------------------------
 // Core step input assembler
 // ---------------------------------------------------------------------------
 
-/// The app codec and contexts of an assembled step input: the decode context
-/// of a whole-value upstream result (its role and the tree root) and the root
-/// under which the node input is encoded with role `Input`.
+/// The plain text of the input of a node with no static input and no binding.
+const EMPTY_INPUT: &[u8] = b"{}";
+
+/// The app codec of a node input and the root of the node's run tree: every
+/// part of the input is decoded, and the input is encoded, under that root.
 #[derive(Clone, Copy)]
 pub struct StepInputEncoding<'a> {
     pub codec: Option<&'a dyn ValueCodec>,
-    pub target_root: CodecRoot,
-    pub upstream_role: CodecRole,
+    pub tree_root: CodecRoot,
 }
 
 impl StepInputEncoding<'_> {
-    /// The context of the upstream stored value that a whole-value binding
-    /// decodes before it encodes the node input for the `Input` role.
-    pub const fn upstream_context(&self) -> CodecContext {
-        CodecContext::new(self.upstream_role, self.target_root)
-    }
-
-    /// The context of the node input that the step stores for the `Input`
-    /// role.
-    pub const fn input_context(&self) -> CodecContext {
-        CodecContext::new(CodecRole::Input, self.target_root)
+    /// The context of a value of the tree that is stored under `role`.
+    const fn context(&self, role: CodecRole) -> CodecContext {
+        CodecContext::new(role, self.tree_root)
     }
 }
 
 /// Assembles a downstream task or child workflow step's stored input bytes from
-/// its optional `static_input` and ordered `bindings`. Named-field plain values
-/// and custom-codec values copy as opaque bytes on the graph input path; a
-/// whole-value binding decodes the upstream result for its role and encodes it
-/// again for the `Input` role, never copying bytes across roles.
+/// its optional `static_input` and ordered `bindings`: each part is decoded
+/// under the role that wrote it, and the input is encoded once, for the `Input`
+/// role of the tree, in at most `max_stored_bytes`.
+///
+/// Errors: [`ArgsMergeError::InputTooLarge`] for an input above the bound;
+/// [`ArgsMergeError::Codec`] for a part that does not decode or an input that
+/// does not encode; the other [`ArgsMergeError`] causes for a part that is no
+/// JSON and for a binding that does not fit its sources.
 pub fn assemble_step_input(
     static_input: Option<&[u8]>,
     bindings: &[NodeInputBinding],
@@ -869,199 +523,248 @@ pub(crate) fn assemble_step_input_with_plain(
     max_stored_bytes: usize,
     encoding: StepInputEncoding<'_>,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), ArgsMergeError> {
-    let effective_limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM);
-
-    // No dynamic bindings: return static_input verbatim (or empty plain JSON object).
+    let limit = max_stored_bytes.min(STORED_VALUE_MAXIMUM);
     if bindings.is_empty() {
-        let out = match static_input {
-            Some(bytes) => {
-                validate_codec_header(bytes)?;
-                bytes.to_vec()
-            }
-            None => encode_plain_empty_object_bytes(),
+        let stored = match static_input {
+            Some(static_input) => encode_static_input(static_input, limit, encoding)?,
+            None => encode_input(EMPTY_INPUT, limit, encoding)?,
         };
-        if out.len() > effective_limit {
-            return Err(ArgsMergeError::InputTooLarge {
-                actual: out.len(),
-                limit: effective_limit,
-            });
-        }
-        return Ok((out, None));
+        return Ok((stored, None));
     }
-
-    // A binding with an empty field is the whole input of the node: one
-    // `node.value()` binding and no static input. The node decodes the
-    // upstream result for its role, and stores the same plain value encoded
-    // for the input role of its own tree.
+    // A binding with an empty field is the whole input of the node.
     if bindings.iter().any(|binding| binding.field().is_empty()) {
-        if bindings.len() != 1 || static_input.is_some() {
-            return Err(ArgsMergeError::InvalidPlainJson {
-                reason: "a whole input binding must be the only input of the node".to_owned(),
-            });
-        }
-        let NodeInputBinding::NodeValue {
-            source_step_seq, ..
-        } = &bindings[0]
-        else {
-            return Err(ArgsMergeError::InvalidPlainJson {
-                reason: "a whole input binding must be a node value".to_owned(),
-            });
-        };
-        let outcome =
-            outcomes
-                .get(source_step_seq)
-                .ok_or_else(|| ArgsMergeError::MissingOutcome {
-                    field: String::new(),
-                    source_step_seq: *source_step_seq,
-                })?;
-        let UpstreamStepOutcome::Succeeded { stored_value } = outcome else {
-            return Err(ArgsMergeError::ValueBindingNotSucceeded {
-                field: String::new(),
-                source_step_seq: *source_step_seq,
-            });
-        };
-        validate_codec_header(stored_value)?;
-        let plain = decode_stored_bytes(encoding.codec, stored_value, &encoding.upstream_context())
-            .map_err(ArgsMergeError::Codec)?;
-        let plain_text =
-            std::str::from_utf8(&plain).map_err(|_| ArgsMergeError::InvalidPlainJson {
-                reason: "whole-value input is not valid UTF-8".to_owned(),
-            })?;
-        check_json_text(plain_text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
-            reason: refusal.to_string(),
-        })?;
-        let stored = encode_stored_bytes(
-            encoding.codec,
-            &plain,
-            &encoding.input_context(),
-            Some(effective_limit),
-        )
-        .map_err(|error| match error {
-            ValueCodecError::StoredSizeExceeded { actual, .. } => ArgsMergeError::InputTooLarge {
-                actual,
-                limit: effective_limit,
-            },
-            other @ (ValueCodecError::KeyTextTooLong { .. }
-            | ValueCodecError::RecordedValueTooLarge { .. }
-            | ValueCodecError::CodecPanicked { .. }
-            | ValueCodecError::CodecMissingForEncodedValue { .. }
-            | ValueCodecError::MalformedHeader { .. }
-            | ValueCodecError::Erased(_)) => ArgsMergeError::Codec(other),
-        })?;
-        if stored.len() > effective_limit {
-            return Err(ArgsMergeError::InputTooLarge {
-                actual: stored.len(),
-                limit: effective_limit,
-            });
-        }
+        let plain = whole_value_text(static_input, bindings, outcomes, encoding)?;
+        let stored = encode_input(&plain, limit, encoding)?;
         return Ok((stored, Some(plain)));
     }
+    let plain = named_fields_text(static_input, bindings, outcomes, encoding)?;
+    Ok((encode_input(&plain, limit, encoding)?, None))
+}
 
-    // Validate duplicate binding fields and collect resolved outcomes.
-    let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
-    let mut resolved_fields: Vec<OpaqueInputField> = Vec::with_capacity(bindings.len());
-    let mut uses_custom_codec = false;
+/// The static input `static_input` of a node in its stored form, in at most
+/// `limit` bytes: encoded for the `Input` role of the tree. A static input that
+/// the codec encoded already keeps its bytes: they are of this role and tree.
+///
+/// Errors: [`ArgsMergeError::InputTooLarge`] above `limit`;
+/// [`ArgsMergeError::Codec`] when the codec does not encode it;
+/// [`ArgsMergeError::InvalidCodecHeader`] for bytes that are no stored value.
+pub(crate) fn encode_static_input(
+    static_input: &[u8],
+    limit: usize,
+    encoding: StepInputEncoding<'_>,
+) -> Result<Vec<u8>, ArgsMergeError> {
+    match static_input.split_first() {
+        Some((&CODEC_HEADER_PLAIN, plain)) => encode_input(plain, limit, encoding),
+        Some((&CODEC_HEADER_CUSTOM, _)) if static_input.len() > limit => {
+            Err(ArgsMergeError::InputTooLarge {
+                actual: static_input.len(),
+                limit,
+            })
+        }
+        Some((&CODEC_HEADER_CUSTOM, _)) => Ok(static_input.to_vec()),
+        Some((&header, _)) => Err(ArgsMergeError::InvalidCodecHeader {
+            header: Some(header),
+        }),
+        None => Err(ArgsMergeError::InvalidCodecHeader { header: None }),
+    }
+}
 
-    if let Some(static_bytes) = static_input {
-        match validate_codec_header(static_bytes)? {
-            CODEC_HEADER_CUSTOM => uses_custom_codec = true,
-            CODEC_HEADER_PLAIN => {}
-            _ => unreachable!(),
+/// The plain input `plain` in its stored form, in at most `limit` bytes:
+/// encoded for the `Input` role of the tree.
+///
+/// Errors: [`ArgsMergeError::InputTooLarge`] above `limit`;
+/// [`ArgsMergeError::Codec`] when the codec does not encode it.
+fn encode_input(
+    plain: &[u8],
+    limit: usize,
+    encoding: StepInputEncoding<'_>,
+) -> Result<Vec<u8>, ArgsMergeError> {
+    let context = encoding.context(CodecRole::Input);
+    encode_stored_bytes(encoding.codec, plain, &context, Some(limit)).map_err(|error| match error {
+        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
+            ArgsMergeError::InputTooLarge { actual, limit }
+        }
+        other @ (ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_)) => ArgsMergeError::Codec(other),
+    })
+}
+
+/// The plain text of the whole input of a node: the value of the one step that
+/// its one `node.value()` binding with the empty field names.
+///
+/// Errors: [`ArgsMergeError::InvalidPlainJson`] for a node with another part
+/// beside the binding, and for a value that is not one strict JSON text;
+/// [`ArgsMergeError::Codec`] for a value that does not decode; the errors of
+/// [`succeeded_source`].
+fn whole_value_text(
+    static_input: Option<&[u8]>,
+    bindings: &[NodeInputBinding],
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    encoding: StepInputEncoding<'_>,
+) -> Result<Vec<u8>, ArgsMergeError> {
+    let (None, [binding]) = (static_input, bindings) else {
+        return Err(ArgsMergeError::InvalidPlainJson {
+            reason: "a whole input binding must be the only input of the node".to_owned(),
+        });
+    };
+    let NodeInputBinding::NodeValue {
+        field,
+        source_step_seq,
+    } = binding
+    else {
+        return Err(ArgsMergeError::InvalidPlainJson {
+            reason: "a whole input binding must be a node value".to_owned(),
+        });
+    };
+    let (stored, role) = succeeded_source(outcomes, field, *source_step_seq)?;
+    let plain = decode_stored_bytes(encoding.codec, stored, &encoding.context(role))
+        .map_err(ArgsMergeError::Codec)?;
+    require_strict_json(&plain)?;
+    Ok(plain)
+}
+
+/// The plain text of an input of named fields: the members of the static input
+/// in their stored order, then one field for each binding in binding order. The
+/// order is part of the bytes that the body reads.
+///
+/// Errors: [`ArgsMergeError::DuplicateField`] for a field that two parts give;
+/// the errors of [`write_static_members`] and [`write_binding`];
+/// [`ArgsMergeError::Codec`] for a static input that does not decode.
+fn named_fields_text(
+    static_input: Option<&[u8]>,
+    bindings: &[NodeInputBinding],
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    encoding: StepInputEncoding<'_>,
+) -> Result<Vec<u8>, ArgsMergeError> {
+    let mut object = ObjectText::new();
+    if let Some(stored) = static_input {
+        let context = encoding.context(CodecRole::Input);
+        let plain =
+            decode_stored_bytes(encoding.codec, stored, &context).map_err(ArgsMergeError::Codec)?;
+        write_static_members(&mut object, &plain)?;
+    }
+    for binding in bindings {
+        write_binding(object.member(binding.field())?, binding, outcomes, encoding)?;
+    }
+    Ok(object.finish())
+}
+
+/// The text of a JSON object that grows by its members: each name once.
+struct ObjectText {
+    text: Vec<u8>,
+    names: HashSet<String>,
+}
+
+impl ObjectText {
+    fn new() -> Self {
+        Self {
+            text: vec![b'{'],
+            names: HashSet::new(),
         }
     }
 
-    for binding in bindings {
-        let field_name = binding.field();
-        if !seen_fields.insert(field_name) {
+    /// Adds the member `name` and gives the text of the object: the caller
+    /// adds the JSON text of the member's value to its end.
+    ///
+    /// Errors: [`ArgsMergeError::DuplicateField`] for a name that the object
+    /// has already.
+    fn member(&mut self, name: &str) -> Result<&mut Vec<u8>, ArgsMergeError> {
+        let follows_a_member = !self.names.is_empty();
+        if !self.names.insert(name.to_owned()) {
             return Err(ArgsMergeError::DuplicateField {
-                field: field_name.to_owned(),
+                field: name.to_owned(),
             });
         }
-
-        let (kind, seqs) = match binding {
-            NodeInputBinding::NodeValue {
-                source_step_seq, ..
-            } => (OpaqueBindingKind::NodeValue, vec![*source_step_seq]),
-            NodeInputBinding::ValuesOf {
-                source_step_seqs, ..
-            } => (OpaqueBindingKind::ValuesOf, source_step_seqs.clone()),
-            NodeInputBinding::NodeOutcome {
-                source_step_seq, ..
-            } => (OpaqueBindingKind::NodeOutcome, vec![*source_step_seq]),
-            NodeInputBinding::OutcomesOf {
-                source_step_seqs, ..
-            } => (OpaqueBindingKind::OutcomesOf, source_step_seqs.clone()),
-            NodeInputBinding::JoinOutcomesOf {
-                source_step_seqs, ..
-            } => (OpaqueBindingKind::JoinOutcomesOf, source_step_seqs.clone()),
-        };
-
-        let mut entries = Vec::with_capacity(seqs.len());
-        for seq in seqs {
-            let outcome = outcomes
-                .get(&seq)
-                .ok_or_else(|| ArgsMergeError::MissingOutcome {
-                    field: field_name.to_owned(),
-                    source_step_seq: seq,
-                })?;
-
-            match outcome {
-                UpstreamStepOutcome::Succeeded { stored_value } => {
-                    if validate_codec_header(stored_value)? == CODEC_HEADER_CUSTOM {
-                        uses_custom_codec = true;
-                    }
-                }
-                UpstreamStepOutcome::Failed { error_envelope, .. } => {
-                    if binding.requires_succeeded() {
-                        return Err(ArgsMergeError::ValueBindingNotSucceeded {
-                            field: field_name.to_owned(),
-                            source_step_seq: seq,
-                        });
-                    }
-                    let decoded = decode_step_error_envelope(error_envelope)?;
-                    if let Some(data) = decoded.data_stored.as_deref() {
-                        if validate_codec_header(data)? == CODEC_HEADER_CUSTOM {
-                            uses_custom_codec = true;
-                        }
-                    }
-                }
-                UpstreamStepOutcome::Skipped { .. }
-                | UpstreamStepOutcome::Cancelled { .. }
-                | UpstreamStepOutcome::Released { .. }
-                | UpstreamStepOutcome::NotEnded { .. } => {
-                    if binding.requires_succeeded() {
-                        return Err(ArgsMergeError::ValueBindingNotSucceeded {
-                            field: field_name.to_owned(),
-                            source_step_seq: seq,
-                        });
-                    }
-                }
-            }
-
-            entries.push(outcome.clone());
+        if follows_a_member {
+            self.text.push(b',');
         }
-
-        resolved_fields.push(OpaqueInputField {
-            field: field_name.to_owned(),
-            kind,
-            entries,
-        });
+        write_json_string(&mut self.text, name);
+        self.text.push(b':');
+        Ok(&mut self.text)
     }
 
-    let assembled = if uses_custom_codec {
-        encode_opaque_input_bag(static_input, &resolved_fields)
-    } else {
-        assemble_plain_json_object(static_input, &resolved_fields)?
-    };
-
-    if assembled.len() > effective_limit {
-        return Err(ArgsMergeError::InputTooLarge {
-            actual: assembled.len(),
-            limit: effective_limit,
-        });
+    fn finish(mut self) -> Vec<u8> {
+        self.text.push(b'}');
+        self.text
     }
+}
 
-    Ok((assembled, None))
+/// The plain JSON text of the stored part `stored` of an input, decoded under
+/// `role`.
+///
+/// The writer of a part with the plain header checked its text. The text that a
+/// codec gives back is checked here: a codec with another key can give bytes
+/// that are no JSON, and the input must stay one JSON text.
+///
+/// Errors: [`ArgsMergeError::Codec`] for a part that does not decode;
+/// [`ArgsMergeError::InvalidPlainJson`] for a decoded text that is not one
+/// strict JSON text.
+fn plain_part<'part>(
+    stored: &'part [u8],
+    role: CodecRole,
+    encoding: StepInputEncoding<'_>,
+) -> Result<Cow<'part, [u8]>, ArgsMergeError> {
+    match stored.split_first() {
+        Some((&CODEC_HEADER_PLAIN, plain)) if !plain.is_empty() => Ok(Cow::Borrowed(plain)),
+        Some(_) | None => {
+            let plain = decode_stored_bytes(encoding.codec, stored, &encoding.context(role))
+                .map_err(ArgsMergeError::Codec)?;
+            require_strict_json(&plain)?;
+            Ok(Cow::Owned(plain))
+        }
+    }
+}
+
+/// Refuses a text that is not one strict JSON text
+/// ([`ArgsMergeError::InvalidPlainJson`]). Pure.
+fn require_strict_json(plain: &[u8]) -> Result<(), ArgsMergeError> {
+    check_json_bytes(plain).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
+        reason: refusal.to_string(),
+    })
+}
+
+/// The outcome of the source step `source_step_seq` that the binding of
+/// `field` names.
+///
+/// Errors: [`ArgsMergeError::MissingOutcome`] for a step with no outcome. Pure.
+fn source_outcome<'outcomes>(
+    outcomes: &'outcomes HashMap<i32, UpstreamStepOutcome>,
+    field: &str,
+    source_step_seq: i32,
+) -> Result<&'outcomes UpstreamStepOutcome, ArgsMergeError> {
+    outcomes
+        .get(&source_step_seq)
+        .ok_or_else(|| ArgsMergeError::MissingOutcome {
+            field: field.to_owned(),
+            source_step_seq,
+        })
+}
+
+/// The stored value, with its codec role, of the source step `source_step_seq`
+/// that the value binding of `field` names.
+///
+/// Errors: [`ArgsMergeError::ValueBindingNotSucceeded`] for a step that did not
+/// succeed; the errors of [`source_outcome`]. Pure.
+fn succeeded_source<'outcomes>(
+    outcomes: &'outcomes HashMap<i32, UpstreamStepOutcome>,
+    field: &str,
+    source_step_seq: i32,
+) -> Result<(&'outcomes [u8], CodecRole), ArgsMergeError> {
+    match source_outcome(outcomes, field, source_step_seq)? {
+        UpstreamStepOutcome::Succeeded { stored_value, role } => Ok((stored_value, *role)),
+        UpstreamStepOutcome::Failed { .. }
+        | UpstreamStepOutcome::Skipped { .. }
+        | UpstreamStepOutcome::Cancelled { .. }
+        | UpstreamStepOutcome::Released { .. }
+        | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::ValueBindingNotSucceeded {
+            field: field.to_owned(),
+            source_step_seq,
+        }),
+    }
 }
 
 /// Checks whether a plain JSON static input object contains any key that
@@ -1090,150 +793,126 @@ pub fn static_json_object_keys(static_input: &[u8]) -> Result<Option<Vec<String>
     }
 }
 
-fn assemble_plain_json_object(
-    static_input: Option<&[u8]>,
-    fields: &[OpaqueInputField],
-) -> Result<Vec<u8>, ArgsMergeError> {
-    let mut out = Vec::new();
-    out.push(CODEC_HEADER_PLAIN);
-    out.push(b'{');
-    let mut first = true;
-    let mut static_keys: HashSet<String> = HashSet::new();
-
-    if let Some(static_bytes) = static_input {
-        let text = std::str::from_utf8(&static_bytes[1..]).map_err(|_| {
-            ArgsMergeError::InvalidPlainJson {
-                reason: "static input is not valid UTF-8".to_owned(),
-            }
-        })?;
-        check_json_text(text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
-            reason: refusal.to_string(),
-        })?;
-        if !text.trim_start_matches(JSON_WHITESPACE).starts_with('{') {
-            return Err(ArgsMergeError::InvalidPlainJson {
-                reason: "static input with dynamic bindings must be a JSON object".to_owned(),
-            });
-        }
-        let members = object_members(text).map_err(|err| ArgsMergeError::InvalidPlainJson {
-            reason: err.to_string(),
-        })?;
-        for (key, raw_val) in members {
-            if !first {
-                out.push(b',');
-            }
-            first = false;
-            write_json_string(&mut out, &key);
-            out.push(b':');
-            out.extend_from_slice(raw_val.as_bytes());
-            static_keys.insert(key);
-        }
+/// Writes the members of the plain static input `plain`, in their order.
+///
+/// Errors: [`ArgsMergeError::InvalidPlainJson`] for a text that is not one
+/// strict JSON object.
+fn write_static_members(object: &mut ObjectText, plain: &[u8]) -> Result<(), ArgsMergeError> {
+    let text = std::str::from_utf8(plain).map_err(|_| ArgsMergeError::InvalidPlainJson {
+        reason: "static input is not valid UTF-8".to_owned(),
+    })?;
+    check_json_text(text).map_err(|refusal| ArgsMergeError::InvalidPlainJson {
+        reason: refusal.to_string(),
+    })?;
+    if !text.trim_start_matches(JSON_WHITESPACE).starts_with('{') {
+        return Err(ArgsMergeError::InvalidPlainJson {
+            reason: "static input with dynamic bindings must be a JSON object".to_owned(),
+        });
     }
-
-    for field in fields {
-        if static_keys.contains(&field.field) {
-            return Err(ArgsMergeError::DuplicateField {
-                field: field.field.clone(),
-            });
-        }
-        if !first {
-            out.push(b',');
-        }
-        first = false;
-        write_json_string(&mut out, &field.field);
-        out.push(b':');
-
-        match field.kind {
-            OpaqueBindingKind::NodeValue => {
-                let entry =
-                    field
-                        .entries
-                        .first()
-                        .ok_or_else(|| ArgsMergeError::MalformedEnvelope {
-                            reason: "NodeValue binding had zero entries".to_owned(),
-                        })?;
-                write_plain_succeeded_raw(&mut out, entry)?;
-            }
-            OpaqueBindingKind::ValuesOf => {
-                out.push(b'[');
-                for (idx, entry) in field.entries.iter().enumerate() {
-                    if idx > 0 {
-                        out.push(b',');
-                    }
-                    write_plain_succeeded_raw(&mut out, entry)?;
-                }
-                out.push(b']');
-            }
-            OpaqueBindingKind::NodeOutcome => {
-                let entry =
-                    field
-                        .entries
-                        .first()
-                        .ok_or_else(|| ArgsMergeError::MalformedEnvelope {
-                            reason: "NodeOutcome binding had zero entries".to_owned(),
-                        })?;
-                write_plain_outcome_json(&mut out, entry)?;
-            }
-            OpaqueBindingKind::OutcomesOf | OpaqueBindingKind::JoinOutcomesOf => {
-                out.push(b'[');
-                for (idx, entry) in field.entries.iter().enumerate() {
-                    if idx > 0 {
-                        out.push(b',');
-                    }
-                    write_plain_outcome_json(&mut out, entry)?;
-                }
-                out.push(b']');
-            }
-        }
+    let members = object_members(text).map_err(|err| ArgsMergeError::InvalidPlainJson {
+        reason: err.to_string(),
+    })?;
+    for (name, value) in members {
+        object.member(&name)?.extend_from_slice(value.as_bytes());
     }
-
-    out.push(b'}');
-    Ok(out)
+    Ok(())
 }
 
-fn write_plain_succeeded_raw(
+/// Writes the value that `binding` gives to its field: the value or the outcome
+/// of its one source, or a list of them in the order of the binding.
+///
+/// Errors: the errors of [`write_source_value`] and [`write_source_outcome`].
+fn write_binding(
     out: &mut Vec<u8>,
-    outcome: &UpstreamStepOutcome,
+    binding: &NodeInputBinding,
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
-    match outcome {
-        UpstreamStepOutcome::Succeeded { stored_value } => {
-            if stored_value.first().copied() != Some(CODEC_HEADER_PLAIN) {
-                return Err(ArgsMergeError::InvalidCodecHeader {
-                    header: stored_value.first().copied(),
-                });
+    let field = binding.field();
+    match binding {
+        NodeInputBinding::NodeValue {
+            source_step_seq, ..
+        } => write_source_value(out, field, *source_step_seq, outcomes, encoding),
+        NodeInputBinding::NodeOutcome {
+            source_step_seq, ..
+        } => write_source_outcome(out, field, *source_step_seq, outcomes, encoding),
+        NodeInputBinding::ValuesOf {
+            source_step_seqs, ..
+        } => {
+            out.push(b'[');
+            for (idx, source_step_seq) in source_step_seqs.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                write_source_value(out, field, *source_step_seq, outcomes, encoding)?;
             }
-            let raw = &stored_value[1..];
-            if raw.is_empty() {
-                return Err(ArgsMergeError::InvalidPlainJson {
-                    reason: "stored value payload is empty".to_owned(),
-                });
-            }
-            // Copy stored JSON bytes directly without decoding/re-encoding.
-            out.extend_from_slice(raw);
+            out.push(b']');
             Ok(())
         }
-        UpstreamStepOutcome::Failed { .. }
-        | UpstreamStepOutcome::Skipped { .. }
-        | UpstreamStepOutcome::Cancelled { .. }
-        | UpstreamStepOutcome::Released { .. }
-        | UpstreamStepOutcome::NotEnded { .. } => Err(ArgsMergeError::MalformedEnvelope {
-            reason: "expected succeeded outcome for value binding".to_owned(),
-        }),
+        NodeInputBinding::OutcomesOf {
+            source_step_seqs, ..
+        }
+        | NodeInputBinding::JoinOutcomesOf {
+            source_step_seqs, ..
+        } => {
+            out.push(b'[');
+            for (idx, source_step_seq) in source_step_seqs.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                write_source_outcome(out, field, *source_step_seq, outcomes, encoding)?;
+            }
+            out.push(b']');
+            Ok(())
+        }
     }
 }
 
+/// Writes the plain JSON text of the value of the succeeded step
+/// `source_step_seq`.
+///
+/// Errors: the errors of [`succeeded_source`] and [`plain_part`].
+fn write_source_value(
+    out: &mut Vec<u8>,
+    field: &str,
+    source_step_seq: i32,
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    encoding: StepInputEncoding<'_>,
+) -> Result<(), ArgsMergeError> {
+    let (stored, role) = succeeded_source(outcomes, field, source_step_seq)?;
+    out.extend_from_slice(&plain_part(stored, role, encoding)?);
+    Ok(())
+}
+
+/// Writes the typed outcome of the step `source_step_seq` as plain JSON.
+///
+/// Errors: the errors of [`source_outcome`] and [`write_plain_outcome_json`].
+fn write_source_outcome(
+    out: &mut Vec<u8>,
+    field: &str,
+    source_step_seq: i32,
+    outcomes: &HashMap<i32, UpstreamStepOutcome>,
+    encoding: StepInputEncoding<'_>,
+) -> Result<(), ArgsMergeError> {
+    let outcome = source_outcome(outcomes, field, source_step_seq)?;
+    write_plain_outcome_json(out, outcome, encoding)
+}
+
+/// Writes `outcome` as a plain JSON object with its `kind` and its facts; the
+/// value of a succeeded step and the data of an error are decoded under their
+/// roles.
+///
+/// Errors: the errors of [`plain_part`]; [`ArgsMergeError::MalformedEnvelope`]
+/// for an error envelope that does not decode.
 fn write_plain_outcome_json(
     out: &mut Vec<u8>,
     outcome: &UpstreamStepOutcome,
+    encoding: StepInputEncoding<'_>,
 ) -> Result<(), ArgsMergeError> {
     match outcome {
-        UpstreamStepOutcome::Succeeded { stored_value } => {
-            if stored_value.first().copied() != Some(CODEC_HEADER_PLAIN) {
-                return Err(ArgsMergeError::InvalidCodecHeader {
-                    header: stored_value.first().copied(),
-                });
-            }
+        UpstreamStepOutcome::Succeeded { stored_value, role } => {
             out.extend_from_slice(br#"{"kind":"ok","value":"#);
-            out.extend_from_slice(&stored_value[1..]);
+            out.extend_from_slice(&plain_part(stored_value, *role, encoding)?);
             out.push(b'}');
         }
         UpstreamStepOutcome::Failed {
@@ -1253,12 +932,7 @@ fn write_plain_outcome_json(
             out.extend_from_slice(br#","data":"#);
             match env.data_stored.as_deref() {
                 Some(data) => {
-                    if data.first().copied() != Some(CODEC_HEADER_PLAIN) {
-                        return Err(ArgsMergeError::InvalidCodecHeader {
-                            header: data.first().copied(),
-                        });
-                    }
-                    out.extend_from_slice(&data[1..]);
+                    out.extend_from_slice(&plain_part(data, CodecRole::ErrorData, encoding)?);
                 }
                 None => out.extend_from_slice(b"null"),
             }
@@ -1400,49 +1074,6 @@ impl<'a> ByteCursor<'a> {
         Ok(u32::from_be_bytes(arr))
     }
 
-    #[cfg(test)]
-    fn read_i32(&mut self, label: &str) -> Result<i32, ArgsMergeError> {
-        let slice = self.read_exact(4, label)?;
-        let arr: [u8; 4] = slice
-            .try_into()
-            .map_err(|_| ArgsMergeError::MalformedEnvelope {
-                reason: format!("truncated {label}"),
-            })?;
-        Ok(i32::from_be_bytes(arr))
-    }
-
-    #[cfg(test)]
-    fn read_uuid(&mut self, label: &str) -> Result<Uuid, ArgsMergeError> {
-        let slice = self.read_exact(16, label)?;
-        let bytes: [u8; 16] = slice
-            .try_into()
-            .map_err(|_| ArgsMergeError::MalformedEnvelope {
-                reason: format!("truncated {label}"),
-            })?;
-        Ok(Uuid::from_bytes(bytes))
-    }
-
-    #[cfg(test)]
-    fn read_instant(&mut self, label: &str) -> Result<DateTime<Utc>, ArgsMergeError> {
-        let micros = self.read_i64(label)?;
-        DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(|| {
-            ArgsMergeError::MalformedEnvelope {
-                reason: format!("invalid {label} micros {micros}"),
-            }
-        })
-    }
-
-    #[cfg(test)]
-    fn read_i64(&mut self, label: &str) -> Result<i64, ArgsMergeError> {
-        let slice = self.read_exact(8, label)?;
-        let arr: [u8; 8] = slice
-            .try_into()
-            .map_err(|_| ArgsMergeError::MalformedEnvelope {
-                reason: format!("truncated {label}"),
-            })?;
-        Ok(i64::from_be_bytes(arr))
-    }
-
     fn read_exact(&mut self, len: usize, label: &str) -> Result<&'a [u8], ArgsMergeError> {
         let end = self
             .pos
@@ -1474,12 +1105,20 @@ impl<'a> ByteCursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
 
     fn no_codec_encoding() -> StepInputEncoding<'static> {
         StepInputEncoding {
             codec: None,
-            target_root: CodecRoot::workflow_run(Uuid::nil()),
-            upstream_role: CodecRole::Output,
+            tree_root: CodecRoot::workflow_run(Uuid::nil()),
+        }
+    }
+
+    /// The outcome of a step that returned the stored value `stored_value`.
+    fn output(stored_value: Vec<u8>) -> UpstreamStepOutcome {
+        UpstreamStepOutcome::Succeeded {
+            stored_value,
+            role: CodecRole::Output,
         }
     }
 
@@ -1503,6 +1142,27 @@ mod tests {
             decoded_custom.data_stored.as_deref(),
             Some(custom_data.as_slice())
         );
+    }
+
+    #[test]
+    fn a_step_error_envelope_holds_the_stored_form_of_a_message() {
+        let message_of = |given: &str| {
+            decode_step_error_envelope(&encode_step_error_envelope("BOOM", Some(given), None))
+                .expect("the envelope decodes")
+                .message
+                .expect("a message")
+        };
+        let at_the_bound = "m".repeat(ERROR_MESSAGE_MAXIMUM);
+        assert_eq!(message_of(&at_the_bound), at_the_bound);
+        let two_bytes_each = "é".repeat(ERROR_MESSAGE_MAXIMUM);
+        let cut = message_of(&format!("a{two_bytes_each}"));
+        assert_eq!(
+            cut.len(),
+            ERROR_MESSAGE_MAXIMUM - 1,
+            "no half character at the end"
+        );
+        assert!(cut.starts_with("aé"));
+        assert_eq!(message_of("a\0b"), "a\u{FFFD}b");
     }
 
     #[test]
@@ -1538,12 +1198,7 @@ mod tests {
         );
 
         let mut outcomes = HashMap::new();
-        outcomes.insert(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: big_int_stored,
-            },
-        );
+        outcomes.insert(1, output(big_int_stored));
         outcomes.insert(
             2,
             UpstreamStepOutcome::Failed {
@@ -1614,78 +1269,10 @@ mod tests {
     }
 
     #[test]
-    fn custom_codec_bytes_are_copied_opaquely_without_decoding() {
-        let encrypted_static = vec![CODEC_HEADER_CUSTOM, 0x10, 0x20, 0x30];
-        let encrypted_a = vec![CODEC_HEADER_CUSTOM, 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0xFF];
-        let mut outcomes = HashMap::new();
-        outcomes.insert(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: encrypted_a.clone(),
-            },
-        );
-        outcomes.insert(
-            2,
-            UpstreamStepOutcome::Skipped {
-                node_id: "skipped_branch".to_owned(),
-                step_seq: 2,
-            },
-        );
-
-        let bindings = vec![
-            NodeInputBinding::NodeValue {
-                field: "a".to_owned(),
-                source_step_seq: 1,
-            },
-            NodeInputBinding::NodeOutcome {
-                field: "b".to_owned(),
-                source_step_seq: 2,
-            },
-        ];
-
-        let assembled = assemble_step_input(
-            Some(&encrypted_static),
-            &bindings,
-            &outcomes,
-            1_048_576,
-            no_codec_encoding(),
-        )
-        .unwrap();
-        assert!(is_opaque_input_bag(&assembled));
-
-        let bag = decode_opaque_input_bag(&assembled).unwrap();
-        assert_eq!(
-            bag.static_input.as_deref(),
-            Some(encrypted_static.as_slice())
-        );
-        assert_eq!(bag.fields.len(), 2);
-        assert_eq!(bag.fields[0].field, "a");
-        assert_eq!(
-            bag.fields[0].entries,
-            vec![UpstreamStepOutcome::Succeeded {
-                stored_value: encrypted_a
-            }]
-        );
-        assert_eq!(bag.fields[1].field, "b");
-        assert_eq!(
-            bag.fields[1].entries,
-            vec![UpstreamStepOutcome::Skipped {
-                node_id: "skipped_branch".to_owned(),
-                step_seq: 2
-            }]
-        );
-    }
-
-    #[test]
     fn rejects_field_collision_and_non_succeeded_value_binding() {
         let static_in = encode_plain_json_bytes(r#"{"x":1}"#);
         let mut outcomes = HashMap::new();
-        outcomes.insert(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: encode_plain_json_bytes("42"),
-            },
-        );
+        outcomes.insert(1, output(encode_plain_json_bytes("42")));
         let err = assemble_step_input(
             Some(&static_in),
             &[NodeInputBinding::NodeValue {
@@ -1733,9 +1320,7 @@ mod tests {
     }
 
     fn succeeded(text: &str) -> UpstreamStepOutcome {
-        UpstreamStepOutcome::Succeeded {
-            stored_value: encode_plain_json_bytes(text),
-        }
+        output(encode_plain_json_bytes(text))
     }
 
     fn value_binding(field: &str, source_step_seq: i32) -> NodeInputBinding {
@@ -1828,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_outcome_json_and_opaque_bag_carry_ended_at_and_causes() {
+    fn plain_outcome_json_carries_ended_at_and_causes() {
         let t1 = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("t1");
         let t2 = DateTime::from_timestamp_micros(1_700_000_001_654_321).expect("t2");
         let t3 = DateTime::from_timestamp_micros(1_700_000_002_000_000).expect("t3");
@@ -1932,25 +1517,10 @@ mod tests {
             parsed["join_not_met"]["deadline_cause"],
             serde_json::Value::Null
         );
-
-        let mut custom_static = vec![CODEC_HEADER_CUSTOM];
-        custom_static.extend_from_slice(b"ciphertext");
-        let opaque = assemble_step_input(
-            Some(&custom_static),
-            &bindings,
-            &outcomes,
-            1_048_576,
-            no_codec_encoding(),
-        )
-        .unwrap();
-        assert!(is_opaque_input_bag(&opaque));
-        let bag = decode_opaque_input_bag(&opaque).unwrap();
-        assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
-        assert_eq!(bag.fields[1].entries[0], outcomes[&2]);
-        assert_eq!(bag.fields[2].entries[0], outcomes[&3]);
     }
+
     #[test]
-    fn a_released_node_outcome_carries_its_child_run_and_release_time_in_both_forms() {
+    fn a_released_node_outcome_carries_its_child_run_and_release_time() {
         let released_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
         let child_run = Uuid::from_u128(0x5eed);
         let outcomes = HashMap::from([(
@@ -1977,19 +1547,6 @@ mod tests {
             parsed["child"]["released_at"],
             released_at.to_rfc3339_opts(SecondsFormat::Micros, true)
         );
-
-        let mut custom_static = vec![CODEC_HEADER_CUSTOM];
-        custom_static.extend_from_slice(b"ciphertext");
-        let opaque = assemble_step_input(
-            Some(&custom_static),
-            &bindings,
-            &outcomes,
-            1_048_576,
-            no_codec_encoding(),
-        )
-        .unwrap();
-        let bag = decode_opaque_input_bag(&opaque).unwrap();
-        assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
     }
 
     struct RoleFramedCodec;
@@ -2011,12 +1568,7 @@ mod tests {
     #[test]
     fn a_whole_value_binding_plain_value_is_the_node_input_verbatim() {
         let plain = vec![CODEC_HEADER_PLAIN, b'4', b'2'];
-        let outcomes = HashMap::from([(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: plain.clone(),
-            },
-        )]);
+        let outcomes = HashMap::from([(1, output(plain.clone()))]);
         let bindings = [NodeInputBinding::NodeValue {
             field: String::new(),
             source_step_seq: 1,
@@ -2068,12 +1620,7 @@ mod tests {
             None,
         )
         .expect("the upstream result");
-        let outcomes = HashMap::from([(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: upstream.clone(),
-            },
-        )]);
+        let outcomes = HashMap::from([(1, output(upstream.clone()))]);
         let bindings = [NodeInputBinding::NodeValue {
             field: String::new(),
             source_step_seq: 1,
@@ -2085,8 +1632,7 @@ mod tests {
             1_048_576,
             StepInputEncoding {
                 codec: Some(&codec),
-                target_root: root,
-                upstream_role: CodecRole::Output,
+                tree_root: root,
             },
         )
         .expect("the role-framed whole value assembles");
@@ -2116,6 +1662,7 @@ mod tests {
             1,
             UpstreamStepOutcome::Succeeded {
                 stored_value: upstream.clone(),
+                role: CodecRole::SignalPayload,
             },
         )]);
         let bindings = [NodeInputBinding::NodeValue {
@@ -2129,8 +1676,7 @@ mod tests {
             1_048_576,
             StepInputEncoding {
                 codec: Some(&codec),
-                target_root: root,
-                upstream_role: CodecRole::SignalPayload,
+                tree_root: root,
             },
         )
         .expect("the signal-payload whole value assembles");
@@ -2152,12 +1698,7 @@ mod tests {
     fn a_whole_value_binding_refuses_duplicate_object_keys() {
         let mut upstream = vec![CODEC_HEADER_PLAIN];
         upstream.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
-        let outcomes = HashMap::from([(
-            1,
-            UpstreamStepOutcome::Succeeded {
-                stored_value: upstream,
-            },
-        )]);
+        let outcomes = HashMap::from([(1, output(upstream))]);
         let bindings = [NodeInputBinding::NodeValue {
             field: String::new(),
             source_step_seq: 1,
@@ -2174,5 +1715,209 @@ mod tests {
             matches!(&refused, ArgsMergeError::InvalidPlainJson { reason } if reason.contains("repeats the key")),
             "unexpected error: {refused:?}"
         );
+    }
+
+    /// A codec that gives back other bytes than it took, as a codec with
+    /// another key can: they are no JSON.
+    struct OtherKeyCodec;
+
+    impl ValueCodec for OtherKeyCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.to_vec()
+        }
+
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(br#"1,"added":2"#.to_vec())
+        }
+    }
+
+    fn encoded_with(codec: &dyn ValueCodec) -> StepInputEncoding<'_> {
+        StepInputEncoding {
+            codec: Some(codec),
+            tree_root: CodecRoot::workflow_run(Uuid::from_u128(0x44)),
+        }
+    }
+
+    /// `plain` as the codec of `encoding` stores it under `role`.
+    fn stored_under(encoding: StepInputEncoding<'_>, role: CodecRole, plain: &str) -> Vec<u8> {
+        encode_stored_bytes(
+            encoding.codec,
+            plain.as_bytes(),
+            &encoding.context(role),
+            None,
+        )
+        .expect("the codec encodes")
+    }
+
+    /// The plain text of the stored input `stored`, as its readers decode it.
+    fn input_text(encoding: StepInputEncoding<'_>, stored: &[u8]) -> String {
+        let plain =
+            decode_stored_bytes(encoding.codec, stored, &encoding.context(CodecRole::Input))
+                .expect("the input decodes under the input role");
+        String::from_utf8(plain).expect("the input is text")
+    }
+
+    /// Each part of an input has the role of its writer: the static input, an
+    /// output, a signal payload and the data of an error. Each one is decoded
+    /// under that role, its text goes into the input byte for byte, and the
+    /// input is one value of the input role.
+    #[test]
+    fn each_part_of_an_input_is_decoded_under_its_role_and_the_input_is_encoded_once() {
+        let encoding = encoded_with(&RoleFramedCodec);
+        let big = r#"{"big":999999999999999999999999999999999999999}"#;
+        let failed = encode_step_error_envelope(
+            "CARD_DECLINED",
+            None,
+            Some(&stored_under(
+                encoding,
+                CodecRole::ErrorData,
+                r#"{"decline":"05"}"#,
+            )),
+        );
+        let outcomes = HashMap::from([
+            (1, output(stored_under(encoding, CodecRole::Output, big))),
+            (
+                2,
+                UpstreamStepOutcome::Succeeded {
+                    stored_value: stored_under(encoding, CodecRole::SignalPayload, "true"),
+                    role: CodecRole::SignalPayload,
+                },
+            ),
+            (
+                3,
+                UpstreamStepOutcome::Failed {
+                    error_envelope: failed,
+                    ended_at: None,
+                    cancel_cause: None,
+                    deadline_cause: None,
+                },
+            ),
+            // A step with no codec-encoded value, as a sleep has.
+            (4, succeeded("null")),
+        ]);
+        let bindings = [
+            value_binding("value", 1),
+            NodeInputBinding::ValuesOf {
+                field: "values".to_owned(),
+                source_step_seqs: vec![2, 1, 4],
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "outcome".to_owned(),
+                source_step_seq: 3,
+            },
+            NodeInputBinding::JoinOutcomesOf {
+                field: "outcomes".to_owned(),
+                source_step_seqs: vec![2],
+            },
+        ];
+        let static_input = stored_under(encoding, CodecRole::Input, r#"{"note":"kept"}"#);
+
+        let assembled = assemble_step_input(
+            Some(&static_input),
+            &bindings,
+            &outcomes,
+            1_048_576,
+            encoding,
+        )
+        .expect("every part decodes");
+
+        assert_eq!(assembled.first().copied(), Some(CODEC_HEADER_CUSTOM));
+        let error = r#"{"kind":"err","code":"CARD_DECLINED","message":null,"data":{"decline":"05"},"ended_at":null,"cancel_cause":null,"deadline_cause":null}"#;
+        assert_eq!(
+            input_text(encoding, &assembled),
+            format!(
+                r#"{{"note":"kept","value":{big},"values":[true,{big},null],"outcome":{error},"outcomes":[{{"kind":"ok","value":true}}]}}"#
+            )
+        );
+    }
+
+    /// The input of a node with no binding is a value of the input role too:
+    /// its static input, or an empty object. A static input that the codec
+    /// encoded already is that value.
+    #[test]
+    fn an_input_with_no_binding_is_stored_for_the_input_role() {
+        let encoding = encoded_with(&RoleFramedCodec);
+        let assembled = |static_input: Option<&[u8]>| {
+            assemble_step_input(static_input, &[], &HashMap::new(), 1_048_576, encoding)
+                .expect("an input")
+        };
+        let stored = stored_under(encoding, CodecRole::Input, r#"{"n":1}"#);
+        assert_eq!(
+            assembled(None),
+            stored_under(encoding, CodecRole::Input, "{}")
+        );
+        assert_eq!(
+            assembled(Some(&encode_plain_json_bytes(r#"{"n":1}"#))),
+            stored
+        );
+        assert_eq!(assembled(Some(&stored)), stored);
+        for (bytes, header) in [(vec![], None), (vec![0x07, b'1'], Some(0x07))] {
+            let refused = encode_static_input(&bytes, 1_048_576, encoding)
+                .expect_err("bytes that are no stored value");
+            assert_eq!(refused, ArgsMergeError::InvalidCodecHeader { header });
+        }
+    }
+
+    /// A part that does not give one JSON text refuses the input: the codec
+    /// refuses the part, no codec is there to read it, or the codec gives back
+    /// a text that would add a field to the input.
+    #[test]
+    fn a_part_that_gives_no_json_text_refuses_the_input() {
+        let sealed = encoded_with(&RoleFramedCodec);
+        let outcomes = HashMap::from([(
+            1,
+            output(stored_under(sealed, CodecRole::SignalPayload, "1")),
+        )]);
+        let refused = |encoding: StepInputEncoding<'_>| {
+            assemble_step_input(
+                None,
+                &[value_binding("v", 1)],
+                &outcomes,
+                1_048_576,
+                encoding,
+            )
+            .expect_err("the part gives no text")
+        };
+        assert!(matches!(
+            refused(sealed),
+            ArgsMergeError::Codec(ValueCodecError::Erased(erased)) if erased.role == CodecRole::Output
+        ));
+        assert!(matches!(
+            refused(no_codec_encoding()),
+            ArgsMergeError::Codec(ValueCodecError::CodecMissingForEncodedValue { .. })
+        ));
+        assert!(matches!(
+            refused(encoded_with(&OtherKeyCodec)),
+            ArgsMergeError::InvalidPlainJson { .. }
+        ));
+    }
+
+    /// The bound of an input counts its stored bytes: the header and what the
+    /// codec made of the plain text.
+    #[test]
+    fn an_input_above_the_limit_is_too_large_by_its_stored_bytes() {
+        let encoding = encoded_with(&RoleFramedCodec);
+        let outcomes = HashMap::from([(1, succeeded("10"))]);
+        let whole = stored_under(encoding, CodecRole::Input, r#"{"v":10}"#);
+        let static_input = encode_plain_json_bytes(r#"{"v":10}"#);
+        let bound = [value_binding("v", 1)];
+        let inputs: [(Option<&[u8]>, &[NodeInputBinding]); 3] = [
+            (None, &bound),
+            (Some(&static_input), &[]),
+            (Some(&whole), &[]),
+        ];
+        for (static_input, bindings) in inputs {
+            let assembled = |limit: usize| {
+                assemble_step_input(static_input, bindings, &outcomes, limit, encoding)
+            };
+            assert_eq!(assembled(whole.len()), Ok(whole.clone()));
+            assert_eq!(
+                assembled(whole.len() - 1),
+                Err(ArgsMergeError::InputTooLarge {
+                    actual: whole.len(),
+                    limit: whole.len() - 1,
+                })
+            );
+        }
     }
 }

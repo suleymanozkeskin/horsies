@@ -50,7 +50,7 @@ async fn start_a_child_and_wait(fx: &DurableFixture) -> DurableWakeUpReport {
 }
 
 /// The operator cancels `run`, running steps included.
-async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
+pub(super) async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
     let command = WorkflowRunCommand {
         target: crate::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,

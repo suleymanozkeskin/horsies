@@ -510,7 +510,7 @@ pub struct WakeUpEndedFrame {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
     pub claim_generation: i64,
-    /// Database `SeatEndCode` value (`1..=18`, `21`, `24`, `25`).
+    /// Database `SeatEndCode` value (`1..=18`, `21`, `24..=26`).
     pub ended_how: i16,
     pub steps_recorded: i32,
     pub phase_at_end: WakeUpPhase,
@@ -536,7 +536,7 @@ pub struct WakeUpEndNotWrittenFrame {
     pub detail: FailureDetail,
 }
 
-/// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
+/// A workflow wake-up turn did not stop within cancel grace after its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
     pub dispatch: Option<DispatchNumber>,

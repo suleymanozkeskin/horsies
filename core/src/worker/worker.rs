@@ -13,9 +13,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    has_due_unclaimed_attempt, release_attempt, renew_attempt_leases, ClaimAttemptsRequest,
-    ClaimLimit, ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome,
-    WakeUpClaimRouteInput,
+    has_due_unclaimed_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit,
+    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -37,9 +36,9 @@ use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
-    AttemptConfirmation, BeginRoom, ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt,
-    DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies,
-    RegisteredWorkflowVersions,
+    AttemptConfirmation, BeginRoom, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
+    ClaimedAheadAttempt, DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp,
+    RegisteredTaskBodies, RegisteredWorkflowVersions, UnbegunClaim,
 };
 use crate::worker::claim_skips::{LearnedSkips, MissingBodySnapshot};
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
@@ -68,11 +67,12 @@ use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
     RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
+use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
     write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
-    reconcile_worker_claimed_wake_ups, release_wake_up_unhosted, ReconciledWorkerWakeUps,
+    reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
     WakeUpPolicy, WakeUpReleaseOutcome,
 };
 
@@ -100,8 +100,6 @@ pub struct WorkerCoordinatorConfig {
     pub registered_bodies: RegisteredTaskBodies,
     /// Wake-up claim routes served by this worker (empty for task-only workers).
     pub wake_up_routes: Vec<WakeUpClaimRouteInput>,
-    /// Mapping from `workflow_version_id` to its `ISOLATED` wake-up `route_id`.
-    pub wake_up_isolated_routes: HashMap<i32, i32>,
     /// Workflow versions served by this worker.
     pub registered_workflow_versions: RegisteredWorkflowVersions,
     /// The segment step limit of each durable function version, from its
@@ -135,6 +133,10 @@ pub struct WorkerWakeUpClaimTurn {
     /// The claimed fresh-process confirmations, not begun: each begins on a
     /// fresh isolated child once that child is ready.
     pub confirmations: Vec<ClaimedWakeUp>,
+    /// The claimed wake-ups that the turn did not begin because the worker
+    /// stops: each is to release
+    /// ([`WorkerCoordinator::release_unbegun_claim`]).
+    pub unbegun: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     pub worker_live: bool,
@@ -180,13 +182,19 @@ pub struct WorkerClaimTurn {
     /// The attempts claimed beyond the free seats, not begun: each begins
     /// once a seat takes it ([`WorkerCoordinator::begin_claimed_ahead`]).
     pub claimed_ahead: Vec<ClaimedAheadAttempt>,
+    /// The attempts whose begin got no reply and may have committed: the same
+    /// begin is sent again ([`WorkerCoordinator::begin_claimed_ahead`]).
+    pub begin_unanswered: Vec<ClaimedAheadAttempt>,
+    /// The claims that the turn did not begin: each is to release
+    /// ([`crate::worker::executor::slots::OutcomeWriter::release_unreached`]).
+    pub unbegun: Vec<UnbegunClaim>,
     pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
     pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     pub worker_live: bool,
-    pub cut_at_stop: bool,
+    pub end: ClaimPassEnd,
 }
 
 /// One occupant of an exited child: the facts of the exit about it, its
@@ -314,7 +322,9 @@ fn child_exit_error_message(
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => loss.to_owned(),
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => loss.to_owned(),
     }
 }
 
@@ -413,13 +423,15 @@ pub enum WorkerCoordinatorError {
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
+mod unsettled_attempts;
 mod wake_up_ends;
 
-pub use attempt_confirmations::AttemptConfirmationBegin;
+pub use attempt_confirmations::{AttemptConfirmationBegin, ConfirmationBeginError};
 pub use wake_up_ends::KeptWakeUpBegin;
 
 /// Records that errors after committed wake-up claims, begins or end
-/// writes left claimed entries to reconcile at the start of a claim pass.
+/// writes left claimed entries to reconcile at the start of a claim pass,
+/// and which claimed entries a reconcile must not release.
 ///
 /// An error of a held wake-up begin or end write leaves the run still held
 /// by this worker until its settle task forgets it. The flag is set only
@@ -427,6 +439,10 @@ pub use wake_up_ends::KeptWakeUpBegin;
 #[derive(Default)]
 struct WakeUpReconcile {
     pending_after_forget: Mutex<HashSet<Uuid>>,
+    /// The runs whose wake-up a killed child may still run, because its exit
+    /// was not seen. Bounded by the seats of the worker: a run comes here only
+    /// at the stop of its pool, or at a defect of its slot.
+    may_still_run: Mutex<HashSet<Uuid>>,
     needed: AtomicBool,
 }
 
@@ -464,6 +480,25 @@ impl WakeUpReconcile {
     fn take_needed(&self) -> bool {
         self.needed.swap(false, Ordering::AcqRel)
     }
+
+    /// Notes that a killed child may still run the wake-up of `run`.
+    fn note_may_still_run(&self, run: Uuid) {
+        let _new = self
+            .may_still_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run);
+    }
+
+    /// The runs whose entries a reconcile keeps: `held_runs`, and the runs
+    /// whose wake-up may still run.
+    fn kept_runs(&self, held_runs: &HashSet<Uuid>) -> HashSet<Uuid> {
+        let may_still_run = self
+            .may_still_run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held_runs.union(&may_still_run).copied().collect()
+    }
 }
 
 pub struct WorkerCoordinator {
@@ -480,16 +515,18 @@ pub struct WorkerCoordinator {
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
     wake_up_routes: Vec<WakeUpClaimRouteInput>,
-    wake_up_isolated_routes: HashMap<i32, i32>,
     registered_workflow_versions: RegisteredWorkflowVersions,
     segment_limits: HashMap<(String, i16), crate::broker::registries::SegmentStepLimit>,
     wake_up_policy: Option<WakeUpPolicy>,
     claim_limit: ClaimLimit,
     claim_lease: Duration,
     max_claim_renew_age: Duration,
-    /// The claimed attempts that wait for a begin, whose leases the worker
-    /// renews.
+    /// The claims that the worker holds, each from its claim until its end
+    /// or its release, and those that it lost sight of.
     held_claims: HeldClaims,
+    /// `T_dead`: how long after its hold dropped a begun attempt counts as
+    /// lost ([`WorkerCoordinator::end_unsettled_attempts`]).
+    owner_death_span: Duration,
     held_ends: HeldEnds,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
@@ -547,7 +584,6 @@ impl WorkerCoordinator {
             isolated_routes: config.isolated_routes,
             registered_bodies: config.registered_bodies,
             wake_up_routes: config.wake_up_routes,
-            wake_up_isolated_routes: config.wake_up_isolated_routes,
             registered_workflow_versions: config.registered_workflow_versions,
             segment_limits: config.segment_limits,
             wake_up_policy: config.wake_up_policy,
@@ -555,6 +591,7 @@ impl WorkerCoordinator {
             claim_lease: config.claim_lease,
             max_claim_renew_age: config.max_claim_renew_age,
             held_claims: HeldClaims::default(),
+            owner_death_span: config.owner_death_span,
             held_ends: config.held_ends,
             batcher,
             releaser,
@@ -585,6 +622,14 @@ impl WorkerCoordinator {
         self.wake_up_reconcile.run_forgotten(run);
     }
 
+    /// Notes that the end of the wake-up of `run` is not known: a killed
+    /// child may still run it. Its entry stays claimed by this worker, and no
+    /// reconcile releases it: the reaper does, once the worker is declared
+    /// dead.
+    pub(super) fn note_wake_up_may_still_run(&self, run: Uuid) {
+        self.wake_up_reconcile.note_may_still_run(run);
+    }
+
     /// Consumes whether an error left claimed wake-ups to reconcile at the
     /// start of this claim pass.
     pub(crate) fn take_wake_up_claim_reconcile_needed(&self) -> bool {
@@ -610,20 +655,6 @@ impl WorkerCoordinator {
         NoticePump::poke(&self.notice_pump);
     }
 
-    /// Notes the claimed, not begun attempt `task_run_id` of
-    /// `claim_generation`: its lease is renewed until it is released
-    /// ([`WorkerCoordinator::release_held_claim`]).
-    pub fn hold_claim(&self, task_run_id: Uuid, claim_generation: i64) {
-        self.held_claims
-            .hold(task_run_id, claim_generation, StdInstant::now());
-    }
-
-    /// Forgets the held claim `task_run_id`: its begin starts, or its claim
-    /// ended.
-    pub fn release_held_claim(&self, task_run_id: Uuid) {
-        self.held_claims.release(task_run_id);
-    }
-
     /// The interval of the lease renewals of the held claims: a third of
     /// the claim lease, so two renewals can fail before a lease ends.
     pub fn claim_renewal_interval(&self) -> Duration {
@@ -636,10 +667,11 @@ impl WorkerCoordinator {
         self.max_claim_renew_age
     }
 
-    /// Renews the lease of every held claim that is not older than the
-    /// renewal age bound, in one statement. A claim that the statement did
-    /// not renew has ended (its lease passed, or its entry left the
-    /// worker); the begin of that attempt refuses it.
+    /// Renews the lease of every held claim that waits for its begin and is
+    /// not older than the renewal age bound, in one statement. A claim that
+    /// the statement did not renew has ended (its lease passed, or its entry
+    /// left the worker) or began (a begin committed and its reply was lost);
+    /// the next begin of that attempt tells which.
     ///
     /// Errors: [`WorkerCoordinatorError::Broker`] when the statement
     /// failed; no lease changed that the error does not name, and the next
@@ -673,23 +705,15 @@ impl WorkerCoordinator {
     }
 
     /// [`Self::run_claim_turn_of`] over the routes of every execution mode
-    /// that the worker serves, for a caller that holds no attempt across its
-    /// turns: it ends every attempt it claims before its next turn, so the
-    /// claim skips no run.
+    /// that the worker serves.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
         room: NonZeroUsize,
         begin_room: BeginRoom,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
-        self.run_claim_turn_of(
-            stop,
-            ClaimedModes::EveryServedMode,
-            room,
-            begin_room,
-            Vec::new(),
-        )
-        .await
+        self.run_claim_turn_of(stop, ClaimedModes::EveryServedMode, room, begin_room)
+            .await
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
@@ -701,18 +725,20 @@ impl WorkerCoordinator {
     /// claimed attempts only into `begin_room` (the free seats of each
     /// mode); the others stay claimed in `claimed_ahead`. When no route of
     /// the worker is named by `modes`, it claims nothing and returns an empty
-    /// turn. The claim skips `runs_held_by_worker`, the runs whose earlier
-    /// attempt this worker still holds
-    /// ([`ClaimAttemptsRequest::runs_held_by_worker`]).
+    /// turn. The claim skips the runs whose claims this worker holds: each
+    /// attempt of a turn is held while a value of the turn stands for it
+    /// ([`crate::worker::held_claims`]).
     ///
-    /// [`ClaimAttemptsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimAttemptsRequest::runs_held_by_worker
+    /// Errors: the claim failed ([`WorkerCoordinatorError::Broker`]), or the
+    /// fence of a begun attempt does not build
+    /// ([`WorkerCoordinatorError::InvalidFence`]). A failure after the claim
+    /// does not fail the turn ([`ClaimPassEnd::Failed`]).
     pub async fn run_claim_turn_of(
         &self,
         stop: &CancellationToken,
         modes: ClaimedModes<'_>,
         room: NonZeroUsize,
         begin_room: BeginRoom,
-        runs_held_by_worker: Vec<Uuid>,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let routes: Vec<ClaimRouteInput> = self
             .routes
@@ -738,7 +764,7 @@ impl WorkerCoordinator {
             limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
-            runs_held_by_worker,
+            runs_held_by_worker: self.held_claims.runs(),
         };
 
         let pass = run_claim_and_begin_pass(
@@ -749,6 +775,7 @@ impl WorkerCoordinator {
                 registered_bodies: &self.registered_bodies,
                 codec: self.codec.as_deref(),
                 begin_room,
+                held_claims: &self.held_claims,
             },
             NoticeDrain::Pump(&self.notice_pump),
             stop,
@@ -759,13 +786,11 @@ impl WorkerCoordinator {
 
     /// Whether at least one due, unclaimed attempt of the routes that `modes`
     /// names is ready to claim (ignoring currently skipped task names, paused
-    /// queues, parked rows, expired deadlines, and the task runs that
-    /// `runs_held_by_worker` names: the runs whose earlier attempt this worker
-    /// still holds).
+    /// queues, parked rows, expired deadlines, and the task runs whose claims
+    /// this worker holds, which its claim skips).
     pub async fn has_due_unclaimed_attempt(
         &self,
         modes: ClaimedModes<'_>,
-        runs_held_by_worker: &[Uuid],
     ) -> Result<bool, WorkerCoordinatorError> {
         let routes: Vec<ClaimRouteInput> = self
             .routes
@@ -789,22 +814,24 @@ impl WorkerCoordinator {
             self.log,
             &routes,
             skipped.as_slice(),
-            runs_held_by_worker,
+            &self.held_claims.runs(),
         )
         .await?)
     }
 
-    /// Begins the attempts `attempts`, claimed ahead of the free seats,
-    /// now that seats take them, and finishes the pass as a claim turn
-    /// does. The caller released their held claims or keeps them on an
-    /// error.
+    /// Begins the attempts `attempts`, claimed ahead of the free seats or
+    /// left with no reply by an earlier begin, now that seats take them, and
+    /// finishes the pass as a claim turn does. The begin of an attempt that
+    /// began already gives it to dispatch.
     ///
-    /// Errors: the begin failed ([`WorkerCoordinatorError::Broker`]), or an
-    /// end write failed; every attempt stays claimed and not begun, for its
-    /// claim lease.
+    /// Errors: the fence of a begun attempt does not build
+    /// ([`WorkerCoordinatorError::InvalidFence`]). A begin that failed does
+    /// not fail the turn: its attempts are in `begin_unanswered` or in
+    /// `unbegun`.
     pub async fn begin_claimed_ahead(
         &self,
         attempts: &[ClaimedAheadAttempt],
+        stop: &CancellationToken,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
         let pass = begin_claimed_ahead(
             &self.main_pool,
@@ -812,33 +839,10 @@ impl WorkerCoordinator {
             self.worker_id,
             attempts,
             NoticeDrain::Pump(&self.notice_pump),
+            stop,
         )
-        .await?;
+        .await;
         self.settle_pass(pass).await
-    }
-
-    /// Releases the claim of `attempt`, claimed ahead and never begun: the
-    /// entry waits again, due at once, with no attempt used and no attempt
-    /// row.
-    ///
-    /// Errors: the release failed ([`WorkerCoordinatorError::Broker`]); the
-    /// entry stays claimed by this worker until its claim lease expires.
-    pub async fn release_claimed_ahead(
-        &self,
-        attempt: &ClaimedAheadAttempt,
-    ) -> Result<ReleaseAttemptOutcome, WorkerCoordinatorError> {
-        let claimed = &attempt.read.claimed;
-        let released = release_attempt(
-            &self.main_pool,
-            self.log,
-            claimed.task_run_id,
-            self.worker_id,
-            claimed.claim_generation,
-            None,
-            NoticeDrain::Pump(&self.notice_pump),
-        )
-        .await?;
-        Ok(released)
     }
 
     /// Logs and counts one claim that the worker dropped at its begin: the
@@ -882,7 +886,7 @@ impl WorkerCoordinator {
         let mut erased_input_settled = Vec::with_capacity(pass.erased_input_begun.len());
         for attempt in pass.erased_input_begun {
             let item = stored_input_unreadable_item(&attempt, StoredInputUnreadable::Erased)?;
-            let out = write_held_end(&self.batcher, &self.held_ends, item).await;
+            let out = self.write_end_of(&attempt, item).await;
             erased_input_settled.push((attempt.task_run_id, out));
         }
 
@@ -909,13 +913,15 @@ impl WorkerCoordinator {
             ready_to_dispatch,
             confirmations: pass.confirmations,
             claimed_ahead: pass.claimed_ahead,
+            begin_unanswered: pass.begin_unanswered,
+            unbegun: pass.unbegun,
             erased_input_settled,
             stopped_before_launch_settled,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,
             worker_live: pass.worker_live,
-            cut_at_stop: pass.cut_at_stop,
+            end: pass.end,
         })
     }
 
@@ -1140,6 +1146,7 @@ impl WorkerCoordinator {
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
             confirmations: pass.confirmations,
+            unbegun: pass.unbegun,
             released_unserved_version_ids: pass.released_unserved_version_ids,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
             worker_live: pass.worker_live,
@@ -1147,10 +1154,10 @@ impl WorkerCoordinator {
         })
     }
 
-    /// Releases the begun wake-up `wake_up` that no child seat had: back to
-    /// waiting, due at once on its route, with no crash or suspect count
-    /// (`release_wake_up_unhosted`, seat end `WorkerLost`), held and sent by
-    /// the resend rule of the end path.
+    /// Releases the begun wake-up `wake_up` that no child took: back to
+    /// waiting, due at once on its route, with no wake-up record
+    /// ([`release_unreached_wake_up`]), held and sent by the resend rule of
+    /// the end path.
     ///
     /// Errors: the errors of the held wake-up end write; the entry stays
     /// claimed by this worker for the reaper.
@@ -1165,7 +1172,7 @@ impl WorkerCoordinator {
             wake_up.claim_generation,
         );
         self.held_wake_up_end(run, move || {
-            release_wake_up_unhosted(pool, log, run, class, worker_id, generation, None, None)
+            release_unreached_wake_up(pool, log, run, class, worker_id, generation)
         })
         .await
     }
@@ -1174,9 +1181,12 @@ impl WorkerCoordinator {
     /// of a run that `held_runs` does not name (no seat, no wait for a seat
     /// and no keep for a fresh confirmation of this worker holds it) is
     /// released, due again at once; the entries of the held runs stay
-    /// untouched. Runs after a listener reconnect and at the start of a
-    /// claim pass after an error following a committed wake-up claim,
-    /// begin or end write.
+    /// untouched, and so do the entries of the wake-ups that a killed child
+    /// may still run ([`Self::note_wake_up_may_still_run`]). Runs after a
+    /// listener reconnect and at the start of a claim pass after an error
+    /// following a committed wake-up claim, begin or end write. After the last
+    /// release, the steps in the records of the released wake-ups go to the
+    /// metric ([`Self::count_recorded_steps`]).
     ///
     /// Errors: the read or a release failed ([`WorkerCoordinatorError`]);
     /// the entries not yet released stay claimed by this worker.
@@ -1184,9 +1194,13 @@ impl WorkerCoordinator {
         &self,
         held_runs: &HashSet<Uuid>,
     ) -> Result<ReconciledWorkerWakeUps, WorkerCoordinatorError> {
-        reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, held_runs)
-            .await
-            .map_err(WorkerCoordinatorError::from)
+        let kept = self.wake_up_reconcile.kept_runs(held_runs);
+        let reconciled =
+            reconcile_worker_claimed_wake_ups(&self.main_pool, self.log, self.worker_id, &kept)
+                .await
+                .map_err(WorkerCoordinatorError::from)?;
+        self.count_recorded_steps(&reconciled.released).await;
+        Ok(reconciled)
     }
 
     /// Writes the stop of this worker about itself ([`write_own_stop`]): the
@@ -1223,7 +1237,8 @@ impl WorkerCoordinator {
     /// Executes one full recovery & maintenance turn using this worker's
     /// [`ReaperPassMemory`] and [`TaskEndDeadWorkerReleaser`]. Each step of
     /// the turn runs on its own; the report names the steps that failed.
-    /// The turn runs no further step once `stop` is cancelled.
+    /// The turn runs no further step once `stop` is cancelled. The pump of
+    /// the worker sends the notices that the steps owe after the turn.
     pub async fn run_recovery_turn(
         &self,
         now: StdInstant,
@@ -1248,6 +1263,7 @@ impl WorkerCoordinator {
             &self.reaper_options,
         )
         .await;
+        self.poke_owed_notices();
         self.held_ends.telemetry().reaper_pass(&report);
         self.keep_pass_memory(memory_snapshot);
 
@@ -1258,7 +1274,8 @@ impl WorkerCoordinator {
     /// entries only ([`run_death_watch_pass`]), with the pass memory of this
     /// worker. The turn between two full turns that makes a worker death
     /// visible within its death span, not within a multiple of the full
-    /// turn interval. Runs no further step once `stop` is cancelled.
+    /// turn interval. Runs no further step once `stop` is cancelled. The pump
+    /// of the worker sends the notices that the steps owe after the turn.
     pub async fn run_death_watch_turn(
         &self,
         now: StdInstant,
@@ -1282,6 +1299,7 @@ impl WorkerCoordinator {
             &self.reaper_options,
         )
         .await;
+        self.poke_owed_notices();
         self.held_ends.telemetry().reaper_pass(&report);
         self.keep_pass_memory(memory_snapshot);
         report
@@ -1302,12 +1320,12 @@ impl WorkerCoordinator {
     }
 
     /// One bounded relay pass of the held commands of the horsies database
-    /// (at most [`RELAY_BATCH`] answers): the pass that a relay notice or a
-    /// reconnect of the listener wakes. The notices that the applied
-    /// commands owe (the doorbells of their sends and starts) are sent after
-    /// their commits by the pump of the worker. Each failed command is logged
-    /// and stays queued. The recovery turn relays the same commands at its
-    /// interval, which catches a notice lost otherwise.
+    /// (at most [`RELAY_BATCH`] answers): the pass that a relay notice, a
+    /// reconnect of the listener or the safety pass of the relay loop runs.
+    /// The notices that the applied commands owe (the doorbells of their sends
+    /// and starts) are sent after their commits by the pump of the worker.
+    /// Each failed command, and each signal that waits for its start, is
+    /// logged and stays queued. The recovery turn relays the same commands.
     ///
     /// Errors: [`RelayError`] when the pass failed before a command row was
     /// locked; each command answered before it is committed.
@@ -1326,6 +1344,21 @@ impl WorkerCoordinator {
             &report,
         );
         Ok(report)
+    }
+
+    /// Runs one round of the passes that wake the runs `waiting`
+    /// ([`WaitingRunPasses::run_round`]), with the batches of the recovery
+    /// turn.
+    pub(crate) async fn wake_waiting_runs(&self, waiting: WaitingRuns) -> RoundEnd {
+        let passes = WaitingRunPasses {
+            pool: &self.main_pool,
+            log: self.log,
+            notice_pump: &self.notice_pump,
+            telemetry: self.held_ends.telemetry(),
+            arrival_batch: self.reaper_options.arrival_batch,
+            workflow_arrival_batch: self.reaper_options.workflow_arrival_batch,
+        };
+        passes.run_round(waiting).await
     }
 
     /// Relays the outbox of each separate app database until `stop` is
@@ -1389,7 +1422,7 @@ impl WorkerCoordinator {
             None,
             None,
         );
-        Ok(write_held_end(&self.batcher, &self.held_ends, item).await)
+        Ok(self.write_end_of(attempt, item).await)
     }
 
     pub async fn settle_input_not_text(
@@ -1397,7 +1430,36 @@ impl WorkerCoordinator {
         attempt: &PreparedBegunAttempt,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
         let item = stored_input_unreadable_item(attempt, StoredInputUnreadable::NotText)?;
-        self.submit_checked(attempt.task_run_id, item).await
+        self.submit_checked(attempt, item).await
+    }
+
+    /// Holds and sends `item`, the end of `attempt`, which no child runs, by
+    /// the one resend rule of the end path. The claim of the attempt is
+    /// settled when a send got its answer, except the answer that the leaf of
+    /// the run is missing: it wrote nothing, and the entry stays begun.
+    async fn write_end_of(
+        &self,
+        attempt: &PreparedBegunAttempt,
+        item: EndTaskRunItem,
+    ) -> HeldEndWrite {
+        let written = write_held_end(&self.batcher, &self.held_ends, item).await;
+        match &written {
+            HeldEndWrite::Written(answer) | HeldEndWrite::ReplacementWritten(answer) => {
+                match answer {
+                    EndTaskRunItemOutcome::Applied { .. }
+                    | EndTaskRunItemOutcome::AlreadyApplied { .. }
+                    | EndTaskRunItemOutcome::LostClaim { .. }
+                    | EndTaskRunItemOutcome::SourceStateConflict { .. }
+                    | EndTaskRunItemOutcome::TaskAbsent => attempt.hold.settled(),
+                    EndTaskRunItemOutcome::MissingLeaf { .. } => {}
+                }
+            }
+            HeldEndWrite::Refused { .. }
+            | HeldEndWrite::ReachedSelfStop { .. }
+            | HeldEndWrite::BatcherClosed { .. }
+            | HeldEndWrite::StoreAtBound(_) => {}
+        }
+        written
     }
 
     /// Gracefully stops the end path: waits until no attempt end is in
@@ -1430,16 +1492,18 @@ impl WorkerCoordinator {
         }
     }
 
-    /// Hold `item` and send it by the one resend rule of the end path
-    /// ([`write_held_end`]); every outcome but a written one is an error
-    /// with the task run and its cause.
+    /// Writes `item`, the end of `attempt` ([`Self::write_end_of`]); every
+    /// outcome but a written one is an error with the task run and its cause.
     async fn submit_checked(
         &self,
-        task_run_id: Uuid,
+        attempt: &PreparedBegunAttempt,
         item: EndTaskRunItem,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        match write_held_end(&self.batcher, &self.held_ends, item).await {
-            HeldEndWrite::Written(outcome) => Ok(outcome),
+        let task_run_id = attempt.task_run_id;
+        match self.write_end_of(attempt, item).await {
+            HeldEndWrite::Written(outcome) | HeldEndWrite::ReplacementWritten(outcome) => {
+                Ok(outcome)
+            }
             HeldEndWrite::Refused { error, sends, left } => {
                 Err(WorkerCoordinatorError::EndWriteFailed {
                     task_run_id,
@@ -1580,6 +1644,19 @@ mod tests {
         assert!(!reconcile.take_needed(), "the reconcile runs once");
     }
 
+    /// A reconcile keeps the entry of a wake-up that a killed child may still
+    /// run, also when the worker holds its run no more.
+    #[test]
+    fn a_reconcile_keeps_a_wake_up_that_a_killed_child_may_still_run() {
+        let reconcile = WakeUpReconcile::default();
+        let (held, may_still_run) = (Uuid::from_u128(11), Uuid::from_u128(12));
+        reconcile.note_may_still_run(may_still_run);
+        assert_eq!(
+            reconcile.kept_runs(&HashSet::from([held])),
+            HashSet::from([held, may_still_run])
+        );
+    }
+
     /// The settle of a child exit writes one end per verdict, and a verdict
     /// that names no occupant of the exit fails loud with the task run it
     /// names: it is never skipped.
@@ -1663,7 +1740,6 @@ mod tests {
                     ExecutionMode::Isolated,
                 )]),
                 wake_up_routes: Vec::new(),
-                wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 segment_limits: HashMap::new(),
                 wake_up_policy: None,
@@ -2076,9 +2152,6 @@ mod tests {
             .unwrap()
             .get(0);
 
-        let mut wu_isolated = HashMap::new();
-        wu_isolated.insert(vid, isolated_route);
-
         let coord = WorkerCoordinator::new(
             Arc::clone(&main_pool),
             session_pool,
@@ -2107,7 +2180,6 @@ mod tests {
                         execution_mode: ExecutionMode::SharedAsync,
                     },
                 ],
-                wake_up_isolated_routes: wu_isolated,
                 registered_workflow_versions: RegisteredWorkflowVersions::from_ids([(
                     vid,
                     ExecutionMode::SharedAsync,
@@ -2272,9 +2344,112 @@ mod tests {
         assert_eq!(recon2.kept_hosted, 0);
         assert_eq!(recon2.released_unhosted, 1);
 
+        assert_a_wake_up_that_no_child_took_leaves_no_record(&coord, &db, run_ids[0], &stop).await;
+        assert_no_reconcile_releases_a_wake_up_that_may_still_run(&coord, &db, run_ids[0], &stop)
+            .await;
         assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
         main_pool.close();
         db.drop().await;
+    }
+
+    /// Claims and begins the wake-up of `run`, the only due one of the
+    /// shared async seats.
+    async fn begin_the_wake_up_of(
+        coord: &WorkerCoordinator,
+        run: Uuid,
+        stop: &CancellationToken,
+    ) -> PreparedBegunWakeUp {
+        let turn = coord
+            .run_wake_up_claim_turn(&[ExecutionMode::SharedAsync], 1, Vec::new(), stop)
+            .await
+            .expect("the claim turn");
+        let [begun] = turn.ready_to_dispatch.as_slice() else {
+            panic!("one wake-up is begun: {turn:?}");
+        };
+        assert_eq!(begun.workflow_run_id, run);
+        begun.clone()
+    }
+
+    /// The begun wake-up of `run` that no child takes is released with no
+    /// wake-up record, and no entry holds a permit after it.
+    async fn assert_a_wake_up_that_no_child_took_leaves_no_record(
+        coord: &WorkerCoordinator,
+        db: &crate::test_support::TestDatabase,
+        run: Uuid,
+        stop: &CancellationToken,
+    ) {
+        let records = || async {
+            db.client()
+                .query(
+                    "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+                     WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
+                    &[&run],
+                )
+                .await
+                .expect("read the records")
+                .iter()
+                .map(|row| row.get(0))
+                .collect::<Vec<i16>>()
+        };
+        let before = records().await;
+        let unreached = begin_the_wake_up_of(coord, run, stop).await;
+
+        let released = coord
+            .release_unhosted_wake_up(&unreached)
+            .await
+            .expect("the release");
+
+        assert_eq!(released, WakeUpReleaseOutcome::Released);
+        assert_eq!(
+            records().await,
+            before,
+            "a wake-up that no child took leaves no record"
+        );
+        let permits_held: i64 = db
+            .client()
+            .query_one(
+                "SELECT sum(capacity - free) FROM horsies.horsies_queue_permit_stripes",
+                &[],
+            )
+            .await
+            .expect("read the permits")
+            .get(0);
+        assert_eq!(permits_held, 0);
+    }
+
+    /// The begun wake-up of `run` whose killed child was never seen to exit
+    /// stays claimed at a reconcile of its worker, which holds the run no
+    /// more: another worker would run it beside that child.
+    async fn assert_no_reconcile_releases_a_wake_up_that_may_still_run(
+        coord: &WorkerCoordinator,
+        db: &crate::test_support::TestDatabase,
+        run: Uuid,
+        stop: &CancellationToken,
+    ) {
+        let begun = begin_the_wake_up_of(coord, run, stop).await;
+        coord.note_wake_up_may_still_run(run);
+
+        let reconciled = coord
+            .reconcile_claimed_wake_ups(&HashSet::new())
+            .await
+            .expect("the reconcile");
+
+        assert_eq!(
+            (reconciled.kept_hosted, reconciled.released_unhosted),
+            (1, 0),
+            "the entry of a wake-up that may still run is not released"
+        );
+        let claimed_by: Option<i64> = db
+            .client()
+            .query_one(
+                "SELECT claim_generation FROM horsies.horsies_wake_up_queue \
+                 WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the entry")
+            .get(0);
+        assert_eq!(claimed_by, Some(begun.claim_generation));
     }
 
     /// A coordinator on a database that is never reached, whose held ends
@@ -2301,7 +2476,6 @@ mod tests {
                 isolated_routes: HashMap::new(),
                 registered_bodies: RegisteredTaskBodies::default(),
                 wake_up_routes: Vec::new(),
-                wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 segment_limits: HashMap::new(),
                 wake_up_policy: None,
@@ -2425,7 +2599,6 @@ mod tests {
                     ExecutionMode::SharedAsync,
                 )]),
                 wake_up_routes: Vec::new(),
-                wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 segment_limits: HashMap::new(),
                 wake_up_policy: None,

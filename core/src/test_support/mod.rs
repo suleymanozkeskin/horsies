@@ -15,6 +15,7 @@ pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
+pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;
 pub(crate) mod task_send_fixture;
@@ -234,6 +235,22 @@ pub(crate) async fn raised_server_error(
     pool.close().await;
     database.drop().await;
     error
+}
+
+/// Moves the client clock (its deadlines and its timers) `by` ahead, with no
+/// real wait. The clock of the server stays. For a test with a runtime of one
+/// thread.
+pub(crate) async fn pass_time(by: std::time::Duration) {
+    /// Starts the clock again, also when the future that moves it is dropped.
+    struct StandingClock;
+    impl Drop for StandingClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+    tokio::time::pause();
+    let _standing = StandingClock;
+    tokio::time::advance(by).await;
 }
 
 /// Installs the baseline schema into the template of this process: the

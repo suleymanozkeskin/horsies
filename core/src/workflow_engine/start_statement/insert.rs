@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
+use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
@@ -253,10 +254,20 @@ static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array],
 );
 
-/// The result columns of [`OWE_ROUTE_NOTICES`]: the notices that it owed,
-/// and the id of the caller's transaction that owes them (it wrote the runs,
-/// so it has one).
-static OWE_ROUTE_NOTICES_COLUMNS: [CallerColumn; 2] = [
+/// Owes the notice with the channel `$1` and the payload `$2`: a limited run
+/// of a caller's transaction that is due at once, which a worker arrives at
+/// its limit after the commit.
+static OWE_ARRIVAL_NOTICE: TypedStatement = TypedStatement::new(
+    "wf_start_owe_arrival_notice",
+    "SELECT count(horsies.horsies_owe_notice($1, $2))::bigint AS owed, \
+            pg_current_xact_id()::text::bigint AS caller_transaction",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
+/// The result columns of [`OWE_ROUTE_NOTICES`] and [`OWE_ARRIVAL_NOTICE`]: the
+/// notices that the statement owed, and the id of the caller's transaction
+/// that owes them (it wrote the runs, so it has one).
+static OWED_COLUMNS: [CallerColumn; 2] = [
     CallerColumn {
         name: "owed",
         value_type: CallerType::Int8,
@@ -639,11 +650,8 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     vec![
         build(&INSERT_WORKFLOW_RUNS_AND_FEED, NO_COLUMNS, RowShape::NoRows),
         build(&INSERT_WAKE_UP_QUEUE, NO_COLUMNS, RowShape::NoRows),
-        build(
-            &OWE_ROUTE_NOTICES,
-            &OWE_ROUTE_NOTICES_COLUMNS,
-            RowShape::One,
-        ),
+        build(&OWE_ROUTE_NOTICES, &OWED_COLUMNS, RowShape::One),
+        build(&OWE_ARRIVAL_NOTICE, &OWED_COLUMNS, RowShape::One),
     ]
 }
 
@@ -657,6 +665,21 @@ pub(super) fn owe_notices_statement(
     CallerStatement::new(
         &OWE_ROUTE_NOTICES,
         vec![StatementValue::Int4Array(routes.to_vec())],
-        &OWE_ROUTE_NOTICES_COLUMNS,
+        &OWED_COLUMNS,
+    )
+}
+
+/// The statement that owes the notice of a limited run that is due at once:
+/// one row with the count of notices owed.
+///
+/// Errors: [`CallerStatementRefused`] as [`insert_statements`].
+pub(super) fn owe_arrival_statement() -> Result<CallerStatement, CallerStatementRefused> {
+    CallerStatement::new(
+        &OWE_ARRIVAL_NOTICE,
+        vec![
+            StatementValue::Text(WAITING_RUNS_NOTICE_CHANNEL.to_owned()),
+            StatementValue::Text(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned()),
+        ],
+        &OWED_COLUMNS,
     )
 }

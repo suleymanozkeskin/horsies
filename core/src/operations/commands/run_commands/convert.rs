@@ -46,6 +46,14 @@ fn typed_value_refused() -> Failure {
     )
 }
 
+/// The refusal of a command id that names another command.
+fn command_id_reused() -> Failure {
+    Failure::refused(
+        RefusalKind::CommandIdReused,
+        "the command id was used for another command",
+    )
+}
+
 /// The defect of a stored row that does not read back.
 fn row_shape_corrupt() -> Failure {
     defect(
@@ -145,6 +153,7 @@ impl RefusalOf for OnRun<CommandError> {
             CommandError::Refused(refusal) => refusal_failure(refusal, run),
             CommandError::Absent(reason) => absence_failure(reason),
             CommandError::Invalid(_) => typed_value_refused(),
+            CommandError::CommandIdReused { .. } => command_id_reused(),
             CommandError::OutcomeUnknown { source, .. } => source.failure(site),
             CommandError::Broker(broker) => broker.failure(site),
         }
@@ -193,10 +202,7 @@ impl RefusalOf for OnRun<EndRequestError> {
             EndRequestError::Refused(refusal) => end_refusal_failure(refusal, run),
             EndRequestError::Absent(reason) => absence_failure(reason),
             EndRequestError::Invalid(_) => typed_value_refused(),
-            EndRequestError::CommandIdReused { .. } => Failure::refused(
-                RefusalKind::CommandIdReused,
-                "the command id was used for another command",
-            ),
+            EndRequestError::CommandIdReused { .. } => command_id_reused(),
             EndRequestError::ReservedSignalNotRegistered { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
                 "the reserved end request signal is not registered for the workflow",
@@ -299,6 +305,7 @@ pub(crate) fn cancel_outcome(
         CancelTaskRunOutcome::CommandOnOwnRun => {
             Err(Failure::refused(RefusalKind::CommandOnOwnRun, &detail))
         }
+        CancelTaskRunOutcome::CommandIdReused { .. } => Err(command_id_reused()),
         CancelTaskRunOutcome::RequestRecordLostToRetention { .. } => {
             Err(record_lost_to_retention(Some(id), &detail))
         }

@@ -1417,7 +1417,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         other => panic!("expected FireTimeTakenByAnotherRun, got {other:?}"),
     }
 
-    // --- Deferred: IdRangeClosed ---
+    // --- Deferred: the id range of today is not open yet ---
     // Advance clock 5 days without provisioning new leaves, close eligible ranges,
     // then fire -> Deferred at the fire time, with no refused-fire row.
     fx.advance_clock(Duration::from_secs(5 * 86_400)).await;
@@ -1435,7 +1435,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         } => {
             assert!(!has_more_due, "a deferred fire does not spin");
             match slots.as_slice() {
-                [FireSlotOutcome::Deferred { fire_time }] => *fire_time,
+                [FireSlotOutcome::Deferred { fire_time, .. }] => *fire_time,
                 other => panic!("expected one deferred fire, got {other:?}"),
             }
         }
@@ -1864,7 +1864,7 @@ async fn a_scheduler_fire_of_a_task_with_an_input_field_limit_takes_the_key_from
     );
 }
 
-/// A fire whose id range is not open stays due at its fire time with no
+/// A fire whose id range is not open yet stays due at its fire time with no
 /// refused-fire row, and fires that same time once the range opens.
 #[tokio::test]
 async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
@@ -1911,7 +1911,7 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
         panic!("expected a processed fire, got {deferred:?}");
     };
     assert!(!has_more_due, "a deferred fire does not spin");
-    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+    let [FireSlotOutcome::Deferred { fire_time, .. }] = slots.as_slice() else {
         panic!("expected one deferred fire, got {slots:?}");
     };
     assert_eq!(next_fire_at, *fire_time);
@@ -2013,7 +2013,7 @@ async fn a_deferred_fire_is_kept_across_pause_and_resume() {
     let FireScheduleSlotOutcome::Processed { slots, .. } = deferred else {
         panic!("expected a processed fire, got {deferred:?}");
     };
-    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+    let [FireSlotOutcome::Deferred { fire_time, .. }] = slots.as_slice() else {
         panic!("expected one deferred fire, got {slots:?}");
     };
 
@@ -2177,7 +2177,7 @@ async fn a_deferred_fire_whose_pattern_has_no_next_time_fires_and_clears_deferre
     let FireScheduleSlotOutcome::Processed { slots, .. } = deferred else {
         panic!("expected processed, got {deferred:?}");
     };
-    let [FireSlotOutcome::Deferred { fire_time }] = slots.as_slice() else {
+    let [FireSlotOutcome::Deferred { fire_time, .. }] = slots.as_slice() else {
         panic!("expected deferred, got {slots:?}");
     };
     let _covered =

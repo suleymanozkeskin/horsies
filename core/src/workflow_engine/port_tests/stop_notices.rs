@@ -1,0 +1,194 @@
+//! Live PostgreSQL tests of the stop notice: when an ending run or a
+//! `stop_steps` requests the stop of a begun step attempt, the transaction
+//! owes the worker of the attempt one notice that names the attempt and the
+//! cause, as the cancel of one task run does.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+
+use crate::broker::core_rows::StatementLog;
+use crate::broker::registries::WaitTarget;
+use crate::catalog::{AttemptEndedBy, EndingTaskPolicy};
+use crate::worker::cancel_router::CANCEL_CHANNEL;
+use crate::workflow_engine::durable::{
+    run_durable_wake_up, DurableBodyResult, DurableContext, DurableRunOptions, DurableTaskRequest,
+    DurableTurnOutcome,
+};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt,
+};
+
+const GRAPH: &str = "wf.main";
+const DURABLE: &str = "dur.main";
+const STEP: &str = "t.slow";
+
+const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
+    running_steps: EndingTaskPolicy::IncludeRunning,
+};
+
+/// A graph and a durable function of one task step, on a database that keeps a
+/// copy of each stop notice: the notice pump deletes the notices that it sends.
+async fn harness() -> GraphTestHarness {
+    let cfg = HarnessConfig::default().with_workflow(
+        durable_spec(DURABLE).with_step_definitions(vec![WaitTarget::Task(STEP.to_owned())]),
+    );
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder(GRAPH, 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "step",
+                GraphTaskNodeSpec::new(STEP),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.db.client()
+        .batch_execute(&format!(
+            "CREATE TABLE public.owed_stop_notices ( \
+                 seq bigint GENERATED ALWAYS AS IDENTITY, payload text NOT NULL); \
+             CREATE FUNCTION public.keep_the_stop_notice() RETURNS trigger \
+                 LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 INSERT INTO public.owed_stop_notices (payload) VALUES (NEW.payload); \
+                 RETURN NEW; \
+             END $$; \
+             CREATE TRIGGER keep_the_stop_notice AFTER INSERT \
+                 ON horsies.horsies_notice_outbox \
+                 FOR EACH ROW WHEN (NEW.channel = '{CANCEL_CHANNEL}') \
+                 EXECUTE FUNCTION public.keep_the_stop_notice();"
+        ))
+        .await
+        .expect("keep a copy of the stop notices");
+    h
+}
+
+/// The payloads of the stop notices that were owed, in their order.
+async fn stop_notices(h: &GraphTestHarness) -> Vec<String> {
+    h.db.client()
+        .query(
+            "SELECT payload FROM public.owed_stop_notices ORDER BY seq",
+            &[],
+        )
+        .await
+        .expect("read the stop notices")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// The stop notice of the attempt `step`, stopped by `cause`.
+fn notice_of(step: &RunningTestAttempt, cause: AttemptEndedBy) -> String {
+    format!(
+        "{} {} {}",
+        step.claimed.task_run_id,
+        step.claimed.claim_generation,
+        cause.to_db_code()
+    )
+}
+
+async fn begin_the_step(h: &GraphTestHarness) -> RunningTestAttempt {
+    h.claim_and_begin_one_task()
+        .await
+        .expect("the step waits to be claimed")
+}
+
+fn awaits_its_step(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let step = ctx
+            .start_task(DurableTaskRequest::new(STEP, b"1".to_vec()))
+            .await?;
+        ctx.await_step(step)?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+#[tokio::test]
+async fn an_ending_graph_owes_one_stop_notice_for_its_running_step() {
+    let h = harness().await;
+    let run = h.start_graph(GRAPH, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let _drained = h.pump_one_wake_up(None).await.expect("the ending");
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn an_ending_durable_run_owes_one_stop_notice_for_its_running_step() {
+    let h = harness().await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let _started = h.durable_turn_of(DURABLE, awaits_its_step).await;
+    let step = begin_the_step(&h).await;
+    h.command_applies(run, CANCEL).await;
+    let drained = h.durable_turn_of(DURABLE, awaits_its_step).await;
+    assert!(
+        matches!(drained.outcome, DurableTurnOutcome::Ending { .. }),
+        "{:?}",
+        drained.outcome
+    );
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::WorkflowRunEnding)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_stop_steps_owes_one_stop_notice_for_the_running_step_that_it_stops() {
+    let h = harness().await;
+    let _run = h.start_graph(DURABLE, 1, b"{}").await;
+    let begun = h.begin_next_wake_up_of(DURABLE).await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let options = DurableRunOptions::for_test_url(h.db.url());
+    let turn = Box::pin(run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        move |ctx| {
+            Box::pin(async move {
+                let step = ctx
+                    .start_task(DurableTaskRequest::new(STEP, b"1".to_vec()))
+                    .await?;
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
+                ctx.stop_steps(&[step]).await?;
+                Ok(DurableBodyResult::Completed(b"null".to_vec()))
+            })
+        },
+    ));
+    let (report, step) = tokio::join!(turn, async {
+        started_rx.await.expect("the step is started");
+        let step = begin_the_step(&h).await;
+        release_tx.send(()).expect("release the body");
+        step
+    });
+    let report = report.expect("the wake-up");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "the stop waits for the end of the attempt: {:?}",
+        report.outcome
+    );
+
+    let expected = vec![notice_of(&step, AttemptEndedBy::StoppedByWorkflowCode)];
+    assert_eq!(stop_notices(&h).await, expected);
+    h.teardown().await;
+}

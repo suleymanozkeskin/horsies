@@ -43,7 +43,7 @@ fn unserved(plan: ClaimPlan) -> Vec<ExecutionMode> {
 fn service_of(board: &PoolBoard, async_seats: u32, thread_seats: u32) -> PoolService {
     let shared = |class: ExecutionMode, seats: u32| -> Vec<SharedSlotService> {
         board
-            .shared_slots_of(class)
+            .slot_children_of(class)
             .iter()
             .map(|children| SharedSlotService {
                 service: children.phase.service(),

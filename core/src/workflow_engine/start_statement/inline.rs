@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use super::engine::form_of;
-use super::insert::{insert_statements, owe_notices_statement, started_of};
+use super::insert::{insert_statements, owe_arrival_statement, owe_notices_statement, started_of};
 use super::resolve::{
     closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
     resolve_timings, stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta,
@@ -35,7 +35,7 @@ use super::{
     RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
     StatementValue,
@@ -145,7 +145,8 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         .filter(|row| row.state == 1)
         .map(|row| resolved[row.item_index].route_id)
         .collect();
-    let owed = write_rows(run, items, &resolved, &rows, lineage, &routes).await?;
+    let arrival = RunsToArrive::by(db_now, rows.iter().filter_map(|row| row.arrives_at));
+    let owed = write_rows(run, items, &resolved, &rows, lineage, (&routes, arrival)).await?;
     let mut started = started_of(&resolved, &rows, items);
     Ok(CallerCommit::new(
         AppliedStartBatch {
@@ -339,25 +340,29 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
         .collect()
 }
 
-/// Writes the run, its feed event and its wake-up entry, then owes the
-/// notices of `routes`, and gives what the caller's transaction owes at its
-/// commit: nothing for no route, else its notices under its id.
+/// Writes the run, its feed event and its wake-up entry, then owes the notice
+/// of the run: the doorbell of its route, or the arrival of a limited run
+/// that is due at once. Gives what the caller's transaction owes at its
+/// commit: nothing for a limited run that is due later, else the notice under
+/// the id of the transaction.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],
     resolved: &[ResolvedWorkflowItem],
     rows: &[PreparedInsertRow],
     lineage: StartLineage,
-    routes: &[i32],
+    (routes, arrival): (&[i32], RunsToArrive),
 ) -> Result<OwedAtCommit, InlineStartError> {
     let statements =
         insert_statements(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
     run.execute(&statements.runs).await?;
     run.execute(&statements.wake_ups).await?;
-    if routes.is_empty() {
-        return Ok(OwedAtCommit::Nothing);
+    let owe = match (routes.is_empty(), arrival) {
+        (false, _) => owe_notices_statement(routes),
+        (true, RunsToArrive::DueAtOnce) => owe_arrival_statement(),
+        (true, RunsToArrive::NoneDue) => return Ok(OwedAtCommit::Nothing),
     }
-    let owe = owe_notices_statement(routes).map_err(CallerTxError::from)?;
+    .map_err(CallerTxError::from)?;
     let row = run.one(&owe).await?;
     let transaction: i64 = read(&row, &owe, "caller_transaction")?;
     Ok(OwedAtCommit::Notices(CallerTransactionId::from_i64(

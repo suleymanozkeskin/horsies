@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use crate::broker::class_coverage::{
-    class_coverage, live_worker_from_seats, refused, ClassReadRefused, ExecutionClassCoverage,
+    class_coverage, refused, ClassReadRefused, ExecutionClassBudgets, ExecutionClassCoverage,
     LiveWorker,
 };
 use crate::broker::core_rows::{column, one_row, query_on, ReadUnit, RowDecodeError, StatementLog};
@@ -40,7 +40,9 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              s.seats_shared_async, \
              s.seats_shared_thread, \
              s.seats_down, \
-             s.queue_ids \
+             s.queue_ids, \
+             s.child_modes, \
+             s.child_states \
          FROM horsies.horsies_worker_states s \
          JOIN horsies.horsies_workers w \
            ON w.worker_id = s.worker_id \
@@ -58,6 +60,12 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              r.seats_shared_async, \
              r.seats_shared_thread, \
              r.seats_down, \
+             coalesce( \
+                 (SELECT array_agg(DISTINCT c.mode) \
+                  FROM unnest(r.child_modes, r.child_states) AS c(mode, state) \
+                  WHERE c.state = 1), \
+                 '{}'::smallint[] \
+             ) AS serving_modes, \
              coalesce( \
                  (SELECT array_agg(q.name ORDER BY q.name) \
                   FROM horsies.horsies_queues q \
@@ -90,7 +98,8 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              'seats_isolated', l.seats_isolated, \
              'seats_shared_async', l.seats_shared_async, \
              'seats_shared_thread', l.seats_shared_thread, \
-             'seats_down', l.seats_down \
+             'seats_down', l.seats_down, \
+             'serving_modes', to_jsonb(l.serving_modes) \
          )), '[]'::jsonb)::text FROM live l) AS live, \
          (SELECT coalesce(jsonb_agg(jsonb_build_object( \
              'queue_name', s.queue_name, \
@@ -112,6 +121,8 @@ struct StoredLiveWorker {
     seats_shared_async: i32,
     seats_shared_thread: i32,
     seats_down: i32,
+    /// The execution modes of the child processes that serve.
+    serving_modes: Vec<i16>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -169,15 +180,23 @@ fn build_live_workers(stored: Vec<StoredLiveWorker>) -> Result<Vec<LiveWorker>, 
                 row.worker_id, row.seats_down
             ))
         })?;
-        out.push(live_worker_from_seats(
-            row.worker_id.to_string(),
-            row.snapshot_at,
-            row.queues,
-            isolated,
-            shared_async,
-            shared_thread,
-            down,
-        ));
+        let serving = row
+            .serving_modes
+            .into_iter()
+            .map(execution_from_mode)
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push(LiveWorker {
+            worker_id: row.worker_id.to_string(),
+            snapshot_at: row.snapshot_at,
+            queues: row.queues.into_iter().collect(),
+            budgets: ExecutionClassBudgets::from_seat_counts(
+                isolated,
+                shared_async,
+                shared_thread,
+                down,
+                &serving,
+            ),
+        });
     }
     Ok(out)
 }

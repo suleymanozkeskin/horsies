@@ -174,9 +174,13 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array, ParameterType::Int2Array],
 );
 
+/// Inserts the key rows of the keyed items. A key that has a row already is
+/// not inserted, and its row is locked by this statement (`DO UPDATE` with a
+/// condition that is false writes nothing and locks): no other session can
+/// move or delete it before [`LOCK_CONFLICTING_KEYS`] reads it.
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_insert_idempotency_keys",
-    "INSERT INTO horsies.horsies_idempotency_keys ( \
+    "INSERT INTO horsies.horsies_idempotency_keys AS k ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -192,8 +196,8 @@ static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
           AS u(key_digest, subject_id, request_digest, keep_micros) \
      ORDER BY u.key_digest \
-     ON CONFLICT (key_digest) DO NOTHING \
-     RETURNING key_digest",
+     ON CONFLICT (key_digest) DO UPDATE SET key_digest = k.key_digest WHERE false \
+     RETURNING k.key_digest",
     &[
         ParameterType::UuidArray,
         ParameterType::UuidArray,
@@ -856,6 +860,7 @@ pub(crate) mod inline;
 mod insert;
 mod resolve;
 
+pub(crate) use engine::{apply_locked_start_items_on_tx, lock_start_items_on_tx, LockedStarts};
 #[cfg(test)]
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 pub(crate) use resolve::check_start_items;

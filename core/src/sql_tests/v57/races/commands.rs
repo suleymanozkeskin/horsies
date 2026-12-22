@@ -291,19 +291,22 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
     (entry.workflow_run_id, entry.claim_generation)
 }
 
-fn begin_request(h: &GraphTestHarness, claimed: (Uuid, i64), served: i16) -> BeginWakeUpRequest {
+/// The begin of `claimed` on a worker that serves the versions `served`.
+fn begin_request(h: &GraphTestHarness, claimed: (Uuid, i64), served: &[i16]) -> BeginWakeUpRequest {
     BeginWakeUpRequest {
         workflow_run_id: claimed.0,
         retention_class_id: h.workflow_class_id,
         worker_id: h.ids.worker_id,
         claim_generation: claimed.1,
-        served_version_ids: Some(vec![version_id(h, served)]),
+        served_version_ids: Some(served.iter().map(|one| version_id(h, *one)).collect()),
         crash_limit: None,
     }
 }
 
-#[tokio::test]
-async fn a_begin_that_waits_for_a_version_move_releases_the_wake_up_to_the_new_versions_route() {
+/// A worker of the versions `served` claims a run of version 2 on the route of
+/// version 2, and its begin waits for a move of the run to version 3: the begin
+/// releases the wake-up to the route of version 3.
+async fn begin_behind_a_version_move(served: &[i16]) {
     let h = fixture().await;
     let run = h.start_graph(MOVED, 2, b"{}").await;
     let observer = h.db.connect().await;
@@ -330,20 +333,18 @@ async fn a_begin_that_waits_for_a_version_move_releases_the_wake_up_to_the_new_v
         matches!(recorded, CommandOutcome::Written(_)),
         "got {recorded:?}"
     );
-    let served_2 = begin_request(&h, claimed, 2);
-    let (begun, ()) = tokio::join!(
-        begin_wake_up(&h.pool, StatementLog::Off, &served_2),
-        async {
-            let _begin_waits = wait_until_blocked_by(&observer, mover, LockWait::AnyLock).await;
-            tx.commit(deadline).await.expect("commit the move");
-        }
-    );
+    let begin = begin_request(&h, claimed, served);
+    let (begun, ()) = tokio::join!(begin_wake_up(&h.pool, StatementLog::Off, &begin), async {
+        let _begin_waits = wait_until_blocked_by(&observer, mover, LockWait::AnyLock).await;
+        tx.commit(deadline).await.expect("commit the move");
+    });
     assert!(
         matches!(begun, Ok(BeginWakeUpOutcome::ReleasedToVersionRoute { target_version_id }) if target_version_id == version_id(&h, 3)),
-        "a worker of version 2 only runs no code of the run: {begun:?}"
+        "a claim on the route of version 2 runs no code for the move to version 3: {begun:?}"
     );
     let reclaimed = claim_on_version(&h, 3).await;
-    let begun = begin_wake_up(&h.pool, StatementLog::Off, &begin_request(&h, reclaimed, 3))
+    let begin = begin_request(&h, reclaimed, &[3]);
+    let begun = begin_wake_up(&h.pool, StatementLog::Off, &begin)
         .await
         .expect("the begin on version 3");
     assert!(
@@ -351,6 +352,18 @@ async fn a_begin_that_waits_for_a_version_move_releases_the_wake_up_to_the_new_v
         "a worker of version 3 begins it: {begun:?}"
     );
     h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_begin_that_waits_for_a_version_move_releases_the_wake_up_to_the_new_versions_route() {
+    begin_behind_a_version_move(&[2]).await;
+}
+
+/// The claimed route names the code that a wake-up runs. The begin of a worker
+/// that also serves the new version does not replay the move with the old code.
+#[tokio::test]
+async fn a_worker_of_both_versions_whose_begin_waits_for_a_version_move_releases_the_wake_up_too() {
+    begin_behind_a_version_move(&[2, 3]).await;
 }
 
 /// The code of the moved run in its running wake-up: the hand-off, two
@@ -368,7 +381,8 @@ async fn records_twice(
 /// Claims and begins the one due wake-up of a run of version 2.
 async fn begun_on_version_2(h: &GraphTestHarness) -> BegunWakeUp {
     let claimed = claim_on_version(h, 2).await;
-    match begin_wake_up(&h.pool, StatementLog::Off, &begin_request(h, claimed, 2))
+    let begin = begin_request(h, claimed, &[2]);
+    match begin_wake_up(&h.pool, StatementLog::Off, &begin)
         .await
         .expect("the begin")
     {

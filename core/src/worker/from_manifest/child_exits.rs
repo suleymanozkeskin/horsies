@@ -69,18 +69,16 @@ impl DispatchedAttempts {
         }
     }
 
-    /// Forgets the attempt of `task_run_id`: its end was written.
-    pub(super) fn forget(&self, task_run_id: Uuid) {
-        let _forgotten = self.lock().remove(&task_run_id);
-    }
-
-    /// The task runs whose attempt the worker keeps now: the runs that its
-    /// task claim skips ([`ClaimAttemptsRequest::runs_held_by_worker`]).
-    /// Bounded by the attempts in flight.
+    /// Forgets the attempt of `task_run_id`, whose end settled as
+    /// `settlement`: the worker holds its claim no more
+    /// ([`HeldClaim::settled_as`]).
     ///
-    /// [`ClaimAttemptsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimAttemptsRequest::runs_held_by_worker
-    pub(super) fn held_runs(&self) -> Vec<Uuid> {
-        self.lock().keys().copied().collect()
+    /// [`HeldClaim::settled_as`]: crate::worker::held_claims::HeldClaim::settled_as
+    pub(super) fn forget(&self, task_run_id: Uuid, settlement: Settlement) {
+        let forgotten = self.lock().remove(&task_run_id);
+        if let Some(dispatched) = forgotten {
+            dispatched.attempt.hold.settled_as(settlement);
+        }
     }
 
     /// Whether the worker keeps the attempt of `task_run_id` now.

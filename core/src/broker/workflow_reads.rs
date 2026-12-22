@@ -373,6 +373,9 @@ pub struct WorkflowRunFailureRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDetail {
     pub run: WorkflowRunRecord,
+    /// The state changes of the run up to this read, from the row that gave
+    /// the state of `run`: the version of that state.
+    pub state_change_seq: i32,
     pub live_wake_up: Option<LiveWakeUpFacts>,
     /// Decoded output payload for completed runs (or raw codec-framed error
     /// payload when no structured error envelope is stored). Always `None` on
@@ -485,7 +488,8 @@ impl WorkflowStepKind {
     }
 
     /// What the envelope of the outcome row of a succeeded step of this kind
-    /// holds.
+    /// holds, with the codec role under which the writer of this kind encodes
+    /// a stored value.
     pub const fn succeeded_envelope(self) -> SucceededEnvelope {
         match self {
             Self::QueuedTask
@@ -493,12 +497,12 @@ impl WorkflowStepKind {
             | Self::DatabaseTask
             | Self::ChildWorkflow
             | Self::Sleep
-            | Self::SignalWait
-            | Self::PublishedValue
-            | Self::RecordedValue
-            | Self::SignalReply
             | Self::StopSteps
-            | Self::Join => SucceededEnvelope::StoredValue,
+            | Self::Join => SucceededEnvelope::StoredValue(CodecRole::Output),
+            Self::SignalWait => SucceededEnvelope::StoredValue(CodecRole::SignalPayload),
+            Self::PublishedValue => SucceededEnvelope::StoredValue(CodecRole::PublishedValue),
+            Self::RecordedValue => SucceededEnvelope::StoredValue(CodecRole::RecordedValue),
+            Self::SignalReply => SucceededEnvelope::StoredValue(CodecRole::Reply),
             Self::RecordedCommand
             | Self::RecordedRead
             | Self::SignalOrStart
@@ -515,8 +519,8 @@ impl WorkflowStepKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SucceededEnvelope {
     /// A stored value: a codec header byte, then the value. The step reads it
-    /// through the value codec.
-    StoredValue,
+    /// through the value codec under this role.
+    StoredValue(CodecRole),
     /// The answer of a recorded call or a recorded wait: a form that the
     /// journal of the run defines (a JSON record, an `HJR1` or an `HWA2`
     /// frame). It carries no codec header, so the step read does not decode it
@@ -1061,6 +1065,8 @@ pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
 /// A run as one transaction read it, with its stored outcome not decoded yet.
 pub(crate) struct RunInSnapshot {
     run: WorkflowRunRecord,
+    /// The state changes of the run up to this read, from the row of `run`.
+    state_change_seq: i32,
     location: WorkflowRunLocation,
     live_wake_up: Option<LiveWakeUpFacts>,
     raw_outcome: Option<Vec<u8>>,
@@ -1157,7 +1163,8 @@ pub(crate) async fn look_up_run_in(
     };
 
     let live_wake_up = live_row.map(|(_, facts)| facts);
-    let (mut run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref(), codec)?;
+    let (mut run, raw_outcome, state_change_seq) =
+        decode_workflow_run_row(&run_row, live_wake_up.as_ref(), codec)?;
     let location = WorkflowRunLocation {
         workflow_run_id,
         retention_class_id: matched_class,
@@ -1166,6 +1173,7 @@ pub(crate) async fn look_up_run_in(
     run.end_requested_at = extras.end_requested_at;
     Ok(RunLookup::Found(Box::new(RunInSnapshot {
         run,
+        state_change_seq,
         location,
         live_wake_up,
         raw_outcome,
@@ -1243,6 +1251,7 @@ impl RunInSnapshot {
         };
         Ok(WorkflowRunDetail {
             run,
+            state_change_seq: self.state_change_seq,
             live_wake_up: self.live_wake_up,
             result_or_error,
             failure,
@@ -3012,11 +3021,9 @@ fn decode_workflow_step_row(
                     })
                 })?;
                 match kind.succeeded_envelope() {
-                    SucceededEnvelope::StoredValue => {
-                        let ctx = CodecContext::new(
-                            CodecRole::Output,
-                            CodecRoot::workflow_run(root_workflow_run_id),
-                        );
+                    SucceededEnvelope::StoredValue(role) => {
+                        let ctx =
+                            CodecContext::new(role, CodecRoot::workflow_run(root_workflow_run_id));
                         let value = decode_value_with_erasure(codec, &raw, &ctx)?;
                         Some(WorkflowStepOutcomeRead::Succeeded { value })
                     }
@@ -3649,12 +3656,15 @@ fn decode_fired_by(row: &Row) -> Result<Option<ScheduleFiredBy>, WorkflowReadErr
     .transpose()
 }
 
+/// The record of a run row with its key text decoded, its stored outcome and
+/// its `state_change_seq`.
 fn decode_workflow_run_row(
     row: &Row,
     live_wake_up: Option<&LiveWakeUpFacts>,
     codec: Option<&dyn ValueCodec>,
-) -> Result<(WorkflowRunRecord, Option<Vec<u8>>), WorkflowReadError> {
-    let (mut record, raw_key, raw_outcome, _) = decode_workflow_run_row_raw(row, live_wake_up)?;
+) -> Result<(WorkflowRunRecord, Option<Vec<u8>>, i32), WorkflowReadError> {
+    let (mut record, raw_key, raw_outcome, state_change_seq) =
+        decode_workflow_run_row_raw(row, live_wake_up)?;
     record.idempotency_key = match raw_key {
         Some(bytes) => Some(decode_workflow_key_bytes(
             &bytes,
@@ -3663,7 +3673,7 @@ fn decode_workflow_run_row(
         )?),
         None => None,
     };
-    Ok((record, raw_outcome))
+    Ok((record, raw_outcome, state_change_seq))
 }
 
 fn decode_workflow_key_bytes(

@@ -52,7 +52,7 @@ struct MockControl {
 }
 
 impl HeldChildControl for MockControl {
-    fn update_seat_lease(&self, _lease: Option<Duration>) {
+    fn update_seat_lease(&self, _lease: SeatLease) {
         self.leases_seen.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -60,6 +60,54 @@ impl HeldChildControl for MockControl {
         self.killed.store(true, Ordering::Relaxed);
         true
     }
+}
+
+/// The lease of a frame is the time that the lease of the last beat has left
+/// when the frame is sent, cut to whole microseconds; a lease that ended has
+/// none left, and a registry with no lease gives none.
+#[test]
+fn a_seat_lease_gives_a_frame_the_time_that_it_has_left() {
+    let at = Instant::now();
+    let lease = SeatLease::Given {
+        at,
+        left: Duration::from_secs(30),
+    };
+    let left_after = |passed: Duration| lease.run_lease_at(at + passed).remaining();
+    assert_eq!(left_after(Duration::ZERO), Some(Duration::from_secs(30)));
+    assert_eq!(
+        left_after(Duration::from_nanos(5_000_001_500)),
+        Some(Duration::from_micros(24_999_998))
+    );
+    assert_eq!(left_after(Duration::from_secs(31)), Some(Duration::ZERO));
+    assert_eq!(SeatLease::NotGiven.run_lease_at(at), RunLease::NotEnforced);
+}
+
+/// The frame of a run and of a wake-up that is sent some time after the last
+/// beat carries the time that is left, so the child never holds a lease that
+/// reaches past the self-stop window of its worker.
+#[test]
+fn a_frame_sent_after_the_last_beat_carries_the_time_that_its_lease_has_left() {
+    let window = Duration::from_secs(30);
+    let since_the_beat = Duration::from_millis(50);
+    let held = HeldOccupants::default();
+    held.give_lease(Some(window));
+
+    std::thread::sleep(since_the_beat);
+    let run = held.attempts.current_run_lease();
+    let wake_up = held.wake_ups.current_run_lease();
+
+    for (kind, lease) in [("run", run), ("wake-up", wake_up)] {
+        let left = lease.remaining().expect("a beat gave the lease");
+        assert!(
+            left <= window - since_the_beat,
+            "the {kind} frame carries the lease of the beat: {left:?}"
+        );
+    }
+    held.give_lease(None);
+    assert_eq!(
+        held.attempts.current_run_lease().remaining(),
+        Some(Duration::ZERO)
+    );
 }
 
 #[tokio::test]
@@ -198,7 +246,7 @@ fn live_wake_ups_routes_signals_forwards_leases_and_tracks_held_keys() {
         killed: AtomicBool,
     }
     impl HeldChildControl for MockControl {
-        fn update_seat_lease(&self, _lease: Option<Duration>) {
+        fn update_seat_lease(&self, _lease: SeatLease) {
             self.lease_updates.fetch_add(1, Ordering::SeqCst);
         }
         fn kill_for_self_stop(&self) -> bool {

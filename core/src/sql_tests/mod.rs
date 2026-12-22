@@ -18,6 +18,7 @@ mod installation_sql;
 mod notices_after_the_commit;
 mod rerun_in_sql;
 mod retry_count_rule;
+mod seat_end_checks;
 mod send_in_sql;
 mod terminalization_functions;
 mod v57;

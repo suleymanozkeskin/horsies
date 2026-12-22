@@ -3,12 +3,14 @@
 //!
 //! Operating invariants (`wait_task_run_published` also subscribes to `run_change`, which
 //! every publish owes):
-//! - Accepts any positive timeout duration (`> Duration::ZERO`) or unlimited
+//! - Accepts any timeout duration, zero included (one read), or unlimited
 //!   wait (`None` / [`crate::WaitLimit::NoLimit`]) via [`WaitLimit::parse`].
 //! - Subscribes to `TASK_DONE_CHANNEL` (`"task_done"`) filtered to the target
 //!   `task_run_id` payload on the shared [`ProcessListener`] (one deduplicated
 //!   `LISTEN` per process) and falls back cleanly to bounded internal repoll
-//!   slices when no listener session URL is configured or the listener stops.
+//!   slices when no listener session URL is configured, while the `LISTEN`
+//!   hangs, or when the listener stops ([`crate::broker::wait_wakes`]).
+//! - The last read of a wait begins at its limit.
 //! - Holds **zero pooled database connections** across awaits: pooled
 //!   connections are checked out only for momentary point probes via
 //!   [`crate::broker::history_reads::read_task_run_end`] and returned
@@ -25,18 +27,17 @@ use crate::broker::history_reads::{
     read_task_run_published_value, CheckedEndRead, ExpectedTaskName, TaskReadError,
 };
 use crate::broker::output_chunks::{OutputChunkRow, ReadOutputChunksRequest};
-use crate::broker::process_listener::{
-    fixed_channel, ProcessListener, RUN_CHANGE_CHANNEL, TASK_DONE_CHANNEL,
-};
+use crate::broker::process_listener::{ProcessListener, RUN_CHANGE_CHANNEL, TASK_DONE_CHANNEL};
 use crate::broker::published_values::TaskPublishedValue;
 use crate::broker::wait_limit::WaitLimit;
+use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::catalog::TaskRunStateCode;
 use crate::core::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
     TaskRunEndRecord,
 };
 use crate::core::value_codec::{CodecRoot, ValueCodec};
-use crate::db::{CorePool, PayloadFilter, WakeEvent, WakeSubscription};
+use crate::db::CorePool;
 
 /// Default bounded internal repoll slice while awaiting a listener wake.
 pub const DEFAULT_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_secs(1);
@@ -47,8 +48,8 @@ pub const MIN_TASK_WAIT_REPOLL_SLICE: Duration = Duration::from_millis(10);
 /// Options governing [`wait_task_run_end`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskWaitOptions {
-    /// Maximum wait duration (`None` = no timeout; `Some(Duration::ZERO)` is
-    /// refused before any database probe).
+    /// Maximum wait duration (`None` = no timeout; `Some(Duration::ZERO)` reads
+    /// once).
     pub timeout: Option<Duration>,
     /// Optional known `retention_class_id` for O(1) single-leaf point probes.
     pub known_retention_class_id: Option<i16>,
@@ -251,83 +252,37 @@ pub async fn wait_task_run_end(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout);
-    let start = Instant::now();
-    let deadline = checked_limit.deadline_from(start);
+    let pace = pace_of(options);
     let mut run = OpenRun {
         known_class: options.known_retention_class_id,
         last_state: TaskRunStateCode::Waiting,
     };
-    let timed_out = |run: &OpenRun| TaskWaitOutcome::TimedOut {
-        task_run_id,
-        last_state: run.last_state,
-    };
-
-    // 1. Initial momentary point probe (checks out and drops pooled conn).
-    let first = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
-    if let Some(outcome) = run.after(first) {
-        return Ok(outcome);
-    }
-    if deadline.is_some_and(|dl| Instant::now() >= dl) {
-        return Ok(timed_out(&run));
-    }
-
-    // 2. Subscribe on shared ProcessListener (bounded by remaining wait deadline).
-    let mut wake_sub =
-        match subscribe_within(listener, TASK_DONE_CHANNEL, task_run_id, deadline).await {
-            SubscribeWithin::Subscribed(sub) => sub,
-            SubscribeWithin::LimitPassed => return Ok(timed_out(&run)),
-        };
-
-    // 3. Re-probe once immediately after LISTEN is established to close the
-    //    probe-then-subscribe race window (still zero held pooled connection).
-    if wake_sub.is_some() {
-        let again = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
-        if let Some(outcome) = run.after(again) {
-            return Ok(outcome);
-        }
-    }
-
-    // 4. Bounded internal slice wait loop: zero pooled DB connection held across .await.
-    let slice = options.effective_repoll_slice();
+    let mut rereads = Rereads::of_run(listener, task_run_id, &[TASK_DONE_CHANNEL], pace);
+    // Each read checks a connection out and returns it before the next wait.
     loop {
-        let wait_for = match deadline {
-            Some(dl) => {
-                let now = Instant::now();
-                if now >= dl {
-                    return Ok(timed_out(&run));
-                }
-                dl.saturating_duration_since(now).min(slice)
-            }
-            None => slice,
-        };
-        wake_sub = wait_one_slice(wake_sub, wait_for).await;
         let probe = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
         if let Some(outcome) = run.after(probe) {
             return Ok(outcome);
         }
-        if deadline.is_some_and(|dl| Instant::now() >= dl) {
-            return Ok(timed_out(&run));
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => {
+                return Ok(TaskWaitOutcome::TimedOut {
+                    task_run_id,
+                    last_state: run.last_state,
+                })
+            }
         }
     }
 }
 
-/// Waits one slice, or less when a wake of the subscription comes first.
-/// A stopped subscription is dropped: the wait goes on by slices.
-async fn wait_one_slice(
-    subscription: Option<WakeSubscription>,
-    wait_for: Duration,
-) -> Option<WakeSubscription> {
-    let Some(sub) = subscription else {
-        tokio::time::sleep(wait_for).await;
-        return None;
-    };
-    tokio::select! {
-        event = sub.recv() => match event {
-            WakeEvent::Notified | WakeEvent::Gap => Some(sub),
-            WakeEvent::Stopped => None,
-        },
-        () = tokio::time::sleep(wait_for) => Some(sub),
+/// The times of a wait with `options` whose first read begins now.
+fn pace_of(options: &TaskWaitOptions) -> WaitPace {
+    let first_read_at = Instant::now();
+    WaitPace {
+        first_read_at,
+        deadline: WaitLimit::parse(options.timeout).deadline_from(first_read_at),
+        slice: options.effective_repoll_slice(),
     }
 }
 
@@ -375,67 +330,6 @@ pub enum TaskOutputWaitOutcome {
         task_run_id: Uuid,
         reason: TaskAbsenceReason,
     },
-}
-
-/// What a subscription within a wait's limit gave.
-enum SubscribeWithin {
-    /// The subscription, or `None` when no listener was given or it refused (the wait repolls).
-    Subscribed(Option<WakeSubscription>),
-    /// The limit passed during the subscription.
-    LimitPassed,
-}
-
-/// Subscribes to `channel` filtered to one run id, within the wait's deadline.
-async fn subscribe_within(
-    listener: Option<&ProcessListener>,
-    channel_name: &str,
-    run_id: Uuid,
-    deadline: Option<Instant>,
-) -> SubscribeWithin {
-    let Some(proc_listener) = listener else {
-        return SubscribeWithin::Subscribed(None);
-    };
-    let channel = fixed_channel(channel_name);
-    let filter = PayloadFilter::Payload(run_id.to_string());
-    let subscribe = proc_listener.subscribe_wake(channel, filter);
-    let subscribed = match deadline {
-        None => subscribe.await,
-        Some(at) => match tokio::time::timeout_at(at, subscribe).await {
-            Ok(subscribed) => subscribed,
-            Err(_elapsed) => return SubscribeWithin::LimitPassed,
-        },
-    };
-    SubscribeWithin::Subscribed(subscribed.ok())
-}
-
-/// Waits for an event of either subscription or the end of the slice. A stopped
-/// subscription is dropped: the wait repolls at each slice.
-async fn wait_for_task_wake(
-    done_sub: &mut Option<WakeSubscription>,
-    change_sub: &mut Option<WakeSubscription>,
-    wait_for: Duration,
-) {
-    tokio::select! {
-        event = recv_or_pending(done_sub.as_mut()) => {
-            if event == WakeEvent::Stopped {
-                *done_sub = None;
-            }
-        }
-        event = recv_or_pending(change_sub.as_mut()) => {
-            if event == WakeEvent::Stopped {
-                *change_sub = None;
-            }
-        }
-        () = tokio::time::sleep(wait_for) => {}
-    }
-}
-
-/// The next event of a subscription; never ready when there is none.
-async fn recv_or_pending(sub: Option<&mut WakeSubscription>) -> WakeEvent {
-    match sub {
-        Some(active) => active.recv().await,
-        None => std::future::pending().await,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -554,95 +448,12 @@ pub async fn wait_task_run_published(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskPublishedWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout);
-    let start = Instant::now();
-    let deadline = checked_limit.deadline_from(start);
-    let mut last_state = TaskRunStateCode::Waiting;
-
-    if let Some(outcome) = probe_published_once(
-        pool,
-        log,
-        task_run_id,
-        retention_class_id,
-        value_name_id,
-        after_publish_count,
-        options,
-        codec,
-        &mut last_state,
-    )
-    .await?
-    {
-        return Ok(outcome);
-    }
-
-    if let Some(dl) = deadline {
-        if Instant::now() >= dl {
-            return Ok(TaskPublishedWaitOutcome::TimedOut {
-                task_run_id,
-                last_state,
-            });
-        }
-    }
-
     // A publish owes `run_change` and an end owes `task_done`: the wait listens to both.
-    let mut wake_sub =
-        match subscribe_within(listener, TASK_DONE_CHANNEL, task_run_id, deadline).await {
-            SubscribeWithin::Subscribed(sub) => sub,
-            SubscribeWithin::LimitPassed => {
-                return Ok(TaskPublishedWaitOutcome::TimedOut {
-                    task_run_id,
-                    last_state,
-                });
-            }
-        };
-    let mut change_sub =
-        match subscribe_within(listener, RUN_CHANGE_CHANNEL, task_run_id, deadline).await {
-            SubscribeWithin::Subscribed(sub) => sub,
-            SubscribeWithin::LimitPassed => {
-                return Ok(TaskPublishedWaitOutcome::TimedOut {
-                    task_run_id,
-                    last_state,
-                });
-            }
-        };
-
-    if wake_sub.is_some() || change_sub.is_some() {
-        if let Some(outcome) = probe_published_once(
-            pool,
-            log,
-            task_run_id,
-            retention_class_id,
-            value_name_id,
-            after_publish_count,
-            options,
-            codec,
-            &mut last_state,
-        )
-        .await?
-        {
-            return Ok(outcome);
-        }
-    }
-
-    let slice = options.effective_repoll_slice();
+    let channels = [TASK_DONE_CHANNEL, RUN_CHANGE_CHANNEL];
+    let mut rereads = Rereads::of_run(listener, task_run_id, &channels, pace_of(options));
+    let mut last_state = TaskRunStateCode::Waiting;
     loop {
-        let wait_for = match deadline {
-            Some(dl) => {
-                let now = Instant::now();
-                if now >= dl {
-                    return Ok(TaskPublishedWaitOutcome::TimedOut {
-                        task_run_id,
-                        last_state,
-                    });
-                }
-                dl.saturating_duration_since(now).min(slice)
-            }
-            None => slice,
-        };
-
-        wait_for_task_wake(&mut wake_sub, &mut change_sub, wait_for).await;
-
-        if let Some(outcome) = probe_published_once(
+        let answer = probe_published_once(
             pool,
             log,
             task_run_id,
@@ -653,17 +464,17 @@ pub async fn wait_task_run_published(
             codec,
             &mut last_state,
         )
-        .await?
-        {
+        .await?;
+        if let Some(outcome) = answer {
             return Ok(outcome);
         }
-
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => {
                 return Ok(TaskPublishedWaitOutcome::TimedOut {
                     task_run_id,
                     last_state,
-                });
+                })
             }
         }
     }
@@ -769,114 +580,22 @@ pub async fn wait_task_run_output(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskOutputWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout);
-    let start = Instant::now();
-    let deadline = checked_limit.deadline_from(start);
     let task_run_id = request.task_run_id;
+    let channels = [TASK_DONE_CHANNEL];
+    let mut rereads = Rereads::of_run(listener, task_run_id, &channels, pace_of(options));
     let mut last_state = TaskRunStateCode::Waiting;
-
-    if let Some(outcome) =
-        probe_output_once(pool, log, request, options, codec, &mut last_state).await?
-    {
-        return Ok(outcome);
-    }
-
-    if let Some(dl) = deadline {
-        if Instant::now() >= dl {
-            return Ok(TaskOutputWaitOutcome::TimedOut {
-                task_run_id,
-                last_state,
-            });
-        }
-    }
-
-    let mut wake_sub = match listener {
-        Some(proc_listener) => {
-            let channel = fixed_channel(TASK_DONE_CHANNEL);
-            let filter = PayloadFilter::Payload(task_run_id.to_string());
-            match deadline {
-                Some(dl) => {
-                    let remaining = dl.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Ok(TaskOutputWaitOutcome::TimedOut {
-                            task_run_id,
-                            last_state,
-                        });
-                    }
-                    match tokio::time::timeout(
-                        remaining,
-                        proc_listener.subscribe_wake(channel, filter),
-                    )
-                    .await
-                    {
-                        Ok(Ok(sub)) => Some(sub),
-                        Ok(Err(_)) => None,
-                        Err(_) => {
-                            return Ok(TaskOutputWaitOutcome::TimedOut {
-                                task_run_id,
-                                last_state,
-                            });
-                        }
-                    }
-                }
-                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
-            }
-        }
-        None => None,
-    };
-
-    if wake_sub.is_some() {
-        if let Some(outcome) =
-            probe_output_once(pool, log, request, options, codec, &mut last_state).await?
-        {
-            return Ok(outcome);
-        }
-    }
-
-    let slice = options.effective_repoll_slice();
     loop {
-        let wait_for = match deadline {
-            Some(dl) => {
-                let now = Instant::now();
-                if now >= dl {
-                    return Ok(TaskOutputWaitOutcome::TimedOut {
-                        task_run_id,
-                        last_state,
-                    });
-                }
-                dl.saturating_duration_since(now).min(slice)
-            }
-            None => slice,
-        };
-
-        if let Some(sub) = wake_sub.as_mut() {
-            tokio::select! {
-                event = sub.recv() => {
-                    match event {
-                        WakeEvent::Notified | WakeEvent::Gap => {}
-                        WakeEvent::Stopped => {
-                            wake_sub = None;
-                        }
-                    }
-                }
-                () = tokio::time::sleep(wait_for) => {}
-            }
-        } else {
-            tokio::time::sleep(wait_for).await;
-        }
-
-        if let Some(outcome) =
-            probe_output_once(pool, log, request, options, codec, &mut last_state).await?
-        {
+        let answer = probe_output_once(pool, log, request, options, codec, &mut last_state).await?;
+        if let Some(outcome) = answer {
             return Ok(outcome);
         }
-
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => {
                 return Ok(TaskOutputWaitOutcome::TimedOut {
                     task_run_id,
                     last_state,
-                });
+                })
             }
         }
     }
@@ -901,6 +620,7 @@ mod tests {
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::history::reads::DecodedValue;
     use crate::db::{ConnectPurpose, TypedStatement, DEFAULT_SOCKET_SETTINGS};
+    use crate::test_support::silent_server::SilentServer;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -1110,6 +830,87 @@ mod tests {
                 if end.outcome == RunEndKind::Completed
                     && end.result == Some(DecodedValue::Decoded(b"\"hello\"".to_vec()))
         ));
+    }
+
+    /// The LISTEN of the wait hangs: the server of its session URL accepts the
+    /// connection and never answers. The run ends after the first read. No
+    /// notice is heard, and the limit comes before the slice: the read at the
+    /// limit finds the end. The three waits of a task run read so.
+    #[tokio::test]
+    async fn a_wait_whose_listen_hangs_answers_at_its_limit_the_end_that_came_before_it() {
+        let fx = TaskSendFixture::new().await;
+        let log = StatementLog::Off;
+        let options = TaskWaitOptions::default()
+            .with_timeout(Some(Duration::from_secs(4)))
+            .with_repoll_slice(Duration::from_secs(60));
+        let ends = |run_id: Uuid, server: SilentServer| {
+            let fx = &fx;
+            async move {
+                // The LISTEN starts after the first read, which found the run open.
+                let connection = server.client_connected().await;
+                complete_task_and_leave_its_notice_owed(fx, run_id).await;
+                connection
+            }
+        };
+        let hanging = |server: &SilentServer| {
+            ProcessListener::on_session_url(
+                &server.url(),
+                DEFAULT_SOCKET_SETTINGS,
+                ConnectPurpose::Writes,
+            )
+        };
+
+        let (run_id, server) = (send_waiting_task(&fx).await, SilentServer::start().await);
+        let listener = hanging(&server);
+        let wait = wait_task_run_end(&fx.core, Some(&listener), log, run_id, &options, None);
+        let (ended, _connection) = tokio::join!(wait, ends(run_id, server));
+        assert!(
+            matches!(ended, Ok(TaskWaitOutcome::Ended(_))),
+            "the end wait: {ended:?}"
+        );
+
+        let (run_id, server) = (send_waiting_task(&fx).await, SilentServer::start().await);
+        let listener = hanging(&server);
+        let class = fx.period_14d_class;
+        let wait = wait_task_run_published(
+            &fx.core,
+            Some(&listener),
+            log,
+            run_id,
+            class,
+            1,
+            0,
+            &options,
+            None,
+        );
+        let (published, _connection) = tokio::join!(wait, ends(run_id, server));
+        assert!(
+            matches!(
+                published,
+                Ok(TaskPublishedWaitOutcome::TimedOut {
+                    last_state: TaskRunStateCode::Ended,
+                    ..
+                })
+            ),
+            "the published wait sees that the run ended: {published:?}"
+        );
+
+        let (run_id, server) = (send_waiting_task(&fx).await, SilentServer::start().await);
+        let listener = hanging(&server);
+        let request = ReadOutputChunksRequest::new(run_id, class, 1, 0);
+        let wait = wait_task_run_output(&fx.core, Some(&listener), log, &request, &options, None);
+        let (output, _connection) = tokio::join!(wait, ends(run_id, server));
+        assert!(
+            matches!(
+                output,
+                Ok(TaskOutputWaitOutcome::Ended(_)
+                    | TaskOutputWaitOutcome::Chunks {
+                        attempt_ended: true,
+                        ..
+                    })
+            ),
+            "the output wait sees that the attempt ended: {output:?}"
+        );
     }
 
     #[tokio::test]

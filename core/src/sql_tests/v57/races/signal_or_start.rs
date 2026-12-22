@@ -1,6 +1,8 @@
 //! Races of signal-or-start: the end of the key's run against the call, two
-//! calls on one ended key, the call against the end of the run it signals,
-//! and a recorded call whose key moves at every try.
+//! calls on one ended key, the call against the end of the run it signals, the
+//! call against a holder of the limit key lock of its start, a repeat against
+//! its first copy that still commits, and a recorded call whose key moves at
+//! every try.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,12 +20,17 @@ use uuid::Uuid;
 
 use super::harness::{count, run_lock_key, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, durable, pid_in, until_hour};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::core::defaults::SIGNAL_OR_START_TRIES;
+use crate::broker::core_rows::{checkout_batch, execute_in, StatementLog};
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
+use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
+use crate::core::defaults::{LOCK_NS_LIMIT_KEY, SIGNAL_OR_START_TRIES};
+use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
-use crate::db::IsolationLevel;
+use crate::db::{IsolationLevel, ParameterType, TypedStatement};
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedSignalOrStart,
 };
@@ -47,12 +54,35 @@ const CALLER: &str = "dur.caller";
 const PEER: &str = "dur.peer";
 /// The signal of [`PEER`]; its buffer holds every signal of these tests.
 const ASK: &str = "ask";
+/// A durable function of the run limit [`TWO_PLACES`], with the signal [`ASK`].
+const LIMITED: &str = "dur.limited";
+/// The run limit of [`LIMITED`]: its one key holds two places.
+const TWO_PLACES: &str = "races.two_places";
 
 async fn fixture() -> GraphTestHarness {
+    let two_places = RunLimitBinding {
+        limit_name: TWO_PLACES.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    // `LIMITED` comes after the observed definitions are listed: a function of
+    // a run limit that observes itself is refused at the registration.
     let cfg = HarnessConfig::default()
         .with_workflow(durable(CALLER).with_signal("approval", 2))
         .with_workflow(durable(PEER).with_signal(ASK, 16))
-        .observing_all_definitions();
+        .observing_all_definitions()
+        .with_workflow(
+            durable(LIMITED)
+                .with_signal(ASK, 16)
+                .with_run_limit(two_places),
+        )
+        .with_run_limit(RunLimitDeclaration {
+            name: TWO_PLACES.to_owned(),
+            initial_max_open: 2,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Wait,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        });
     GraphTestHarness::new(cfg).await
 }
 
@@ -64,8 +94,12 @@ fn keyed_item(h: &GraphTestHarness, key: &str, keep_seconds: u64) -> WorkflowSta
 
 /// A caller's signal-or-start of `key`; each call has its own new run id.
 fn app_call(h: &GraphTestHarness, key: &str, keep_seconds: u64) -> PreparedSignalOrStart {
-    let start = prepare_workflow_start(&keyed_item(h, key, keep_seconds), &Default::default())
-        .expect("a start");
+    call_of(&keyed_item(h, key, keep_seconds))
+}
+
+/// A caller's signal-or-start with the start `item`.
+fn call_of(item: &WorkflowStartItem) -> PreparedSignalOrStart {
+    let start = prepare_workflow_start(item, &Default::default()).expect("a start");
     prepare_signal_or_start(
         SignalOrStartRequest {
             start,
@@ -81,15 +115,14 @@ fn app_call(h: &GraphTestHarness, key: &str, keep_seconds: u64) -> PreparedSigna
 
 /// Starts the first run of `key` with its signal; returns the run.
 async fn first_run_of_key(h: &GraphTestHarness, key: &str, keep_seconds: u64) -> Uuid {
-    match signal_or_start(
-        &h.pool,
-        StatementLog::Off,
-        None,
-        None,
-        &app_call(h, key, keep_seconds),
-    )
-    .await
-    .expect("the first call")
+    started_by(h, &app_call(h, key, keep_seconds)).await
+}
+
+/// Runs a call whose key is free; returns the run that it started.
+async fn started_by(h: &GraphTestHarness, call: &PreparedSignalOrStart) -> Uuid {
+    match signal_or_start(&h.pool, StatementLog::Off, None, None, call)
+        .await
+        .expect("the first call")
     {
         SignalOrStartAnswer::StartedWithSignal {
             workflow_run_id, ..
@@ -114,6 +147,13 @@ async fn end_run_in_holder(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
         .expect("one status row");
     assert_eq!(status, "ENDED", "the end of {run}");
 }
+
+/// Deletes a key row, as the sweep of the expired key rows does.
+static DELETE_KEY_ROW: TypedStatement = TypedStatement::new(
+    "races_delete_key_row",
+    "DELETE FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+    &[ParameterType::Uuid],
+);
 
 async fn key_names(observer: &Client, key_digest: Uuid) -> (Uuid, i16) {
     let row = observer
@@ -297,6 +337,175 @@ async fn a_run_end_that_waits_for_a_call_signalling_its_run_records_the_signal_a
 }
 
 // ---------------------------------------------------------------------------
+// The limit key lock of the start
+// ---------------------------------------------------------------------------
+
+/// The holder has the limit key lock of the start, as a keyed start of the
+/// same key has it before it locks the key row. The call waits for that lock:
+/// the holder can lock the key row, so the two never wait for each other.
+#[tokio::test]
+async fn a_call_that_waits_for_the_limit_key_lock_of_its_start_holds_no_key_row() {
+    let h = fixture().await;
+    let limited = {
+        let mut item =
+            WorkflowStartItem::new(LIMITED, Some(1), h.workflow_class_id, b"{}".to_vec());
+        item.once = Some(SendOnce::new("limited", 0).expect("a key"));
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(TWO_PLACES));
+        item
+    };
+    let ended = started_by(&h, &call_of(&limited)).await;
+    let holder = Holder::connect(h.db.url()).await;
+    holder.begin().await;
+    end_run_in_holder(&h, &holder, ended).await;
+    holder.commit().await;
+    let observer = h.db.connect().await;
+    let call = call_of(&limited);
+    holder.begin().await;
+    let limit_key = holder
+        .query(
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest)) \
+             FROM horsies.horsies_workflow_runs WHERE id = $2 AND run_limit_id IS NOT NULL",
+            &[&LOCK_NS_LIMIT_KEY, &ended],
+        )
+        .await;
+    assert_eq!(limit_key.len(), 1, "the limit key of the ended run");
+    let (answer, key_rows) = tokio::join!(
+        signal_or_start(&h.pool, StatementLog::Off, None, None, &call),
+        async {
+            let _waiting = wait_until_blocked_by(&observer, holder.pid(), LockWait::Advisory).await;
+            let free = holder
+                .query(
+                    "SELECT subject_id FROM horsies.horsies_idempotency_keys \
+                     WHERE key_digest = $1 FOR UPDATE SKIP LOCKED",
+                    &[&call.key_digest],
+                )
+                .await;
+            holder.rollback().await;
+            free.len()
+        }
+    );
+    assert_eq!(
+        key_rows, 1,
+        "the call waits for the limit key lock and holds the key row"
+    );
+    assert!(
+        matches!(answer, Ok(SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. }) if workflow_run_id == call.start.workflow_run_id),
+        "got {answer:?}"
+    );
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// A repeat beside its first copy that still commits
+// ---------------------------------------------------------------------------
+
+/// What happens to the key row before the first copy commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRowAtCommit {
+    /// It names the run that the first copy started.
+    NamesTheNewRun,
+    /// It is gone, as after the run ended and the sweep deleted its key row.
+    Deleted,
+}
+
+/// Runs the first copy of `call` in a transaction of the test, which commits
+/// when the repeat of the call waits for it; returns the repeat's answer.
+async fn repeat_beside_its_first_copy(
+    h: &GraphTestHarness,
+    call: &PreparedSignalOrStart,
+    key_row: KeyRowAtCommit,
+) -> Result<SignalOrStartRepaired, SignalOrStartError> {
+    let observer = h.db.connect().await;
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let first_copy = pid_in(&mut tx, deadline).await;
+    let first = signal_or_start_in_tx(&mut tx, StatementLog::Off, None, call, deadline)
+        .await
+        .expect("the first copy");
+    assert!(
+        matches!(
+            first,
+            SignalOrStartTry::Written(SignalOrStartAnswer::StartedWithSignal { .. })
+        ),
+        "the free key starts the run: {first:?}"
+    );
+    match key_row {
+        KeyRowAtCommit::NamesTheNewRun => {}
+        KeyRowAtCommit::Deleted => {
+            let statement = DELETE_KEY_ROW.bind().value(&call.key_digest).finish();
+            let deleted = execute_in(&mut tx, StatementLog::Off, &statement, deadline)
+                .await
+                .expect("delete the key row");
+            assert_eq!(deleted, 1, "the key row of the first copy");
+        }
+    }
+    let (repeat, ()) = tokio::join!(
+        repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, call),
+        async {
+            let _waiting = wait_until_blocked_by(&observer, first_copy, LockWait::Advisory).await;
+            commit_signal_tx(tx, deadline)
+                .await
+                .expect("commit the first copy");
+        }
+    );
+    repeat
+}
+
+/// Asserts that the repeat found its first copy, which started one run.
+async fn assert_first_copy_found(
+    h: &GraphTestHarness,
+    call: &PreparedSignalOrStart,
+    repeat: &Result<SignalOrStartRepaired, SignalOrStartError>,
+) {
+    let new_run = call.start.workflow_run_id;
+    assert!(
+        matches!(
+            repeat,
+            Ok(SignalOrStartRepaired {
+                first_call_committed: true,
+                answer: SignalOrStartAnswer::SignaledOpenRun {
+                    workflow_run_id,
+                    signal: SignalSendAnswer::AlreadyApplied { .. },
+                    ..
+                },
+            }) if *workflow_run_id == new_run
+        ),
+        "got {repeat:?}"
+    );
+    let signals = count(
+        &h.db.connect().await,
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        &[&new_run],
+    )
+    .await;
+    assert_eq!(signals, 1, "the repeat writes no signal");
+}
+
+#[tokio::test]
+async fn a_repeat_that_waits_for_the_commit_of_its_first_copy_answers_that_copy() {
+    let h = fixture().await;
+    let call = app_call(&h, "in-flight", 0);
+    let repeat = repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::NamesTheNewRun).await;
+    assert_first_copy_found(&h, &call, &repeat).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_that_meets_the_new_run_of_its_first_copy_and_no_key_row_answers_that_copy() {
+    let h = fixture().await;
+    let call = app_call(&h, "in-flight-swept", 0);
+    let repeat = repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::Deleted).await;
+    assert_first_copy_found(&h, &call, &repeat).await;
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
 // A recorded call whose key moves at every try
 // ---------------------------------------------------------------------------
 
@@ -363,11 +572,10 @@ async fn moved_runs(observer: &Client, caller: Uuid, real: Uuid) -> Vec<Uuid> {
 /// Moves the key once per try of the recorded call. Each try reads the key
 /// with no lock, takes lock X of the run it read (held at session scope by
 /// the first of `sessions`, which gates the first try at lock X of `first`),
-/// reads the key again and locks the key row. The mover writes the next run
-/// into the key row while the try waits at lock X, lets the try go on to the
-/// key row lock, gates the next try at lock X of the next run with the other
-/// session, and commits: the locked read differs from the try's second read
-/// at every try.
+/// and locks the key row. The mover writes the next run into the key row
+/// while the try waits at lock X, lets the try go on to the key row lock,
+/// gates the next try at lock X of the next run with the other session, and
+/// commits: the locked read differs from the try's first read at every try.
 async fn move_the_key_at_every_try(
     mut sessions: [Holder; 2],
     observer: &Client,

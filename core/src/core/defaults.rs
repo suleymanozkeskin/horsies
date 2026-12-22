@@ -199,6 +199,18 @@ pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
 /// Owed-notice payload written on [`RELAY_NOTICE_CHANNEL`].
 pub const RELAY_NOTICE_PAYLOAD: &str = "command";
 
+/// Owed-notice channel that wakes the workers for the runs that wait for a
+/// pass: the waiters of a changed run, and a due run of a run limit.
+pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
+
+/// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with the
+/// change of a run that a durable function run waits for.
+pub const RUN_CHANGED_NOTICE_PAYLOAD: &str = "change";
+
+/// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with a
+/// limited run of a caller's transaction that is due at once.
+pub const RUN_TO_ARRIVE_NOTICE_PAYLOAD: &str = "arrival";
+
 // ---------------------------------------------------------------------------
 // Workflows, live output, schedules & event feed
 // ---------------------------------------------------------------------------
@@ -243,7 +255,8 @@ pub const SIGNAL_OR_START_TRIES: u32 = 8;
 /// Maximum change notices that one change-waiter pass transaction delivers.
 pub const CHANGE_NOTICE_BATCH: usize = 16;
 
-/// Maximum waiter rows of one change notice that one pass transaction delivers.
+/// Maximum waiter rows, over all its notices, that one change-waiter pass
+/// transaction delivers.
 pub const CHANGE_WAITER_BATCH: usize = 64;
 
 /// Maximum entries in one workflow version's role definition list.

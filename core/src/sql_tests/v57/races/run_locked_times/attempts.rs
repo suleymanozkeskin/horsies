@@ -32,7 +32,7 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, TaskHandlerOutcome,
 };
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
 
 fn starts_a_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
@@ -249,7 +249,7 @@ async fn lose_a_worker_in_an_inline_step(h: &GraphTestHarness) {
         failure: WakeUpFailureKind::UnblamedSeatEnd {
             ended_how: SeatEndCode::WorkerLost,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },

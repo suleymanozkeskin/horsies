@@ -16,14 +16,15 @@
 
 use uuid::Uuid;
 
-use crate::broker::enqueue_task::SendMode;
+use crate::broker::enqueue_task::{SendMode, SendTaskError};
 use crate::client::Connected;
-use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id};
 use crate::core::history::rerun::{
-    rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunRequest,
+    rerun_send_config, rerun_task, validate_operator_reason, TaskRerunAnswer, TaskRerunError,
+    TaskRerunRequest,
 };
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::rerun_refusal_failure;
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::send::lost_call_record;
@@ -42,6 +43,7 @@ pub struct RerunTaskRun {
     request: TaskRerunRequest,
     new_run: TaskRunId,
     lost: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl RerunTaskRun {
@@ -74,6 +76,10 @@ impl RerunTaskRun {
         request.command_id = Some(command_id);
         request.new_task_run_id = Some(new_run_id);
         let new_run = TaskRunId::new(new_run_id);
+        let keying = match &request.once {
+            Some(_) => LostCallKeying::Keyed,
+            None => LostCallKeying::Unkeyed,
+        };
         let text = OutcomeUnknownTaskRerun {
             request: request.clone(),
             task_name,
@@ -84,14 +90,22 @@ impl RerunTaskRun {
             vec![RunId::Task(new_run)],
             text,
             CallField::Reason,
-            LostCallKeying::Unkeyed,
+            keying,
         )
         .map_err(refuse)?;
         Ok(Self {
             request,
             new_run,
             lost,
+            ids: MadeIds::now(),
         })
+    }
+
+    /// The rerun of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The request, with its command id and run id assigned.
@@ -141,6 +155,10 @@ impl CoreOperation for RerunTaskRun {
     const REFUSALS: &'static [RefusalCode] = RERUN_TASK_REFUSALS;
     type Answer = TaskRerunAnswer;
 
+    /// The new run of the lost copy can hold the place of the run limit: its
+    /// recorded command answers before the limit refuses the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(TaskRunId::new(self.request.source_task_run_id)))
     }
@@ -157,20 +175,31 @@ impl CoreOperation for RerunTaskRun {
         Box::pin(async move {
             let site = self.site();
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let config = PrepareSendConfig::default().with_codec(on.codec().as_ref());
+            let config = rerun_send_config(on.codec().as_ref());
+            let rerun = |mode: SendMode| {
+                rerun_task(
+                    pools.main(),
+                    on.statement_log(),
+                    Some(&pools),
+                    &self.request,
+                    &config,
+                    mode,
+                )
+            };
             let send_mode = match mode.copy {
                 CallCopy::First => SendMode::Fresh,
                 CallCopy::Repeat => SendMode::Repeat,
             };
-            let answer = rerun_task(
-                pools.main(),
-                on.statement_log(),
-                Some(&pools),
-                &self.request,
-                &config,
-                send_mode,
-            )
-            .await
+            let answer = match rerun(send_mode).await {
+                // The id of the new run is only old, because the call retried
+                // for long: the rerun goes on with no test of the clock.
+                Err(TaskRerunError::Send(SendTaskError::ClientClockSkewTooLarge {
+                    id_time,
+                    db_now,
+                    ..
+                })) if self.ids.are_only_old(id_time, db_now) => rerun(SendMode::Repeat).await,
+                answered => answered,
+            }
             .map_err(|error| error.failure(&site))?;
             match answer {
                 TaskRerunAnswer::Refused(refusal) => {
