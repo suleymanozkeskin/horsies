@@ -223,6 +223,12 @@ pub(super) static LIVE_TASK_RUNS: TypedStatement = TypedStatement::new(
 
 /// The task runs of the steps of a workflow run, in step order. `$1` run,
 /// `$2` cursor step (NULL: first page), `$3` rows.
+///
+/// The driver takes only the step kinds that run a task: 1 queued, 2 inline, 3
+/// database. The row of such a step names a task run of the class of the
+/// workflow run, so the join drops no row that the `LIMIT` counted; a page with
+/// a dropped row would read as the last one. A recorded command (7) and a
+/// recorded send (18) name a task run too, but that run is no step.
 pub(super) static STEPS_OF: TypedStatement = TypedStatement::new(
     "ops_list_runs_steps_of",
     concat!(
@@ -232,7 +238,7 @@ pub(super) static STEPS_OF: TypedStatement = TypedStatement::new(
                   s.retention_class_id AS class, NULL::bigint AS key_xact, \
                   s.step_seq AS key_seq \
            FROM horsies.horsies_workflow_run_steps s \
-           WHERE s.workflow_run_id = $1 AND s.task_run_id IS NOT NULL \
+           WHERE s.workflow_run_id = $1 AND s.kind IN (1, 2, 3) AND s.task_run_id IS NOT NULL \
              AND ($2::integer IS NULL OR s.step_seq > $2) \
            ORDER BY s.step_seq \
            LIMIT $3::bigint \
@@ -248,7 +254,9 @@ pub(super) static STEPS_OF: TypedStatement = TypedStatement::new(
 );
 
 /// The child workflow runs of a workflow run, in step order. `$1` parent,
-/// `$2` cursor step, `$3` rows.
+/// `$2` cursor step, `$3` rows. A child has the class of its parent, and the
+/// step row of a child that was refused at its start names no run, so the join
+/// drops no row that the `LIMIT` counted.
 pub(super) static CHILDREN_OF: TypedStatement = TypedStatement::new(
     "ops_list_runs_children_of",
     concat!(

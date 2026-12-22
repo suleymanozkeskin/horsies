@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use uuid::Uuid;
@@ -27,22 +28,34 @@ use crate::broker::claims::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::{
+    ExecutionMode, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    WaitTarget,
+};
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::catalog::{
     EndingTaskPolicy, PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode,
     WorkflowRunStateCode,
 };
+use crate::client::IdClock;
+use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::pages::PageRequestError;
 use crate::db::{ParameterType, TypedStatement};
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::workflow_engine::change_waiters::TaskRunLocation;
+use crate::workflow_engine::durable::recorded_calls::RecordedTaskRunCancel;
+use crate::workflow_engine::durable::{
+    DatabaseStepConfig, DatabaseStepTarget, DurableBodyError, DurableBodyResult,
+    DurableChildRequest, DurableContext, DurableTaskRequest, InlineStepConfig,
+};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{CommandIssuer, WorkflowRunCommandAction};
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 fn request(filter: RunFilter, size: usize) -> RunListRequest {
     RunListRequest::new(filter, size, None).expect("a valid request")
@@ -932,4 +945,185 @@ async fn a_list_of_few_held_task_runs_does_not_read_the_waiting_entries() {
     );
     let left_out = rows_left_out(&client, &TASK_RUNS, &last_page).await;
     assert!(left_out <= FEW, "the last page: {left_out}");
+}
+
+/// The durable function of the tests of the steps and of the children of a run.
+const DURABLE: &str = "dur.lists";
+
+/// What the body of [`steps_between_recorded_calls`] needs from its test.
+struct StepsBodyFacts {
+    task_class: i16,
+    workflow_class: i16,
+    database: DatabaseStepTarget,
+}
+
+/// A queued step, a recorded send, an inline step, a recorded cancel that names
+/// the queued step and is refused, a database step and a last queued step.
+async fn steps_between_recorded_calls(
+    ctx: &mut DurableContext,
+    facts: StepsBodyFacts,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let queued = ctx
+        .start_task(DurableTaskRequest::new("t.echo", b"1".to_vec()))
+        .await?;
+    let _sent = ctx
+        .send(TaskSendItem::new("t.echo", facts.task_class, b"2".to_vec()))
+        .await?;
+    let _inline = ctx
+        .inline_step(
+            "t.a",
+            b"3".to_vec(),
+            InlineStepConfig::default(),
+            &[],
+            |input| async move { Ok(input) },
+        )
+        .await?;
+    let first_step = TaskRunLocation {
+        task_run_id: queued.task_run_id.expect("a queued step has a task run"),
+        retention_class_id: facts.workflow_class,
+    };
+    let cancel = ctx
+        .cancel_task_run(first_step, CancelScope::OnlyIfNotRunning, "a step")
+        .await?;
+    assert!(
+        matches!(
+            cancel,
+            RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { .. }
+        ),
+        "{cancel:?}"
+    );
+    let _database = ctx
+        .database_step(
+            &facts.database,
+            "t.database",
+            b"4".to_vec(),
+            DatabaseStepConfig::default(),
+            &[],
+            |_tx| Box::pin(async move { Ok(b"4".to_vec()) }),
+        )
+        .await?;
+    let _last = ctx
+        .start_task(DurableTaskRequest::new("t.b", b"5".to_vec()))
+        .await?;
+    Ok(DurableBodyResult::Yield)
+}
+
+/// The ids that `sql` gives for the run `$1`.
+async fn ids_by_sql(h: &GraphTestHarness, sql: &str, run: Uuid) -> Vec<Uuid> {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query(sql, &[&run])
+        .await
+        .expect("read the ids")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A recorded send and a recorded cancel name task runs that are no steps. The
+/// list leaves them out before it counts a page: a page that meets one is full,
+/// names the next page, and lists no step twice.
+#[tokio::test]
+async fn the_steps_of_a_run_are_listed_to_the_last_one_across_its_recorded_calls() {
+    let cfg = HarnessConfig::default()
+        .with_database_step_task("t.database")
+        .with_workflow(durable_spec(DURABLE));
+    let h = GraphTestHarness::new(cfg).await;
+    let run = h.start_graph(DURABLE, 1, b"{}").await;
+    let facts = StepsBodyFacts {
+        task_class: h.task_class_id,
+        workflow_class: h.workflow_class_id,
+        database: DatabaseStepTarget {
+            pool: Arc::clone(&h.pool),
+            app_database: AppDatabaseName::parse("main").expect("an app database name"),
+            ids: IdClock::Wall,
+        },
+    };
+    let report = h
+        .durable_turn_of(DURABLE, move |ctx| {
+            Box::pin(steps_between_recorded_calls(ctx, facts))
+        })
+        .await;
+    let steps = ids_by_sql(
+        &h,
+        "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 ORDER BY step_seq",
+        run,
+    )
+    .await;
+    assert_eq!(steps.len(), 4, "{:?}", report.outcome);
+
+    let filter = RunFilter::StepsOf { run };
+    let first = page_of(&h.pool, filter.clone(), 2).await;
+    assert_eq!(ids(&first), steps[..2]);
+    assert!(
+        first.next_after.is_some(),
+        "two more steps follow the first page"
+    );
+    assert_eq!(ids_page_by_page(&h.pool, &filter).await, steps);
+    let whole = page_of(&h.pool, filter, steps.len()).await;
+    assert_eq!(ids(&whole), steps);
+    assert_eq!(whole.next_after, None, "no step follows the last page");
+    h.teardown().await;
+}
+
+const FREE_CHILD: &str = "dur.free_child";
+const LIMITED_CHILD: &str = "dur.limited_child";
+
+/// Starts a child, a child that takes the one place of its limit, a child that
+/// the full limit refuses, and one more child.
+async fn children_beside_a_refused_one(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    for child in [FREE_CHILD, LIMITED_CHILD, LIMITED_CHILD, FREE_CHILD] {
+        let _started = ctx
+            .start_child(DurableChildRequest::new(child, b"{}".to_vec()))
+            .await?;
+    }
+    Ok(DurableBodyResult::Yield)
+}
+
+/// A child that was refused at its start has no run: the list of the children
+/// leaves it out and goes on after it.
+#[tokio::test]
+async fn the_children_of_a_run_are_listed_to_the_last_one_across_a_refused_child() {
+    let one_place = RunLimitDeclaration {
+        name: "lim.one_child".to_owned(),
+        initial_max_open: 1,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    };
+    let limited = durable_spec(LIMITED_CHILD)
+        .with_run_limit(RunLimitBinding {
+            limit_name: one_place.name.clone(),
+            scope: one_place.scope,
+        })
+        .with_step_definitions(Vec::new());
+    let children = [FREE_CHILD, LIMITED_CHILD].map(|name| WaitTarget::Workflow(name.to_owned()));
+    let cfg = HarnessConfig::default()
+        .with_run_limit(one_place)
+        .with_workflow(durable_spec(FREE_CHILD).with_step_definitions(Vec::new()))
+        .with_workflow(limited)
+        .with_workflow(durable_spec(DURABLE).with_step_definitions(children.to_vec()));
+    let h = GraphTestHarness::new(cfg).await;
+    let parent = h.start_graph(DURABLE, 1, b"{}").await;
+    let report = h
+        .durable_turn_of(DURABLE, |ctx| Box::pin(children_beside_a_refused_one(ctx)))
+        .await;
+    let started = ids_by_sql(
+        &h,
+        "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1 \
+         ORDER BY parent_step_seq",
+        parent,
+    )
+    .await;
+    assert_eq!(started.len(), 3, "{:?}", report.outcome);
+
+    let filter = RunFilter::ChildrenOf { parent };
+    assert_eq!(ids_page_by_page(&h.pool, &filter).await, started);
+    let whole = page_of(&h.pool, filter, started.len()).await;
+    assert_eq!(ids(&whole), started);
+    assert_eq!(whole.next_after, None, "no child follows the last page");
+    h.teardown().await;
 }
