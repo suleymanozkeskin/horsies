@@ -15,6 +15,7 @@ pub(crate) mod notices;
 pub(crate) mod owed_notices;
 pub(crate) mod own_process;
 pub(crate) mod partitions;
+pub(crate) mod silent_server;
 pub(crate) mod sql;
 pub(crate) mod stack;
 pub(crate) mod task_send_fixture;

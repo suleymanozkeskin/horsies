@@ -1979,6 +1979,10 @@ BEGIN
               AND w.target_kind = 1
               AND w.fact_kind = 1
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+            IF FOUND THEN
+                -- a worker delivers the ends to the runs that wait for them at once
+                PERFORM horsies_owe_notice('horsies_waiting_runs', 'change');
+            END IF;
 
             PERFORM horsies_owe_notice('task_done', u.id::text)
             FROM unnest(v_ended_ids) AS u(id);

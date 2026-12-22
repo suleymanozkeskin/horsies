@@ -54,6 +54,7 @@ pub mod task_waits;
 pub mod terminalization;
 pub(crate) mod value_tree_root;
 pub mod wait_limit;
+pub(crate) mod wait_wakes;
 #[cfg(test)]
 mod worker_state_read_tests;
 pub mod workflow_history;

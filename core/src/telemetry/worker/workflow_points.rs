@@ -228,7 +228,10 @@ impl TelemetryOn {
                 RelayResult::AlreadyAppliedCleaned,
                 report.already_applied_cleaned,
             ),
-            (RelayResult::Deferred, report.transient_deferred),
+            (
+                RelayResult::Deferred,
+                report.transient_deferred + report.waiting_for_start.len(),
+            ),
             (RelayResult::Failed, report.failed.len()),
         ];
         for (result, commands) in results {

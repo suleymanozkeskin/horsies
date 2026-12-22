@@ -41,6 +41,7 @@ pub mod scheduler;
 #[cfg(test)]
 pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;
+pub(crate) mod waiting_runs;
 #[cfg(test)]
 mod wake_up_fault_tests;
 #[allow(clippy::module_inception)]

@@ -373,6 +373,9 @@ pub struct WorkflowRunFailureRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunDetail {
     pub run: WorkflowRunRecord,
+    /// The state changes of the run up to this read, from the row that gave
+    /// the state of `run`: the version of that state.
+    pub state_change_seq: i32,
     pub live_wake_up: Option<LiveWakeUpFacts>,
     /// Decoded output payload for completed runs (or raw codec-framed error
     /// payload when no structured error envelope is stored). Always `None` on
@@ -1132,7 +1135,8 @@ pub async fn read_workflow_run(
     };
 
     let live_wake_up = live_row.map(|(_, facts)| facts);
-    let (mut run, raw_outcome) = decode_workflow_run_row(&run_row, live_wake_up.as_ref(), codec)?;
+    let (mut run, raw_outcome, state_change_seq) =
+        decode_workflow_run_row(&run_row, live_wake_up.as_ref(), codec)?;
     let location = WorkflowRunLocation {
         workflow_run_id,
         retention_class_id: matched_class,
@@ -1195,6 +1199,7 @@ pub async fn read_workflow_run(
 
     Ok(WorkflowReadOutcome::Found(WorkflowRunDetail {
         run,
+        state_change_seq,
         live_wake_up,
         result_or_error,
         failure,
@@ -3558,12 +3563,15 @@ fn decode_fired_by(row: &Row) -> Result<Option<ScheduleFiredBy>, WorkflowReadErr
     .transpose()
 }
 
+/// The record of a run row with its key text decoded, its stored outcome and
+/// its `state_change_seq`.
 fn decode_workflow_run_row(
     row: &Row,
     live_wake_up: Option<&LiveWakeUpFacts>,
     codec: Option<&dyn ValueCodec>,
-) -> Result<(WorkflowRunRecord, Option<Vec<u8>>), WorkflowReadError> {
-    let (mut record, raw_key, raw_outcome, _) = decode_workflow_run_row_raw(row, live_wake_up)?;
+) -> Result<(WorkflowRunRecord, Option<Vec<u8>>, i32), WorkflowReadError> {
+    let (mut record, raw_key, raw_outcome, state_change_seq) =
+        decode_workflow_run_row_raw(row, live_wake_up)?;
     record.idempotency_key = match raw_key {
         Some(bytes) => Some(decode_workflow_key_bytes(
             &bytes,
@@ -3572,7 +3580,7 @@ fn decode_workflow_run_row(
         )?),
         None => None,
     };
-    Ok((record, raw_outcome))
+    Ok((record, raw_outcome, state_change_seq))
 }
 
 fn decode_workflow_key_bytes(

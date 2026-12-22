@@ -22,6 +22,7 @@
     clippy::unused_result_ok
 )]
 
+mod caller_command_order;
 mod change_notices;
 mod change_waits;
 mod commands;

@@ -39,6 +39,9 @@ use crate::workflow_engine::change_waiters::{
     TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::journal_state::StoredObservedFact;
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
@@ -429,6 +432,51 @@ async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> M
         fact: TaskRunFact::End,
     };
     register(h, end, SeenToken::NotSeenYet, waiter).await
+}
+
+/// The task run of a graph node stores its result on the outcome row of its
+/// step, and its own end row holds none. The end fact answers the result.
+#[tokio::test]
+async fn a_completed_step_task_run_answers_its_end_with_its_result() {
+    let mut h = signals_fixture().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let _graph = h.start_graph("wf.main", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the graph starts");
+    let running = h.claim_and_begin_one_task().await.expect("the step is due");
+    let answer = TaskHandlerOutcome::Completed(b"42".to_vec());
+    h.finish_running_attempt(&running, answer, None).await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let end = WatchedFact::TaskRun {
+        run: TaskRunLocation {
+            task_run_id: running.claimed.task_run_id,
+            retention_class_id: running.claimed.retention_class_id,
+        },
+        fact: TaskRunFact::End,
+    };
+    let read = register(&h, end, SeenToken::NotSeenYet, waiter).await;
+    let MemberFactRead::Changed(StoredObservedFact::TaskEnded {
+        outcome,
+        stored_result,
+        ..
+    }) = read
+    else {
+        panic!("the end fact, got {read:?}");
+    };
+    assert_eq!(outcome, TaskEndOutcome::Completed);
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(b"42");
+    assert_eq!(stored_result, Some(stored));
+    h.teardown().await;
 }
 
 #[tokio::test]

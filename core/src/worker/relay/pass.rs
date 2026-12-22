@@ -1,5 +1,5 @@
 //! The relay pass over one source of caller commands, and the one rule for
-//! the end of each command of every kind (1 to 7).
+//! the end of each command of every kind (1 to 8).
 //!
 //! Each command runs in its own engine transaction, on its own checkout, with
 //! the deadline of one unit of the worker parent:
@@ -10,6 +10,9 @@
 //!   a lock or statement timeout, a serialization failure, an exhausted
 //!   server resource). The command stays queued and the pass stops, so the
 //!   next pass takes it first again;
+//! - a signal whose receiving run does not exist, while a queued command can
+//!   still make that run, rolls back too: the signal stays queued, the pass
+//!   records it in [`RelayPassReport::waiting_for_start`] and goes on;
 //! - any other failure rolls back too: the command stays queued, and the pass
 //!   records it with its command id, its step and its cause in
 //!   [`RelayPassReport::failed`] and goes on with the next command. Every later
@@ -21,8 +24,14 @@
 //! pass read, among the commands queued at or before the database time of
 //! its first read. So a pass reads each command at most once and ends: when
 //! `RELAY_BATCH` commands are answered (the bound counts answers only, so
-//! commands that fail for good never use it), at the end of the commands
+//! commands that stay queued never use it), at the end of the commands
 //! queued when it began, or at the first transient stop.
+//!
+//! The held commands of one caller's transaction are applied in the order of
+//! their calls, also with several relays. A pass passes over a transaction
+//! while another relay holds its oldest queued command: that relay goes on
+//! with the transaction after its commit. When it stops before the end of the
+//! transaction, the rest waits for the next pass of any relay.
 //!
 //! A separate app database commits the command row on the horsies database
 //! first and deletes the outbox row after. A failed delete leaves the outbox
@@ -51,6 +60,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+use super::start_of_run::StartQueues;
 use super::{
     apply_command_inside_locked_tx, delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult,
     OutboxApplyOutcome, RelayError, RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
@@ -133,6 +143,16 @@ pub struct RelayFailure {
     /// The step that failed, and what it left.
     pub step: RelayFailedStep,
     pub cause: RelayError,
+}
+
+/// A relayed signal whose receiving run does not exist, while a queued command
+/// can still make it. The signal stays queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitingSignal {
+    /// The caller command id of the signal.
+    pub command_id: Uuid,
+    /// The receiving run, which the queued command makes.
+    pub workflow_run_id: Uuid,
 }
 
 /// The step of a relayed command that failed, and what it left.
@@ -219,6 +239,8 @@ enum CommandEnd {
     AlreadyApplied,
     /// The command stays queued with no failure.
     Deferred,
+    /// The command is a signal that waits for the start of its run.
+    WaitsForStart(WaitingSignal),
     /// The command stays queued after a failure.
     Failed(RelayFailure),
     /// Another relay holds the relay lock of the outbox's app database: the
@@ -246,6 +268,7 @@ impl RelayPassReport {
                 self.transient_deferred += 1;
                 return PassStep::Stop;
             }
+            CommandEnd::WaitsForStart(signal) => self.waiting_for_start.push(signal),
             CommandEnd::RelayLockHeld { command_id } => {
                 self.relay_lock = RelayLockMeeting::HeldByAnotherRelay { command_id };
                 return PassStep::Stop;
@@ -271,10 +294,11 @@ impl RelayPassReport {
 /// (`horsies_caller_commands` with `applied_at IS NULL` and
 /// `kind IN (1, 2, 3, 4, 5, 6, 7, 8)`), oldest first, one command per engine
 /// transaction, until `batch_limit` (at most [`RELAY_BATCH`]) commands are
-/// answered. A command that fails for good is reported and passed over; the
-/// pass reads each command at most once, only the commands queued when it
-/// began (the module's walk). `codec`: the app's value codec, for the values
-/// of held signals.
+/// answered. A command that fails for good, and a signal that waits for its
+/// start, are reported and passed over; the pass reads each command at most
+/// once, only the commands queued when it began, and leaves a caller's
+/// transaction that another relay works on to that relay (the module's walk).
+/// `codec`: the app's value codec, for the values of held signals.
 ///
 /// Errors: a failure before a command row is locked (the checkout, `BEGIN`,
 /// the lock statement or the columns of the locked row); the pass ends there.
@@ -357,6 +381,7 @@ async fn relay_next_held_command(
         pool,
         inputs.log,
         inputs.codec,
+        StartQueues::HeldCommands,
         command_id,
         command.kind,
         command.payload.as_deref(),
@@ -410,6 +435,10 @@ fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> C
     match finished {
         Ok(Finish::Answered(code)) => CommandEnd::Answered(code),
         Ok(Finish::Deferred) => CommandEnd::Deferred,
+        Ok(Finish::WaitsForStart { workflow_run_id }) => CommandEnd::WaitsForStart(WaitingSignal {
+            command_id,
+            workflow_run_id,
+        }),
         Err(cause) => CommandEnd::Failed(RelayFailure {
             command_id,
             step: RelayFailedStep::Apply,
@@ -429,6 +458,9 @@ enum Finish {
     /// Nothing committed: the command stays queued (no partition range covers
     /// an id yet, or a key moved in every try).
     Deferred,
+    /// Nothing committed: the command is a signal to a run that a queued
+    /// command can still make.
+    WaitsForStart { workflow_run_id: Uuid },
 }
 
 /// Commits the answer of the apply with the command row in state 2, or ends
@@ -473,6 +505,10 @@ async fn finish_command(
         Ok(InnerTxApplyResult::Transient) => {
             end_without_commit(tx, deadline).await;
             Ok(Finish::Deferred)
+        }
+        Ok(InnerTxApplyResult::WaitsForStart { workflow_run_id }) => {
+            end_without_commit(tx, deadline).await;
+            Ok(Finish::WaitsForStart { workflow_run_id })
         }
         Err(error) => {
             end_without_commit(tx, deadline).await;
@@ -541,10 +577,10 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 /// Relays the rows of `outbox` on a separate app database (through
 /// `app_pool`), oldest first, until `batch_limit` (at most [`RELAY_BATCH`])
 /// commands are answered: each command commits on the horsies database
-/// before its outbox row is deleted. A row that fails for good is reported
-/// and passed over; the pass reads the outbox in pages of [`RELAY_BATCH`]
-/// rows, each row at most once, only the rows queued when it began (the
-/// module's walk).
+/// before its outbox row is deleted. A row that fails for good, and a signal
+/// that waits for its start, are reported and passed over; the pass reads the
+/// outbox in pages of [`RELAY_BATCH`] rows, each row at most once, only the
+/// rows queued when it began (the module's walk).
 ///
 /// Errors: a page read failed. Every row not answered stays in the outbox;
 /// the counts and failures of the rows before the failed read are not in
@@ -736,10 +772,11 @@ fn decode_outbox_page(
 /// app database when the horsies database holds its command in state 2.
 async fn relay_outbox_row(
     horsies_pool: &CorePool,
-    (app_pool, outbox): (&CorePool, &AppOutbox),
+    source: (&CorePool, &AppOutbox),
     inputs: RelayInputs<'_>,
     row: &AppOutboxRow,
 ) -> CommandEnd {
+    let (app_pool, outbox) = source;
     let failed = |step: RelayFailedStep, cause: RelayError| {
         CommandEnd::Failed(RelayFailure {
             command_id: row.command_id,
@@ -749,7 +786,7 @@ async fn relay_outbox_row(
     };
     let applied = apply_outbox_row_to_horsies(
         horsies_pool,
-        outbox.database(),
+        source,
         inputs.log,
         inputs.notice_pump,
         inputs.codec,
@@ -764,6 +801,12 @@ async fn relay_outbox_row(
         Ok(OutboxApplyOutcome::Refused) => CommandEnd::Answered(CallerCommandAnswerCode::Refused),
         Ok(OutboxApplyOutcome::AlreadyApplied) => CommandEnd::AlreadyApplied,
         Ok(OutboxApplyOutcome::TransientDeferred) => return CommandEnd::Deferred,
+        Ok(OutboxApplyOutcome::WaitsForStart { workflow_run_id }) => {
+            return CommandEnd::WaitsForStart(WaitingSignal {
+                command_id: row.command_id,
+                workflow_run_id,
+            })
+        }
         Ok(OutboxApplyOutcome::RelayLockHeldByAnotherRelay) => {
             return CommandEnd::RelayLockHeld {
                 command_id: row.command_id,
@@ -836,10 +879,14 @@ enum ExistingCommand {
 /// the app-DB delete, or another worker that applied the row), nothing is
 /// applied again and [`OutboxApplyOutcome::AlreadyApplied`] is returned.
 ///
-/// The transaction first tries the relay lock of `database` (in the slot
-/// claim's statement); when another relay holds it, nothing is written, the
-/// transaction ends at once, and
+/// The transaction first tries the relay lock of the app database of the
+/// outbox (in the slot claim's statement); when another relay holds it,
+/// nothing is written, the transaction ends at once, and
 /// [`OutboxApplyOutcome::RelayLockHeldByAnotherRelay`] is returned.
+///
+/// A signal whose run does not exist reads the outbox (through `app_pool`)
+/// for a queued command that makes the run; with one, nothing is written, and
+/// [`OutboxApplyOutcome::WaitsForStart`] is returned.
 ///
 /// Errors: every failure, retryable or not; the relay pass applies its one
 /// rule. Nothing committed, except after a commit failure whose outcome is
@@ -847,7 +894,7 @@ enum ExistingCommand {
 /// ([`OutboxApplyOutcome::AlreadyApplied`]) or applies it.
 pub(crate) async fn apply_outbox_row_to_horsies(
     horsies_pool: &CorePool,
-    database: &AppDatabaseName,
+    (app_pool, outbox): (&CorePool, &AppOutbox),
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
@@ -866,7 +913,7 @@ pub(crate) async fn apply_outbox_row_to_horsies(
         .map_err(BrokerError::from)?;
     // The tried relay lock, then the command row: the first locks of the
     // transaction.
-    let claim = match claim_command_slot(&mut tx, log, database, row, deadline).await {
+    let claim = match claim_command_slot(&mut tx, log, outbox.database(), row, deadline).await {
         Ok(claim) => claim,
         Err(error) => {
             end_without_commit(tx, deadline).await;
@@ -891,6 +938,7 @@ pub(crate) async fn apply_outbox_row_to_horsies(
         horsies_pool,
         log,
         codec,
+        StartQueues::HeldCommandsAndOutbox { app_pool, outbox },
         row.command_id,
         row.kind,
         payload,
@@ -905,6 +953,9 @@ pub(crate) async fn apply_outbox_row_to_horsies(
             }
             Finish::Answered(CallerCommandAnswerCode::Refused) => OutboxApplyOutcome::Refused,
             Finish::Deferred => OutboxApplyOutcome::TransientDeferred,
+            Finish::WaitsForStart { workflow_run_id } => {
+                OutboxApplyOutcome::WaitsForStart { workflow_run_id }
+            }
         },
     )
 }

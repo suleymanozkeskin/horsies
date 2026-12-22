@@ -3328,7 +3328,9 @@ $horsies$;
 -- per transaction: the run ids that the transaction owed are kept in the transaction-local setting
 -- 'horsies.run_change_owed', which a rollback (also to a savepoint) restores with the outbox row. When the list
 -- reaches c_list_limit_chars characters, the function stops coalescing and owes again (a second notice is harmless;
--- the list stays bounded). It does not write a change notice row for a durable function run: the writers do that.
+-- the list stays bounded). It does not write a change notice row for a durable function run: the writers do that,
+-- before this call. While the run has such a row, the function also owes the notice 'change' on the channel
+-- horsies_waiting_runs, so that a worker delivers the change to the runs that wait for it at once.
 CREATE FUNCTION horsies_owe_run_change(p_run_id uuid) RETURNS void
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -3340,6 +3342,9 @@ BEGIN
     IF p_run_id IS NULL THEN
         RAISE EXCEPTION 'horsies_owe_run_change needs a run id'
             USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (SELECT 1 FROM horsies_run_change_notices n WHERE n.target_id = p_run_id) THEN
+        PERFORM horsies_owe_notice('horsies_waiting_runs', 'change');
     END IF;
     IF position(p_run_id::text IN v_owed) > 0 THEN
         RETURN;

@@ -1228,10 +1228,13 @@ CREATE INDEX horsies_run_change_waiters_waiter ON horsies_run_change_waiters (wa
 -- CONFLICT DO NOTHING (a second change before the pass adds no row): workflow run end (under under X(target), for
 -- every fact that has a waiter; the end function of a task run, which holds its entry FOR UPDATE), a state change of
 -- a workflow run (under X(target)), a write of a published value (its transaction holds X of its own run,: a task
--- run's publish holds its attempt entry FOR NO KEY UPDATE). The change-waiter pass takes the oldest notices
--- (CHANGE_NOTICE_BATCH per transaction), deletes at most CHANGE_WAITER_BATCH waiter rows of each with one inbox item
--- each, and deletes a notice by a statement that states no waiter row of its fact is left (a waiter that committed
--- before a change that found the notice is seen by that statement).
+-- run's publish holds its attempt entry FOR NO KEY UPDATE). The transaction then owes the notice 'change' on the
+-- channel horsies_waiting_runs, which wakes the pass. The change-waiter pass takes the oldest notices that no other
+-- pass holds (CHANGE_NOTICE_BATCH per transaction, FOR UPDATE SKIP LOCKED), deletes at most CHANGE_WAITER_BATCH of
+-- their waiter rows with one inbox item each, and deletes, last, each notice whose fact has no waiter row left. A
+-- writer that finds the notice still live adds none, and the delete statement does not see a waiter that committed
+-- after its snapshot; so a statement after the delete (a new snapshot) inserts the notice again for a fact that has a
+-- waiter row. A writer that comes after the delete waits for the pass (ON CONFLICT) and inserts its own notice.
 CREATE TABLE horsies_run_change_notices (
     target_id uuid NOT NULL,
     noticed_at timestamptz NOT NULL,      -- the first change that the notice owes (a later change adds no row)
@@ -2584,7 +2587,9 @@ CREATE TABLE horsies_feed_leaves (
 CREATE TABLE horsies_caller_commands (
     command_id uuid NOT NULL,             -- client-minted uuid; for a start, a send and a rerun also the id of the
                                           -- workflow run or task run that the command creates
-    queued_at timestamptz NOT NULL,       -- the caller's statement time (state 1) or the relay's read time
+    queued_at timestamptz NOT NULL,       -- the start of the caller's transaction (state 1; one time for all its
+                                          -- commands, whose ids ascend in the order of the calls) or the relay's
+                                          -- read time
     applied_at timestamptz NULL,          -- state 2
     kind smallint NOT NULL,               -- 1 workflow run start, 2 signal, 3 send, 4 rerun; 5 signal or start, 6
                                           -- start batch, 7 send batch (one row per batch, applied in one
@@ -2605,8 +2610,9 @@ CREATE TABLE horsies_caller_commands (
     -- the payload wraps the call's input with its options and ids
     CONSTRAINT horsies_caller_commands_payload_length CHECK (octet_length(payload) <= 269484032)
 ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
--- The relay takes queued commands oldest first (FOR UPDATE SKIP LOCKED, bounded batches). By the CHECK, applied_at IS
--- NULL holds exactly in state 1.
+-- The relay takes queued commands oldest first (FOR UPDATE SKIP LOCKED, bounded batches). It passes over a caller's
+-- transaction while another relay holds its oldest queued command, so the commands of one transaction are applied in
+-- the order of the calls. By the CHECK, applied_at IS NULL holds exactly in state 1.
 CREATE INDEX horsies_caller_commands_queued ON horsies_caller_commands (queued_at) WHERE applied_at IS NULL;
 -- The sweep deletes applied commands past the answer window, oldest first, in bounded batches.
 CREATE INDEX horsies_caller_commands_applied ON horsies_caller_commands (applied_at) WHERE applied_at IS NOT NULL;

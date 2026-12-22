@@ -97,9 +97,9 @@ pub enum WorkflowWaitAnswer {
 /// What a wait for a change of the state of a workflow run found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateChangeAnswer {
-    /// The state changed past the token. The detail is read after the wake, so
-    /// it can be newer than the token: the next wait after the token answers at
-    /// once with the same state or a newer one, and no change is lost.
+    /// The state changed past the token. The state, its token and the skipped
+    /// count are of one read after the wake, so the next wait after the token
+    /// gives only a newer state.
     Changed(Seen<Box<PublicWorkflowRunState>>),
     /// The bound passed with no change (or the run ended with no change past the token).
     TimedOut { state: WorkflowRunStateCode },

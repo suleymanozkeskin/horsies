@@ -10,9 +10,12 @@
 -- the writing transaction without calling pg_notify.
 --
 -- Refuses (22023) a NULL/empty channel, channel >= 64 bytes, NULL/empty payload (empty payload is
--- reserved for gap notices), or payload >= 8000 bytes. When horsies_notice_overflow holds a row or
--- the outbox span reaches 65536 (checked every 1024 ids), records the channel in
--- horsies_notice_overflow instead of inserting into horsies_notice_outbox.
+-- reserved for gap notices), or payload >= 8000 bytes. When the outbox span reaches 65536 (checked
+-- every 1024 ids, and at each id while horsies_notice_overflow holds a row), the notice is not
+-- stored: the channel needs a row in horsies_notice_overflow, for which a drain sends a gap notice.
+-- The transaction holds the row that is there (FOR KEY SHARE) until it ends, so that no drain takes
+-- the row before the write commits; with no row that it can hold, it inserts its own. One committed
+-- row for each channel is enough for any number of writes with no drain, so the table stays small.
 CREATE FUNCTION horsies_owe_notice(p_channel text, p_payload text) RETURNS void
     LANGUAGE plpgsql VOLATILE
     AS $$
@@ -23,6 +26,7 @@ DECLARE
     c_payload_limit_bytes CONSTANT integer := 8000;
     v_id bigint;
     v_oldest bigint;
+    v_row_held boolean;
 BEGIN
     IF p_channel IS NULL OR p_channel = '' THEN
         RAISE EXCEPTION 'horsies_owe_notice needs a channel name'
@@ -44,18 +48,23 @@ BEGIN
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
 
-    IF EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow) THEN
-        IF NOT EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow AS f WHERE f.channel = p_channel) THEN
-            INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
-        END IF;
-        RETURN;
-    END IF;
-
     v_id := nextval('horsies.horsies_notice_outbox_id');
-    IF v_id % c_stride = 0 THEN
+    IF v_id % c_stride = 0 OR EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow) THEN
         SELECT o.id INTO v_oldest FROM horsies.horsies_notice_outbox AS o ORDER BY o.id LIMIT 1;
         IF v_id - v_oldest >= c_bound THEN
-            INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
+            BEGIN
+                PERFORM 1 FROM horsies.horsies_notice_overflow AS f
+                WHERE f.channel = p_channel
+                LIMIT 1
+                FOR KEY SHARE SKIP LOCKED;
+                v_row_held := FOUND;
+            EXCEPTION WHEN serialization_failure THEN
+                -- a transaction with one snapshot (REPEATABLE READ) can see a row that a drain took since
+                v_row_held := false;
+            END;
+            IF NOT v_row_held THEN
+                INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
+            END IF;
             RETURN;
         END IF;
     END IF;
@@ -65,7 +74,10 @@ $$;
 
 -- horsies_send_owed_notices(p_limit): drains up to p_limit committed outbox rows and up to p_limit
 -- overflow rows using FOR UPDATE SKIP LOCKED, sending pg_notify for each and committing with
--- synchronous_commit = off so the server notify lock never waits on WAL flush or standbys.
+-- synchronous_commit = off so the server notify lock never waits on WAL flush or standbys. A write
+-- that is still open can hold an overflow row, which then stays: the drain sends the gap notice of
+-- its channel all the same, for the writes that committed, and a drain after the commit of that
+-- write sends it again.
 --
 -- Refuses (22023) a NULL or non-positive limit, and refuses (55000) a transaction that already
 -- holds a transaction id.
@@ -112,8 +124,16 @@ BEGIN
                 SELECT g.ctid FROM horsies_notice_overflow AS g LIMIT p_limit FOR UPDATE SKIP LOCKED
             ))
             RETURNING f.channel
+        ),
+        overflowed AS (
+            SELECT t.channel, 1 AS taken_rows FROM taken AS t
+            UNION ALL
+            SELECT r.channel, 0 FROM horsies_notice_overflow AS r
         )
-        SELECT t.channel, count(*)::integer AS row_count FROM taken AS t GROUP BY t.channel ORDER BY t.channel
+        SELECT o.channel, sum(o.taken_rows)::integer AS row_count
+        FROM overflowed AS o
+        GROUP BY o.channel
+        ORDER BY o.channel
     LOOP
         PERFORM pg_notify(v_gap.channel, '');
         v_gap_rows := v_gap_rows + v_gap.row_count;
