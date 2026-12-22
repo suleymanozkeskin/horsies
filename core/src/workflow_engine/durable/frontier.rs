@@ -1480,9 +1480,9 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(&req.end_hooks).await?;
 
-        let encoded_input = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
@@ -1490,8 +1490,15 @@ impl DurableContext {
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
-        )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
@@ -2051,9 +2058,9 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(&req.end_hooks).await?;
 
-        let encoded_input = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
@@ -2061,8 +2068,15 @@ impl DurableContext {
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
-        )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
@@ -4568,11 +4582,38 @@ impl DurableContext {
         DurableBodyError::Quarantine(mismatch.detail)
     }
 
+    /// Checks the run before the end hook targets of a new step are resolved:
+    /// a target that no step named before gets a registry row, and a call on a
+    /// paused or ending run writes nothing. A call with no end hook makes no
+    /// check here: its transaction checks the run before it writes.
+    async fn fence_before_hook_targets(
+        &self,
+        end_hooks: &[HookTargetSpec],
+    ) -> Result<(), DurableBodyError> {
+        match end_hooks {
+            [] => Ok(()),
+            [_, ..] => self.fence_new_work_before_side_effects().await,
+        }
+    }
+
+    /// The error of a new-work call that is refused before its transaction:
+    /// `refused` on an active run of this wake-up, and the refusal of the fence
+    /// on a paused or ending run, or when this wake-up lost the run. So such a
+    /// run gives the same answer for a good and for a bad call.
+    pub(super) async fn refusal_on_an_active_run(
+        &self,
+        refused: DurableBodyError,
+    ) -> DurableBodyError {
+        match self.fence_new_work_before_side_effects().await {
+            Ok(()) => refused,
+            Err(stopped) => stopped,
+        }
+    }
+
     /// Locks the run row and its advisory lock, checks that this wake-up
-    /// holds the claim and the run is active, and writes nothing. Every
-    /// new-work call runs it before validation, end-hook target resolution,
-    /// and input encoding: a call on a paused or ending run writes nothing
-    /// and quarantines nothing.
+    /// holds the claim and the run is active, and writes nothing. It is a
+    /// transaction of its own, so a call runs it only when it would write or
+    /// fail before the transaction of its step, which makes the same check.
     pub(super) async fn fence_new_work_before_side_effects(&self) -> Result<(), DurableBodyError> {
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
