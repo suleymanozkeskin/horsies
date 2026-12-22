@@ -1305,7 +1305,8 @@ mod tests {
         assert_eq!(defect.subject, "ctx.PUBLISH");
         assert_eq!(
             defect.cause,
-            "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
+            "VALUE_TOO_LARGE (value): VALUE_TOO_LARGE_TO_PUBLISH: the published value of 9 bytes is above \
+             the limit of 4 bytes"
         );
     }
 
