@@ -1323,10 +1323,10 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
     }
 }
 
-/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
-/// expression have a stored form of 282 bytes, above the bound of the column.
+/// The bound of 255 bytes counts the text of a cron expression, whatever the
+/// number of its lists and ranges is.
 #[test]
-fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+fn a_short_cron_with_lists_and_ranges_passes_the_check() {
     let mut f = Fixture::clean();
     f.defs.code_schedules = vec![schedule("s", Vec::new())];
     f.declared_edits.push(Box::new(|declared| {
@@ -1337,7 +1337,7 @@ fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedul
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
-    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
+    assert_eq!(f.problems(), Vec::new());
 }
 
 #[test]

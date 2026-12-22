@@ -612,7 +612,8 @@ CREATE TABLE horsies_schedule_definitions (
     owner smallint NOT NULL,              -- 1 the code, 2 data
     target_kind smallint NOT NULL,        -- 1 a task, 2 a workflow
     input bytea NOT NULL,                 -- the encoded input of the target (the constant input)
-    pattern text NOT NULL,                -- the cron pattern, canonical text
+    pattern text NOT NULL,                -- the pattern: the five fields of a cron expression, or the
+                                          -- canonical JSON text of another pattern
     time_zone text NOT NULL,              -- an IANA zone name
     CONSTRAINT horsies_schedule_definitions_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_definitions_shape CHECK (
