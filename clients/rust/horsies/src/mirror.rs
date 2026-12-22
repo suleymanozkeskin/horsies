@@ -1766,9 +1766,6 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ErrorCodeTextInvalid => {
             horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid
         }
-        CheckProblemCode::ErrorCodeRepeated => {
-            horsies_core::check::CheckProblemCode::ErrorCodeRepeated
-        }
         CheckProblemCode::ErrorCodeReserved => {
             horsies_core::check::CheckProblemCode::ErrorCodeReserved
         }
@@ -2138,9 +2135,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }
-        horsies_core::check::CheckProblemCode::ErrorCodeRepeated => {
-            Some(CheckProblemCode::ErrorCodeRepeated)
-        }
+        horsies_core::check::CheckProblemCode::ErrorCodeRepeated => None,
         horsies_core::check::CheckProblemCode::ErrorCodeReserved => {
             Some(CheckProblemCode::ErrorCodeReserved)
         }

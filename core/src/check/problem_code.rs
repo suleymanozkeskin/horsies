@@ -132,7 +132,7 @@ pub enum CheckProblemCode {
     )]
     ErrorCodeTextInvalid,
     /// The check problem `ERROR_CODE_REPEATED`.
-    #[code_catalog(remedy = "List each error code once in the error codes of the definitions.")]
+    #[code_catalog(remedy = "Give each declared error of one definition its own code.")]
     ErrorCodeRepeated,
     /// The check problem `ERROR_CODE_RESERVED`.
     #[code_catalog(remedy = "Rename the error code: the name is a built-in or reserved code.")]

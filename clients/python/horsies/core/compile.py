@@ -263,7 +263,6 @@ def compile_app_definitions(
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
     error_code_sites: list[BridgeDict | None] = []
-    error_class_of_code: dict[str, type] = {}
     run_limits: list[BridgeDict] = []
     tasks_list: list[BridgeDict] = []
     workflows_by_name: dict[str, _WorkflowDeclaration] = {}
@@ -281,16 +280,17 @@ def compile_app_definitions(
 
     # SAFETY: `err_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
     def _add_error_codes(err_type: object) -> None:
+        """Lists the code of each error class of one definition, one time for the app. Two classes of one definition
+        with one code are two entries: a reader of the definition cannot tell them apart, so the core refuses the code
+        (`ERROR_CODE_REPEATED`). Two definitions can each have a class with the code."""
+        class_of_code: dict[str, type] = {}
         for cls in declared_error_classes(err_type):
             code = error_code_of(cls)
-            if code is None:
+            if code is None or class_of_code.get(code) is cls:
                 continue
-            known = error_class_of_code.get(code)
-            if known is None:
-                error_class_of_code[code] = cls
-                error_codes.append(code)
-                error_code_sites.append(_class_site_of(cls))
-            elif known is not cls:
+            repeated_in_definition = code in class_of_code
+            class_of_code.setdefault(code, cls)
+            if repeated_in_definition or code not in error_codes:
                 error_codes.append(code)
                 error_code_sites.append(_class_site_of(cls))
 

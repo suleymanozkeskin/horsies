@@ -545,7 +545,9 @@ pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) 
 }
 
 /// `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_RESERVED` and `ERROR_CODE_REPEATED`
-/// for the error codes of the definitions.
+/// for the error codes of the definitions. A client lists a code twice only
+/// when two errors of one definition have it: two definitions can each declare
+/// the code, because a reader knows the definition of the run.
 pub(crate) fn error_code_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for code in &defs.error_codes {
         match CustomCode::parse(code.code.clone()) {

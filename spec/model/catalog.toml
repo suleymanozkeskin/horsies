@@ -392,6 +392,7 @@ DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, bu
 RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
+ERROR_CODE_REPEATED = ["python", "typescript"]  # a Rust error enum with one code on two variants does not compile
 # The guards of the core: the declarations of the three clients cannot make the problem, so no client lists the code.
 WORKFLOW_NAME_REPEATED = []
 RUN_LIMIT_SCOPE_INVALID = []
@@ -1420,7 +1421,7 @@ LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a
 SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."
 GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
 ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
-ERROR_CODE_REPEATED = "List each error code once in the error codes of the definitions."
+ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
 ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."
 TYPE_CANNOT_CROSS_WIRE = "Use a type that the codec stores and reads back (records, primitives, lists, maps with text keys); the detail names the part that does not."
 RETRY_CODE_NOT_DECLARED_BY_TASK = "Retry only on codes that the task declares, or declare the error on the task."

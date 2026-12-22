@@ -134,7 +134,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     },
     'DEFINITION_LIST_ABOVE_MAXIMUM': NOT_BUILT + '; a workflow that lists more step definitions than the list maximum',
     'END_HOOK_CYCLE': PYTHON_CANNOT + 'a task takes no end hooks (`task()` has no `end_hooks` argument), and hook targets are tasks, so no hook chain can close',
-    'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes with one code (the Python client gives the code since it sends each class)',
+    'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes of one definition with one code (the Python client gives the code since it sends each class)',
     'GRAPH_JOIN_TREE_TOO_DEEP': GRAMMAR_HAS_NONE + 'a join inside a join',
     'GRAPH_JOIN_TREE_TOO_LARGE': GRAMMAR_HAS_NONE + 'a join of 16,384 items (a graph has at most 10,000 nodes and a join names each once)',
     'GRAPH_SIGNAL_WAIT_OF_END_REQUEST': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request`',

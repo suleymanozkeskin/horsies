@@ -493,7 +493,6 @@ pub enum CheckProblemCode {
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
     ErrorCodeTextInvalid,
-    ErrorCodeRepeated,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
