@@ -3366,8 +3366,8 @@ async fn load_registry_lookup_in(
                 )
                 .map_err(|failure| {
                     ContractBreach::does_not_decode(
-                        format!("the stored options of task {name:?}"),
-                        format_args!("they do not give its attempts: {failure:?}"),
+                        format!("the options row of task {name:?}"),
+                        format_args!("it does not give the attempts of the task: {failure:?}"),
                     )
                 })?;
             reg.tasks.insert(

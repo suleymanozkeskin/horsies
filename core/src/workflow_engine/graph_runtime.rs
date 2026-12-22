@@ -1658,10 +1658,12 @@ pub fn encode_graph_shape(
     }
     edge_tuples.sort_by_key(|e| (e.from_step_seq, e.to_step_seq, e.allow_failure));
 
-    let nodes = serde_json::to_vec(&shape_nodes)
-        .map_err(|cause| ContractBreach::does_not_encode("the nodes of a graph shape", cause))?;
-    let edges = serde_json::to_vec(&edge_tuples)
-        .map_err(|cause| ContractBreach::does_not_encode("the edges of a graph shape", cause))?;
+    let nodes = serde_json::to_vec(&shape_nodes).map_err(|cause| {
+        ContractBreach::does_not_encode("the node list of a graph shape", cause)
+    })?;
+    let edges = serde_json::to_vec(&edge_tuples).map_err(|cause| {
+        ContractBreach::does_not_encode("the edge list of a graph shape", cause)
+    })?;
     let policy = serde_json::to_vec(&bp.end)
         .map_err(|cause| ContractBreach::does_not_encode("the policy of a graph shape", cause))?;
 
@@ -1701,8 +1703,9 @@ pub fn decode_graph_shape(
     edges_bytes: &[u8],
     policy_bytes: &[u8],
 ) -> Result<DecodedGraphShape, ContractBreach> {
-    let broken = |part: &str, cause: serde_json::Error| {
-        ContractBreach::does_not_decode(format!("the {part} of graph shape {shape_id}"), cause)
+    let broken = |column: &str, cause: serde_json::Error| {
+        let part = format!("the column {column} of graph shape {shape_id}");
+        ContractBreach::does_not_decode(part, cause)
     };
     let nodes: Vec<ShapeNodeMeta> =
         serde_json::from_slice(nodes_bytes).map_err(|cause| broken("nodes", cause))?;

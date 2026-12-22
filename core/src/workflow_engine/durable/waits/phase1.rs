@@ -190,7 +190,7 @@ fn open_wait_of(rows: Vec<Row>) -> Result<Option<OpenWait>, BrokerError> {
     };
     let step_seq: i32 = value(&row, "step_seq")?;
     let raw: Option<Vec<u8>> = value(&row, "static_input")?;
-    let members = format!("the members of the open wait step {step_seq}");
+    let members = format!("the member list of the open wait step {step_seq}");
     let raw = raw.ok_or_else(|| ContractBreach::fact_missing(&members, "stored bytes"))?;
     let stored = StoredMembers::decode(&raw)
         .map_err(|cause| ContractBreach::does_not_decode(&members, cause))?;

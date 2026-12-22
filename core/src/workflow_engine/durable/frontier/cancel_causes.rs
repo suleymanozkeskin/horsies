@@ -240,7 +240,7 @@ impl CauseRead<'_> {
                 Ok(rows) => rows,
                 Err(err) if is_undefined_table(&err) => {
                     let ends = format!(
-                        "the task run ends of the cancelled steps {:?} of workflow run {}",
+                        "the end of one of the cancelled steps {:?} of workflow run {}",
                         step_of.values(),
                         self.run.workflow_run_id
                     );

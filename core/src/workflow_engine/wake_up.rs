@@ -353,9 +353,9 @@ impl WakeUpExitFacts {
     ) -> Result<Self, BrokerError> {
         if exit_kind.requires_exit_value() != exit_value.is_some() {
             return Err(BrokerError::ClaimContract(ContractBreach::impossible(
-                "the exit facts of a wake-up",
+                "the exit of a wake-up",
                 format!(
-                    "they name the exit kind {} with the exit value {exit_value:?}",
+                    "it names the exit kind {} with the exit value {exit_value:?}",
                     exit_kind.as_str()
                 ),
             )));

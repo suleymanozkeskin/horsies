@@ -381,7 +381,7 @@ pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
         true => Ok(()),
         false => Err(ContractBreach::impossible(
             format!(
-                "the reply steps of workflow run {}",
+                "the set of the reply steps of workflow run {}",
                 receiver.workflow_run_id
             ),
             format!(

@@ -119,8 +119,8 @@ impl DurableContext {
         let task_options: Vec<u8> = column(task, meta, "task_options")?;
         let max_attempts = max_attempts_of_options(&task_options).map_err(|failure| {
             ContractBreach::does_not_decode(
-                format!("the stored options of task {:?}", req.task_name),
-                format_args!("they do not give its attempts: {failure:?}"),
+                format!("the options row of task {:?}", req.task_name),
+                format_args!("it does not give the attempts of the task: {failure:?}"),
             )
         })?;
         require_step_listed_in(
