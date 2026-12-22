@@ -43,8 +43,8 @@ const DATABASE_STEP = defineDatabaseStepTask({ ...STEP, name: "blocks_as_a_datab
 const NODE = defineTask({ ...STEP, ...KEPT, name: "node_of_the_blocking_graph", execution: "SHARED_ASYNC" });
 
 const BLOCKS_IN_ITS_BODY = defineDurableFunction({ ...WORKFLOW, name: "blocks_in_its_durable_body" });
-const BLOCKS_IN_AN_INLINE_STEP = defineDurableFunction({ ...WORKFLOW, name: "blocks_in_an_inline_step" });
-const BLOCKS_IN_A_DATABASE_STEP = defineDurableFunction({ ...WORKFLOW, name: "blocks_in_a_database_step" });
+const BLOCKS_IN_AN_INLINE_STEP = defineDurableFunction({ ...WORKFLOW, name: "blocks_in_an_inline_step", waitsOn: [INLINE_STEP] });
+const BLOCKS_IN_A_DATABASE_STEP = defineDurableFunction({ ...WORKFLOW, name: "blocks_in_a_database_step", waitsOn: [DATABASE_STEP] });
 const BLOCKS_IN_ITS_BUILDER = defineGraph({ ...WORKFLOW, name: "blocks_in_its_graph_builder" });
 
 export const DURABLE_FUNCTIONS = [BLOCKS_IN_ITS_BODY, BLOCKS_IN_AN_INLINE_STEP, BLOCKS_IN_A_DATABASE_STEP] as const;
