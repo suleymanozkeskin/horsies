@@ -34,7 +34,7 @@ use super::super::database::{IdleTransactionTimeout, WalkTemplate};
 use super::super::report::{FindingKind, PairReport};
 use super::super::walk::{FreezeMoves, WalkBounds};
 use super::super::walk_pair::{walk_pair, WalkEnd};
-use super::super::{Pair, SessionEnd};
+use super::super::{Pair, Release, SessionEnd};
 use super::{error_summary, walk_plan};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -118,6 +118,7 @@ impl Pair for ReleaseReap {
         &'a self,
         observer: &'a Client,
         ends: &'a [SessionEnd<Outcome>],
+        _releases: &'a [Release],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
             let mut failed = Vec::new();
