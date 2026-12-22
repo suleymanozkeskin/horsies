@@ -285,6 +285,22 @@ static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_unreached_attempt",
+    "SELECT horsies.horsies_release_unreached_attempt( \
+         $1, \
+         $2, \
+         $3, \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+     ) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_RENEW_ATTEMPT_LEASES: TypedStatement = TypedStatement::new(
     "claims_renew_attempt_leases",
     "SELECT horsies.horsies_renew_attempt_leases( \
@@ -912,13 +928,22 @@ pub enum UnbegunClassification {
     /// One or more groups did not finish (either Group A's classification of
     /// unbegun attempts failed after its update committed, or Group B failed
     /// after Group A committed). Every attempt listed in these failures has no
-    /// outcome and stays claimed and not begun: its claim expires as a claim
-    /// that never began, which spends no attempt. The attempts that began stay
-    /// in `outcomes`.
+    /// outcome, and its entry is claimed or begun: the failed transaction can
+    /// have committed when its reply was lost. The same begin sent again
+    /// tells. The attempts that began stay in `outcomes`.
     Failed(Vec<UnbegunClassificationFailure>),
 }
 
 impl UnbegunClassification {
+    /// The failures of the batch; none when every attempt has an outcome.
+    /// Pure.
+    pub fn into_failures(self) -> Vec<UnbegunClassificationFailure> {
+        match self {
+            Self::Complete => Vec::new(),
+            Self::Failed(failures) => failures,
+        }
+    }
+
     fn push_failure(&mut self, failure: UnbegunClassificationFailure) {
         match self {
             Self::Complete => *self = Self::Failed(vec![failure]),
@@ -975,6 +1000,30 @@ pub enum ReleaseBegunAttemptOutcome {
     /// neither begun nor stop requested.
     SourceStateConflict,
     /// The row is owned by another worker or generation.
+    LostClaim,
+    /// No row of the task run: it ended.
+    TaskAbsent,
+}
+
+/// When an attempt that [`release_unreached_attempt`] released is due again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseDue {
+    /// At its due time, as before its claim: any worker may claim it at once.
+    AtOnce,
+    /// Not before this time after the release (above zero).
+    After(Duration),
+}
+
+/// Outcome of [`release_unreached_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseUnreachedAttemptOutcome {
+    /// The attempt went back to waiting (`state = 1`): the same attempt number,
+    /// no row that says that it began.
+    Released,
+    /// A stop request reached the begun attempt (`state = 5`): it stays, and
+    /// its end is owed with the stopper's cause.
+    StopRequested,
+    /// The row is owned by another worker or generation, or by none.
     LostClaim,
     /// No row of the task run: it ended.
     TaskAbsent,
@@ -2693,6 +2742,66 @@ pub async fn release_begun_attempt(
         }
     };
     if outcome == ReleaseBegunAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
+}
+
+/// Releases an attempt that no child process took back to waiting
+/// (`state = 1`) via `horsies_release_unreached_attempt`: a claimed one
+/// (`state = 2`) or one that the worker parent began (`state = 3`), whichever
+/// the row has. Effects: the permits return, a route wake notice is owed
+/// (drained after the commit on `Released`), the deadline before the first
+/// attempt applies again, and the attempt is due as `due` says. No row says
+/// that the attempt began.
+///
+/// The caller knows that no body of the attempt started: the fence of this
+/// release does not tell a begun attempt that runs from one that reached no
+/// child.
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub async fn release_unreached_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    due: ReleaseDue,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseUnreachedAttemptOutcome, BrokerError> {
+    let delay_us: Option<i64> = match due {
+        ReleaseDue::AtOnce => None,
+        ReleaseDue::After(delay) => Some(duration_to_micros_i64(delay, "release delay")?),
+    };
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_UNREACHED_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_UNREACHED_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&delay_us)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_UNREACHED_ATTEMPT)?;
+    let status: String = column(&row, &CALL_RELEASE_UNREACHED_ATTEMPT, "outcome")?;
+    let outcome = match status.as_str() {
+        "RELEASED" => ReleaseUnreachedAttemptOutcome::Released,
+        "STOP_REQUESTED" => ReleaseUnreachedAttemptOutcome::StopRequested,
+        "LOST_CLAIM" => ReleaseUnreachedAttemptOutcome::LostClaim,
+        "TASK_ABSENT" => ReleaseUnreachedAttemptOutcome::TaskAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_RELEASE_UNREACHED_ATTEMPT.name(),
+                reason: format!("unexpected horsies_release_unreached_attempt outcome {other:?}"),
+            }
+            .into())
+        }
+    };
+    if outcome == ReleaseUnreachedAttemptOutcome::Released {
         drain.after_commit();
     }
     Ok(outcome)

@@ -11,8 +11,10 @@ use super::outcome_tests::{make_claimed_task, seed_codes};
 use super::scripted::timeout_micros;
 use super::*;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::history_reads::read_task_run_attempts;
 use crate::catalog::RunEndKind;
 use crate::core::config::payload::PayloadPolicy;
+use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
@@ -537,13 +539,143 @@ async fn a_run_that_returned_an_error_writes_what_it_returned() {
     }
 }
 
-/// A task that reached no child goes back to the queue: its claimed entry
-/// is waiting again with no worker.
+/// What a release leaves of the queue entry of a task run: its state, its
+/// attempt number, its worker, its claim generation, whether it has a begin
+/// time, and its deadline.
+type ReleasedEntry = (
+    i16,
+    i16,
+    Option<i32>,
+    Option<i64>,
+    bool,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+async fn released_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> ReleasedEntry {
+    sql::query_as(
+        "SELECT state, attempt, worker_id, claim_generation, begun_at IS NOT NULL, deadline \
+         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the entry stays")
+}
+
+/// A task that reached no child goes back to the queue, whether its entry is
+/// claimed or its worker had begun it before it looked for a child: the entry
+/// waits again as the same attempt with no worker, and no row and no read says
+/// that an attempt began.
 #[tokio::test]
 async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
+    const CLAIMED: i16 = 2;
+    const BEGUN: i16 = 3;
     let fx = TaskSendFixture::new().await;
     seed_codes(&fx).await;
-    let claimed = make_claimed_task(&fx, 2, 1, None).await;
+    for state in [CLAIMED, BEGUN] {
+        let claimed = make_claimed_task(&fx, state, 1, None).await;
+
+        let settled = writer(&fx)
+            .await
+            .settle(
+                &claimed,
+                AttemptEnd::NotDispatched(NotRunCause::PoolStopping),
+            )
+            .await;
+
+        assert_eq!(
+            released_entry(&fx, claimed.task_id).await,
+            (1, 1, None, None, false, None),
+            "the entry in state {state} waits again"
+        );
+        assert_eq!(
+            settled,
+            Settlement::Written(WrittenEnd::ClaimReleased),
+            "state {state}"
+        );
+        let attempt_rows: i64 = sql::query_scalar(
+            "SELECT (SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1) \
+                  + (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+                     WHERE task_run_id = $1) \
+                  + (SELECT count(*) FROM horsies.horsies_attempt_drain_releases \
+                     WHERE task_run_id = $1)",
+        )
+        .bind(claimed.task_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count the rows of the attempt");
+        assert_eq!(attempt_rows, 0, "state {state}: no attempt row");
+        let TaskReadOutcome::Found(read) = read_task_run_attempts(
+            &fx.core,
+            StatementLog::Off,
+            claimed.task_id,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("read the attempts") else {
+            panic!("the task run exists");
+        };
+        assert!(
+            read.attempts
+                .iter()
+                .all(|entry| entry.status != TaskAttemptEntryStatus::ReleasedAtDrain),
+            "state {state}: the read shows no attempt that began: {:?}",
+            read.attempts
+        );
+    }
+}
+
+/// The deadline before the first attempt applies again to a begun first
+/// attempt that reached no child: its begin cleared the deadline of the entry,
+/// and no body started.
+#[tokio::test]
+async fn a_begun_first_attempt_that_reached_no_child_has_its_start_deadline_again() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let claimed = make_claimed_task(&fx, 3, 1, None).await;
+    let start_deadline: chrono::DateTime<chrono::Utc> = sql::query_scalar(
+        "UPDATE horsies.horsies_task_runs \
+         SET deadline = horsies.horsies_now() + interval '1 hour', deadline_scope = 1 \
+         WHERE id = $1 RETURNING deadline",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("give the task run a deadline before its first attempt");
+
+    let settled = writer(&fx)
+        .await
+        .settle(&claimed, AttemptEnd::NotDispatched(NotRunCause::QueueFull))
+        .await;
+
+    assert_eq!(
+        released_entry(&fx, claimed.task_id).await,
+        (1, 1, None, None, false, Some(start_deadline))
+    );
+    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+}
+
+/// A stop request reached the begun attempt while it waited for a child: it
+/// is not released, and the run ends as the stop.
+#[tokio::test]
+async fn a_begun_task_that_a_stop_request_reached_before_a_child_ends_cancelled() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let claimed = make_claimed_task(&fx, 3, 3, Some(&retrying("TASK_CANCELLED"))).await;
+    let stop_requested = sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 5, stop_cause = 3, \
+             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+         WHERE task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .execute(&fx.pool)
+    .await
+    .expect("request the stop")
+    .rows_affected();
+    assert_eq!(stop_requested, 1);
 
     let settled = writer(&fx)
         .await
@@ -553,15 +685,15 @@ async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
         )
         .await;
 
-    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
-    let (state, worker): (i16, Option<i32>) = sql::query_as(
-        "SELECT state, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
-    )
-    .bind(claimed.task_id)
-    .fetch_one(&fx.pool)
-    .await
-    .expect("the entry stays");
-    assert_eq!((state, worker), (1, None));
+    assert_eq!(queue_entry(&fx, claimed.task_id).await, None);
+    assert_eq!(settled, Settlement::RecordedByCancel);
+    assert_eq!(
+        end_row(&fx, claimed.task_id).await,
+        (
+            RunEndKind::Cancelled.to_db_code(),
+            Some("TASK_CANCELLED".to_owned())
+        )
+    );
 }
 
 /// A task that reached no child, on an entry that another claim generation

@@ -42,12 +42,14 @@
 //!
 //! A wake-up end is one statement of its own, sent on the main pool with the
 //! pool's statement deadline, not through the end batcher. It is held in the
-//! same store ([`EndSubject::WakeUp`], [`WAKE_UP_END_HELD_BYTES`]) and sent
+//! same store ([`EndSubject::WakeUp`], [`STATEMENT_HELD_BYTES`]) and sent
 //! again by the same waits: a send whose error may clear is sent again; an
 //! error that no resend can clear ends the sends; an end held for `T_self`
 //! asks the worker to stop by the liveness rule. Each wake-up statement is
 //! fenced by the claim generation of its entry, so a send after one that
 //! committed with a lost reply finds the entry moved and writes nothing.
+//! The begin of a fresh-process confirmation of an attempt and the release of
+//! an attempt are statements of the same form ([`write_held_statement`]).
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -448,50 +450,63 @@ fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std:
     }
 }
 
-/// The bytes that a wake-up end charges in the held end store: its write
+/// The bytes that a held statement charges in the held end store: its write
 /// holds ids, counts and exit facts, and no stored value, so one fixed
 /// charge covers it.
-pub const WAKE_UP_END_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
+pub const STATEMENT_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
 
-/// What the sends of one held wake-up end came to.
+/// What the sends of one held statement came to.
 #[derive(Debug)]
-pub enum HeldWakeUpEndWrite<T> {
+pub enum HeldStatementWrite<T> {
     /// A send gave its answer (applied, or the fence found the entry moved).
     Written(T),
     /// A send failed with an error that no resend can clear. `sends`
-    /// counts every send of the end.
+    /// counts every send of the statement.
     Refused { error: BrokerError, sends: u32 },
-    /// The end was held for `T_self` and no send applied: the worker stops
+    /// The write was held for `T_self` and no send applied: the worker stops
     /// by the liveness rule for `stop`, and the reaper recovers the entry.
     ReachedSelfStop { stop: EndPathStop, sends: u32 },
-    /// The end did not fit the held end store: nothing was sent, and the
+    /// The write did not fit the held end store: nothing was sent, and the
     /// worker stops by the liveness rule for this cause.
     StoreAtBound(EndPathStop),
 }
 
-/// Hold the end of the wake-up of `workflow_run_id` in `ends` and send it
-/// with `send` (one call of its statement) by the resend rule (module doc)
-/// until a send gives an answer, a send fails with an error that no resend
-/// can clear, or the end is held for `T_self`.
-///
-/// Effects: the end is held in `ends` while the sends run; at
-/// [`HeldWakeUpEndWrite::ReachedSelfStop`] and
-/// [`HeldWakeUpEndWrite::StoreAtBound`] the worker was asked to stop by the
-/// liveness rule. Writes only through `send`; does not log the final
-/// outcome (the caller does, with its subject).
+/// [`write_held_statement`] for an end of the wake-up of `workflow_run_id`.
 pub async fn write_held_wake_up_end<T, F, Fut>(
     ends: &HeldEnds,
     workflow_run_id: Uuid,
-    mut send: F,
-) -> HeldWakeUpEndWrite<T>
+    send: F,
+) -> HeldStatementWrite<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, BrokerError>>,
 {
-    let subject = EndSubject::WakeUp(workflow_run_id);
-    let held = match ends.hold(subject, WAKE_UP_END_HELD_BYTES) {
+    write_held_statement(ends, EndSubject::WakeUp(workflow_run_id), send).await
+}
+
+/// Hold a write of `subject` in `ends` and send it with `send` (one call of
+/// its statement) by the resend rule (module doc) until a send gives an
+/// answer, a send fails with an error that no resend can clear, or the write
+/// is held for `T_self`. The statement is fenced, so a send after one that
+/// committed with a lost reply changes nothing.
+///
+/// Effects: the write is held in `ends` while the sends run; at
+/// [`HeldStatementWrite::ReachedSelfStop`] and
+/// [`HeldStatementWrite::StoreAtBound`] the worker was asked to stop by the
+/// liveness rule. Writes only through `send`; does not log the final
+/// outcome (the caller does, with its subject).
+pub async fn write_held_statement<T, F, Fut>(
+    ends: &HeldEnds,
+    subject: EndSubject,
+    mut send: F,
+) -> HeldStatementWrite<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BrokerError>>,
+{
+    let held = match ends.hold(subject, STATEMENT_HELD_BYTES) {
         Ok(held) => held,
-        Err(at_bound) => return HeldWakeUpEndWrite::StoreAtBound(at_bound.stop_of(subject)),
+        Err(at_bound) => return HeldStatementWrite::StoreAtBound(at_bound.stop_of(subject)),
     };
     let mut sends: u32 = 0;
     let mut since_regain = FailedSinceRegain::start(held.regains().last());
@@ -499,7 +514,7 @@ where
         match held.time_left(Instant::now()) {
             HoldTimeLeft::Left(_) => {}
             HoldTimeLeft::ReachedSelfStop => {
-                return HeldWakeUpEndWrite::ReachedSelfStop {
+                return HeldStatementWrite::ReachedSelfStop {
                     stop: held.stop_past_self_stop(),
                     sends,
                 }
@@ -507,14 +522,14 @@ where
         }
         sends = sends.saturating_add(1);
         match send().await {
-            Ok(answer) => return HeldWakeUpEndWrite::Written(answer),
+            Ok(answer) => return HeldStatementWrite::Written(answer),
             Err(error) if error.is_retryable() => note_failed_send(&held, sends, sends, &error),
-            Err(error) => return HeldWakeUpEndWrite::Refused { error, sends },
+            Err(error) => return HeldStatementWrite::Refused { error, sends },
         }
         since_regain = match wait_before_resend(&held, since_regain).await {
             ResendWait::SendNow(since) => since,
             ResendWait::ReachedSelfStop => {
-                return HeldWakeUpEndWrite::ReachedSelfStop {
+                return HeldStatementWrite::ReachedSelfStop {
                     stop: held.stop_past_self_stop(),
                     sends,
                 }

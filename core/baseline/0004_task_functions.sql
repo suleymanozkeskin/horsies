@@ -2372,6 +2372,89 @@ BEGIN
 END;
 $horsies$;
 
+-- Return an attempt that no child process took back to waiting (state 1) under fence: a claimed one (state 2), or one
+-- that the worker began before it looked for a child (state 3). No body of the attempt ran, so nothing of the begin
+-- stays: no end row, no row of horsies_attempt_drain_releases, the same attempt number, and the deadline before the
+-- first attempt (scope 1), which the begin of attempt 1 cleared, applies again. One function takes both states: after a
+-- begin whose reply was lost the worker does not know which one the row has. The run keeps its limit place and takes no
+-- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
+-- STOP_REQUESTED tells the worker to write the end that the stop owes. Only a claimed, a begun and a stop-requested row
+-- hold a worker (the CHECK worker_by_state), so a row of this fence has one of these three states.
+CREATE FUNCTION horsies_release_unreached_attempt(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_generation bigint,
+    p_delay interval DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_entry horsies_attempt_queue%ROWTYPE;
+    v_leaf text;
+    v_deadline timestamptz;
+BEGIN
+    SELECT * INTO v_entry
+    FROM horsies_attempt_queue
+    WHERE task_run_id = p_task_run_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN 'TASK_ABSENT';
+    END IF;
+    IF v_entry.worker_id IS DISTINCT FROM p_worker_id
+       OR v_entry.claim_generation IS DISTINCT FROM p_generation THEN
+        RETURN 'LOST_CLAIM';
+    END IF;
+    IF v_entry.state = 5 THEN
+        RETURN 'STOP_REQUESTED';
+    END IF;
+
+    v_deadline := v_entry.deadline;
+    IF v_entry.state = 3 AND v_entry.attempt = 1 AND v_deadline IS NULL THEN
+        v_leaf := horsies_task_fact_leaf_name(
+            'horsies_task_runs', v_entry.retention_class_id, v_entry.task_run_id
+        );
+        IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT deadline FROM %I WHERE id = $1 AND retention_class_id = $2 AND deadline_scope = 1',
+                v_leaf
+            )
+            INTO v_deadline
+            USING v_entry.task_run_id, v_entry.retention_class_id;
+        END IF;
+    END IF;
+
+    UPDATE horsies_attempt_queue
+    SET state = 1,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        begun_at = NULL,
+        lease_until = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL,
+        deadline = v_deadline,
+        due_at = CASE
+            WHEN p_delay IS NOT NULL AND p_delay > interval '0'
+                THEN greatest(due_at, v_now + p_delay)
+            ELSE due_at
+        END
+    WHERE task_run_id = v_entry.task_run_id
+      AND state = v_entry.state;
+
+    PERFORM horsies_return_attempt_permits(
+        v_entry.route_id,
+        v_entry.queue_stripe,
+        v_entry.cluster_stripe
+    );
+
+    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    RETURN 'RELEASED';
+END;
+$horsies$;
+
 -- Fenced lease renewal for claimed-not-begun (state 2) attempts owned by p_worker_id.
 CREATE FUNCTION horsies_renew_attempt_leases(
     p_worker_id integer,

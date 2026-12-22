@@ -55,6 +55,7 @@ mod retention_ports;
 pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
+pub(crate) use owner_gone::read_begun_attempts_of_runs;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,

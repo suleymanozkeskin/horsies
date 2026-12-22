@@ -3,6 +3,8 @@
 pub mod backoff;
 pub mod cancel_router;
 pub mod children;
+#[cfg(test)]
+mod claim_hold_tests;
 pub mod claim_pass;
 pub(crate) mod claim_skips;
 // pub mod cli;

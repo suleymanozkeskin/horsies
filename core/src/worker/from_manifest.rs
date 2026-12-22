@@ -63,6 +63,8 @@ mod handler_child_boot;
 mod handler_child_served_tests;
 pub use handler_child_boot::HandlerChildEnd;
 mod child_exits;
+#[cfg(test)]
+mod claim_release_tests;
 pub(crate) mod claimed;
 mod claimed_ahead;
 #[cfg(test)]

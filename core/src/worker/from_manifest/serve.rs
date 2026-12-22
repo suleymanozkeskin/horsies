@@ -34,14 +34,16 @@
 //! - Beside them: the relay of the held commands of the horsies database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
-//! - The stop: the pools stop by their drain timeout (a running wake-up is
+//! - The stop: the claims that no child took are released, each on a task
+//!   of its own, the pools stop by their drain timeout (a running wake-up is
 //!   cancelled and ends; a wake-up that no child took is released
 //!   unhosted), the stop notice router stops, the
 //!   subscriptions are dropped, the end path waits for the ends in flight
 //!   before the end batcher closes and the relays close, the attempt tasks
-//!   end, the beats stop, the spawner stops, a worker whose stop was clean
-//!   writes its own stop (one statement that matches only while it holds no
-//!   claimed or begun entry), the pools close.
+//!   end, the wake-ups that an error of the last claim pass left claimed are
+//!   reconciled, the beats stop, the spawner stops, a worker whose stop was
+//!   clean writes its own stop (one statement that matches only while it
+//!   holds no claimed or begun entry), the pools close.
 
 #![deny(
     clippy::too_many_lines,
@@ -52,6 +54,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,6 +62,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use super::attempt_confirmations::{dispatch_attempt_confirmation, ConfirmationServing};
 use super::boot::{
@@ -77,16 +81,20 @@ use super::supervision::{
     on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
     Supervision,
 };
-use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
+use super::wake_ups::{
+    count_release, dispatch_wake_up, forget_settled, WakeUpDispatch, WakeUpService,
+    WakeUpServiceParts,
+};
 use super::worker_telemetry::WorkerTelemetryParts;
 use super::{WorkerRunEnd, WorkerStopped};
+use crate::broker::claims::{ClaimedWakeUp, ReleaseDue};
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::children::{attempt_end, WorkerChildren};
-use crate::worker::claim_pass::BeginRoom;
+use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, ClaimedAheadAttempt, UnbegunClaim};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
 use crate::worker::doorbells::{note_wake, ClaimWake, ClaimWakes, ListenerGap, RungBudgets};
 use crate::worker::executor::handler_child::{WorkerDecidedEnd, WorkerEndedSpans};
@@ -94,8 +102,8 @@ use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     watched_placement, AttemptEnd, ChildOfRun, ChildPlacement, ClaimRead, ClaimedTask,
-    ExecutionMode, ExitDecision, FreeCapacity, OutcomeWriter, PlacementReceipt, Settlement,
-    Submitted, TimeoutSeen,
+    ExecutionMode, ExitDecision, FreeCapacity, NotRunCause, OutcomeWriter, PlacementReceipt,
+    Settlement, Submitted, TimeoutSeen,
 };
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::linger_wakes::{route_linger_wakes, LingerWakeEnd, LingerWakeNotices};
@@ -634,7 +642,7 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
     }
     let free = serving.children.free_capacity();
     let begun = claim_wake_ups(serving, free, stop).await;
-    let begun_ahead = begin_claimed_ahead(serving).await;
+    let begun_ahead = begin_claimed_ahead(serving, stop).await;
     let dispatched = claim_tasks(serving, stop).await;
     preempt_lingering_wake_ups(serving, free, rung).await;
     match (begun, begun_ahead, dispatched) {
@@ -644,14 +652,19 @@ async fn claim_once(serving: &Serving, rung: &RungBudgets, stop: &CancellationTo
 }
 
 /// The task claim of one step: one claim turn for each budget, of at most the
-/// free seats of that budget, over the routes of the modes that the budget
-/// serves; then, when the claim-ahead room is not zero, one turn over every
-/// served mode of at most that room. Each claimed attempt that a free seat of
-/// its mode takes is begun and dispatched; the others are kept claimed
+/// free seats of that budget that no waiting attempt of the worker takes
+/// ([`ClaimedAhead::waiting_of`]), over the routes of the modes that the
+/// budget serves; then, when the claim-ahead room is not zero, one turn over
+/// every served mode of at most that room. Each claimed attempt that a free
+/// seat of its mode takes is begun and dispatched; the others are kept claimed
 /// ([`ClaimedAhead`]). Returns how many it dispatched or kept. A failed turn
 /// is logged; the next step claims again.
 async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
     let mut free = serving.children.free_capacity();
+    for budget in serving.claim_plan.budgets() {
+        let waiting = serving.ahead.waiting_of(budget, serving.claim_plan);
+        free = free.less(budget, usize::try_from(waiting).unwrap_or(usize::MAX));
+    }
     let mut dispatched = 0_usize;
     for budget in serving.claim_plan.budgets() {
         let Some(room) = NonZeroUsize::new(open_seats(free, budget)) else {
@@ -680,7 +693,8 @@ async fn claim_tasks(serving: &Serving, stop: &CancellationToken) -> usize {
 
 /// What one task claim turn did.
 struct TaskTurnEnd {
-    /// The attempts and confirmations that were begun into a seat.
+    /// The attempts and confirmations that were begun into a seat, and the
+    /// attempts whose begin is sent again for the seat that waits for them.
     seats_taken: usize,
     /// The attempts that it dispatched, submitted or kept.
     dispatched: usize,
@@ -698,25 +712,25 @@ async fn claim_turn(
 ) -> TaskTurnEnd {
     match serving
         .coordinator
-        .run_claim_turn_of(
-            stop,
-            modes,
-            room,
-            begin_room,
-            serving.dispatched.attempts.held_runs(),
-        )
+        .run_claim_turn_of(stop, modes, room, begin_room)
         .await
     {
         Ok(turn) => {
             let seats_taken = turn
                 .ready_to_dispatch
                 .len()
-                .saturating_add(turn.confirmations.len());
+                .saturating_add(turn.confirmations.len())
+                .saturating_add(turn.begin_unanswered.len());
+            let failed = matches!(turn.end, ClaimPassEnd::Failed(_));
             let dispatched = dispatch_turn(serving, turn);
-            serving.telemetry.telemetry.claim_pass(match dispatched {
-                0 => ClaimPassResult::Empty,
-                _ => ClaimPassResult::Claimed,
-            });
+            serving
+                .telemetry
+                .telemetry
+                .claim_pass(match (failed, dispatched) {
+                    (true, _) => ClaimPassResult::Failed,
+                    (false, 0) => ClaimPassResult::Empty,
+                    (false, _) => ClaimPassResult::Claimed,
+                });
             TaskTurnEnd {
                 seats_taken,
                 dispatched,
@@ -747,40 +761,13 @@ fn begin_room_of(free: FreeCapacity, plan: ClaimPlan) -> BeginRoom {
     )
 }
 
-/// Releases claimed-ahead attempts that can no longer begin (unserved mode or
-/// held past `max_claim_renew_age`).
-async fn release_unbeginnable_ahead(
-    coordinator: &WorkerCoordinator,
-    attempts: Vec<crate::worker::claim_pass::ClaimedAheadAttempt>,
-) {
-    for attempt in attempts {
-        let id = attempt.read.claimed.task_run_id;
-        let attempt_number = attempt.read.claimed.attempt;
-        coordinator.release_held_claim(id);
-        match coordinator.release_claimed_ahead(&attempt).await {
-            Ok(released) => tracing::warn!(
-                task_run_id = %id,
-                attempt = i64::from(attempt_number),
-                execution_mode = %attempt.read.claimed.execution_mode,
-                released = ?released,
-                "released a claimed-ahead attempt that could not begin within the hold bound"
-            ),
-            Err(error) => tracing::warn!(
-                task_run_id = %id,
-                attempt = i64::from(attempt_number),
-                %error,
-                "failed to release an unbeginnable claimed-ahead attempt ({error}); it waits for \
-                 its claim lease"
-            ),
-        }
-    }
-}
-
-/// Begins the claim-ahead attempts that the free seats take now (routed
-/// through `serving.claim_plan`), oldest first, and dispatches each begun
-/// attempt. Unservable or over-age entries are released unstarted instead of
-/// held forever. Returns how many it took to begin or released.
-async fn begin_claimed_ahead(serving: &Serving) -> usize {
+/// Begins the waiting attempts that the free seats take now (routed through
+/// `serving.claim_plan`), oldest first, and dispatches each begun attempt. An
+/// attempt whose begin gets no reply waits again, with its first hold time: the
+/// next step sends the same begin again. An attempt of an unserved mode or held
+/// past `max_claim_renew_age` is released instead of held forever. Returns how
+/// many left the buffer.
+async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usize {
     let taken = serving.ahead.take_for(
         serving.children.free_capacity(),
         serving.claim_plan,
@@ -788,32 +775,45 @@ async fn begin_claimed_ahead(serving: &Serving) -> usize {
         serving.coordinator.max_claim_renew_age(),
     );
     let released = taken.to_release.len();
-    if !taken.to_release.is_empty() {
-        release_unbeginnable_ahead(&serving.coordinator, taken.to_release).await;
+    for attempt in taken.to_release {
+        tracing::warn!(
+            task_run_id = %attempt.read.claimed.task_run_id,
+            attempt = i64::from(attempt.read.claimed.attempt),
+            execution_mode = %attempt.read.claimed.execution_mode,
+            "a claimed attempt could not begin within the hold bound; its claim is released"
+        );
+        release_on_a_task(serving, UnbegunClaim::of_waiting(attempt));
     }
     if taken.to_begin.is_empty() {
         return released;
     }
-    let attempts: Vec<_> = taken
+    let attempts: Vec<ClaimedAheadAttempt> = taken
         .to_begin
         .iter()
         .map(|entry| entry.attempt.clone())
         .collect();
-    match serving.coordinator.begin_claimed_ahead(&attempts).await {
-        Ok(turn) => {
-            for attempt in &attempts {
-                serving
-                    .coordinator
-                    .release_held_claim(attempt.read.claimed.task_run_id);
-            }
+    match serving
+        .coordinator
+        .begin_claimed_ahead(&attempts, stop)
+        .await
+    {
+        Ok(mut turn) => {
+            let unanswered: HashSet<Uuid> = std::mem::take(&mut turn.begin_unanswered)
+                .into_iter()
+                .map(|attempt| attempt.read.claimed.task_run_id)
+                .collect();
+            let (wait_again, answered): (Vec<_>, Vec<_>) = taken
+                .to_begin
+                .into_iter()
+                .partition(|entry| unanswered.contains(&entry.attempt.read.claimed.task_run_id));
+            serving.ahead.put_back(wait_again);
             dispatch_turn(serving, turn);
-            released.saturating_add(attempts.len())
+            released.saturating_add(answered.len())
         }
         Err(error) => {
             tracing::warn!(
                 %error,
-                "the begin of the claim-ahead attempts failed ({error}); they stay claimed and \
-                 the next step begins them again"
+                "the begin of the waiting attempts failed ({error}); the next step sends it again"
             );
             serving.ahead.put_back(taken.to_begin);
             released
@@ -842,10 +842,9 @@ async fn preempt_lingering_wake_ups(serving: &Serving, free: FreeCapacity, rung:
         let unclaimed_due = match (waiting_past_free, open_seats, doorbell) {
             (0, 0, Doorbell::Rang) if serving.live_wake_ups.has_of(budget) => {
                 let modes = serving.claim_plan.served_by(budget);
-                let held_runs = serving.dispatched.attempts.held_runs();
                 match serving
                     .coordinator
-                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes), &held_runs)
+                    .has_due_unclaimed_attempt(ClaimedModes::Only(&modes))
                     .await
                 {
                     Ok(true) => UnclaimedDue::Some,
@@ -1037,26 +1036,54 @@ async fn claim_wake_ups_of(
     for claimed in turn.confirmations {
         dispatch_confirmation(dispatch, Confirmation::Claimed(claimed));
     }
+    for claimed in &turn.unbegun {
+        release_unbegun_wake_up(dispatch, claimed);
+    }
     begun
 }
 
+/// Releases the claimed wake-up `claimed`, which the claim pass did not begin
+/// because the worker stops, on a task of its own: back to waiting, due at
+/// once for any worker. The run is held until the release ended, and the
+/// release counts as a wake-up that no child took.
+fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
+    let (run, class, generation) = (
+        claimed.workflow_run_id,
+        claimed.retention_class_id,
+        claimed.claim_generation,
+    );
+    dispatch.dispatched.wake_ups.hold_unbegun(run);
+    let release = dispatch.clone();
+    let _task = dispatch.tasks.spawn(async move {
+        let released = release
+            .coordinator
+            .release_unbegun_claim(run, class, generation)
+            .await;
+        count_release(&release, run, NotRunCause::PoolStopping, released);
+        forget_settled(&release, run);
+    });
+}
+
 /// Dispatches each attempt of `turn`, submits each claimed task
-/// confirmation to the isolated pool not begun, and keeps each attempt
-/// claimed ahead of the seats, held for the claim renewal; returns how many
-/// it dispatched, submitted or kept.
+/// confirmation to the isolated pool not begun, and keeps each attempt that
+/// waits for a seat, or for the reply of its begin, with its lease renewed;
+/// releases each claim that the turn did not begin. Returns how many it
+/// dispatched, submitted or kept for a seat.
 fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
     let dispatched = turn
         .ready_to_dispatch
         .len()
         .saturating_add(turn.confirmations.len())
         .saturating_add(turn.claimed_ahead.len());
-    for attempt in &turn.claimed_ahead {
-        let claimed = &attempt.read.claimed;
-        serving
-            .coordinator
-            .hold_claim(claimed.task_run_id, claimed.claim_generation);
+    let now = Instant::now();
+    for attempt in turn.claimed_ahead.iter().chain(&turn.begin_unanswered) {
+        attempt.read.hold.renew_lease_from(now);
     }
-    serving.ahead.keep(turn.claimed_ahead, Instant::now());
+    serving.ahead.keep(turn.begin_unanswered, now);
+    serving.ahead.keep(turn.claimed_ahead, now);
+    for unbegun in turn.unbegun {
+        release_on_a_task(serving, unbegun);
+    }
     for dispatchable in turn.ready_to_dispatch {
         dispatch(serving, dispatchable);
     }
@@ -1075,6 +1102,39 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
         dispatch_attempt_confirmation(&parts, confirmation);
     }
     dispatched
+}
+
+/// Releases the claim `unbegun` on a task of its own ([`release_unbegun`]).
+/// The claim loop skipped its run while the worker held it, so an attempt that
+/// is due at once wakes the loop after its claim is forgotten.
+fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
+    let writer = serving.writer.clone();
+    let freed = Arc::clone(&serving.freed);
+    let _task = serving.attempts.spawn(async move {
+        let due = unbegun.due;
+        release_unbegun(writer, unbegun).await;
+        match due {
+            ReleaseDue::AtOnce => freed.notify_one(),
+            // The claim poll takes the attempt once it is due.
+            ReleaseDue::After(_) => {}
+        }
+    });
+}
+
+/// Releases the claim `unbegun`, which no child took, held and sent by the
+/// resend rule of the end path ([`OutcomeWriter::release_unreached`]), and
+/// logs what came of it. The worker holds the claim until the release ended.
+async fn release_unbegun(writer: OutcomeWriter, unbegun: UnbegunClaim) {
+    let UnbegunClaim { claimed, hold, due } = unbegun;
+    hold.stop_renewing();
+    let settlement = writer.release_unreached(&claimed, due).await;
+    hold.settled_as(settlement);
+    tracing::info!(
+        task_run_id = %claimed.task_run_id,
+        attempt = i64::from(claimed.attempt),
+        settlement = ?settlement,
+        "the worker released the claim of an attempt that no child took"
+    );
 }
 
 /// Sends one begun attempt to the pool of its class, and starts the task
@@ -1239,7 +1299,7 @@ async fn settle_attempt(
     )
     .await;
     forget_attempt_then_notify(
-        || paths.dispatched.attempts.forget(task.task_id),
+        || paths.dispatched.attempts.forget(task.task_id, settlement),
         || paths.freed.notify_one(),
     );
     log_settlement(&task, settlement);
@@ -1429,9 +1489,10 @@ async fn wait_for_work(
 
 /// Wakes every tick of `cadence` until `stop` is cancelled and runs the
 /// turn that the cadence names for the wake: a full recovery turn, or the
-/// death watch only. Each turn runs on a task of its own ([`on_own_task`]):
-/// the relay step of a full turn applies held commands, the deepest work of
-/// a worker.
+/// death watch only. A full turn also ends the begun attempts that this
+/// worker lost sight of ([`end_unsettled_attempts`]). Each turn runs on a task
+/// of its own ([`on_own_task`]): the relay step of a full turn applies held
+/// commands, the deepest work of a worker.
 async fn recovery_loop(
     coordinator: &Arc<WorkerCoordinator>,
     cadence: RecoveryCadence,
@@ -1452,6 +1513,7 @@ async fn recovery_loop(
             super::loop_tasks::unit_runs(ServiceLoop::RecoveryTurns);
             match turn {
                 RecoveryTurn::Full => {
+                    end_unsettled_attempts(&turn_coordinator).await;
                     Box::pin(turn_coordinator.run_recovery_turn(Instant::now(), &turn_stop)).await
                 }
                 RecoveryTurn::DeathWatch => {
@@ -1465,10 +1527,31 @@ async fn recovery_loop(
     }
 }
 
+/// Ends the begun attempts that this worker lost sight of
+/// ([`WorkerCoordinator::end_unsettled_attempts`]). A failed turn is logged;
+/// the next full recovery turn ends them.
+async fn end_unsettled_attempts(coordinator: &WorkerCoordinator) {
+    match coordinator.end_unsettled_attempts(Instant::now()).await {
+        Ok(0) => {}
+        Ok(ended) => tracing::warn!(
+            worker_id = coordinator.worker_id(),
+            ended,
+            "the worker ended {ended} begun attempt(s) that it had lost sight of"
+        ),
+        Err(error) => tracing::warn!(
+            worker_id = coordinator.worker_id(),
+            %error,
+            "the begun attempts that the worker lost sight of were not ended ({error}); the next \
+             recovery turn ends them"
+        ),
+    }
+}
+
 /// Renews the leases of the claimed, not begun attempts that the worker
-/// holds (the fresh-process confirmations that wait for their fresh
-/// child), at the renewal interval of the coordinator, until `stop` is
-/// cancelled. A failed renewal is logged; the next turn renews again.
+/// holds (the attempts that wait for a seat, for the reply of their begin,
+/// or for the fresh child of a confirmation), at the renewal interval of the
+/// coordinator, until `stop` is cancelled. A failed renewal is logged; the
+/// next turn renews again.
 async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
     let every = coordinator.claim_renewal_interval();
     loop {
@@ -1489,7 +1572,7 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
                     tracing::info!(
                         asked = report.asked,
                         renewed = report.renewed,
-                        "a held claim was not renewed: its claim ended"
+                        "a held claim was not renewed: it ended, or its begin committed"
                     );
                 }
                 if report.left_to_expire > 0 {
@@ -1508,12 +1591,14 @@ async fn renew_claims_loop(coordinator: &Arc<WorkerCoordinator>, stop: &Cancella
 }
 
 /// Stops a serving worker whose services ended as `services`: the claims
-/// held ahead of the seats are released unbegun, the pools
+/// that wait for a seat are released, each on a task of its own, the pools
 /// stop by their drain timeout (a running wake-up is cancelled; a wake-up
 /// that no child took is released unhosted by its task), the stop notice
 /// router stops, the subscriptions are dropped, the end path stops after
-/// its ends in flight (and closes the relays), the tasks of the attempts
-/// and the wake-ups end, then the beats, the spawner and the pools.
+/// its ends in flight (and closes the relays), the tasks of the attempts,
+/// the wake-ups and the releases end, the wake-ups that an error of the last
+/// claim pass left claimed are reconciled, then the beats, the spawner and
+/// the pools.
 async fn stop_serving(
     booted: BootedWorker,
     attempts: TaskTracker,
@@ -1522,7 +1607,10 @@ async fn stop_serving(
     ahead: &ClaimedAhead,
     own_stop: OwnStopPolicy,
 ) -> WorkerStopped {
-    release_claimed_ahead(&booted.serving.coordinator, ahead).await;
+    for attempt in ahead.take_all() {
+        let unbegun = UnbegunClaim::of_waiting(attempt);
+        let _task = attempts.spawn(release_unbegun(booted.serving.writer.clone(), unbegun));
+    }
     let BootedWorker {
         connection,
         beats,
@@ -1550,6 +1638,7 @@ async fn stop_serving(
     let handler_child = handler_child.stop().await;
     attempts.close();
     attempts.wait().await;
+    reconcile_claimed_wake_ups_at_the_stop(&coordinator).await;
     let wake_ups = wake_ups.unhosted();
     beats.stop();
     let spawner = spawner.stop(SPAWNER_STOP_BOUND);
@@ -1575,29 +1664,29 @@ async fn stop_serving(
     }
 }
 
-/// Releases each claim-ahead attempt that no seat took: it was never begun,
-/// so it waits again, due at once, with no attempt used. A release that
-/// failed is logged; that entry waits for its claim lease.
-async fn release_claimed_ahead(coordinator: &WorkerCoordinator, ahead: &ClaimedAhead) {
-    for attempt in ahead.take_all() {
-        let id = attempt.read.claimed.task_run_id;
-        let attempt_number = attempt.read.claimed.attempt;
-        coordinator.release_held_claim(id);
-        match coordinator.release_claimed_ahead(&attempt).await {
-            Ok(released) => tracing::info!(
-                task_run_id = %id,
-                attempt = i64::from(attempt_number),
-                released = ?released,
-                "the worker stopped while it held a claim-ahead attempt; its claim is released"
-            ),
-            Err(error) => tracing::warn!(
-                task_run_id = %id,
-                attempt = i64::from(attempt_number),
-                %error,
-                "the claim of a claim-ahead attempt was not released at the stop ({error}); it \
-                 waits for its claim lease"
-            ),
-        }
+/// Reconciles the wake-ups that an error of a claim pass, a begin or an end
+/// write left claimed, when no later claim pass did: the worker holds no
+/// wake-up any more, so each claimed one is released, due at once for any
+/// worker. A failed reconcile is logged; the reaper releases them once the
+/// worker is declared dead.
+async fn reconcile_claimed_wake_ups_at_the_stop(coordinator: &WorkerCoordinator) {
+    if !coordinator.take_wake_up_claim_reconcile_needed() {
+        return;
+    }
+    match coordinator
+        .reconcile_claimed_wake_ups(&HashSet::new())
+        .await
+    {
+        Ok(reconciled) => tracing::info!(
+            released = reconciled.released_unhosted,
+            skipped = reconciled.skipped,
+            "the claimed wake-ups of the worker were reconciled at its stop"
+        ),
+        Err(error) => tracing::warn!(
+            %error,
+            "the claimed wake-ups of the worker were not reconciled at its stop ({error}); the \
+             reaper releases them once the worker is declared dead"
+        ),
     }
 }
 

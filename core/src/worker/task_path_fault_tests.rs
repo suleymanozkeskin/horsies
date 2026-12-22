@@ -1039,16 +1039,19 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
 }
 
 /// The same failure inside the worker's begin pass: the begun attempt goes to
-/// dispatch, and the attempt that was not classified is counted as left
-/// claimed, not as reconciled, and does not fail the pass.
+/// dispatch, and the attempt that was not classified waits for the same begin
+/// again. It is not counted as reconciled. The begin sent again classifies it:
+/// its claim lease had run out, so it waits in the queue again.
 #[tokio::test]
 async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
     let (live, expired) = claim_one_live_and_one_expired_attempt(&fx).await;
+    let held_claims = crate::worker::held_claims::HeldClaims::default();
     let ahead = |claimed: &ClaimedAttempt| ClaimedAheadAttempt {
         read: ReadAttempt {
             claimed: claimed.clone(),
+            hold: held_claims.hold(claimed.task_run_id, claimed.claim_generation),
             options_encoded: Vec::new(),
             max_attempts: 3,
             deadline_scope: None,
@@ -1072,9 +1075,9 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         fx.ids.worker_id,
         &[ahead(&live), ahead(&expired)],
         NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
     )
-    .await
-    .expect("a failed classification does not fail the pass");
+    .await;
     proxy_pool.close();
 
     assert_eq!(proxy.intercepted_before_commits(), 1);
@@ -1084,10 +1087,28 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         .map(|a| a.task_run_id)
         .collect();
     assert_eq!(dispatched, vec![live.task_run_id]);
-    assert_eq!(pass.left_claimed_after_failed_classification, 1);
+    let unanswered: Vec<Uuid> = pass
+        .begin_unanswered
+        .iter()
+        .map(|a| a.read.claimed.task_run_id)
+        .collect();
+    assert_eq!(unanswered, vec![expired.task_run_id]);
     assert_eq!(pass.reconciled_without_dispatch, 0);
     assert_eq!(attempt_queue_state(&fx, live.task_run_id).await, 3);
     assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 2);
+
+    let again = begin_claimed_ahead(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &pass.begin_unanswered,
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(again.ready_to_dispatch.is_empty() && again.begin_unanswered.is_empty());
+    assert_eq!(again.reconciled_without_dispatch, 1);
+    assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 1);
 }
 
 /// When Group A commits and Group B fails, `begin_attempt_batch` returns the

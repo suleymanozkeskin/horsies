@@ -40,7 +40,7 @@ use crate::catalog::SeatEndCode;
 use crate::core::length::whole_micros;
 use crate::events::RunTrace;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
-use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
+use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
@@ -224,8 +224,8 @@ impl WorkerCoordinator {
         Fut: Future<Output = Result<T, BrokerError>>,
     {
         match write_held_wake_up_end(&self.held_ends, workflow_run_id, send).await {
-            HeldWakeUpEndWrite::Written(answer) => Ok(answer),
-            HeldWakeUpEndWrite::Refused { error, sends } => {
+            HeldStatementWrite::Written(answer) => Ok(answer),
+            HeldStatementWrite::Refused { error, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndRefused {
                     workflow_run_id,
@@ -233,7 +233,7 @@ impl WorkerCoordinator {
                     sends,
                 })
             }
-            HeldWakeUpEndWrite::ReachedSelfStop { stop, sends } => {
+            HeldStatementWrite::ReachedSelfStop { stop, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndHeldPastSelfStop {
                     workflow_run_id,
@@ -241,7 +241,7 @@ impl WorkerCoordinator {
                     sends,
                 })
             }
-            HeldWakeUpEndWrite::StoreAtBound(stop) => {
+            HeldStatementWrite::StoreAtBound(stop) => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndNotHeld {
                     workflow_run_id,

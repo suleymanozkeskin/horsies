@@ -165,7 +165,7 @@ pub struct Claimed {
     pub input: TaskInputText,
 }
 
-/// Why a task never reached a child. Its row is still CLAIMED.
+/// Why a task never reached a child: no body of its attempt ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotRunCause {
     /// The worker is stopping.
@@ -322,8 +322,8 @@ pub enum AttemptEnd {
     ClaimLost(LostClaimEnd),
     /// A fresh-process confirmation that its begin did not begin: the begin
     /// took another case of its closed set (the claim was lost, the
-    /// deadline passed, a stop request reached it, ...) and wrote what that
-    /// case owes. No child ran it, and nothing more is owed.
+    /// deadline passed, a stop request reached it, ...), or it failed. No
+    /// child ran it; the submitter knows what its claim still owes.
     NotBegun,
 }
 

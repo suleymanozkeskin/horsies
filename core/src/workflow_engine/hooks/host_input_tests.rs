@@ -66,6 +66,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
             registered_bodies: &bodies,
             codec: None,
             begin_room: BeginRoom::unbounded(),
+            held_claims: &crate::worker::held_claims::HeldClaims::default(),
         },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),

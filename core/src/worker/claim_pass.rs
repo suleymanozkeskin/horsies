@@ -23,9 +23,22 @@
 //! 5. Deliver begun attempts ready for Protocol v11 hand-off to child seats
 //!    (and route any `AlreadyBegun` with `state = 5` stop request directly to
 //!    `stopped_before_launch` without running user code).
+//!
+//! Once the claim committed, a pass does not fail: it gives back every claim
+//! that it took. A begin that got no reply goes to `begin_unanswered`, and the
+//! worker sends the same begin again: it answers `AlreadyBegun` when the first
+//! one committed. A claim that the pass did not begin (the worker stops, a read
+//! or a release failed, the server refused the begin) goes to `unbegun`, and
+//! the worker releases it. The worker holds each claim ([`HeldClaims`]) from
+//! here on, so its next claim skips the run.
+//!
+//! One claimed attempt does not hold back the others. A read refused for good
+//! is sent again for each run alone, and a refused begin for each attempt alone
+//! ([`Begins`]). After a failure that may clear, the pass sends no more read
+//! and no more release: the next one would wait for the same cause.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
@@ -33,10 +46,11 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
-    read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome,
-    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, ReplacedAttempt,
-    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey, TaskRunInputRow,
-    UnbegunClassification,
+    read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
+    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp,
+    ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead,
+    StopRequestFacts, TaskRunInputKey, TaskRunInputReadOutcome, TaskRunInputRow,
+    UnbegunClassification, UnbegunClassificationFailure,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -48,10 +62,11 @@ use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
-use crate::db::CorePool;
+use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
+use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
@@ -63,10 +78,20 @@ use crate::workflow_engine::wake_up::{
 #[cfg(test)]
 mod tests;
 
-/// Delay applied when releasing an attempt whose task body is absent or whose
-/// value codec temporarily refused decoding before `begin`.
+/// Delay applied when releasing an attempt whose task body is absent, whose
+/// value codec temporarily refused decoding before `begin`, or whose claim pass
+/// a failure ended: the cause may still hold at the next claim, so the attempt
+/// is not due at once.
 pub const UNHOSTED_OR_CODEC_RELEASE_DELAY: Duration =
     Duration::from_secs(NO_BODY_RELEASE_DELAY_SECS);
+
+/// When an attempt is due after its release whose read or begin failed after
+/// `waited`: after the release delay, or after `waited` when that is longer. So
+/// an attempt that waits for a lock at every claim takes at most half of the
+/// time of a claim loop. Pure.
+pub(crate) fn due_after_a_failure(waited: Duration) -> ReleaseDue {
+    ReleaseDue::After(waited.max(UNHOSTED_OR_CODEC_RELEASE_DELAY))
+}
 
 /// Set of `task_name_id`s whose bodies are registered in this worker process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,6 +115,8 @@ impl RegisteredTaskBodies {
 /// and is ready for either child hand-off or immediate parent finalization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedBegunAttempt {
+    /// The hold of the worker on the claim of the attempt.
+    pub hold: HeldClaim,
     pub task_run_id: Uuid,
     pub worker_id: i32,
     pub claim_generation: i64,
@@ -156,6 +183,8 @@ impl PreparedBegunAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadAttempt {
     pub claimed: ClaimedAttempt,
+    /// The hold of the worker on the claim `claimed`.
+    pub hold: HeldClaim,
     pub options_encoded: Vec<u8>,
     pub max_attempts: i16,
     pub deadline_scope: Option<i16>,
@@ -192,6 +221,9 @@ pub enum AttemptConfirmationBegun {
     /// The attempt was already begun with a stop request on it: it ends
     /// stopped before its launch, with no child.
     StoppedBeforeLaunch(PreparedBegunAttempt),
+    /// The attempt is not due yet: the begin wrote nothing, and the worker
+    /// still holds the claim.
+    NotDue,
     /// The begin began no attempt and wrote what its case owes (the claim
     /// was lost, the lease or the deadline passed, the run is paused,
     /// quarantined or ending, the leaf is missing, ...).
@@ -202,13 +234,61 @@ pub enum AttemptConfirmationBegun {
 /// task run is read and its input decoded, and it is claimed, not begun. It
 /// begins when a seat takes it ([`begin_claimed_ahead`]), so its task run
 /// reads `claimed` while it waits and its dispatch phase (claim to begin)
-/// covers the wait.
+/// covers the wait. An attempt whose begin got no reply waits in the same
+/// form for the same begin again; its row is claimed or begun.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedAheadAttempt {
     pub read: ReadAttempt,
     /// The decoded input: an attempt whose input was erased is never held
     /// ahead (it reaches no child).
     pub input: Vec<u8>,
+}
+
+/// A claim that a claim pass ended with no begin that it knows of: no child
+/// took the attempt, and the worker releases it. Its row is claimed, or begun
+/// when a begin committed and its reply was lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnbegunClaim {
+    pub claimed: ClaimedAttempt,
+    /// The hold of the worker on the claim `claimed`.
+    pub hold: HeldClaim,
+    /// When the attempt is due again after its release.
+    pub due: ReleaseDue,
+}
+
+impl UnbegunClaim {
+    /// The claim of `attempt`, which waited for a seat or for the answer of
+    /// its begin, and which the worker does not begin any more: due at once
+    /// for any worker. Pure.
+    pub fn of_waiting(attempt: ClaimedAheadAttempt) -> Self {
+        Self {
+            claimed: attempt.read.claimed,
+            hold: attempt.read.hold,
+            due: ReleaseDue::AtOnce,
+        }
+    }
+}
+
+/// How a claim pass ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ClaimPassEnd {
+    /// The pass did every step for every claim that it took.
+    #[default]
+    Complete,
+    /// The worker stops: the pass began no claim after it saw the stop.
+    CutAtStop,
+    /// A step after the claim failed: the claims that it left are in the
+    /// lists of the outcome that name them.
+    Failed(ClaimPassFailure),
+}
+
+/// The last failure of a claim pass after its claim. The pass logs every
+/// failure with the attempts that it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimPassFailure {
+    pub cause: String,
+    /// The condition may clear ([`BrokerError::is_retryable`]).
+    pub retryable: bool,
 }
 
 /// The attempts that the seats of each serving budget take now: the free
@@ -287,12 +367,14 @@ impl BeginRoom {
 }
 
 /// What a claim pass reads besides its claim request: the task bodies of
-/// the worker, the value codec and the places that the seats give now.
+/// the worker, the value codec, the places that the seats give now, and the
+/// held claims of the worker, where it holds each claim that it takes.
 #[derive(Clone, Copy)]
 pub(crate) struct ClaimPassScope<'a> {
     pub(crate) registered_bodies: &'a RegisteredTaskBodies,
     pub(crate) codec: Option<&'a dyn ValueCodec>,
     pub(crate) begin_room: BeginRoom,
+    pub(crate) held_claims: &'a HeldClaims,
 }
 
 /// Why the worker dropped a claim at its begin without a child. Each cause
@@ -356,6 +438,12 @@ pub struct ClaimPassOutcome {
     /// and decoded, not begun: each begins once a seat takes it
     /// ([`begin_claimed_ahead`]).
     pub claimed_ahead: Vec<ClaimedAheadAttempt>,
+    /// The attempts whose begin got no reply, so it may have committed (the
+    /// failure is logged): the worker sends the same begin again
+    /// ([`begin_claimed_ahead`]).
+    pub begin_unanswered: Vec<ClaimedAheadAttempt>,
+    /// The claims that the pass did not begin: the worker releases each.
+    pub unbegun: Vec<UnbegunClaim>,
     /// Begun attempts whose stored input was erased (`ValueErased`); finalize
     /// immediately with `ended_how = 23` (`STORED_INPUT_UNREADABLE`), no child launch.
     pub erased_input_begun: Vec<PreparedBegunAttempt>,
@@ -374,15 +462,17 @@ pub struct ClaimPassOutcome {
     /// statement answered a state conflict or an absent task run. Each is
     /// also counted in `reconciled_without_dispatch`.
     pub dropped_claims: Vec<DroppedClaim>,
-    /// Attempts whose begin batch begun others but failed to classify them
-    /// (the failure is logged). They stay claimed and not begun, and their
-    /// claims expire without a spent attempt.
-    pub left_claimed_after_failed_classification: usize,
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
     pub claimed_count: usize,
-    pub cut_at_stop: bool,
+    pub end: ClaimPassEnd,
+}
+
+/// One claimed attempt that the pass works on, held by the worker.
+struct ClaimInPass {
+    claimed: ClaimedAttempt,
+    hold: HeldClaim,
 }
 
 /// An attempt ready for the batch begin: its read and its decoded input
@@ -392,7 +482,21 @@ struct ReadyForBegin {
     decoded_input: Option<Vec<u8>>,
 }
 
+impl ReadyForBegin {
+    /// The claim of an attempt that the pass does not begin.
+    fn into_claim(self) -> ClaimInPass {
+        ClaimInPass {
+            claimed: self.read.claimed,
+            hold: self.read.hold,
+        }
+    }
+}
+
 /// Runs one claim -> body check -> pre-begin input/codec check -> batch `begin` pass.
+///
+/// Errors: the claim itself failed ([`BrokerError`]). It may have committed;
+/// its attempts then wait for their claim lease, with no attempt used. A
+/// failure after the claim does not fail the pass ([`ClaimPassEnd::Failed`]).
 pub(crate) async fn run_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -401,362 +505,825 @@ pub(crate) async fn run_claim_and_begin_pass(
     drain: NoticeDrain<'_>,
     stop: &CancellationToken,
 ) -> Result<ClaimPassOutcome, BrokerError> {
-    let ClaimPassScope {
-        registered_bodies,
-        codec,
-        mut begin_room,
-    } = scope;
     if stop.is_cancelled() {
         return Ok(ClaimPassOutcome {
             worker_live: true,
-            cut_at_stop: true,
+            end: ClaimPassEnd::CutAtStop,
             ..Default::default()
         });
     }
 
     let claim = claim_attempts(pool, log, request).await?;
-    if !claim.claimed.is_empty() {
+    let claims: Vec<ClaimInPass> = claim
+        .claimed
+        .into_iter()
+        .map(|claimed| ClaimInPass {
+            hold: scope
+                .held_claims
+                .hold(claimed.task_run_id, claimed.claim_generation),
+            claimed,
+        })
+        .collect();
+    if !claims.is_empty() {
         crash_site(CrashPoint::AfterClaimCommit);
     }
     let mut outcome = ClaimPassOutcome {
         worker_live: claim.worker_live,
         cluster_permits_exhausted: claim.cluster_permits_exhausted,
         exhausted_queue_ids: claim.exhausted_queue_ids,
-        claimed_count: claim.claimed.len(),
+        claimed_count: claims.len(),
         ..Default::default()
     };
-
-    if claim.claimed.is_empty() {
-        return Ok(outcome);
-    }
-
-    if stop.is_cancelled() {
-        outcome.cut_at_stop = true;
-        return Ok(outcome);
-    }
-
-    // 1. Release any claimed attempts whose task_name_id is not registered on this worker.
-    let mut hosted: Vec<ClaimedAttempt> = Vec::with_capacity(claim.claimed.len());
-    let mut missing_body_seen: HashSet<i32> = HashSet::new();
-
-    for entry in claim.claimed {
-        if !registered_bodies.contains(entry.task_name_id) {
-            let _ = release_attempt(
-                pool,
-                log,
-                entry.task_run_id,
-                request.worker_id,
-                entry.claim_generation,
-                Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                drain,
-            )
-            .await?;
-            if missing_body_seen.insert(entry.task_name_id) {
-                outcome.missing_body_task_name_ids.push(entry.task_name_id);
-            }
-            continue;
-        }
-        hosted.push(entry);
-    }
-
-    if hosted.is_empty() {
-        return Ok(outcome);
-    }
-
-    if stop.is_cancelled() {
-        outcome.cut_at_stop = true;
-        return Ok(outcome);
-    }
-
-    // 2. Read task run inputs & options from exact leaf partitions BEFORE begin.
-    let read_keys: Vec<TaskRunInputKey> = hosted.iter().map(TaskRunInputKey::of_claimed).collect();
-    let input_read = read_task_run_inputs(pool, log, &read_keys).await?;
-
-    let mut ready_for_begin: Vec<ReadyForBegin> = Vec::with_capacity(hosted.len());
-
-    for entry in hosted {
-        if let Some(leaf_name) = input_read.missing_leaves.get(&entry.task_run_id) {
-            outcome
-                .missing_leaf_task_run_ids
-                .push((entry.task_run_id, leaf_name.clone()));
-            outcome.reconciled_without_dispatch += 1;
-            continue;
-        }
-
-        let Some(input_row) = input_read.found.get(&entry.task_run_id) else {
-            outcome.reconciled_without_dispatch += 1;
-            continue;
-        };
-
-        let decoded_input = match claimed_input(pool, log, &entry, input_row, codec).await? {
-            ClaimedInput::Decoded(plain) => Some(plain),
-            ClaimedInput::Erased => None,
-            ClaimedInput::NotDecoded(err) => {
-                tracing::warn!(
-                    task_run_id = %entry.task_run_id,
-                    attempt = i64::from(entry.attempt),
-                    error = %err,
-                    "ValueCodec refused input before begin ({err}); releasing claim unstarted"
-                );
-                let _ = release_attempt(
-                    pool,
-                    log,
-                    entry.task_run_id,
-                    request.worker_id,
-                    entry.claim_generation,
-                    Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                    drain,
-                )
-                .await?;
-                outcome.codec_refused_task_run_ids.push(entry.task_run_id);
-                continue;
-            }
-        };
-
-        let read = ReadAttempt {
-            claimed: entry,
-            options_encoded: input_row.options_encoded.clone(),
-            max_attempts: input_row.max_attempts,
-            deadline_scope: input_row.deadline_scope,
-            trace_id: input_row.trace_id,
-            trace_carrier: input_row.trace_carrier.clone(),
-            rerun_root_task_run_id: input_row.rerun_root_task_run_id,
-            lineage: input_row.lineage.clone(),
-            tree_root: input_row.tree_root,
-            step_seq: input_row.step_seq,
-            replaced_attempt: input_row.replaced_attempt,
-        };
-        match begin_form_of(read, decoded_input) {
-            BeginForm::Confirmation(confirmation) => outcome.confirmations.push(confirmation),
-            BeginForm::Batch {
-                read,
-                decoded_input,
-            } => match (decoded_input, begin_room.take(read.claimed.execution_mode)) {
-                (_, PlaceTaken::NotServed) => {
-                    tracing::warn!(
-                        task_run_id = %read.claimed.task_run_id,
-                        attempt = i64::from(read.claimed.attempt),
-                        execution_mode = %read.claimed.execution_mode,
-                        "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
-                    );
-                    let _ = release_attempt(
-                        pool,
-                        log,
-                        read.claimed.task_run_id,
-                        request.worker_id,
-                        read.claimed.claim_generation,
-                        Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
-                        drain,
-                    )
-                    .await?;
-                    outcome.reconciled_without_dispatch += 1;
-                }
-                (Some(input), PlaceTaken::NoPlaceLeft) => {
-                    outcome
-                        .claimed_ahead
-                        .push(ClaimedAheadAttempt { read, input });
-                }
-                (decoded_input @ Some(_), PlaceTaken::Taken)
-                | (decoded_input @ None, PlaceTaken::Taken | PlaceTaken::NoPlaceLeft) => {
-                    ready_for_begin.push(ReadyForBegin {
-                        read,
-                        decoded_input,
-                    });
-                }
-            },
-        }
-    }
-
-    if ready_for_begin.is_empty() {
-        return Ok(outcome);
-    }
-
-    if stop.is_cancelled() {
-        outcome.cut_at_stop = true;
-        return Ok(outcome);
-    }
-
-    begin_and_route(
+    let pass = ClaimPass {
         pool,
         log,
-        request.worker_id,
-        ready_for_begin,
+        worker_id: request.worker_id,
+        scope,
         drain,
-        &mut outcome,
-    )
-    .await?;
-
+        stop,
+    };
+    pass.begin_claims(claims, &mut outcome).await;
     Ok(outcome)
 }
 
-/// Begins `ready` in one batch and routes each outcome into `outcome`:
-/// begun attempts with a decoded input to dispatch, erased inputs and stop
-/// requests before launch to their immediate end, every other case to the
-/// reconciled count.
-async fn begin_and_route(
-    pool: &CorePool,
+/// What the steps of one claim pass share after its claim.
+struct ClaimPass<'a> {
+    pool: &'a CorePool,
     log: StatementLog,
     worker_id: i32,
-    ready: Vec<ReadyForBegin>,
-    drain: NoticeDrain<'_>,
-    outcome: &mut ClaimPassOutcome,
-) -> Result<(), BrokerError> {
-    let begin_items: Vec<BeginAttemptItem> = ready
-        .iter()
-        .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
-        .collect();
-    let begun_batch = begin_attempt_batch(pool, log, worker_id, &begin_items, drain).await?;
-    if let UnbegunClassification::Failed(failures) = &begun_batch.unbegun {
-        for failure in failures {
-            tracing::warn!(
-                worker_id,
-                not_classified = failure.not_classified.len(),
-                error = %failure.cause,
-                "a begin batch left {} attempt(s) without an outcome ({}); \
-                 the begun attempts run, the others stay claimed and not begun, and their claims expire",
-                failure.not_classified.len(),
-                failure.cause
-            );
-            outcome.left_claimed_after_failed_classification += failure.not_classified.len();
+    scope: ClaimPassScope<'a>,
+    drain: NoticeDrain<'a>,
+    stop: &'a CancellationToken,
+}
+
+/// Whether a claim pass works on the claims that are left in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassState {
+    /// It does.
+    Open,
+    /// It sends no more statement: each claim that is left goes to `unbegun`,
+    /// due again as this says.
+    Closed(ReleaseDue),
+}
+
+impl ClaimPass<'_> {
+    /// Takes `claims` through the steps between the claim and the dispatch,
+    /// and puts each into the list of `outcome` that says what became of it.
+    async fn begin_claims(&self, claims: Vec<ClaimInPass>, outcome: &mut ClaimPassOutcome) {
+        let hosted = self.release_unhosted(claims, outcome).await;
+        let mut ready_for_begin = Vec::with_capacity(hosted.len());
+        let mut begin_room = self.scope.begin_room;
+        for (claim, input_row) in self.read_hosted(hosted, outcome).await {
+            let Some(claim) = self.go_on_with(claim, outcome) else {
+                continue;
+            };
+            let Some(ready) = self.decode(claim, &input_row, outcome).await else {
+                continue;
+            };
+            ready_for_begin.extend(self.place(ready, &mut begin_room, outcome).await);
+        }
+        if ready_for_begin.is_empty() {
+            return;
+        }
+        match self.state(outcome) {
+            PassState::Closed(due) => {
+                let claims = ready_for_begin.into_iter().map(ReadyForBegin::into_claim);
+                outcome.give_back(claims, due);
+            }
+            PassState::Open => {
+                let begins = Begins {
+                    pool: self.pool,
+                    log: self.log,
+                    worker_id: self.worker_id,
+                    drain: self.drain,
+                    stop: self.stop,
+                };
+                begins.begin(ready_for_begin, outcome).await;
+            }
         }
     }
-    if !begin_items.is_empty() {
-        crash_site(CrashPoint::AfterBeginCommit);
+
+    /// The state of the pass, for a claim that is left in it: closed once the
+    /// worker stops (noted in `outcome`), or after a failure that may clear.
+    fn state(&self, outcome: &mut ClaimPassOutcome) -> PassState {
+        if self.stop.is_cancelled() {
+            outcome.note_stop();
+            return PassState::Closed(ReleaseDue::AtOnce);
+        }
+        match &outcome.end {
+            ClaimPassEnd::Failed(failure) if failure.retryable => {
+                PassState::Closed(ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY))
+            }
+            ClaimPassEnd::Failed(_) | ClaimPassEnd::Complete | ClaimPassEnd::CutAtStop => {
+                PassState::Open
+            }
+        }
     }
-    let failed_ids: HashSet<Uuid> = match &begun_batch.unbegun {
-        UnbegunClassification::Complete => HashSet::new(),
-        UnbegunClassification::Failed(failures) => failures
-            .iter()
-            .flat_map(|failure| failure.not_classified.iter().copied())
-            .collect(),
-    };
-    for item in ready {
-        let id = item.read.claimed.task_run_id;
-        let answer = match begun_batch.outcomes.get(&id) {
-            Some(begin) => BeginAnswer::Answered(begin),
-            None if failed_ids.contains(&id) => BeginAnswer::NotClassified,
-            None => BeginAnswer::Unanswered,
+
+    /// `claim` while the pass is open; `None` once it is closed: the claim is
+    /// given back in `outcome`.
+    fn go_on_with(
+        &self,
+        claim: ClaimInPass,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Option<ClaimInPass> {
+        match self.state(outcome) {
+            PassState::Open => Some(claim),
+            PassState::Closed(due) => {
+                outcome.give_back([claim], due);
+                None
+            }
+        }
+    }
+
+    /// Releases each claim of `claims` whose task has no body on this worker,
+    /// with the release delay, and notes its task name; gives the others.
+    async fn release_unhosted(
+        &self,
+        claims: Vec<ClaimInPass>,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Vec<ClaimInPass> {
+        let mut hosted = Vec::with_capacity(claims.len());
+        let mut missing_body_seen: HashSet<i32> = HashSet::new();
+        for claim in claims {
+            let Some(claim) = self.go_on_with(claim, outcome) else {
+                continue;
+            };
+            let task_name_id = claim.claimed.task_name_id;
+            if self.scope.registered_bodies.contains(task_name_id) {
+                hosted.push(claim);
+                continue;
+            }
+            self.release_later(claim, outcome).await;
+            if missing_body_seen.insert(task_name_id) {
+                outcome.missing_body_task_name_ids.push(task_name_id);
+            }
+        }
+        hosted
+    }
+
+    /// Releases `claim`, which the pass does not begin, due after the release
+    /// delay. A release that failed is logged, and the claim goes to `unbegun`:
+    /// the worker sends it again.
+    async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) {
+        let sent = Instant::now();
+        let released = release_attempt(
+            self.pool,
+            self.log,
+            claim.claimed.task_run_id,
+            self.worker_id,
+            claim.claimed.claim_generation,
+            Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+            self.drain,
+        )
+        .await;
+        match released {
+            Ok(
+                ReleaseAttemptOutcome::Released
+                | ReleaseAttemptOutcome::LostClaim
+                | ReleaseAttemptOutcome::TaskAbsent,
+            ) => claim.hold.settled(),
+            // Only a begin or a stop request of a begun attempt gives it, and
+            // the pass sent no begin: the claim stays unsettled.
+            Ok(ReleaseAttemptOutcome::SourceStateConflict) => {}
+            Err(error) => {
+                tracing::warn!(
+                    task_run_id = %claim.claimed.task_run_id,
+                    attempt = i64::from(claim.claimed.attempt),
+                    %error,
+                    "the release of a claimed attempt failed ({error}); it is sent again"
+                );
+                outcome.failed([claim], &error, sent.elapsed());
+            }
+        }
+    }
+
+    /// Reads the task runs of `hosted` from their exact leaves, before the
+    /// begin; gives each claim with its row ([`with_rows`]). When the read of
+    /// several runs is refused for good, one of them can be the only cause, so
+    /// each is read alone. A claim whose read failed goes to `unbegun` (each
+    /// failure is logged).
+    async fn read_hosted(
+        &self,
+        hosted: Vec<ClaimInPass>,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Vec<(ClaimInPass, TaskRunInputRow)> {
+        let mut claims = Vec::with_capacity(hosted.len());
+        for claim in hosted {
+            claims.extend(self.go_on_with(claim, outcome));
+        }
+        if claims.is_empty() {
+            return Vec::new();
+        }
+        let sent = Instant::now();
+        let error = match self.read_rows(&claims).await {
+            Ok(read) => return with_rows(claims, read, outcome),
+            Err(error) => error,
         };
-        route_begin_answer(worker_id, item, answer, outcome);
+        tracing::warn!(
+            worker_id = self.worker_id,
+            claimed = claims.len(),
+            %error,
+            "the read of the task runs of {} claimed attempts failed ({error})",
+            claims.len()
+        );
+        if error.is_retryable() || claims.len() == 1 {
+            outcome.failed(claims, &error, sent.elapsed());
+            return Vec::new();
+        }
+        let mut read = Vec::with_capacity(claims.len());
+        for claim in claims {
+            read.extend(self.read_alone(claim, outcome).await);
+        }
+        read
     }
-    Ok(())
+
+    /// `claim` with its row, from a read of its task run alone. `None` when the
+    /// pass is closed, when the read failed (logged), or when the run has no
+    /// row to read ([`with_rows`]).
+    async fn read_alone(
+        &self,
+        claim: ClaimInPass,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Option<(ClaimInPass, TaskRunInputRow)> {
+        let claim = self.go_on_with(claim, outcome)?;
+        let sent = Instant::now();
+        match self.read_rows(std::slice::from_ref(&claim)).await {
+            Ok(row) => with_rows(vec![claim], row, outcome).pop(),
+            Err(error) => {
+                tracing::warn!(
+                    task_run_id = %claim.claimed.task_run_id,
+                    attempt = i64::from(claim.claimed.attempt),
+                    %error,
+                    "the read of the task run of a claimed attempt failed ({error}); its claim is \
+                     released"
+                );
+                outcome.failed([claim], &error, sent.elapsed());
+                None
+            }
+        }
+    }
+
+    /// The rows of the task runs of `claims`, in one read.
+    async fn read_rows(
+        &self,
+        claims: &[ClaimInPass],
+    ) -> Result<TaskRunInputReadOutcome, BrokerError> {
+        let keys: Vec<TaskRunInputKey> = claims
+            .iter()
+            .map(|claim| TaskRunInputKey::of_claimed(&claim.claimed))
+            .collect();
+        read_task_run_inputs(self.pool, self.log, &keys).await
+    }
+
+    /// Decodes the input of `claim` from its row `input_row`: the attempt as a
+    /// begin takes it. `None` when the input does not decode now or its read
+    /// failed (logged): the claim is released with the release delay.
+    async fn decode(
+        &self,
+        claim: ClaimInPass,
+        input_row: &TaskRunInputRow,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Option<ReadyForBegin> {
+        let claimed = &claim.claimed;
+        let sent = Instant::now();
+        let input = claimed_input(self.pool, self.log, claimed, input_row, self.scope.codec).await;
+        let decoded_input = match input {
+            Ok(ClaimedInput::Decoded(plain)) => Some(plain),
+            Ok(ClaimedInput::Erased) => None,
+            Ok(ClaimedInput::NotDecoded(err)) => {
+                tracing::warn!(
+                    task_run_id = %claimed.task_run_id,
+                    attempt = i64::from(claimed.attempt),
+                    error = %err,
+                    "ValueCodec refused input before begin ({err}); releasing claim unstarted"
+                );
+                outcome.codec_refused_task_run_ids.push(claimed.task_run_id);
+                self.release_later(claim, outcome).await;
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    task_run_id = %claimed.task_run_id,
+                    attempt = i64::from(claimed.attempt),
+                    %error,
+                    "the read of the input of a claimed attempt failed ({error}); its claim is \
+                     released"
+                );
+                outcome.failed([claim], &error, sent.elapsed());
+                return None;
+            }
+        };
+        Some(ReadyForBegin {
+            read: read_attempt_of(claim, input_row),
+            decoded_input,
+        })
+    }
+
+    /// Takes a place of `begin_room` for `ready` and gives it back for the
+    /// batch begin. `None` for an attempt that the batch does not begin: a
+    /// fresh-process confirmation begins on its ready fresh child, an attempt
+    /// beyond the places waits claimed ahead of the seats, and one whose mode
+    /// has no serving budget is released with the release delay.
+    async fn place(
+        &self,
+        ready: ReadyForBegin,
+        begin_room: &mut BeginRoom,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Option<ReadyForBegin> {
+        let (read, decoded_input) = match begin_form_of(ready.read, ready.decoded_input) {
+            BeginForm::Confirmation(confirmation) => {
+                outcome.confirmations.push(confirmation);
+                return None;
+            }
+            BeginForm::Batch {
+                read,
+                decoded_input,
+            } => (read, decoded_input),
+        };
+        let place = begin_room.take(read.claimed.execution_mode);
+        match (decoded_input, place) {
+            (decoded_input, PlaceTaken::NotServed) => {
+                tracing::warn!(
+                    task_run_id = %read.claimed.task_run_id,
+                    attempt = i64::from(read.claimed.attempt),
+                    execution_mode = %read.claimed.execution_mode,
+                    "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
+                );
+                let unserved = ReadyForBegin {
+                    read,
+                    decoded_input,
+                };
+                self.release_later(unserved.into_claim(), outcome).await;
+                outcome.reconciled_without_dispatch += 1;
+                None
+            }
+            (Some(input), PlaceTaken::NoPlaceLeft) => {
+                outcome
+                    .claimed_ahead
+                    .push(ClaimedAheadAttempt { read, input });
+                None
+            }
+            (decoded_input @ Some(_), PlaceTaken::Taken)
+            | (decoded_input @ None, PlaceTaken::Taken | PlaceTaken::NoPlaceLeft) => {
+                Some(ReadyForBegin {
+                    read,
+                    decoded_input,
+                })
+            }
+        }
+    }
 }
 
-/// What the begin batch said of one item.
-#[derive(Debug, Clone, Copy)]
-enum BeginAnswer<'a> {
-    /// The batch gave the item an outcome.
-    Answered(&'a BeginAttemptOutcome),
-    /// The batch left the item without an outcome and said so in its
-    /// failure (logged by the caller): the item stays claimed and not begun.
-    NotClassified,
-    /// The batch gave no outcome and no failure names the item.
-    Unanswered,
+/// Each claim of `claims` with its row of `read`. A claim whose leaf is
+/// missing or whose row is absent is noted in `outcome`.
+fn with_rows(
+    claims: Vec<ClaimInPass>,
+    read: TaskRunInputReadOutcome,
+    outcome: &mut ClaimPassOutcome,
+) -> Vec<(ClaimInPass, TaskRunInputRow)> {
+    let TaskRunInputReadOutcome {
+        mut found,
+        missing_leaves,
+        absent: _,
+    } = read;
+    let mut with_row = Vec::with_capacity(claims.len());
+    for claim in claims {
+        let id = claim.claimed.task_run_id;
+        match (missing_leaves.get(&id), found.remove(&id)) {
+            (Some(leaf_name), _) => {
+                outcome
+                    .missing_leaf_task_run_ids
+                    .push((id, leaf_name.clone()));
+                outcome.reconciled_without_dispatch += 1;
+            }
+            (None, Some(row)) => with_row.push((claim, row)),
+            (None, None) => outcome.reconciled_without_dispatch += 1,
+        }
+    }
+    with_row
 }
 
-/// Routes the answer `answer` of the begin batch for `item` into `outcome`:
-/// a begun attempt to dispatch (or to an immediate end), a missing leaf and a
-/// dropped claim to their lists, every other case to the reconciled count.
-/// It does no I/O.
-fn route_begin_answer(
+/// The claimed attempt `claim` with the facts of its task run row
+/// `input_row`. Pure.
+fn read_attempt_of(claim: ClaimInPass, input_row: &TaskRunInputRow) -> ReadAttempt {
+    ReadAttempt {
+        claimed: claim.claimed,
+        hold: claim.hold,
+        options_encoded: input_row.options_encoded.clone(),
+        max_attempts: input_row.max_attempts,
+        deadline_scope: input_row.deadline_scope,
+        trace_id: input_row.trace_id,
+        trace_carrier: input_row.trace_carrier.clone(),
+        rerun_root_task_run_id: input_row.rerun_root_task_run_id,
+        lineage: input_row.lineage.clone(),
+        tree_root: input_row.tree_root,
+        step_seq: input_row.step_seq,
+        replaced_attempt: input_row.replaced_attempt,
+    }
+}
+
+impl ClaimPassOutcome {
+    /// Notes that the pass saw the stop of the worker with claims that it does
+    /// not begin. A failure that it noted before stays.
+    fn note_stop(&mut self) {
+        match self.end {
+            ClaimPassEnd::Complete => self.end = ClaimPassEnd::CutAtStop,
+            ClaimPassEnd::CutAtStop | ClaimPassEnd::Failed(_) => {}
+        }
+    }
+
+    /// Notes the failure `error` of a step after the claim.
+    fn note_failure(&mut self, error: &BrokerError) {
+        self.end = ClaimPassEnd::Failed(ClaimPassFailure {
+            cause: error.to_string(),
+            retryable: error.is_retryable(),
+        });
+    }
+
+    /// Notes that a statement for `claims` failed with `error` after `waited`:
+    /// each is released ([`due_after_a_failure`]).
+    fn failed(
+        &mut self,
+        claims: impl IntoIterator<Item = ClaimInPass>,
+        error: &BrokerError,
+        waited: Duration,
+    ) {
+        self.note_failure(error);
+        self.give_back(claims, due_after_a_failure(waited));
+    }
+
+    /// Keeps `item`, whose begin got no reply, for the same begin again. One
+    /// whose input was erased reaches no child, so no seat waits for it: it is
+    /// released, and the claim that begins it next ends it.
+    fn begin_again(&mut self, item: ReadyForBegin) {
+        match item.decoded_input {
+            Some(input) => self.begin_unanswered.push(ClaimedAheadAttempt {
+                read: item.read,
+                input,
+            }),
+            None => self.give_back(
+                [item.into_claim()],
+                ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+            ),
+        }
+    }
+
+    /// Notes `claims` to release, each due again as `due` says.
+    fn give_back(&mut self, claims: impl IntoIterator<Item = ClaimInPass>, due: ReleaseDue) {
+        self.unbegun
+            .extend(claims.into_iter().map(|claim| UnbegunClaim {
+                claimed: claim.claimed,
+                hold: claim.hold,
+                due,
+            }));
+    }
+
+    /// Puts the begun attempt `prepared` into the list that says what comes
+    /// next: its immediate end when a stop request reached it or its input was
+    /// erased, else its dispatch.
+    fn begun(&mut self, prepared: PreparedBegunAttempt) {
+        let stopped = prepared.stop_requested_before_launch.is_some();
+        let erased = prepared.decoded_input.is_none();
+        match (stopped, erased) {
+            (true, _) => self.stopped_before_launch.push(prepared),
+            (false, true) => self.erased_input_begun.push(prepared),
+            (false, false) => self.ready_to_dispatch.push(prepared),
+        }
+    }
+
+    /// Counts the attempt `item`, whose claim the worker dropped at its begin
+    /// for `cause`.
+    fn dropped(&mut self, item: &ReadyForBegin, cause: DroppedClaimCause) {
+        self.dropped_claims.push(DroppedClaim {
+            task_run_id: item.read.claimed.task_run_id,
+            attempt: item.read.claimed.attempt,
+            cause,
+        });
+        self.reconciled_without_dispatch += 1;
+    }
+}
+
+/// The begins of one batch of claimed attempts, and what they share.
+struct Begins<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    drain: NoticeDrain<'a>,
+    stop: &'a CancellationToken,
+}
+
+/// An attempt whose begin failed.
+struct FailedBegin {
+    item: ReadyForBegin,
+    failure: BeginFailure,
+}
+
+impl Begins<'_> {
+    /// Begins `ready` and routes each attempt into `outcome`: a begun attempt
+    /// to its dispatch or its end ([`route_begin_outcome`]), an attempt whose
+    /// begin got no reply to the same begin again. One attempt can be the only
+    /// cause of a refusal, so the attempts of a refused begin are begun alone,
+    /// and an attempt whose own begin is refused is released.
+    async fn begin(&self, ready: Vec<ReadyForBegin>, outcome: &mut ClaimPassOutcome) {
+        let sent = Instant::now();
+        let mut refused = Vec::new();
+        for FailedBegin { item, failure } in self.begin_batch(ready, outcome).await {
+            match failure {
+                BeginFailure::NoReply => outcome.begin_again(item),
+                BeginFailure::Refused(_) => refused.push(item),
+            }
+        }
+        match refused.len() {
+            0 | 1 => {
+                let claims = refused.into_iter().map(ReadyForBegin::into_claim);
+                outcome.give_back(claims, due_after_a_failure(sent.elapsed()));
+            }
+            _ => self.begin_each_alone(refused, outcome).await,
+        }
+    }
+
+    /// Begins each attempt of `refused` in a begin of its own. An attempt that
+    /// needs a lock of one whose own begin was refused, for a cause that may
+    /// clear, is released with that one and sends no begin: it would wait for
+    /// the same lock. No begin is sent once the worker stops, or after one that
+    /// got no reply.
+    async fn begin_each_alone(&self, refused: Vec<ReadyForBegin>, outcome: &mut ClaimPassOutcome) {
+        let mut busy: Vec<(BeginLocks, ReleaseDue)> = Vec::new();
+        let mut left = refused.into_iter();
+        while let Some(item) = left.next() {
+            if self.stop.is_cancelled() {
+                outcome.note_stop();
+                let claims = std::iter::once(item)
+                    .chain(left)
+                    .map(ReadyForBegin::into_claim);
+                outcome.give_back(claims, ReleaseDue::AtOnce);
+                return;
+            }
+            let locks = BeginLocks::of(&item.read.claimed);
+            let same_lock = busy.iter().find(|(held, _)| held.share_one_with(locks));
+            if let Some((_, due)) = same_lock {
+                outcome.give_back([item.into_claim()], *due);
+                continue;
+            }
+            let sent = Instant::now();
+            let not_begun = self.begin_batch(vec![item], outcome).await.pop();
+            let due = due_after_a_failure(sent.elapsed());
+            let Some(FailedBegin { item, failure }) = not_begun else {
+                continue;
+            };
+            match failure {
+                BeginFailure::NoReply => {
+                    for item in std::iter::once(item).chain(left) {
+                        outcome.begin_again(item);
+                    }
+                    return;
+                }
+                BeginFailure::Refused(Refusal::MayClear) => {
+                    busy.push((locks, due));
+                    outcome.give_back([item.into_claim()], due);
+                }
+                BeginFailure::Refused(Refusal::ForGood) => {
+                    outcome.give_back([item.into_claim()], due);
+                }
+            }
+        }
+    }
+
+    /// Sends one begin for `ready` and routes each attempt that it answers into
+    /// `outcome` ([`route_begin_outcome`]); gives the attempts that a failure
+    /// names. An answered attempt waits for no begin any more, so its lease is
+    /// not renewed. Each failure is logged.
+    async fn begin_batch(
+        &self,
+        ready: Vec<ReadyForBegin>,
+        outcome: &mut ClaimPassOutcome,
+    ) -> Vec<FailedBegin> {
+        let begin_items: Vec<BeginAttemptItem> = ready
+            .iter()
+            .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
+            .collect();
+        let batch = begin_attempt_batch(
+            self.pool,
+            self.log,
+            self.worker_id,
+            &begin_items,
+            self.drain,
+        )
+        .await;
+        if batch.is_ok() && !begin_items.is_empty() {
+            crash_site(CrashPoint::AfterBeginCommit);
+        }
+        let (outcomes, failures) = match batch {
+            Ok(BeginBatchResult { outcomes, unbegun }) => (outcomes, unbegun.into_failures()),
+            Err(cause) => (
+                HashMap::new(),
+                vec![UnbegunClassificationFailure {
+                    not_classified: begin_items.iter().map(|item| item.task_run_id).collect(),
+                    cause,
+                }],
+            ),
+        };
+        let mut failed: HashMap<Uuid, BeginFailure> = HashMap::new();
+        for failure in failures {
+            outcome.note_failure(&failure.cause);
+            let means = BeginFailure::of(&failure.cause);
+            log_failed_begin(self.worker_id, &failure, means);
+            failed.extend(failure.not_classified.into_iter().map(|id| (id, means)));
+        }
+        let mut not_answered = Vec::new();
+        for item in ready {
+            let id = item.read.claimed.task_run_id;
+            match (outcomes.get(&id), failed.get(&id)) {
+                (Some(begin), _) => {
+                    item.read.hold.stop_renewing();
+                    route_begin_outcome(self.worker_id, item, begin, outcome);
+                }
+                (None, Some(failure)) => not_answered.push(FailedBegin {
+                    item,
+                    failure: *failure,
+                }),
+                (None, None) => outcome.reconciled_without_dispatch += 1,
+            }
+        }
+        not_answered
+    }
+}
+
+/// Logs the failure `failure` of a begin of the worker `worker_id`, which
+/// means `means` for its attempts.
+fn log_failed_begin(worker_id: i32, failure: &UnbegunClassificationFailure, means: BeginFailure) {
+    let UnbegunClassificationFailure {
+        not_classified,
+        cause,
+    } = failure;
+    let next = match means {
+        BeginFailure::NoReply => "it may have committed, and the same begin is sent again",
+        BeginFailure::Refused(_) => "each attempt of it is begun alone or released",
+    };
+    tracing::warn!(
+        worker_id,
+        attempts = not_classified.len(),
+        error = %cause,
+        "the begin of {} claimed attempt(s) failed ({cause}); {next}",
+        not_classified.len()
+    );
+}
+
+/// What a failed begin says of its attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BeginFailure {
+    /// No reply came, or the begin did not reach the server. It may have
+    /// committed; the same begin sent again tells.
+    NoReply,
+    /// A reply came and it began nothing that the worker can read: the server
+    /// refused the begin, or the reply breaks the contract of the statement.
+    /// The same begin of the same attempts would end the same way.
+    Refused(Refusal),
+}
+
+/// Whether the refusal of a begin lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The cause may clear: another session held a lock that the begin needs,
+    /// a deadlock, a state of the server.
+    MayClear,
+    /// No send of the same begin can succeed.
+    ForGood,
+}
+
+impl BeginFailure {
+    /// What `error`, the failure of a begin, says. Pure.
+    pub(crate) fn of(error: &BrokerError) -> Self {
+        let server_answered = matches!(
+            error,
+            BrokerError::Statement(StatementFailure::StatementRefused { .. })
+        );
+        match (error.is_retryable(), server_answered) {
+            (true, false) => Self::NoReply,
+            (true, true) => Self::Refused(Refusal::MayClear),
+            (false, _) => Self::Refused(Refusal::ForGood),
+        }
+    }
+}
+
+/// The locks that the begin of one attempt shares with other attempts: the
+/// workflow run of a step, and the limit key of a limited attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeginLocks {
+    workflow_run: Option<Uuid>,
+    limit_key: Option<(i32, Uuid)>,
+}
+
+impl BeginLocks {
+    /// The locks of the begin of `claimed`. Pure.
+    fn of(claimed: &ClaimedAttempt) -> Self {
+        Self {
+            workflow_run: claimed.workflow_run_id,
+            limit_key: claimed.run_limit_id.zip(claimed.limit_key_digest),
+        }
+    }
+
+    /// Whether one lock is in both. Pure.
+    fn share_one_with(self, other: Self) -> bool {
+        let same_run = self.workflow_run.is_some() && self.workflow_run == other.workflow_run;
+        let same_key = self.limit_key.is_some() && self.limit_key == other.limit_key;
+        same_run || same_key
+    }
+}
+
+/// Routes the outcome `begin` that a begin gave `item` into `outcome`: a begun
+/// attempt with a decoded input to dispatch, one with an erased input or a stop
+/// request before its launch to its immediate end, a missing leaf and a dropped
+/// claim to their lists, an attempt that is not due to its release, every other
+/// case to the reconciled count. It does no I/O.
+fn route_begin_outcome(
     worker_id: i32,
     item: ReadyForBegin,
-    answer: BeginAnswer<'_>,
+    begin: &BeginAttemptOutcome,
     outcome: &mut ClaimPassOutcome,
 ) {
-    let id = item.read.claimed.task_run_id;
-    match answer {
-        BeginAnswer::Answered(BeginAttemptOutcome::Begun {
+    match begin {
+        BeginAttemptOutcome::Begun {
             begun_at,
             effective_deadline,
-        }) => {
+        } => {
             let begin = BeginFacts {
                 begun_at: *begun_at,
                 effective_deadline: *effective_deadline,
                 stop_requested_before_launch: None,
             };
-            let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
-            if prepared.decoded_input.is_some() {
-                outcome.ready_to_dispatch.push(prepared);
-            } else {
-                outcome.erased_input_begun.push(prepared);
-            }
+            outcome.begun(build_prepared(
+                worker_id,
+                item.read,
+                begin,
+                item.decoded_input,
+            ));
         }
-        BeginAnswer::Answered(BeginAttemptOutcome::AlreadyBegun {
+        BeginAttemptOutcome::AlreadyBegun {
             begun_at,
             effective_deadline,
             stop_requested,
-        }) => {
+        } => {
             let begin = BeginFacts {
                 begun_at: *begun_at,
                 effective_deadline: *effective_deadline,
                 stop_requested_before_launch: *stop_requested,
             };
-            let prepared = build_prepared(worker_id, item.read, begin, item.decoded_input);
-            if prepared.stop_requested_before_launch.is_some() {
-                outcome.stopped_before_launch.push(prepared);
-            } else if prepared.decoded_input.is_some() {
-                outcome.ready_to_dispatch.push(prepared);
-            } else {
-                outcome.erased_input_begun.push(prepared);
-            }
+            outcome.begun(build_prepared(
+                worker_id,
+                item.read,
+                begin,
+                item.decoded_input,
+            ));
         }
-        BeginAnswer::Answered(BeginAttemptOutcome::MissingLeaf { leaf_name }) => {
+        BeginAttemptOutcome::MissingLeaf { leaf_name } => {
             outcome
                 .missing_leaf_task_run_ids
-                .push((id, leaf_name.clone()));
+                .push((item.read.claimed.task_run_id, leaf_name.clone()));
             outcome.reconciled_without_dispatch += 1;
         }
-        BeginAnswer::Answered(BeginAttemptOutcome::SourceStateConflict) => {
-            outcome.dropped_claims.push(DroppedClaim {
-                task_run_id: id,
-                attempt: item.read.claimed.attempt,
-                cause: DroppedClaimCause::SourceStateConflict,
-            });
+        BeginAttemptOutcome::SourceStateConflict => {
+            outcome.dropped(&item, DroppedClaimCause::SourceStateConflict);
+        }
+        BeginAttemptOutcome::TaskAbsent => {
+            item.read.hold.settled();
+            outcome.dropped(&item, DroppedClaimCause::TaskAbsent);
+        }
+        // The begin wrote nothing, and the claim stays: the attempt waits for
+        // its due time in the queue, not in this worker.
+        BeginAttemptOutcome::NotDue { .. } => {
+            outcome.give_back([item.into_claim()], ReleaseDue::AtOnce);
             outcome.reconciled_without_dispatch += 1;
         }
-        BeginAnswer::Answered(BeginAttemptOutcome::TaskAbsent) => {
-            outcome.dropped_claims.push(DroppedClaim {
-                task_run_id: id,
-                attempt: item.read.claimed.attempt,
-                cause: DroppedClaimCause::TaskAbsent,
-            });
-            outcome.reconciled_without_dispatch += 1;
-        }
-        BeginAnswer::Answered(
-            BeginAttemptOutcome::LostClaim
-            | BeginAttemptOutcome::AlreadyEnded { .. }
-            | BeginAttemptOutcome::LeaseExpired
-            | BeginAttemptOutcome::NotDue { .. }
-            | BeginAttemptOutcome::DeadlinePassed { .. }
-            | BeginAttemptOutcome::RunPaused
-            | BeginAttemptOutcome::RunQuarantined
-            | BeginAttemptOutcome::RunEnding { .. },
-        ) => {
-            outcome.reconciled_without_dispatch += 1;
-        }
-        BeginAnswer::NotClassified => {}
-        BeginAnswer::Unanswered => {
+        BeginAttemptOutcome::LostClaim
+        | BeginAttemptOutcome::AlreadyEnded { .. }
+        | BeginAttemptOutcome::LeaseExpired
+        | BeginAttemptOutcome::DeadlinePassed { .. }
+        | BeginAttemptOutcome::RunPaused
+        | BeginAttemptOutcome::RunQuarantined
+        | BeginAttemptOutcome::RunEnding { .. } => {
+            item.read.hold.settled();
             outcome.reconciled_without_dispatch += 1;
         }
     }
 }
 
 /// Begins the attempts `attempts` that were claimed ahead of the free
-/// seats, now that seats take them, in one batch of the worker `worker_id`.
-/// A case that begins no attempt (the claim was lost, the lease or the
-/// deadline passed, the run is paused, ...) wrote what it owes and is
-/// counted in `reconciled_without_dispatch`.
-///
-/// Errors: the begin failed ([`BrokerError`]); every attempt stays claimed
-/// and not begun, for its claim lease.
+/// seats, or whose earlier begin got no reply, now that seats take them, as a
+/// claim pass of the worker `worker_id` does ([`Begins::begin`]). A case that
+/// begins no attempt (the claim was lost, the lease or the deadline passed, the
+/// run is paused, ...) wrote what it owes and is counted in
+/// `reconciled_without_dispatch`. An attempt whose begin got no reply is in
+/// `begin_unanswered`, and one whose begin was refused is in `unbegun`.
 pub(crate) async fn begin_claimed_ahead(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
     attempts: &[ClaimedAheadAttempt],
     drain: NoticeDrain<'_>,
-) -> Result<ClaimPassOutcome, BrokerError> {
+    stop: &CancellationToken,
+) -> ClaimPassOutcome {
     let ready = attempts
         .iter()
         .map(|attempt| ReadyForBegin {
@@ -769,8 +1336,15 @@ pub(crate) async fn begin_claimed_ahead(
         claimed_count: attempts.len(),
         ..Default::default()
     };
-    begin_and_route(pool, log, worker_id, ready, drain, &mut outcome).await?;
-    Ok(outcome)
+    let begins = Begins {
+        pool,
+        log,
+        worker_id,
+        drain,
+        stop,
+    };
+    begins.begin(ready, &mut outcome).await;
+    outcome
 }
 
 /// The input of a claimed attempt, as its host receives it.
@@ -899,6 +1473,7 @@ fn build_prepared(
 ) -> PreparedBegunAttempt {
     let ReadAttempt {
         claimed,
+        hold,
         options_encoded,
         max_attempts,
         deadline_scope: _,
@@ -916,6 +1491,7 @@ fn build_prepared(
         stop_requested_before_launch,
     } = begin;
     PreparedBegunAttempt {
+        hold,
         task_run_id: claimed.task_run_id,
         worker_id,
         claim_generation: claimed.claim_generation,
@@ -952,10 +1528,11 @@ fn build_prepared(
 
 /// Begins the claimed task confirmation `confirmation` of the worker
 /// `worker_id` in its own begin transaction: the isolated slot calls it once
-/// the fresh child of the confirmation is ready.
+/// the fresh child of the confirmation is ready. Sent again after a begin that
+/// committed, it answers with the begun attempt.
 ///
-/// Errors: the begin failed ([`BrokerError`]); the entry stays claimed and
-/// not begun, for its claim lease.
+/// Errors: the begin failed ([`BrokerError`]); the entry is claimed, or begun
+/// when the begin committed and its reply was lost.
 ///
 /// # Panics
 ///
@@ -1006,13 +1583,13 @@ pub(crate) async fn begin_attempt_confirmation(
             effective_deadline: *effective_deadline,
             stop_requested_before_launch: *stop,
         })),
+        BeginAttemptOutcome::NotDue { .. } => AttemptConfirmationBegun::NotDue,
         other @ (BeginAttemptOutcome::LostClaim
         | BeginAttemptOutcome::SourceStateConflict
         | BeginAttemptOutcome::TaskAbsent
         | BeginAttemptOutcome::AlreadyEnded { .. }
         | BeginAttemptOutcome::MissingLeaf { .. }
         | BeginAttemptOutcome::LeaseExpired
-        | BeginAttemptOutcome::NotDue { .. }
         | BeginAttemptOutcome::DeadlinePassed { .. }
         | BeginAttemptOutcome::RunPaused
         | BeginAttemptOutcome::RunQuarantined
@@ -1092,6 +1669,9 @@ pub struct WakeUpClaimPassOutcome {
     /// begun wake-up has seat end 16), not begun: each begins only once its
     /// fresh isolated child is ready.
     pub confirmations: Vec<ClaimedWakeUp>,
+    /// The claimed entries that the pass did not begin because the worker
+    /// stops: the worker releases each.
+    pub unbegun: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     pub worker_live: bool,
@@ -1112,7 +1692,8 @@ pub struct WakeUpClaimPassOutcome {
 /// fresh-process confirmation (seat end 16 behind the worker losses, or the
 /// bound of the walk reached) is not begun here: it goes to
 /// `confirmations`, and begins only once its fresh isolated child is
-/// ready.
+/// ready. Once the stop is requested, the pass begins no entry any more, and
+/// the entries claimed and not begun are in `unbegun`.
 ///
 /// Errors: the claim, the probe, a release or a begin failed
 /// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
@@ -1150,6 +1731,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
     }
     if stop.is_cancelled() {
         outcome.cut_at_stop = true;
+        outcome.unbegun = claim.claimed;
         return Ok(outcome);
     }
     let keys: Vec<ReplacedWakeUpKey> = claim
@@ -1170,9 +1752,12 @@ pub async fn run_wake_up_claim_and_begin_pass(
         replaced: &replaced,
     };
     let mut unserved_seen: HashSet<i32> = HashSet::new();
-    for entry in claim.claimed {
+    let mut entries = claim.claimed.into_iter();
+    while let Some(entry) = entries.next() {
         if stop.is_cancelled() {
             outcome.cut_at_stop = true;
+            outcome.unbegun.push(entry);
+            outcome.unbegun.extend(entries);
             break;
         }
         begins

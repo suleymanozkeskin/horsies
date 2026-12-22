@@ -32,7 +32,7 @@ use crate::broker::core_rows::{
 };
 use crate::broker::BrokerError;
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
@@ -135,6 +135,21 @@ static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
      ORDER BY lease_until, task_run_id \
      LIMIT $2",
     &[ParameterType::Int4, ParameterType::Int8],
+);
+
+/// Reads the begun or stop-requested (`state IN (3, 5)`) attempt entries of
+/// the task runs `$2` that worker `$1` holds, by their key.
+static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
+    "read_begun_attempts_of_runs",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM horsies.horsies_attempt_queue \
+     WHERE task_run_id = ANY($2) \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+     ORDER BY task_run_id",
+    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 /// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
@@ -705,8 +720,40 @@ async fn scan_begun_attempts_batch(
         )
         .await?;
 
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// The begun and stop-requested attempt entries of the task runs `runs` that
+/// `worker_id` holds. Reads only.
+///
+/// Errors: [`BrokerError`] when the statement or the decode of a row failed.
+pub(crate) async fn read_begun_attempts_of_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    runs: &[Uuid],
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let stmt = &READ_BEGUN_ATTEMPTS_OF_RUNS;
+    let bound = stmt.bind().value(&worker_id).value(&runs).finish();
+    log.log(stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// The begun attempts in `rows` of the statement `stmt`, held by `worker_id`.
+fn begun_attempts_of_rows(
+    rows: &[Row],
+    stmt: &TypedStatement,
+    worker_id: i32,
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
     let mut entries = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         entries.push(DeadWorkerBegunAttempt {
             task_run_id: column(row, stmt, "task_run_id")?,
             workflow_run_id: column(row, stmt, "workflow_run_id")?,

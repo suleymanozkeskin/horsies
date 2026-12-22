@@ -753,7 +753,9 @@ pub enum Submitted {
     /// The task waits for a slot; its end comes on the receiver, exactly
     /// once.
     Queued(oneshot::Receiver<AttemptEnd>),
-    /// The task never reached a child; its row is still CLAIMED.
+    /// The task never reached a child: no body of its attempt ran. Its row
+    /// is begun; the row of a confirmation that waited for its fresh child is
+    /// claimed.
     NotDispatched(NotRunCause),
 }
 

@@ -45,7 +45,9 @@ use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
-use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
+use crate::worker::claim_pass::{
+    BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
+};
 use crate::worker::executor::child_host::{
     with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
 };
@@ -55,7 +57,9 @@ use crate::worker::executor::slots::{ClaimedTask, Settlement};
 use crate::worker::from_manifest::claimed::claimed_task_of;
 use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{ChildExitInput, ExitedOccupant, WorkerCoordinatorError};
+use crate::worker::worker::{
+    ChildExitInput, ConfirmationBeginError, ExitedOccupant, WorkerCoordinatorError,
+};
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
 };
@@ -144,6 +148,19 @@ fn coordinator_error(stage: &'static str, error: &WorkerCoordinatorError) -> Ste
         stage,
         cause: error.to_string(),
         retryable: matches!(error, WorkerCoordinatorError::Broker(broker) if broker.is_retryable()),
+    }
+}
+
+fn confirmation_error(error: &ConfirmationBeginError) -> StepError {
+    StepError::Engine {
+        stage: "attempt confirmation",
+        cause: error.to_string(),
+        retryable: match error {
+            ConfirmationBeginError::HeldPastSelfStop { .. } => true,
+            ConfirmationBeginError::Refused { .. }
+            | ConfirmationBeginError::NotHeld { .. }
+            | ConfirmationBeginError::StoppedEndNotMade { .. } => false,
+        },
     }
 }
 
@@ -400,6 +417,16 @@ impl Stepper<'_> {
             .run_claim_turn(&self.worker.stop, NonZeroUsize::MIN, room)
             .await
             .map_err(|error| coordinator_error("attempt claim", &error))?;
+        if let ClaimPassEnd::Failed(failure) = turn.end {
+            return Err(StepError::Engine {
+                stage: "attempt claim",
+                cause: failure.cause,
+                retryable: failure.retryable,
+            });
+        }
+        for unbegun in &turn.unbegun {
+            self.release_unbegun(unbegun).await?;
+        }
         let mut begun: Vec<PreparedBegunAttempt> = turn
             .ready_to_dispatch
             .into_iter()
@@ -410,7 +437,7 @@ impl Stepper<'_> {
             let began = coordinator
                 .begin_attempt_confirmation(confirmation)
                 .await
-                .map_err(|error| coordinator_error("attempt confirmation", &error))?;
+                .map_err(|error| confirmation_error(&error))?;
             if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
                 begun.push(attempt);
             }
@@ -428,6 +455,23 @@ impl Stepper<'_> {
         })
     }
 
+    /// Releases the claim `unbegun`, which the claim turn did not begin.
+    async fn release_unbegun(&self, unbegun: &UnbegunClaim) -> Result<(), StepError> {
+        let settlement = self
+            .worker
+            .writer
+            .release_unreached(&unbegun.claimed, unbegun.due)
+            .await;
+        unbegun.hold.settled_as(settlement);
+        match unwritten(settlement) {
+            None => Ok(()),
+            Some(settlement) => Err(StepError::EndNotWritten {
+                task_run_id: unbegun.claimed.task_run_id,
+                settlement,
+            }),
+        }
+    }
+
     async fn run_attempt(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
         let task = claimed_task_of(&attempt, &self.worker.queue_names);
         if crash_pending(CrashPoint::ChildProcessDiesInBody) {
@@ -442,6 +486,7 @@ impl Stepper<'_> {
         let read = read_end_of(&task, result);
         crash_site(CrashPoint::BeforeEndCommit);
         let settlement = self.worker.writer.write_end(&task, read).await;
+        attempt.hold.settled_as(settlement);
         if let Some(settlement) = unwritten(settlement) {
             return Err(StepError::EndNotWritten {
                 task_run_id: attempt.task_run_id,

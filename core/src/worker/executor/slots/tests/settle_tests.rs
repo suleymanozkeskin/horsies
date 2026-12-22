@@ -3,15 +3,13 @@
 //!
 //! - an end that writes nothing (a lost claim, an exit not seen) sends no
 //!   statement and is never held;
-//! - a release that cannot reach the database is tried three times and
-//!   left to the claim lease;
-//! - an end write that cannot reach the database is held and sent again
-//!   until it was held for the self-stop bound `T_self`; then the worker is
-//!   asked to stop by the liveness rule, and the log names the task run and
-//!   never the result;
+//! - an end write and a release that cannot reach the database are held and
+//!   sent again until they were held for the self-stop bound `T_self`; then
+//!   the worker is asked to stop by the liveness rule, and the log names the
+//!   task run and never the result;
 //! - an error that no send can clear is not sent again;
-//! - a held end whose database is cut by the TCP fault proxy is sent again
-//!   and written once when the database answers again.
+//! - a held end or release whose database is cut by the TCP fault proxy is
+//!   sent again and written once when the database answers again.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,6 +94,15 @@ fn reported_value() -> AttemptEnd {
     }
 }
 
+/// The end of a body that saw the stop request of a worker drain and returned.
+fn returned_at_a_drain() -> AttemptEnd {
+    AttemptEnd::ReleasedAtDrain {
+        start: crate::events::AttemptStart::Reported {
+            started_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+        },
+    }
+}
+
 /// A failure end: the run ended at its deadline in its child
 /// (`TASK_TIMEOUT`), no retry.
 fn failed() -> AttemptEnd {
@@ -152,29 +159,111 @@ async fn an_end_whose_exit_was_not_seen_is_left_to_recovery() {
     assert_eq!(ends.ends_in_flight(), 0);
 }
 
-/// A release that cannot reach the database is sent three times, never
-/// panics, and does not read as written: the claim lease returns the row.
-/// Its failure is logged once with the task.
+/// A release that cannot reach the database is held and sent again, as an
+/// end, until it was held for `T_self`: the release does not read as written,
+/// the worker is asked to stop by the liveness rule, and the hold ends. The
+/// failure is logged once with the task.
 #[tokio::test]
-async fn a_release_that_cannot_reach_the_database_is_left_to_the_claim_lease() {
-    let state = liveness();
-    let (writer, _ends) = unreachable_writer(&state);
+async fn a_release_that_cannot_reach_the_database_is_held_until_t_self_and_stops_the_worker() {
     let capture = LogCapture::new();
     let _default = capture.set_default();
-    let claimed = claimed_now();
+    for end in [
+        AttemptEnd::NotDispatched(NotRunCause::QueueFull),
+        returned_at_a_drain(),
+    ] {
+        let label = format!("{end:?}");
+        let state = liveness();
+        let (writer, ends) = unreachable_writer(&state);
+        let claimed = claimed_now();
+        let started = Instant::now();
 
-    let settled = writer
-        .settle(&claimed, AttemptEnd::NotDispatched(NotRunCause::QueueFull))
-        .await;
+        let settled = writer.settle(&claimed, end).await;
 
-    assert_eq!(settled, Settlement::LeftToRecovery);
-    let logged = capture.lines_starting(
-        tracing::Level::WARN,
-        &format!("the release of the claim of task run {}", claimed.task_id),
+        let elapsed = started.elapsed();
+        assert_eq!(settled, Settlement::LeftToRecovery, "{label}");
+        assert!(
+            elapsed >= SELF_STOP_AFTER && elapsed < SELF_STOP_AFTER + PAST_THE_BOUND,
+            "{label}: {elapsed:?}"
+        );
+        let logged = capture.lines_starting(
+            tracing::Level::ERROR,
+            &format!("the release of the claim of task run {}", claimed.task_id),
+        );
+        assert_eq!(logged.len(), 1, "{label}: {logged:?}");
+        assert!(
+            matches!(
+                state.end_path_stop(),
+                EndPathStopSeen::Requested(EndPathStop::PastSelfStop {
+                    subject: crate::worker::held_ends::EndSubject::TaskRun(task_run_id),
+                    ..
+                }) if task_run_id == claimed.task_id
+            ),
+            "{label}: {:?}",
+            state.end_path_stop()
+        );
+        assert_eq!(ends.ends_in_flight(), 0, "{label}");
+    }
+}
+
+/// The release of a body that returned at a worker drain, whose database the
+/// fault proxy cuts off, is sent again while the cut lasts and applied once
+/// when the database answers again: the same attempt waits in the queue, and
+/// one row says that the worker released it. The worker is not asked to stop.
+#[tokio::test]
+async fn a_release_at_a_drain_is_sent_again_through_a_cut_database_and_applied_once() {
+    let fx = TaskSendFixture::new().await;
+    super::super::outcome_tests::seed_codes(&fx).await;
+    let claimed = super::super::outcome_tests::make_claimed_task(&fx, 3, 1, None).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let url = proxy.proxy_url_for(fx.pool.url());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), PROXY_SETTLE_BOUND);
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            &url, 1,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(&url),
+        ends.clone(),
     );
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert_eq!(logged[0].field("send"), Some("3"));
+    proxy.cut_connections();
+
+    let (settled, ()) = tokio::join!(
+        tokio::time::timeout(
+            PROXY_SETTLE_BOUND,
+            writer.settle(&claimed, returned_at_a_drain())
+        ),
+        async {
+            tokio::time::sleep(CUT_FOR).await;
+            proxy.restore_connections();
+        },
+    );
+
+    let left: (i16, i16, i64) = sql::query_as(
+        "SELECT q.state, q.attempt, \
+                (SELECT count(*) FROM horsies.horsies_attempt_drain_releases d \
+                 WHERE d.task_run_id = q.task_run_id) \
+         FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the entry stays");
+    assert_eq!(left, (1, 1, 1), "attempt 1 waits again, released once");
+    assert_eq!(
+        settled.expect("the settle ends within its bound"),
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    assert!(
+        proxy.refused_connections() >= 2,
+        "{}",
+        proxy.refused_connections()
+    );
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.ends_in_flight(), 0);
+    drop(proxy);
 }
 
 /// An end write that cannot reach the database is held and sent again
