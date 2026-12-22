@@ -766,14 +766,19 @@ fn signal_or_start_with_key_window(
     if let KeyWindow::Forever = window {
         item.once = Some(SendOnce::forever(key).expect("a forever key"));
     }
-    let start = prepare_workflow_start(&item, &Default::default()).expect("start");
+    prepared_ask(&item, SignalDedup::ByRequestId)
+}
+
+/// The signal `ask` with the keyed start `item`.
+fn prepared_ask(item: &WorkflowStartItem, dedup: SignalDedup) -> PreparedSignalOrStart {
+    let start = prepare_workflow_start(item, &Default::default()).expect("start");
     prepare_signal_or_start(
         SignalOrStartRequest {
             start,
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
-            dedup: SignalDedup::ByRequestId,
+            dedup,
         },
         SignalSender::Caller,
     )
@@ -830,6 +835,52 @@ async fn signal_or_start_refuses_a_key_run_that_is_ending_and_one_that_ended_ins
         matches!(refused, Err(SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow { workflow_run_id, window_ends_at: Some(_) })) if workflow_run_id == run),
         "got {refused:?}"
     );
+}
+
+/// The same call with its dedup key again, while the run of the key ends and after
+/// it ended inside the window of the key: a duplicate each time.
+#[tokio::test]
+async fn the_same_signal_or_start_is_a_duplicate_while_its_key_refuses_a_new_start() {
+    let h = calls_fixture().await;
+    let call = || {
+        prepared_ask(
+            &keyed_start(&h, "dur.peer", "peer-1", b"{}"),
+            SignalDedup::ByKey("ask-1".to_owned()),
+        )
+    };
+    let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
+        .await
+        .expect("started");
+    let SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id: run,
+        ..
+    } = first
+    else {
+        panic!("expected StartedWithSignal, got {first:?}");
+    };
+    let is_duplicate = |answer: &Result<SignalOrStartAnswer, SignalOrStartError>| {
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::Duplicate { .. },
+                ..
+            }) if *workflow_run_id == run
+        )
+    };
+    let running = drive_into_ending(&h, run, "dur.peer").await;
+    let again = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
+    assert!(is_duplicate(&again), "the run ends: {again:?}");
+
+    let echoed = running.ctx.raw_input[1..].to_vec();
+    let outcome =
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::Completed(echoed);
+    h.finish_running_attempt(&running, outcome, None).await;
+    let _ended = turn(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    let again = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
+    assert!(is_duplicate(&again), "inside the window: {again:?}");
+    h.teardown().await;
 }
 
 #[tokio::test]
