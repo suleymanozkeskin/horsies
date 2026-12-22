@@ -385,7 +385,7 @@ async fn a_statement_that_fails_with_40001_answers_caller_transaction_failed_and
         SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");
     let mut caller = FailsOn {
         inner: TestCallerTransaction::begin(fixture.pool.url()).await,
-        failing: "enqueue_caller_insert_task_runs_and_feed",
+        failing: "enqueue_caller_insert_task_runs_queue_and_feed",
     };
     let kind = refused_kind(
         dispatch_caller(
