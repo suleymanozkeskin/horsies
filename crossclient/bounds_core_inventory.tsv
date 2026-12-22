@@ -914,10 +914,7 @@ clients/python/bridge/src/bridge/completion_queue.rs	52	MAX_DRAIN_BATCH	usize	4_
 clients/python/bridge/src/bridge/completion_queue.rs	56	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	10	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	15	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-clients/python/bridge/src/encode/text.rs	117	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/walk.rs	44	WIDE_CHUNK_CHARS	usize	BLOCK_BYTES / 4	no
-clients/python/bridge/src/encode/walk.rs	72	MAX_SEGMENT_CHARS	usize	40	no
-clients/python/bridge/src/encode/walk.rs	77	MAX_POSITION_CHARS	usize	256	no
+clients/python/bridge/src/encode/text.rs	79	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/logging/forwarder.rs	40	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/forwarder.rs	43	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/levels.rs	15	DEFAULT_THRESHOLD	u8	30	no
@@ -931,9 +928,6 @@ clients/python/bridge/src/logging/names.rs	43	COUNT	usize	18	no
 clients/python/bridge/src/process_core.rs	48	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
 clients/python/bridge/src/process_core.rs	52	MAX_BLOCKING_THREADS	usize	16	yes
 clients/python/bridge/src/process_core.rs	61	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
-clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
-clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
-clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
 clients/typescript/bridge/src/call/callback.rs	73	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	392	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback.rs	397	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no

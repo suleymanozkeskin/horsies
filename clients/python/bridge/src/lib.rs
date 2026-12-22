@@ -41,8 +41,6 @@ mod parse_definitions;
 mod process_core;
 mod pure;
 mod run_tasks;
-#[cfg(all(test, not(target_env = "musl")))]
-mod test_allocator;
 mod test_runtime;
 mod value_codec;
 mod web_handler;
@@ -56,12 +54,6 @@ use crate::process_core::{CoreStatus, PanicRule};
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// The allocator of the test binary off musl: the system allocator, with a
-/// count of the heap bytes that each thread holds (`test_allocator`).
-#[cfg(all(test, not(target_env = "musl")))]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: test_allocator::CountingAllocator = test_allocator::CountingAllocator;
 
 /// Current state of the core in this process (`not_started`, `running`,
 /// `stopped`, or `inherited`). Starts nothing.
