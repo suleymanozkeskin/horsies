@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import pytest
@@ -21,6 +22,7 @@ from horsies import (
     Definitions,
     Execution,
     Err,
+    HorsiesDefect,
     InvalidConfig,
     IsolatedProcesses,
     LogFormat,
@@ -449,3 +451,52 @@ def test_compile_app_code_registers_child_start_hook_and_value_codec() -> None:
     assert hook_entry['is_blocking'] is True
     hook_entry['hook']('child_start')
     assert hook_called == [1]
+
+
+def _start_hook_of_a_child(function: Callable[[], Awaitable[None]], loop: asyncio.AbstractEventLoop | None) -> Callable[[str], None]:
+    """The start hook that the bridge calls on a thread of its own, of a worker whose hook is the `def` function `function`."""
+    worker = Worker(
+        'w-hook',
+        shared_async=SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+        child_process_start=ChildProcessStart(function, max_duration=timedelta(seconds=2)),
+    )
+    code: Any = compile_mod.compile_app_code(_sample_defs(), worker=worker, event_loop=loop)  # SAFETY: the bridge dict types its values `object`
+    entry = code['child_start'][0]
+    assert entry['is_blocking'] is True
+    return entry['hook']
+
+
+@pytest.mark.asyncio
+async def test_the_awaitable_that_a_start_hook_returns_runs_on_the_loop_of_the_child_and_the_hook_waits_for_it() -> None:
+    ran_on: list[asyncio.AbstractEventLoop] = []
+
+    async def opens() -> None:
+        await asyncio.sleep(0.05)
+        ran_on.append(asyncio.get_running_loop())
+
+    def start() -> Awaitable[None]:
+        return opens()
+
+    loop = asyncio.get_running_loop()
+    await asyncio.to_thread(_start_hook_of_a_child(start, loop), 'SHARED_ASYNC')
+    assert ran_on == [loop]
+
+
+@pytest.mark.asyncio
+async def test_the_error_of_the_awaitable_of_a_start_hook_is_the_error_of_the_hook() -> None:
+    async def fails() -> None:
+        raise RuntimeError('no license server')
+
+    hook = _start_hook_of_a_child(lambda: fails(), asyncio.get_running_loop())
+    with pytest.raises(RuntimeError, match='no license server'):
+        await asyncio.to_thread(hook, 'SHARED_ASYNC')
+
+
+def test_a_start_hook_that_returns_an_awaitable_in_a_process_with_no_child_loop_is_a_defect() -> None:
+    async def opens() -> None:
+        raise AssertionError('the awaitable ran')
+
+    pending = opens()
+    with pytest.raises(HorsiesDefect, match='no event loop'):
+        _start_hook_of_a_child(lambda: pending, None)('SHARED_ASYNC')
+    pending.close()

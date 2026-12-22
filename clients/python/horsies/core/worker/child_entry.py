@@ -10,7 +10,6 @@ without a handshake; the worker reports the exit.
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
@@ -52,6 +51,14 @@ def record_child_start(start: ChildStart) -> None:
     _child_start = start
 
 
+_child_host_started = False
+
+
+def child_host_started() -> bool:
+    """Whether the program of this child reached `app.serve()`: from then on the core host owns the socket to the worker."""
+    return _child_host_started
+
+
 def current_child_start() -> ChildStart | None:
     """The child start of this process; `None` in the worker."""
     return _child_start
@@ -69,11 +76,11 @@ def child_launch_arguments(entry: WorkerEntry) -> list[str] | None:
 
 
 def _serve_as_child_blocking(app: AsyncHorsies | Horsies, start: ChildStart) -> NoReturn:
-    from horsies.core.worker.child_main import run_child_with_app
+    from horsies.core.worker.child_main import end_child, run_child_with_app
 
-    code = run_child_with_app(start.socket_fd, start.worker_pid, app)
-    sys.stderr.flush()
-    os._exit(code)
+    global _child_host_started
+    _child_host_started = True
+    end_child(run_child_with_app(start.socket_fd, start.worker_pid, app))
 
 
 async def enter_serve_async(app: AsyncHorsies, *, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
