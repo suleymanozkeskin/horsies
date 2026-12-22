@@ -716,7 +716,7 @@ core/src/worker/executor/protocol/timing.rs	41	END_PROGRESS_INTERVAL	Duration	Du
 core/src/worker/executor/protocol/timing.rs	47	END_WORK_PER_BYTE	u64	16	no
 core/src/worker/executor/protocol/values.rs	119	MAX_PROCESS_ID	u32	i32::MAX as u32	no
 core/src/worker/executor/slots/defects.rs	33	SLOT_DEFECT_LIMIT	u32	3	no
-core/src/worker/executor/slots/in_process.rs	64	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
+core/src/worker/executor/slots/in_process.rs	65	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/worker/executor/slots/outcome.rs	75	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
 core/src/worker/executor/slots/outcome.rs	78	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
 core/src/worker/executor/slots/scripted.rs	50	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
