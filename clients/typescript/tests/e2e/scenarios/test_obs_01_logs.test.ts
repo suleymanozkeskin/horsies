@@ -15,6 +15,22 @@ import { program } from "./programs/observed_logs.ts";
 const LOCATOR = "observed_logs:shared_async";
 const LABEL = "e13p";
 const CLEAN_EXIT = 0;
+const WORKER_LOGGER = "horsies.worker";
+const BOOT_LINE_START = "worker boot: ";
+
+/** The steps of a worker boot, in their order. The worker logs one line for each step. */
+const BOOT_STEPS = [
+  "memory_fit",
+  "database_start",
+  "connection_fit",
+  "registration",
+  "beat_runtime",
+  "partition_coverage",
+  "app_outbox_relays",
+  "notices",
+  "children",
+  "serving",
+] as const;
 
 type JsonLine = Record<string, unknown>;
 
@@ -102,6 +118,15 @@ test("obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_for
 
       // guarantee: E13p
       assert.equal(drainLine["worker_id"], workerText, JSON.stringify(drainLine));
+
+      const bootLines = lines.filter((line) => String(line["message"] ?? "").startsWith(BOOT_LINE_START));
+
+      assert.deepEqual(
+        bootLines.map((line) => line["message"]),
+        BOOT_STEPS.map((step) => `${BOOT_LINE_START}${step}`),
+        JSON.stringify(bootLines),
+      );
+      assert.ok(bootLines.every((line) => line["logger"] === WORKER_LOGGER), JSON.stringify(bootLines));
       assert.deepEqual(await worker.leakedChildren(), [], `w1 left child processes: ${JSON.stringify(await worker.leakedChildren())}`);
     });
   });

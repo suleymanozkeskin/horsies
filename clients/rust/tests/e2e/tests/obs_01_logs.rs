@@ -15,6 +15,21 @@ use horsies_e2e::selection::{Build, Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "e13p";
 const CLEAN_EXIT: i32 = 0;
+const WORKER_LOGGER: &str = "horsies.worker";
+const BOOT_LINE_START: &str = "worker boot: ";
+/// The steps of a worker boot, in their order. The worker logs one line for each step.
+const BOOT_STEPS: [&str; 10] = [
+    "memory_fit",
+    "database_start",
+    "connection_fit",
+    "registration",
+    "beat_runtime",
+    "partition_coverage",
+    "app_outbox_relays",
+    "notices",
+    "children",
+    "serving",
+];
 
 fn json_lines(text: &str) -> Vec<serde_json::Map<String, serde_json::Value>> {
     text.lines()
@@ -206,6 +221,24 @@ async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_
             == Some(worker_text.as_str()),
         "{:?}",
         drain_lines[0]
+    );
+    let boot_lines: Vec<_> = lines
+        .iter()
+        .filter(|line| message_of(line).starts_with(BOOT_LINE_START))
+        .collect();
+    assert_eq!(
+        boot_lines
+            .iter()
+            .map(|line| message_of(line))
+            .collect::<Vec<_>>(),
+        BOOT_STEPS.map(|step| format!("{BOOT_LINE_START}{step}")),
+        "{boot_lines:?}"
+    );
+    assert!(
+        boot_lines
+            .iter()
+            .all(|line| line.get("logger").and_then(|item| item.as_str()) == Some(WORKER_LOGGER)),
+        "{boot_lines:?}"
     );
     assert_eq!(
         scenario
