@@ -8,10 +8,10 @@ batch names the item that fails a check, also when the client makes the check.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 # SAFETY: asyncpg has no type stubs in this environment.
 import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type stubs in this environment
@@ -43,6 +43,8 @@ class StepGaveUp(horsies.Error, code='RC_STEP_GAVE_UP'):
 
 # SAFETY: a value of another type than the declared `int`; the types refuse it, and the client must refuse it too.
 _MISFIT = cast('int', 'not a number')
+# SAFETY: as `_MISFIT`, for the input of the flow.
+_NO_STEP = cast('RefusedStep', 'not a step')
 
 
 async def _refused_send(tx: horsies.AsyncCallerTransaction[Any], *, by_the_core: bool) -> str:
@@ -111,12 +113,16 @@ async def _stored(db_url: str) -> tuple[int, int]:
         return int(row[0]), int(row[1])
 
 
-type _Refused = Callable[[horsies.AsyncCallerTransaction[Any]], Awaitable[object]]
+class _RefusedCall(Protocol):
+    """A call in a caller transaction with an input that the client refuses. Its outcome has the type of its verb."""
 
-_REFUSED_BY_THE_CLIENT: dict[str, _Refused] = {
+    def __call__(self, tx: horsies.AsyncCallerTransaction[Any], /) -> Awaitable[object]: ...
+
+
+_REFUSED_BY_THE_CLIENT: dict[str, _RefusedCall] = {
     'send': lambda tx: tx.send(_work, _MISFIT),
     'send_batch': lambda tx: tx.send_batch(_work, [horsies.SendItem(1), horsies.SendItem(_MISFIT)]),
-    'start': lambda tx: tx.start(_flow, cast('RefusedStep', 'not a step')),
+    'start': lambda tx: tx.start(_flow, _NO_STEP),
     'send_keyed': lambda tx: tx.send_keyed(_work, 1, key=horsies.Once('a\ud800b', keep=timedelta(minutes=1))),
 }
 

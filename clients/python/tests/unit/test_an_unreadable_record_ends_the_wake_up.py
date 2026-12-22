@@ -8,13 +8,14 @@ import asyncio
 import contextlib
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from datetime import timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 
 import horsies
+from horsies.core.bridge_dict import BridgeDict
 from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from tests.task_support import WEEK
 
@@ -31,30 +32,36 @@ async def _market(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.Wor
     return horsies.Ok(1)
 
 
-_MARKET_RUN = _market.ref(horsies.WorkflowRunId._from_uuid(_RUN))  # pyright: ignore[reportPrivateUsage] -- a run id of no real run
+_MARKET_RUN = _market.ref(horsies.WorkflowRunId(_RUN))
 
 
-async def _take_every_exception(call: Awaitable[Any]) -> None:
+class _Way(Protocol):
+    """Code outside a body that waits for a call and takes whatever the call raises."""
+
+    def __call__[A](self, call: Awaitable[A], /) -> Awaitable[object]: ...
+
+
+async def _take_every_exception[A](call: Awaitable[A]) -> A | BaseException:
     try:
-        await call
-    except BaseException:
-        return
+        return await call
+    except BaseException as taken:
+        return taken
 
 
-async def _suppress(call: Awaitable[Any]) -> None:
+async def _suppress[A](call: Awaitable[A]) -> None:
     with contextlib.suppress(BaseException):
         await call
 
 
-async def _wait_for_the_task(call: Awaitable[Any]) -> None:
+async def _wait_for_the_task[A](call: Awaitable[A]) -> None:
     await asyncio.wait([asyncio.ensure_future(call)])
 
 
-async def _gather(call: Awaitable[Any]) -> None:
+async def _gather[A](call: Awaitable[A]) -> None:
     await asyncio.gather(call, return_exceptions=True)
 
 
-_WAYS: dict[str, Callable[[Awaitable[Any]], Awaitable[None]]] = {
+_WAYS: dict[str, _Way] = {
     'a-helper-that-takes-every-exception': _take_every_exception,
     'suppress': _suppress,
     'wait': _wait_for_the_task,
@@ -87,7 +94,7 @@ class _Core:
         return self.dispatch_wire_blocking(meta, values)
 
 
-def _assert_unreadable(end: dict[str, object]) -> None:
+def _assert_unreadable(end: BridgeDict) -> None:
     assert (end['kind'], end.get('record'), end.get('declared_type')) == ('RECORD_UNREADABLE', 'RECORDED_CALL', 'int'), end
 
 
@@ -98,7 +105,7 @@ def test_a_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_re
     )
     async def reader(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.WorkflowResult[int]:
         _ = value
-        await _WAYS[way](ctx.published(_MARKET_RUN, _PRICE))
+        _ = await _WAYS[way](ctx.published(_MARKET_RUN, _PRICE))
         return horsies.Ok(_FALLBACK)
 
     core: Any = _Core()

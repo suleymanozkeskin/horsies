@@ -18,6 +18,7 @@ from typing import Any, Final, Literal, cast
 
 import horsies
 from horsies.core.durable import DurableContextEngine
+from tests.json_values import Json
 from tests.wire_answer_calls import (
     AWAITED_REPLY,
     FLOW_RUN,
@@ -95,8 +96,8 @@ class ContextStandIn:
     """A core context that answers the calls of a body with fixed replies, in order."""
 
     input_bytes: Final = b'1'
-    origin: Final[Mapping[str, object]] = {'kind': 'SENT_BY_CALLER'}
-    root_origin: Final[Mapping[str, object]] = {'kind': 'SENT_BY_CALLER'}
+    origin: Final[Mapping[str, str]] = {'kind': 'SENT_BY_CALLER'}
+    root_origin: Final[Mapping[str, str]] = {'kind': 'SENT_BY_CALLER'}
 
     def __init__(self, replies: Replies) -> None:
         self._replies = deque((answered, reply.meta, reply.values) for answered, reply in replies)
@@ -148,7 +149,7 @@ class ContextCall:
     early: tuple[MemberKind, ...] = field(default=())
 
 
-def _answer(answer: object, values: bytes = b'') -> WireReplyBytes:
+def _answer(answer: Json, values: bytes = b'') -> WireReplyBytes:
     return WireReplyBytes(json.dumps({'answer': answer}).encode('utf-8'), values)
 
 
@@ -192,7 +193,7 @@ async def _graph_child(ctx: horsies.AsyncWorkflowContext) -> object:
     return await ctx.start_child(sample_graph, 1, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
 
 
-def _change(member: object) -> Member:
+def _change[A](member: horsies.WaitAllMember[A]) -> Member:
     async def make(ctx: horsies.AsyncWorkflowContext) -> object:
         _ = ctx
         return member
@@ -209,7 +210,7 @@ class _SampleMember:
     before: tuple[WireReplyBytes, ...] = ()
 
 
-def _change_member(kind: MemberKind, member: object) -> _SampleMember:
+def _change_member[A](kind: MemberKind, member: horsies.WaitAllMember[A]) -> _SampleMember:
     return _SampleMember(kind, _change(member))
 
 

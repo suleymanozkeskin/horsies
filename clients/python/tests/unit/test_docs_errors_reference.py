@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+from enum import Enum
 from pathlib import Path
 from types import ModuleType
 from typing import Final
 
 import pytest
+
+import horsies
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[4]
 SCRIPT: Final[Path] = REPOSITORY / 'website' / 'scripts' / 'errors_reference.py'
@@ -35,11 +38,15 @@ def test_a_page_without_a_code_of_the_client_is_reported() -> None:
     assert any('BuiltInCode' in line and first_code in line for line in problems)
 
 
-@pytest.mark.parametrize('catalog', ['TransientCode', 'DeployCode', 'InvalidCallCode', 'CheckProblemCode'])
-def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog: str) -> None:
+@pytest.mark.parametrize(
+    'catalog',
+    [horsies.TransientCode, horsies.DeployCode, horsies.InvalidCallCode, horsies.CheckProblemCode],
+    ids=lambda catalog: catalog.__name__,
+)
+def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog: type[Enum]) -> None:
     module = load_script()
     page = module.PAGE.read_text()
-    number = len(getattr(module.r, catalog))
+    number = len(catalog)
     assert page.count(f'({number} codes') == 1
     problems = module.check_structure(page.replace(f'({number} codes', f'({number + 1} codes'))
-    assert problems == [f'`{catalog}`: the page says {number + 1} codes, the client has {number}']
+    assert problems == [f'`{catalog.__name__}`: the page says {number + 1} codes, the client has {number}']

@@ -13,10 +13,11 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final, Literal, Never, cast
+from typing import Any, Final, Literal, Never, Protocol, cast
 from zoneinfo import ZoneInfo
 
 import horsies
+from horsies.core.caller_tx import AsyncDriverRunner
 from horsies.core.held_calls import HeldApply, HeldVerb, deferred_call_of
 from tests.wire_answer_samples import WireReplyBytes
 
@@ -125,7 +126,9 @@ class CoreStandIn:
         _ = (meta, values)
         return self._reply
 
-    def run_caller_wire_async(self, meta: bytes, values: bytes, runner: object) -> asyncio.Future[tuple[bool, bytes, bytes]]:
+    def run_caller_wire_async(
+        self, meta: bytes, values: bytes, runner: AsyncDriverRunner
+    ) -> asyncio.Future[tuple[bool, bytes, bytes]]:
         """The bridge gives a future here: the caller runs the statements of the call until it is done."""
         _ = (meta, values, runner)
         reply: asyncio.Future[tuple[bool, bytes, bytes]] = asyncio.get_running_loop().create_future()
@@ -157,19 +160,22 @@ def surface_over(core: CoreStandIn) -> Surface:
     )
 
 
-type Call = Callable[[Surface], Awaitable[object]]
+class Call(Protocol):
+    """One call of the API over a surface. Its outcome has the type of its verb; `neutral` reads each of them."""
+
+    def __call__(self, surface: Surface, /) -> Awaitable[object]: ...
 
 
-def outcome_of(call: Awaitable[object]) -> object:
+def outcome_of[A](call: Awaitable[A]) -> A:
     """The outcome of one call over the stand-in, on an event loop of its own."""
     # SAFETY: each call of the table is a coroutine of the app
-    return asyncio.run(cast('Coroutine[object, None, object]', call))
+    return asyncio.run(cast('Coroutine[object, None, A]', call))
 
 
-def outcome_on(runner: asyncio.Runner, call: Awaitable[object]) -> object:
+def outcome_on[A](runner: asyncio.Runner, call: Awaitable[A]) -> A:
     """As `outcome_of`, on the event loop of `runner`: the record makes many thousand calls."""
     # SAFETY: each call of the table is a coroutine of the app
-    return runner.get_loop().run_until_complete(cast('Coroutine[object, None, object]', call))
+    return runner.get_loop().run_until_complete(cast('Coroutine[object, None, A]', call))
 
 
 def _schedule(app: horsies.AsyncHorsies, *, change: bool) -> Awaitable[object]:
@@ -204,7 +210,7 @@ _HELD_VERBS: Final[dict[str, HeldVerb]] = {
 """The held verbs by the name that the spec gives their answer (`[held_answer.<name>]`)."""
 
 
-def _held(verb: HeldVerb) -> object:
+def _held(verb: HeldVerb) -> horsies.DeferredCall:
     """The held call of `verb`, as the call that held it gave it."""
     of_task = verb.name.startswith('TASK')
     run_ids = (TASK_UUID,) if of_task else (WORKFLOW_UUID,)
@@ -218,7 +224,10 @@ def _held(verb: HeldVerb) -> object:
     return deferred_call_of(verb, 'sample held text', HeldApply(verb, ref, run_ids, reply_type))
 
 
-type _TransactionCall = Callable[[horsies.AsyncCallerTransaction[Any]], Awaitable[object]]
+class _TransactionCall(Protocol):
+    """One call of a caller transaction, as `Call` is one of the app."""
+
+    def __call__(self, tx: horsies.AsyncCallerTransaction[Any], /) -> Awaitable[object]: ...
 
 
 def _reruns_of(run: horsies.AnyWorkflowRunRef) -> dict[str, _TransactionCall]:
@@ -269,7 +278,7 @@ def _repeat_of(lost_call: Call, call: horsies.CallName, runs: Literal['task', 'w
     return repeat
 
 
-def _call_answer_of(held: object) -> Call:
+def _call_answer_of(held: horsies.DeferredCall) -> Call:
     def call(surface: Surface) -> Awaitable[object]:
         # SAFETY: `held` is a held call of one of the verbs, and `call_answer` has one overload for each verb
         call_answer = cast('Callable[[object], Awaitable[object]]', surface.app.call_answer)

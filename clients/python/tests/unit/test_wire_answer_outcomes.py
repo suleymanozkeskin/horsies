@@ -13,7 +13,7 @@ from typing import Final
 import pytest
 
 from tests.answer_record import NOTHING_OPEN, OutcomeKinds, RecordedAnswer, kinds_of, read_record, unread_choices
-from tests.neutral_outcomes import Json
+from tests.json_values import JsonObject
 from tests.wire_answer_calls import CALLS
 from tests.wire_answer_outcomes import (
     RECORDED,
@@ -60,7 +60,7 @@ def runner() -> Iterator[asyncio.Runner]:
         yield opened
 
 
-type RefusalOutcomes = tuple[Mapping[int, Mapping[str, Json]], Mapping[str, Mapping[str, OutcomeKinds]]]
+type RefusalOutcomes = tuple[Mapping[int, JsonObject], Mapping[str, Mapping[str, OutcomeKinds]]]
 
 
 @pytest.fixture(scope='module')

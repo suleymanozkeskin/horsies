@@ -28,6 +28,7 @@ def _host_problems(definitions: horsies.Definitions) -> list[tuple[str, str]]:
 
 # SAFETY: `input_type` is any type expression that a task can declare: the test declares one task for each.
 def _task_with_input(input_type: Any, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.Task[Any, int, Any]:
+    # SAFETY: `input_type` takes the place of this annotation below, before the decorator reads it.
     async def body(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
         _ = (attempt, value)
         return horsies.Ok(1)
@@ -144,6 +145,7 @@ def _key_of(value: Any) -> str:
 
 
 @pytest.mark.parametrize('input_type', [ModelInput, DictInput, ClassInput, ClassInput | ModelInput])
+# SAFETY: `input_type` is a type expression (a class, a union), and Python 3.13 has no type for those.
 def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
     assert _host_problems(horsies.Definitions(tasks=(task,))) == []
@@ -152,6 +154,7 @@ def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> No
 @pytest.mark.parametrize(
     'input_type', [ModelInput, DictInput, ClassInput, ClassInput | ModelInput, str, int, Colour, list[ClassInput]]
 )
+# SAFETY: `input_type` is a type expression (a class, a union, a generic alias), and Python 3.13 has no type for those.
 def test_a_key_field_that_the_input_does_not_have_is_run_limit_key_of_another_input(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='account'))
     ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
@@ -167,6 +170,7 @@ def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_proble
 
 
 @pytest.mark.parametrize('input_type', [dict[str, str], Mapping[str, int], Any, object])
+# SAFETY: `input_type` is a type expression (a generic alias, `Any`, `object`), and Python 3.13 has no type for those.
 def test_the_key_field_of_an_input_with_no_closed_list_of_fields_is_not_judged(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(_key_of, field='tenant'))
     assert _host_problems(horsies.Definitions(tasks=(task,))) == []

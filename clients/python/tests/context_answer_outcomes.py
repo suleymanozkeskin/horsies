@@ -17,7 +17,8 @@ from typing import Any, Final, cast
 import horsies
 from tests.answer_record import OutcomeKinds, RecordWriter, kinds_of, print_never_read, write_record
 from tests.context_answer_calls import CONTEXT_CALLS, ENCODED, ERASED, ContextCall, MemberKind, context_over
-from tests.neutral_outcomes import Json, kind_of_class, neutral
+from tests.json_values import Json, JsonObject, object_of, objects_in, objects_of, text_of, whole_number_of
+from tests.neutral_outcomes import kind_of_class, neutral
 from tests.spec_call_outcomes import CallOutcomes, outcomes_of_calls
 from tests.wire_answer_calls import WORKFLOW_UUID
 from tests.wire_answer_samples import FIXTURES, AnswerSample, AnswerShapes, SampleValues, WireReplyBytes
@@ -114,9 +115,17 @@ def _sample_values(operation: str) -> SampleValues:
     )
 
 
-# SAFETY: the functions below read the JSON of one answer; each member that they name is in the shape of its call (`shapes.json`).
-def _slot(slot: dict[str, int] | None, values: bytes) -> bytes | None:
-    return None if slot is None else values[slot['offset'] : slot['offset'] + slot['length']]
+# The functions below read the JSON of one answer. Each member that they name is in the shape of its call (`shapes.json`), and
+# a kind that they do not name fails with its name.
+
+
+def _slot(slot: Json, values: bytes) -> bytes | None:
+    """The bytes of a value slot; `None` for a member with no slot."""
+    if slot is None:
+        return None
+    place = object_of(slot)
+    offset = whole_number_of(place['offset'])
+    return values[offset : offset + whole_number_of(place['length'])]
 
 
 def _code_that_fits(code: str, data: bytes | None) -> str:
@@ -126,63 +135,57 @@ def _code_that_fits(code: str, data: bytes | None) -> str:
     return next(one for one, stored in _DATA_OF_CODE.items() if stored == data)
 
 
-def _settle_step_outcome(outcome: dict[str, Any], values: bytes) -> bool:
+def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
     """A step that ended by its deadline has the cause as its code and no error data; another failure has the code of its data.
     Each end has its time, and a cancelled step has one of the two causes. A child step is released when its parent run
     ends, and no body of the parent runs after that."""
-    match outcome['kind']:
+    match text_of(outcome['kind']):
         case 'failed':
             data = _slot(outcome.get('error_data'), values)
             passed = outcome.get('deadline_cause')
-            outcome['error_code'] = _code_that_fits(outcome['error_code'], data) if passed is None else passed
+            code = text_of(outcome['error_code'])
+            outcome['error_code'] = _code_that_fits(code, data) if passed is None else passed
             return outcome.get('ended_at') is not None and (passed is None or data is None)
         case 'cancelled':
             causes = [outcome.get('cancel_cause'), outcome.get('deadline_cause')]
             return outcome.get('ended_at') is not None and causes.count(None) == 1
         case 'released':
             return False
-        case _:
+        case 'succeeded':
             return True
+        case other:
+            raise AssertionError(f'a step has an outcome of the unknown kind {other!r}')
 
 
-def _settle_ended_fact(fact: dict[str, Any], end: str, values: bytes) -> bool:
+def _settle_ended_fact(fact: JsonObject, end: str, values: bytes) -> bool:
     """The end of a watched run has the one fact of its state: the output, the failure, or the cause."""
     if end not in _ENDED or (_ENDED[end] != 'result' and fact.get(_ENDED[end]) is None):
         return False
     for name in ('failure', 'cancel_cause', 'deadline_cause'):
         if name != _ENDED[end]:
             fact[name] = None
-    failure: dict[str, Any] | None = fact['failure']
     if end == 'COMPLETED':
         return _slot(fact.get('stored_result'), values) in _OUTPUTS
-    # The error data of a failed task run stands in the failure, the one of a failed workflow run in the result.
-    of_task = failure is not None and 'stored_error_data' in failure
-    if failure is None or of_task:
+    if fact['failure'] is None:
         fact['stored_result'] = None
-    if failure is not None:
-        stored = _slot(failure['stored_error_data'] if of_task else fact.get('stored_result'), values)
-        if stored in _OUTPUTS and stored != _OF_CODEC + ERASED:
-            return False
-        if stored != _OF_CODEC + ERASED:
-            failure['error_code'] = _code_that_fits(failure['error_code'], None if stored is None else stored[1:])
+        return True
+    failure = object_of(fact['failure'])
+    # The error data of a failed task run stands in the failure, the one of a failed workflow run in the result.
+    of_task = 'stored_error_data' in failure
+    if of_task:
+        fact['stored_result'] = None
+    stored = _slot(failure['stored_error_data'] if of_task else fact.get('stored_result'), values)
+    if stored == _OF_CODEC + ERASED:
+        return True
+    if stored in _OUTPUTS:
+        return False
+    failure['error_code'] = _code_that_fits(text_of(failure['error_code']), None if stored is None else stored[1:])
     return True
 
 
-def _parts_named(value: object, tag: str) -> Iterator[dict[str, Any]]:
+def _parts_named(answer: Json, tag: str) -> Iterator[JsonObject]:
     """Each object in the JSON of an answer whose `kind` is `tag`."""
-    match value:
-        case dict():
-            # SAFETY: a part of the parsed JSON of an answer
-            members = cast('dict[str, Any]', value)
-            if members.get('kind') == tag:
-                yield members
-            for member in members.values():
-                yield from _parts_named(member, tag)
-        case list():
-            for item in cast('list[object]', value):
-                yield from _parts_named(item, tag)
-        case _:
-            return
+    return (part for part in objects_in(answer) if part.get('kind') == tag)
 
 
 _STEP_ANSWERS: Final = frozenset(
@@ -190,17 +193,18 @@ _STEP_ANSWERS: Final = frozenset(
 )
 
 
-def _step_outcomes_in(operation: str, answer: Any) -> Iterator[dict[str, Any]]:
+def _step_outcomes_in(operation: str, answer: JsonObject) -> Iterator[JsonObject]:
     """The outcome of each step in an answer."""
     if operation in _STEP_ANSWERS:
         yield answer
     for tag in ('recorded', 'step_ended', 'step'):
         for part in _parts_named(answer, tag):
-            if isinstance(part.get('outcome'), dict):
-                yield part['outcome']
+            outcome = part.get('outcome')
+            if isinstance(outcome, dict):
+                yield outcome
 
 
-def _started_step_fits(operation: str, answer: Mapping[str, Any]) -> bool:
+def _started_step_fits(operation: str, answer: JsonObject) -> bool:
     """A started step has the kind of its call and the run of that kind. A member with no value is left out."""
     if operation not in ('start_step', 'start_child'):
         return True
@@ -212,7 +216,7 @@ def _started_step_fits(operation: str, answer: Mapping[str, Any]) -> bool:
     )
 
 
-def _states_fit(answer: object) -> bool:
+def _states_fit(answer: Json) -> bool:
     """A refusal of a command names a state that refuses it, and the receiver of an unanswered signal has ended."""
     return all(
         part['state'] in states for tag, states in _COMMAND_STATES.items() for part in _parts_named(answer, tag)
@@ -257,43 +261,46 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
 """The kinds of the wait member that each form of an answer of a wait is for."""
 
 
-# SAFETY: `answer` is the answer of the core for one member of a wait: its `kind` names the member that it has.
-def _members_of(answer: Mapping[str, Any]) -> frozenset[MemberKind]:
+def _members_of(answer: JsonObject) -> frozenset[MemberKind]:
     """The kinds of the wait member that `answer` is for: a change by its fact, a refusal by its code."""
-    match answer['kind']:
+    match text_of(answer['kind']):
         case 'changed' | 'change':
-            return _members_of(answer['answer'])
+            return _members_of(object_of(answer['answer']))
         case 'observed':
-            return _members_of(answer['fact'])
+            return _members_of(object_of(answer['fact']))
         case 'refused':
-            return _MEMBERS_OF_ANSWER[answer['refusal']]
+            return _MEMBERS_OF_ANSWER[text_of(answer['refusal'])]
         case kind:
             return _MEMBERS_OF_ANSWER[kind]
 
 
-def _answers_the_wait(call: ContextCall, answer: Mapping[str, Any]) -> bool:
+def _answers_the_wait(call: ContextCall, answer: JsonObject) -> bool:
     """Whether the answer of a wait names members that the wait of `call` has."""
-    match answer['kind']:
+    match text_of(answer['kind']):
         case 'time_reached':
             return True
         case 'all_ended':
-            answers = answer['members']
+            answers = objects_of(answer['members'])
             return len(answers) == len(call.members) and all(
                 kind in _members_of(one) for kind, one in zip(call.members, answers, strict=True)
             )
         case kind:
             waited = call.early if kind.startswith('early_') else call.members
-            return answer['member'] < len(waited) and waited[answer['member']] in _members_of(answer)
+            member = whole_number_of(answer['member'])
+            return member < len(waited) and waited[member] in _members_of(answer)
 
 
-def can_read(operation: str, name: str, answer: Any) -> bool:
+def can_read(operation: str, name: str, answer: Json) -> bool:
     """Whether the core gives `answer` to the call `name`: another call of the same wire call can have other variants."""
-    if operation in ('wait_first', 'wait_all') and not _answers_the_wait(CONTEXT_CALLS[operation][name], answer):
+    if operation in ('wait_first', 'wait_all') and not _answers_the_wait(CONTEXT_CALLS[operation][name], object_of(answer)):
         return False
     if operation in ('send', 'start') and '_keyed' not in name:
-        return answer['kind'] != 'key_replayed' and not any(_parts_named(answer, 'key_conflict'))
+        return object_of(answer)['kind'] != 'key_replayed' and not any(_parts_named(answer, 'key_conflict'))
     if operation == 'command_workflow_run':
-        return answer['kind'] != 'refused' or _ONLY_CALL_OF_REFUSAL.get(answer['refusal']['kind'], name) == name
+        members = object_of(answer)
+        if members['kind'] != 'refused':
+            return True
+        return _ONLY_CALL_OF_REFUSAL.get(text_of(object_of(members['refusal'])['kind']), name) == name
     # Only a graph run ends with an unmet end join.
     return 'graph' in name or 'END_JOIN_NOT_MET' not in json.dumps(answer)
 
@@ -306,21 +313,21 @@ class ContextFamily:
         return tuple(CONTEXT_CALLS)
 
     def answer_type(self, shapes: AnswerShapes, operation: str) -> int:
-        return shapes.context_calls[operation]['answer']
+        return shapes.answer_of_context_call[operation]
 
     def sample_values(self, operation: str) -> SampleValues:
         return _sample_values(operation)
 
     def settle(self, operation: str, sample: AnswerSample) -> bool:
-        # SAFETY: the JSON of an answer; each member of an object is read by the name that its shape gives it.
-        answer = cast('dict[str, Any] | str | int | bool | None', sample.answer)
+        answer = sample.answer
         if not isinstance(answer, dict):
             return True
+        ends = [(fact, 'state') for fact in _parts_named(answer, 'workflow_ended')]
+        ends += [(fact, 'outcome') for fact in _parts_named(answer, 'task_ended')]
         return (
             _started_step_fits(operation, answer)
             and all(_settle_step_outcome(outcome, sample.values) for outcome in _step_outcomes_in(operation, answer))
-            and all(_settle_ended_fact(fact, fact['state'], sample.values) for fact in _parts_named(answer, 'workflow_ended'))
-            and all(_settle_ended_fact(fact, fact['outcome'], sample.values) for fact in _parts_named(answer, 'task_ended'))
+            and all(_settle_ended_fact(fact, text_of(fact[end]), sample.values) for fact, end in ends)
             and _states_fit(answer)
         )
 

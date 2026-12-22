@@ -16,7 +16,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
-from typing import Any, Final
+from typing import Final
+
+from tests.json_values import Json, JsonObject, list_of, object_of, objects_of, parsed, text_of, whole_number_of
 
 FIXTURES: Final[Path] = Path(__file__).resolve().parents[3] / 'core' / 'tests' / 'fixtures' / 'wire_answers'
 
@@ -45,7 +47,7 @@ class SampleValues:
 
     texts: Mapping[str, tuple[str, ...]]
     slots: Mapping[str, tuple[bytes, ...]]
-    documents: Mapping[str, Mapping[str, object]]
+    documents: Mapping[str, Mapping[str, Json]]
     options: Mapping[str, tuple[str, ...]]
     same_fact: Mapping[str, str]
     ids_of_the_call: Mapping[str, uuid.UUID]
@@ -84,12 +86,12 @@ class WireReplyBytes:
     values: bytes
 
 
-# SAFETY: `answer` is the JSON of an answer in the form that its shape states: an object for most operations, a text for a feed position, a number for a time.
 @dataclass(frozen=True)
 class AnswerSample:
-    """One answer of the core as JSON, and the bytes of its value slots."""
+    """One answer of the core as JSON, and the bytes of its value slots. The answer is an object for most operations, a
+    text for a feed position, a number for a time."""
 
-    answer: Any
+    answer: Json
     values: bytes
 
     def reply(self) -> WireReplyBytes:
@@ -108,20 +110,195 @@ class _Choices:
         return self._given.get(path) or self._random.choice(options)
 
 
-# SAFETY: the fixture is the parsed JSON of the core's own test; each entry of `types` has the members that its `type` names (`answer_fixtures.rs`).
+# --- The types that a shape is made of. A number names another type by its index in the list of the fixture.
+
+
+@dataclass(frozen=True)
+class Field:
+    """A member of a record or of a variant."""
+
+    name: str
+    type: int
+    required: bool
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One form of a tagged answer. Its tag stands in the member that the type names."""
+
+    tag: str
+    fields: tuple[Field, ...]
+
+
+@dataclass(frozen=True)
+class BoolType:
+    pass
+
+
+@dataclass(frozen=True)
+class TextType:
+    max_bytes: int
+
+
+@dataclass(frozen=True)
+class IntegerType:
+    min: int
+    max: int
+
+
+@dataclass(frozen=True)
+class DecimalTextType:
+    """A whole number that stands as a text."""
+
+    min: int
+    max: int
+
+
+@dataclass(frozen=True)
+class UuidType:
+    pass
+
+
+@dataclass(frozen=True)
+class EpochMicrosType:
+    pass
+
+
+@dataclass(frozen=True)
+class MicrosType:
+    min: int
+    max: int
+
+
+@dataclass(frozen=True)
+class SlotType:
+    """A place in the bytes of the reply."""
+
+
+@dataclass(frozen=True)
+class DocumentType:
+    """A document with a contract of its own."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class ChoiceType:
+    """One text of a closed set."""
+
+    texts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OptionalType:
+    inner: int
+
+
+@dataclass(frozen=True)
+class ListType:
+    item: int
+
+
+@dataclass(frozen=True)
+class MapType:
+    value: int
+
+
+@dataclass(frozen=True)
+class RecordType:
+    fields: tuple[Field, ...]
+
+
+@dataclass(frozen=True)
+class TaggedType:
+    tag: str
+    variants: tuple[Variant, ...]
+
+    def variant(self, tag: str) -> Variant:
+        return next(variant for variant in self.variants if variant.tag == tag)
+
+
+type AnswerType = (
+    BoolType
+    | TextType
+    | IntegerType
+    | DecimalTextType
+    | UuidType
+    | EpochMicrosType
+    | MicrosType
+    | SlotType
+    | DocumentType
+    | ChoiceType
+    | OptionalType
+    | ListType
+    | MapType
+    | RecordType
+    | TaggedType
+)
+
+
+def _fields_of(part: Json) -> tuple[Field, ...]:
+    return tuple(
+        Field(text_of(field['name']), whole_number_of(field['type']), field['required'] is True) for field in objects_of(part)
+    )
+
+
+def _type_of(node: JsonObject) -> AnswerType:
+    """The type that an entry of the fixture states (`answer_fixtures.rs` writes it)."""
+    match text_of(node['type']):
+        case 'bool':
+            return BoolType()
+        case 'text':
+            return TextType(whole_number_of(node['max_bytes']))
+        case 'integer':
+            return IntegerType(whole_number_of(node['min']), whole_number_of(node['max']))
+        case 'decimal_text':
+            return DecimalTextType(int(text_of(node['min'])), int(text_of(node['max'])))
+        case 'uuid':
+            return UuidType()
+        case 'epoch_micros':
+            return EpochMicrosType()
+        case 'micros':
+            return MicrosType(whole_number_of(node['min']), whole_number_of(node['max']))
+        case 'slot':
+            return SlotType()
+        case 'document':
+            return DocumentType(text_of(node['name']))
+        case 'choice':
+            return ChoiceType(tuple(map(text_of, list_of(node['texts']))))
+        case 'optional':
+            return OptionalType(whole_number_of(node['inner']))
+        case 'list':
+            return ListType(whole_number_of(node['item']))
+        case 'map':
+            return MapType(whole_number_of(node['value']))
+        case 'record':
+            return RecordType(_fields_of(node['fields']))
+        case 'tagged':
+            variants = (Variant(text_of(one['tag']), _fields_of(one['fields'])) for one in objects_of(node['variants']))
+            return TaggedType(text_of(node['tag']), tuple(variants))
+        case other:
+            raise AssertionError(f'the fixture has the type {other!r}, which the sampler does not know')
+
+
+def _answer_types(calls: Json) -> dict[str, int]:
+    """The index of the type of each answer, by the name of the call."""
+    return {text_of(call['name']): whole_number_of(call['answer']) for call in objects_of(calls)}
+
+
 class AnswerShapes:
     """The shapes of the answers, by operation and by context call."""
 
-    def __init__(self, fixture: dict[str, Any], values: SampleValues) -> None:
-        self._types: list[dict[str, Any]] = fixture['types']
+    def __init__(self, fixture: JsonObject, values: SampleValues) -> None:
+        self._types: tuple[AnswerType, ...] = tuple(map(_type_of, objects_of(fixture['types'])))
         self._values = values
-        self.operations: dict[str, dict[str, Any]] = {entry['name']: entry for entry in fixture['operations']}
-        self.context_calls: dict[str, dict[str, Any]] = {entry['name']: entry for entry in fixture['context_calls']}
-        self.context_unanswered: int = fixture['context_unanswered']
+        self.answer_of_operation: Mapping[str, int] = _answer_types(fixture['operations'])
+        self.answer_of_context_call: Mapping[str, int] = _answer_types(fixture['context_calls'])
+        self.context_unanswered: int = whole_number_of(fixture['context_unanswered'])
 
     @staticmethod
     def load(values: SampleValues) -> AnswerShapes:
-        return AnswerShapes(json.loads((FIXTURES / 'shapes.json').read_text(encoding='utf-8')), values)
+        return AnswerShapes(object_of(parsed((FIXTURES / 'shapes.json').read_text(encoding='utf-8'))), values)
 
     def branches(self, root: int) -> Iterator[Branch]:
         """Each choice of the answer whose type is `root`, once per place where the core can make it."""
@@ -133,151 +310,148 @@ class AnswerShapes:
         return all_options if only is None else [option for option in all_options if option in only]
 
     def _branches(self, index: int, path: str, taken: dict[str, str]) -> Iterator[Branch]:
-        node = self._types[index]
-        match node['type']:
-            case 'bool':
+        match self._types[index]:
+            case BoolType():
                 for option in ('false', 'true'):
                     yield Branch(path, option, {**taken, path: option})
-            case 'choice':
-                for option in self._options(path, node['texts']):
+            case ChoiceType(texts=texts):
+                for option in self._options(path, texts):
                     yield Branch(path, option, {**taken, path: option}, CodeOf(index))
-            case 'document':
-                for option in self._options(path, list(self._values.documents[node['name']])):
+            case DocumentType(name=name):
+                for option in self._options(path, list(self._values.documents[name])):
                     yield Branch(path, option, {**taken, path: option})
-            case 'optional':
+            case OptionalType(inner=inner):
                 yield Branch(path, _ABSENT, {**taken, path: _ABSENT})
                 yield Branch(path, _PRESENT, {**taken, path: _PRESENT})
-                yield from self._branches(node['inner'], f'{path}?', {**taken, path: _PRESENT})
-            case 'list':
+                yield from self._branches(inner, f'{path}?', {**taken, path: _PRESENT})
+            case ListType(item=item):
                 yield Branch(path, _EMPTY, {**taken, path: _EMPTY})
                 yield Branch(path, _ONE_ITEM, {**taken, path: _ONE_ITEM})
-                yield from self._branches(node['item'], f'{path}[]', {**taken, path: _ONE_ITEM})
-            case 'map':
-                yield from self._branches(node['value'], f'{path}{{}}', taken)
-            case 'record':
-                yield from self._field_branches(node['fields'], path, taken)
-            case 'tagged':
-                possible = self._options(path, [variant['tag'] for variant in node['variants']])
-                for variant in (variant for variant in node['variants'] if variant['tag'] in possible):
-                    chosen = {**taken, path: variant['tag']}
-                    yield Branch(path, variant['tag'], chosen)
-                    yield from self._field_branches(variant['fields'], f'{path}<{variant["tag"]}>', chosen)
-            case _:
+                yield from self._branches(item, f'{path}[]', {**taken, path: _ONE_ITEM})
+            case MapType(value=value):
+                yield from self._branches(value, f'{path}{{}}', taken)
+            case RecordType(fields=fields):
+                yield from self._field_branches(fields, path, taken)
+            case TaggedType(variants=variants):
+                possible = self._options(path, [variant.tag for variant in variants])
+                for variant in (variant for variant in variants if variant.tag in possible):
+                    chosen = {**taken, path: variant.tag}
+                    yield Branch(path, variant.tag, chosen)
+                    yield from self._field_branches(variant.fields, f'{path}<{variant.tag}>', chosen)
+            case (
+                TextType() | IntegerType() | DecimalTextType() | UuidType() | EpochMicrosType() | MicrosType() | SlotType()
+            ):
                 return
 
-    def _field_branches(self, fields: list[dict[str, Any]], path: str, taken: dict[str, str]) -> Iterator[Branch]:
+    def _field_branches(self, fields: Sequence[Field], path: str, taken: dict[str, str]) -> Iterator[Branch]:
         for field in fields:
-            yield from self._branches(field['type'], f'{path}.{field["name"]}', taken)
+            yield from self._branches(field.type, f'{path}.{field.name}', taken)
 
     def sample(self, root: int, choices: Mapping[str, str], random: Random) -> AnswerSample:
         """One answer of the type `root` that takes `choices`; `random` makes every other choice."""
         area = bytearray()
         return AnswerSample(self._sample(root, 'answer', _Choices(choices, random), random, area), bytes(area))
 
-    def choices_of(self, root: int, answer: object) -> dict[str, str]:
+    def choices_of(self, root: int, answer: Json) -> dict[str, str]:
         """The choice that `answer`, an answer of the type `root`, takes at each place: the option by its path."""
         found: dict[str, str] = {}
         self._read_choices(root, 'answer', answer, found)
         return found
 
-    # SAFETY: `value` is the JSON of an answer that `sample` made of the same type, so each part has the form that its node names.
-    def _read_choices(self, index: int, path: str, value: Any, found: dict[str, str]) -> None:
-        node = self._types[index]
-        match node['type']:
-            case 'bool':
+    def _read_choices(self, index: int, path: str, value: Json, found: dict[str, str]) -> None:
+        match self._types[index]:
+            case BoolType():
                 found[path] = 'true' if value else 'false'
-            case 'choice':
-                found[path] = value
-            case 'document':
-                samples = self._values.documents[node['name']]
+            case ChoiceType():
+                found[path] = text_of(value)
+            case DocumentType(name=name):
+                samples = self._values.documents[name]
                 found[path] = next(name for name, wire in samples.items() if wire == value)
-            case 'optional':
+            case OptionalType(inner=inner):
                 found[path] = _ABSENT if value is None else _PRESENT
                 if value is not None:
-                    self._read_choices(node['inner'], f'{path}?', value, found)
-            case 'list':
+                    self._read_choices(inner, f'{path}?', value, found)
+            case ListType(item=item_type):
                 found[path] = _ONE_ITEM if value else _EMPTY
-                for item in value:
-                    self._read_choices(node['item'], f'{path}[]', item, found)
-            case 'map':
-                for item in value.values():
-                    self._read_choices(node['value'], f'{path}{{}}', item, found)
-            case 'record':
-                self._read_field_choices(node['fields'], path, value, found)
-            case 'tagged':
-                tag = value[node['tag']]
+                for item in list_of(value):
+                    self._read_choices(item_type, f'{path}[]', item, found)
+            case MapType(value=value_type):
+                for item in object_of(value).values():
+                    self._read_choices(value_type, f'{path}{{}}', item, found)
+            case RecordType(fields=fields):
+                self._read_field_choices(fields, path, object_of(value), found)
+            case TaggedType() as tagged:
+                members = object_of(value)
+                tag = text_of(members[tagged.tag])
                 found[path] = tag
-                variant = next(variant for variant in node['variants'] if variant['tag'] == tag)
-                self._read_field_choices(variant['fields'], f'{path}<{tag}>', value, found)
-            case _:
+                self._read_field_choices(tagged.variant(tag).fields, f'{path}<{tag}>', members, found)
+            case (
+                TextType() | IntegerType() | DecimalTextType() | UuidType() | EpochMicrosType() | MicrosType() | SlotType()
+            ):
                 return
 
-    # SAFETY: as `_read_choices`: `value` is the JSON object of a record or of a variant.
-    def _read_field_choices(self, fields: list[dict[str, Any]], path: str, value: Any, found: dict[str, str]) -> None:
+    def _read_field_choices(self, fields: Sequence[Field], path: str, members: JsonObject, found: dict[str, str]) -> None:
         for field in fields:
-            self._read_choices(field['type'], f'{path}.{field["name"]}', value.get(field['name']), found)
+            self._read_choices(field.type, f'{path}.{field.name}', members.get(field.name), found)
 
-    def _sample(self, index: int, path: str, choices: _Choices, random: Random, area: bytearray) -> object:
-        node = self._types[index]
+    def _sample(self, index: int, path: str, choices: _Choices, random: Random, area: bytearray) -> Json:
         member = member_of(path)
-        match node['type']:
-            case 'bool':
+        match self._types[index]:
+            case BoolType():
                 return choices.option(path, ('false', 'true')) == 'true'
-            case 'text':
-                return random.choice(self._values.texts.get(member, (f'sample {member}',)))[: node['max_bytes']]
-            case 'integer':
-                return min(max(random.choice((0, 1)), node['min']), node['max'])
-            case 'decimal_text':
-                return str(min(max(1, int(node['min'])), int(node['max'])))
-            case 'uuid':
+            case TextType(max_bytes=max_bytes):
+                return random.choice(self._values.texts.get(member, (f'sample {member}',)))[:max_bytes]
+            case IntegerType(min=lowest, max=highest):
+                return min(max(random.choice((0, 1)), lowest), highest)
+            case DecimalTextType(min=lowest, max=highest):
+                return str(min(max(1, lowest), highest))
+            case UuidType():
                 named = self._values.ids_of_the_call.get(member)
                 return str(named or sample_uuid(self._values.same_fact.get(member, path)))
-            case 'epoch_micros':
+            case EpochMicrosType():
                 return sample_instant_micros(self._values.same_fact.get(member, path))
-            case 'micros':
-                return min(max(1_000_000, node['min']), node['max'])
-            case 'slot':
+            case MicrosType(min=lowest, max=highest):
+                return min(max(1_000_000, lowest), highest)
+            case SlotType():
                 content = random.choice(self._values.slots.get(_owner_of_slot(path), (b'1',)))
                 offset = len(area)
                 area.extend(content)
                 return {'offset': offset, 'length': len(content)}
-            case 'document':
-                samples = self._values.documents[node['name']]
+            case DocumentType(name=name):
+                samples = self._values.documents[name]
                 return samples[choices.option(path, self._options(path, list(samples)))]
-            case 'choice':
-                return choices.option(path, self._options(path, node['texts']))
-            case 'optional':
+            case ChoiceType(texts=texts):
+                return choices.option(path, self._options(path, texts))
+            case OptionalType(inner=inner):
                 if choices.option(path, (_ABSENT, _PRESENT)) == _ABSENT:
                     return None
-                return self._sample(node['inner'], f'{path}?', choices, random, area)
-            case 'list':
+                return self._sample(inner, f'{path}?', choices, random, area)
+            case ListType(item=item):
                 if choices.option(path, (_EMPTY, _ONE_ITEM)) == _EMPTY:
                     return []
-                return [self._sample(node['item'], f'{path}[]', choices, random, area)]
-            case 'map':
-                return {'key': self._sample(node['value'], f'{path}{{}}', choices, random, area)}
-            case 'record':
-                return self._record(node['fields'], path, {}, choices, random, area)
-            case 'tagged':
-                tag = choices.option(path, self._options(path, [variant['tag'] for variant in node['variants']]))
-                variant = next(variant for variant in node['variants'] if variant['tag'] == tag)
-                return self._record(variant['fields'], f'{path}<{tag}>', {node['tag']: tag}, choices, random, area)
-            case other:
-                raise AssertionError(f'the fixture has the type {other!r}, which the sampler does not know')
+                return [self._sample(item, f'{path}[]', choices, random, area)]
+            case MapType(value=value):
+                return {'key': self._sample(value, f'{path}{{}}', choices, random, area)}
+            case RecordType(fields=fields):
+                return self._record(fields, path, {}, choices, random, area)
+            case TaggedType() as tagged:
+                tag = choices.option(path, self._options(path, [variant.tag for variant in tagged.variants]))
+                fields = tagged.variant(tag).fields
+                return self._record(fields, f'{path}<{tag}>', {tagged.tag: tag}, choices, random, area)
 
     def _record(
         self,
-        fields: list[dict[str, Any]],
+        fields: Sequence[Field],
         path: str,
-        members: dict[str, object],
+        members: JsonObject,
         choices: _Choices,
         random: Random,
         area: bytearray,
-    ) -> dict[str, object]:
+    ) -> JsonObject:
         for field in fields:
-            value = self._sample(field['type'], f'{path}.{field["name"]}', choices, random, area)
-            if value is not None or field['required']:
-                members[field['name']] = value
+            value = self._sample(field.type, f'{path}.{field.name}', choices, random, area)
+            if value is not None or field.required:
+                members[field.name] = value
         return members
 
 
@@ -293,10 +467,10 @@ def _owner_of_slot(path: str) -> str:
     return member_of(union if decoded else path)
 
 
-def event_samples() -> dict[str, object]:
+def event_samples() -> dict[str, Json]:
     """Every event on the wire, by the name of its vector in `core/tests/fixtures/event_wire/vectors.json`."""
-    vectors = json.loads((FIXTURES.parent / 'event_wire' / 'vectors.json').read_text(encoding='utf-8'))['vectors']
-    return {vector['name']: vector['wire'] for vector in vectors}
+    document = object_of(parsed((FIXTURES.parent / 'event_wire' / 'vectors.json').read_text(encoding='utf-8')))
+    return {text_of(vector['name']): vector['wire'] for vector in objects_of(document['vectors'])}
 
 
 def sample_uuid(fact: str) -> uuid.UUID:

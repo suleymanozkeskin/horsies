@@ -15,9 +15,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
-from typing import Any, Final, Protocol, cast
+from typing import Final, Protocol
 
-from tests.neutral_outcomes import Json
+from tests.json_values import Json, JsonObject, list_of, object_of, objects_of, parsed, text_of
 from tests.wire_answer_samples import AnswerSample, AnswerShapes, Branch, CodeOf, NotACode, SampleValues
 
 _TRIES: Final[int] = 160
@@ -45,13 +45,13 @@ PLAIN_VALUE: Final = OutcomeKinds('VALUE', None)
 
 
 def kinds_of(outcome: Json) -> OutcomeKinds:
+    """The kinds of a neutral outcome. An object has its `kind`, and a reason that is an object has one too: the reason of an
+    end request is a text of the caller. An `Err` has its reason in `error`."""
     if not isinstance(outcome, dict):
         return PLAIN_VALUE
-    # SAFETY: a neutral outcome that is an object has its `kind`, and a reason that is an object has one too. The reason
-    # of an end request is a text of the caller. An `Err` has its reason in `error`.
-    found = cast('dict[str, Any]', outcome)
-    reason: dict[str, str] | str | None = found.get('error' if found['kind'] == 'ERR' else 'reason')
-    return OutcomeKinds(found['kind'], reason['kind'] if isinstance(reason, dict) else None)
+    kind = text_of(outcome['kind'])
+    reason = outcome.get('error' if kind == 'ERR' else 'reason')
+    return OutcomeKinds(kind, text_of(reason['kind']) if isinstance(reason, dict) else None)
 
 
 @dataclass(frozen=True)
@@ -259,24 +259,31 @@ def unread_choices(family: AnswerFamily, recorded: Sequence[RecordedAnswer], cau
     )
 
 
-def compact(value: Json | Mapping[str, object]) -> str:
+def compact(value: Json) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
 
 
+@dataclass(frozen=True)
+class _SameOutcome:
+    """An outcome with every call that gives it."""
+
+    calls: list[str]
+    outcome: Json
+
+
 def _line_of(one: RecordedAnswer) -> str:
-    grouped: list[dict[str, Json]] = []
+    grouped: list[_SameOutcome] = []
     for call, outcome in one.outcomes.items():
-        same = next((entry for entry in grouped if entry['outcome'] == outcome), None)
+        same = next((entry for entry in grouped if entry.outcome == outcome), None)
         if same is None:
-            grouped.append({'calls': [call], 'outcome': outcome})
+            grouped.append(_SameOutcome([call], outcome))
         else:
-            # SAFETY: `calls` of an entry is the list that the arm above made
-            cast('list[Json]', same['calls']).append(call)
-    line = {
+            same.calls.append(call)
+    line: JsonObject = {
         'operation': one.operation,
         'answer': one.sample.answer,
         'values': base64.b64encode(one.sample.values).decode('ascii'),
-        'outcomes': grouped,
+        'outcomes': [{'calls': [*entry.calls], 'outcome': entry.outcome} for entry in grouped],
     }
     return compact(line)
 
@@ -295,11 +302,12 @@ def print_never_read(path: Path, recorded: int, never: set[Choice]) -> None:
 
 def read_record(path: Path) -> list[RecordedAnswer]:
     """The recorded answers of the fixture at `path`."""
-    recorded: list[RecordedAnswer] = []
-    for text in path.read_text(encoding='utf-8').splitlines():
-        # SAFETY: each line is the object that `_line_of` wrote
-        line = cast('dict[str, Any]', json.loads(text))
-        outcomes = {call: group['outcome'] for group in line['outcomes'] for call in group['calls']}
-        sample = AnswerSample(line['answer'], base64.b64decode(line['values']))
-        recorded.append(RecordedAnswer(line['operation'], sample, outcomes))
-    return recorded
+    return [_answer_of(object_of(parsed(text))) for text in path.read_text(encoding='utf-8').splitlines()]
+
+
+def _answer_of(line: JsonObject) -> RecordedAnswer:
+    """The answer of a line that `_line_of` wrote."""
+    groups = objects_of(line['outcomes'])
+    outcomes = {text_of(call): group['outcome'] for group in groups for call in list_of(group['calls'])}
+    sample = AnswerSample(line['answer'], base64.b64decode(text_of(line['values'])))
+    return RecordedAnswer(text_of(line['operation']), sample, outcomes)
