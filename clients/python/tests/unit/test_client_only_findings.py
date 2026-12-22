@@ -136,8 +136,10 @@ def test_a_discarded_outcome_in_a_task_body_is_found_with_its_line() -> None:
     assert _codes(found) == {'OUTCOME_DISCARDED_WITHOUT_IGNORE'}
     site = found[0]['site']
     assert site is not None
-    rows = Path(__file__).read_text(encoding='utf-8').splitlines()
-    assert (site['file'], site['line']) == (__file__, rows.index('    _ = await attempt.app.send(_open_error_task, x)') + 1)
+    this_file = Path(__file__).resolve()
+    rows = this_file.read_text(encoding='utf-8').splitlines()
+    from_the_working_folder = this_file.relative_to(Path.cwd().resolve()).as_posix()
+    assert (site['file'], site['line']) == (from_the_working_folder, rows.index('    _ = await attempt.app.send(_open_error_task, x)') + 1)
 
 
 def test_check_refuses_a_final_declared_error() -> None:
