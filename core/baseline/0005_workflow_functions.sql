@@ -1031,7 +1031,8 @@ CREATE FUNCTION horsies_release_wake_up(
     p_steps_recorded integer DEFAULT 0,
     p_next_due_at timestamptz DEFAULT NULL,
     p_next_route_id integer DEFAULT NULL,
-    p_crash_limit smallint DEFAULT NULL
+    p_crash_limit smallint DEFAULT NULL,
+    p_keep_crash_count boolean DEFAULT false  -- a clean end that did not reach the code that crashed before
 ) RETURNS text
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -1199,7 +1200,9 @@ BEGIN
             v_run.wake_up_span_id;
 
         IF p_ended_how IN (1, 2, 3, 6) THEN
-            v_new_crash_count := 0;
+            IF NOT p_keep_crash_count THEN
+                v_new_crash_count := 0;
+            END IF;
         ELSIF p_ended_how IN (8, 9, 13, 14) THEN
             v_new_crash_count := v_run.wake_up_crash_count + 1;
             v_new_placement := 2::smallint;
