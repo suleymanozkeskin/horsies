@@ -37,7 +37,8 @@ use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::{AttemptLineage, RawTaskResult, RegisteredTask};
+use crate::core::task::result_blocks::result_over_bound_error;
+use crate::core::task::{AttemptLineage, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError};
 use crate::core::OperationalCode;
 use crate::events::MaxRetries;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
@@ -718,7 +719,7 @@ async fn run_registered_task(
         }
     };
     match raw {
-        Ok(result) => stand_in_result_of(result),
+        Ok(result) => stand_in_result_of(&view.task_name, result),
         Err(panicked) => StandInResult::Failed(StandInFailure {
             error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
             error_message: Some(panicked.0),
@@ -750,17 +751,16 @@ fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
         .in_lineage(view.operation_key, lineage)
 }
 
-/// The result of a body in the terms of a stand-in result. Pure.
-fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
+/// The result of the body of the task `task_name` in the terms of a stand-in
+/// result. A result above the bound of a result value fails with the error that
+/// the child host stores for it. Pure.
+fn stand_in_result_of(task_name: &str, result: RawTaskResult) -> StandInResult {
+    let above_the_bound =
+        || failed_as_a_stand_in(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match result {
+        RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => above_the_bound(),
         RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
-        RawTaskResult::OverBound(_over) => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::WorkerSerializationError
-                .wire_value()
-                .to_owned(),
-            error_message: Some(crate::core::task::result_blocks::result_over_bound_message()),
-            error_data: None,
-        }),
+        RawTaskResult::OverBound(_over) => above_the_bound(),
         RawTaskResult::StopRequested => StandInResult::Failed(StandInFailure {
             error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
             error_message: Some(
@@ -768,15 +768,20 @@ fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
             ),
             error_data: None,
         }),
-        RawTaskResult::Err(error) => StandInResult::Failed(StandInFailure {
-            error_code: error.error_code.to_string(),
-            error_message: error.message.clone(),
-            error_data: error
-                .data
-                .as_ref()
-                .map(|data| data.get().as_bytes().to_vec()),
-        }),
+        RawTaskResult::Err(error) => failed_as_a_stand_in(error),
     }
+}
+
+/// The error of a body in the terms of a stand-in result. Pure.
+fn failed_as_a_stand_in(error: TaskError) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: error.error_code.to_string(),
+        error_data: error
+            .data
+            .as_ref()
+            .map(|data| data.get().as_bytes().to_vec()),
+        error_message: error.message,
+    })
 }
 
 /// The key of a workflow version in the code registry, when its name and
@@ -842,5 +847,44 @@ mod stuck_wake_up_tests {
             "{ended:?}"
         );
         assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
+    }
+}
+
+#[cfg(test)]
+mod stand_in_result_tests {
+    use super::*;
+    use crate::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
+
+    /// The error of a result above the bound of a result value has its code,
+    /// its message and its data, as the child host stores it.
+    #[test]
+    fn a_result_above_the_bound_fails_with_the_whole_error_of_the_child_host() {
+        let refused = ResultBlocks::with_bound(4)
+            .append(b"12345")
+            .expect_err("the output is above the bound of its blocks");
+
+        let ended = stand_in_result_of("work.print", RawTaskResult::OverBound(refused));
+
+        let StandInResult::Failed(failure) = ended else {
+            panic!("the body fails: {ended:?}")
+        };
+        assert_eq!(failure.error_code, "WORKER_SERIALIZATION_ERROR");
+        assert_eq!(
+            failure.error_message,
+            Some(format!(
+                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+            ))
+        );
+        let data: serde_json::Value =
+            serde_json::from_slice(&failure.error_data.expect("the error names the bound"))
+                .expect("the data is JSON");
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "task_name": "work.print",
+                "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                "refused_outcome": "value",
+            })
+        );
     }
 }
