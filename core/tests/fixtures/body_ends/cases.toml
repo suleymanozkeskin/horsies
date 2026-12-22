@@ -327,7 +327,10 @@ then = "NEXT_WAKE_UP"
 child = "REPLACED"
 not_in = { rust = "the engine drops the future of the body at the suspend, and the body is over" }
 
-# A wake-up gives its body 5 s after the time limit. A body that ends in that time ends its wake-up with the limit.
+# The time limit of a wake-up passes while the body is in a call of its context, for example an inline step. The body takes the
+# signal of that call and goes on. It has 5 s: when it ends in that time, the wake-up ends with the limit, and the next
+# wake-up runs in an isolated child, so the worker of the suite needs one. (A body that gives its value in that time
+# completes its run.)
 [[case]]
 id = "durable_body_goes_on_after_the_time_limit_of_its_wake_up"
 body = "DURABLE_BODY"
