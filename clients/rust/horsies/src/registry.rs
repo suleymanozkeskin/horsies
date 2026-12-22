@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use horsies_core::check::DefinitionSite;
 use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
@@ -226,6 +227,7 @@ pub(crate) struct TaskEntry {
     pub(crate) blocking: bool,
     pub(crate) spec: TaskSpecData,
     pub(crate) error_codes: &'static [&'static str],
+    pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -238,6 +240,7 @@ pub(crate) struct DatabaseStepEntry {
     pub(crate) blocking: bool,
     pub(crate) spec: DatabaseStepSpecData,
     pub(crate) error_codes: &'static [&'static str],
+    pub(crate) site: DefinitionSite,
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -281,6 +284,7 @@ pub(crate) struct WorkflowEntry {
     pub(crate) kind: WorkflowKindEntry,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) site: DefinitionSite,
 }
 
 impl WorkflowEntry {
@@ -396,6 +400,7 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) retention: Option<Retention>,
     pub(crate) deadline_after: Option<Duration>,
     pub(crate) priority: Option<u8>,
+    pub(crate) site: DefinitionSite,
 }
 
 /// The definitions of the app, by kind.

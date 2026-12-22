@@ -6,6 +6,7 @@
 
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
+import { callerSite, type SourceSite } from "./caller_site.ts";
 import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
@@ -98,6 +99,7 @@ export interface CapInternal extends CapType {
 export interface QueueInternal extends QueueType {
   readonly _priority: number;
   readonly _cap: CapInternal;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface RetentionInternal extends RetentionType {
@@ -150,6 +152,7 @@ export interface OnceInternal extends OnceType {
 
 export interface PublishedValueInternal<V> extends PublishedValue<V> {
   readonly _schema: Schema<V>;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface RunLimitInternal extends RunLimitType {
@@ -159,6 +162,7 @@ export interface RunLimitInternal extends RunLimitType {
   readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
   readonly _keyField?: string | undefined;
   readonly _keyFn?: ((input: unknown) => string | number) | undefined;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface SignalDefinitionInternal<N extends string, P, R>
@@ -166,6 +170,7 @@ export interface SignalDefinitionInternal<N extends string, P, R>
   readonly _payloadSchema: Schema<P>;
   readonly _replySchema?: Schema<R> | undefined;
   readonly _bufferLimit: number;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface EndHookInternal<H> extends EndHookType<H> {
@@ -188,6 +193,7 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _runLimitKeyField?: string | undefined;
   readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   readonly _maxAttempts: number;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface DatabaseStepTaskDefinitionInternal<I, O, E>
@@ -196,6 +202,7 @@ export interface DatabaseStepTaskDefinitionInternal<I, O, E>
   readonly _timeout: Duration;
   readonly _retry?: RetryInternal<AnyErrorDefinition> | undefined;
   readonly _retryIsSet?: boolean | undefined;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface DurableFunctionDefinitionInternal<I, O, E>
@@ -217,6 +224,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
     | DatabaseStepTaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
   )[];
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
@@ -234,6 +242,7 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
     | TaskDefinition<unknown, unknown, unknown>
     | WorkflowDefinition<unknown, unknown, unknown>
   )[];
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface TaskImplementationInternal extends TaskImplementation {
@@ -272,6 +281,7 @@ export interface ScheduleInternal extends ScheduleType {
   readonly _retention?: RetentionInternal | undefined;
   readonly _deadlineAfter?: Duration | undefined;
   readonly _priority?: number | undefined;
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface DefinitionsInternal extends DefinitionsType {
@@ -281,6 +291,7 @@ export interface DefinitionsInternal extends DefinitionsType {
   readonly _tasks: readonly TaskImplementationInternal[];
   readonly _workflows: readonly WorkflowImplementationInternal[];
   readonly _schedules: readonly ScheduleInternal[];
+  readonly _site?: SourceSite | undefined;
 }
 
 // ---- Public value implementations ----
@@ -308,6 +319,7 @@ export function Queue(
     name,
     _priority: options.priority,
     _cap: cap,
+    _site: callerSite(),
   };
 
   return Object.freeze(q);
@@ -418,6 +430,7 @@ export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefin
   Object.defineProperty(fn, brand, { value: "ErrorDefinition", enumerable: false });
   Object.defineProperty(fn, "code", { value: code, enumerable: true });
   Object.defineProperty(fn, "_dataSchema", { value: data, enumerable: false });
+  Object.defineProperty(fn, "_site", { value: callerSite(), enumerable: false });
 
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return fn as unknown as AnyErrorDefinition;
@@ -672,6 +685,7 @@ export function definePublishedValue<V>(declaration: {
   const pv: PublishedValueInternal<V> = {
     name: declaration.name,
     _schema: declaration.value,
+    _site: callerSite(),
   };
 
   return Object.freeze(pv);
@@ -695,6 +709,7 @@ function makeRunLimitObject(
     _scope: scope,
     _keyField: keyField,
     _keyFn: keyFn,
+    _site: callerSite(),
     perKey<I>(
       key: (input: I) => string | number,
       options: { readonly field: string },
@@ -759,6 +774,7 @@ export function defineSignal<const N extends string, P, R = never>(declaration: 
     _payloadSchema: declaration.payload,
     _replySchema: declaration.reply,
     _bufferLimit: declaration.bufferLimit,
+    _site: callerSite(),
     arrival(options?: { readonly matchKey?: string | undefined }) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
@@ -784,7 +800,7 @@ export const EndRequest: EndRequestApi = Object.freeze({
 });
 
 export function Patch(name: string): PatchType {
-  return Object.freeze({ [brand]: "Patch" as const, name });
+  return Object.freeze({ [brand]: "Patch" as const, name, _site: callerSite() });
 }
 
 export const EndHook: EndHookApi = Object.freeze({
@@ -979,6 +995,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
     _maxAttempts: retry._maxAttempts,
+    _site: callerSite(),
     ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
       return makeTaskRunRef<I, O, ErrorOf<X>>(id, def);
     },
@@ -1014,6 +1031,7 @@ export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function define
     // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`.
     _retry: declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
     _retryIsSet: declaration.retry !== undefined,
+    _site: callerSite(),
   };
 
   return Object.freeze(def);
@@ -1047,6 +1065,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
     _waitsOn: [...(declaration.waitsOn ?? [])],
+    _site: callerSite(),
     ref(id: WorkflowRunId): DurableRunRef<I, O, ErrorOf<X>> {
       // SAFETY: the definition is a durable function, so the ref has the form DURABLE_FUNCTION.
       return makeWorkflowRunRef<I, O, ErrorOf<X>>(id, def) as DurableRunRef<I, O, ErrorOf<X>>;
@@ -1084,6 +1103,7 @@ export const defineGraph: defineGraphApi = function defineGraph<I, O>(
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
     _waitsOn: [...(declaration.waitsOn ?? [])],
+    _site: callerSite(),
     ref(id: WorkflowRunId): GraphRunRef<I, O> {
       // SAFETY: the definition is a graph, so the ref has the form GRAPH.
       return makeWorkflowRunRef<I, O, never>(id, def) as GraphRunRef<I, O>;
@@ -1323,6 +1343,7 @@ export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
     _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined,
     _deadlineAfter: declaration.deadlineAfter,
     _priority: declaration.priority,
+    _site: callerSite(),
   };
 
   return Object.freeze(sched);
@@ -1342,6 +1363,7 @@ export function Definitions(bundle: {
     _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
     _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
     _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
+    _site: callerSite(),
   };
 
   return Object.freeze(defs);

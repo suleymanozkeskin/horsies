@@ -186,14 +186,14 @@ def render_static_check_report(
     ok: bool,
     definitions: int,
     builders_run: int,
-    problems: list[dict[str, str]],
+    problems: list[dict[str, object]],
     defaults: list[dict[str, object]],
 ) -> dict[str, object]: ...
 def render_live_check_report(
     kind: str,
     installation: str | None,
-    static_findings: list[dict[str, str]],
-    live_problems: list[dict[str, str]],
+    static_findings: list[dict[str, object]],
+    live_problems: list[dict[str, object]],
     error_code: str | None = None,
     error_detail: str | None = None,
 ) -> dict[str, object]: ...

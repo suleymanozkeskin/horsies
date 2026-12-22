@@ -1,7 +1,7 @@
 //! Shared wire-reply and check-problem N-API records for the v9 bridge.
 
 use horsies_core::catalog::CodeEnum;
-use horsies_core::check::{CheckProblem, CheckSeverity, DefinitionDefaults};
+use horsies_core::check::{CheckProblem, CheckSeverity, DefinitionDefaults, ProblemLocation};
 use horsies_core::client::ClientFamily;
 use horsies_core::operations::wire::refusal_record::refusal_record;
 use horsies_core::operations::wire::{WireCall, WireReply};
@@ -65,6 +65,11 @@ pub struct NativeCheckProblem {
     pub severity: String,
     pub subject: String,
     pub detail: String,
+    pub location_kind: Option<String>,
+    pub location_file: Option<String>,
+    pub location_line: Option<u32>,
+    pub location_column: Option<u32>,
+    pub location_cause: Option<String>,
 }
 
 impl From<&CheckProblem> for NativeCheckProblem {
@@ -73,11 +78,33 @@ impl From<&CheckProblem> for NativeCheckProblem {
             CheckSeverity::Problem => "PROBLEM",
             CheckSeverity::Finding => "FINDING",
         };
+        let (location_kind, location_file, location_line, location_column, location_cause) =
+            match &problem.location {
+                ProblemLocation::AtSource(source) => (
+                    Some("AT_SOURCE".to_owned()),
+                    Some(source.file().to_owned()),
+                    Some(source.line()),
+                    Some(source.column()),
+                    None,
+                ),
+                ProblemLocation::NoSource(cause) => (
+                    Some("NO_SOURCE".to_owned()),
+                    None,
+                    None,
+                    None,
+                    Some(cause.as_text().to_owned()),
+                ),
+            };
         Self {
             code: problem.code.wire_value().to_owned(),
             severity: severity.to_owned(),
             subject: problem.subject.as_str().to_owned(),
             detail: problem.detail.as_str().to_owned(),
+            location_kind,
+            location_file,
+            location_line,
+            location_column,
+            location_cause,
         }
     }
 }

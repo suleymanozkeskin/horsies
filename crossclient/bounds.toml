@@ -877,6 +877,13 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[structural]]
+language = "python"
+file = "clients/python/horsies/_sites.py"
+scopes = ["caller_site"]
+values = [2]
+reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
+
+[[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/body_end.ts"
 scopes = ["reasonExtraDataText", "endedAtMicros"]

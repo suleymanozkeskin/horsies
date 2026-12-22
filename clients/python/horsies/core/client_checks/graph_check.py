@@ -37,6 +37,7 @@ class GraphBlueprint(TypedDict):
     version: int
     check_input: bytes
     blueprint_json: str
+    node_sites: dict[int, dict[str, object] | None]
 
 
 def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[HostProblem]:
@@ -115,12 +116,15 @@ def check_graph_workflow(
             )
             continue
         problems.extend(_node_static_input_problems(subject, state.node_targets))
+        from horsies._sites import site_dict
+
         blueprints.append(
             {
                 'workflow_name': wf.name,
                 'version': wf.version,
                 'check_input': _PLAIN_STORED_HEADER + in_bytes,
                 'blueprint_json': bp_json,
+                'node_sites': {seq: site_dict(site) for seq, site in state.node_sites.items()},
             }
         )
         _walk_child_nesting(

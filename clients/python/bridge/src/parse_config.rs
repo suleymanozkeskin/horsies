@@ -15,21 +15,22 @@ use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
-    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
-    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
-    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
-    WorkflowPolicySettings,
+    ClientConfigData, ConfigSites, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
+    MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu,
+    PreloadImports, PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
+    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyAny, PyDict, PyList};
 
 /// Parse a Python config dict into `ClientConfigData`.
 pub fn parse_client_config(
@@ -61,8 +62,93 @@ pub fn parse_client_config(
             Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
             None => horsies_core::client::GiveUpAfter::default(),
         },
-        sites: horsies_core::client::ConfigSites::not_captured(),
+        sites: parse_config_sites(opt_dict(config, "sites")?.as_ref())?,
     })
+}
+
+fn parse_config_sites(dict: Option<&Bound<'_, PyDict>>) -> PyResult<ConfigSites> {
+    let Some(dict) = dict else {
+        return Ok(ConfigSites::not_captured());
+    };
+    let mut app_databases = Vec::new();
+    if let Some(entries) = opt_dict(dict, "app_databases")? {
+        for (key, value) in entries.iter() {
+            let name: String = key
+                .extract()
+                .map_err(|_| PyValueError::new_err("app_database site name must be a string"))?;
+            app_databases.push(NamedSite {
+                name,
+                site: parse_site_value(&value)?,
+            });
+        }
+    }
+    Ok(ConfigSites {
+        database: parse_optional_site(dict, "database")?,
+        worker: parse_optional_site(dict, "worker")?,
+        scheduler: parse_optional_site(dict, "scheduler")?,
+        telemetry: parse_optional_site(dict, "telemetry")?,
+        codec: parse_optional_site(dict, "codec")?,
+        app_databases,
+    })
+}
+
+/// Parse a source-site dict (`file`, `line`, `column`) or `None` into a
+/// [`DefinitionSite`].
+pub(crate) fn parse_site_value(value: &Bound<'_, PyAny>) -> PyResult<DefinitionSite> {
+    if value.is_none() {
+        return Ok(DefinitionSite::NotCaptured);
+    }
+    let dict = value
+        .cast::<PyDict>()
+        .map_err(|_| PyValueError::new_err("a source site must be a dict or None"))?;
+    let file = req_str(dict, "file")?;
+    let line = req_u32(dict, "line")?;
+    let column = req_u32(dict, "column")?;
+    let source = SourceLocation::new(&file, line, column)
+        .map_err(|err| PyValueError::new_err(format!("invalid source location: {err}")))?;
+    Ok(DefinitionSite::Captured(source))
+}
+
+/// Parse the optional site key `key` of `dict`.
+pub(crate) fn parse_optional_site(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<DefinitionSite> {
+    match dict.get_item(key)? {
+        None => Ok(DefinitionSite::NotCaptured),
+        Some(value) => parse_site_value(&value),
+    }
+}
+
+/// Parse the optional list of sites `key` of `dict`, one for each entry of
+/// the list `values`; an absent list gives not-captured sites.
+pub(crate) fn parse_sites_aligned(
+    dict: &Bound<'_, PyDict>,
+    key: &str,
+    expected: usize,
+) -> PyResult<Vec<DefinitionSite>> {
+    let Some(list) = opt_list(dict, key)? else {
+        return Ok(vec![DefinitionSite::NotCaptured; expected]);
+    };
+    if list.len() != expected {
+        return Err(PyValueError::new_err(format!(
+            "key {key:?} has {} sites for {expected} entries",
+            list.len()
+        )));
+    }
+    let mut sites = Vec::with_capacity(expected);
+    for item in list.iter() {
+        sites.push(parse_site_value(&item)?);
+    }
+    Ok(sites)
+}
+
+fn opt_list<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<Bound<'py, PyList>>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(value) if value.is_none() => Ok(None),
+        Some(value) => value
+            .cast_into::<PyList>()
+            .map(Some)
+            .map_err(|_| PyValueError::new_err(format!("key {key:?} must be a list or None"))),
+    }
 }
 
 /// Parse a Python database dict into `DatabaseSettings`.
