@@ -224,7 +224,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 208] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 154] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 155] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -363,6 +363,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 154] = [
     "DECLARED_ERROR_IS_FINAL",
     "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK",
     "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
+    "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS",
     "TIME_ZONE_UNKNOWN",
     "CRON_EXPRESSION_MALFORMED",
     "DURATION_NOT_WHOLE_SECONDS",

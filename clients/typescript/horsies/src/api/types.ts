@@ -4698,7 +4698,9 @@ export interface WorkflowPolicy {
  *   each attempt that was running in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs
  *   again only if its retry policy lists that code; the retry runs alone in an isolated child process. A worker with
  *   no `isolated` processes starts one for it, in the place of one shared seat.
- * - `databaseStepConnections`: pooled horsies connections per child for database steps (default 0: runs no database step).
+ * - `databaseStepConnections`: pooled horsies connections per child for database steps. Absent: as many as the pool of
+ *   the wake-ups has, when a workflow of the kind of the group runs a database step. 0 disables database steps: the
+ *   check refuses such a workflow.
  * - `recycleAfterCount`, `recycleAboveMemoryBytes`: recycle a child process after that many attempts or above that
  *   resident memory (absent: never recycled for that reason). */
 export interface SharedAsyncProcesses {
@@ -4951,6 +4953,7 @@ export type CheckProblemCode =
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+  | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"

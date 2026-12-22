@@ -323,16 +323,19 @@ pub(crate) fn worker_problems(
         &mut reported_by_the_definitions_rules,
     );
     let definitions = queues.as_deref().zip(cluster.as_ref());
-    let sections = WorkerSections::of(settings, &config.scheduler, definitions);
+    let steps = super::modes::database_step_modes(defs, config.database.pool_size);
+    let sections = WorkerSections::of(settings, &config.scheduler, definitions, steps);
     let refusals = sections.refusals();
     add_setting_problems(&refusals, &config.sites, found);
     section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
+    super::modes::database_step_problems(settings, defs, &config.sites.worker, found);
     let (Some(connect), Some(app_databases), Some((queues, cluster)), true) =
         (connect, app_databases, definitions, refusals.is_empty())
     else {
         return None;
     };
     let parts = WorkerManifestParts {
+        database_steps: steps,
         worker: settings,
         queues,
         database: &config.database,

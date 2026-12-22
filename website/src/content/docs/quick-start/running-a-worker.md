@@ -29,7 +29,7 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
 | `max_drain_time` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
-| `database_step_connections` | shared | The database connections of a child process for database step tasks. The default is 0. |
+| `database_step_connections` | shared | The database connections of a child process for database step tasks. Not set: as many as its pool for wake-ups has, when a workflow of the mode runs a database step. 0 disables database steps. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 

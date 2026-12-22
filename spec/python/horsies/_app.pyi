@@ -123,16 +123,18 @@ class SharedAsyncProcesses:
     lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
     for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None:
-        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold."""
+        """`database_step_connections`: connections per child for database steps. Not set: as many as the pool of the
+        wake-ups has, when a workflow of the mode of the group runs a database step. 0 disables database steps: the
+        check refuses such a workflow. `recycle_*`: recycle child after count or memory threshold."""
 
 @final
 class SharedThreadProcesses:
     """Shared child processes running blocking `def` bodies on thread seats; same rules as `SharedAsyncProcesses`, except `seats_per_process` is 1 to 256."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None: ...
 
@@ -377,6 +379,7 @@ class CheckProblemCode(StrEnum):
     DECLARED_ERROR_IS_FINAL = "DECLARED_ERROR_IS_FINAL"
     CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
     TIME_ZONE_UNKNOWN = "TIME_ZONE_UNKNOWN"
     CRON_EXPRESSION_MALFORMED = "CRON_EXPRESSION_MALFORMED"
     DURATION_NOT_WHOLE_SECONDS = "DURATION_NOT_WHOLE_SECONDS"

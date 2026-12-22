@@ -31,9 +31,9 @@ use crate::broker::registries::{
 use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, RecycleSettings,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
+    PreloadSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
@@ -1537,6 +1537,44 @@ rule_case!(
         f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
     }
 );
+
+/// The clean fixture whose durable function runs on shared async seats with a
+/// database step, on a worker whose shared async group has `connections`.
+fn with_a_database_step(connections: DatabaseStepConnectionsSetting) -> Fixture {
+    let mut fixture = Fixture::clean();
+    fixture.defs.tasks.push(database_step_task("t.step"));
+    let durable = fixture
+        .defs
+        .workflow_versions
+        .iter_mut()
+        .find(|version| version.workflow_name == "wf.d")
+        .expect("the clean durable function");
+    durable.execution_mode = ExecutionMode::SharedAsync;
+    durable
+        .step_definitions
+        .push(WaitTarget::Task("t.step".to_owned()));
+    let SharedProcessesSettings::Processes(group) = &mut fixture.worker.shared_async else {
+        panic!("the clean worker has shared async child processes");
+    };
+    group.database_step_connections = connections;
+    fixture
+}
+
+/// `database_step_connections=0` disables database steps, so a durable function
+/// that runs one is refused on that group. With no setting, or with one
+/// connection, the group runs it.
+#[test]
+fn a_database_step_on_a_group_with_no_step_connections_is_refused() {
+    let refused = CheckProblemCode::WorkerHasNoDatabaseStepConnections;
+    let disabled = with_a_database_step(DatabaseStepConnectionsSetting::PerProcess(0));
+    assert!(disabled.problems().contains(&refused));
+    for enabled in [
+        DatabaseStepConnectionsSetting::FromDefinitions,
+        DatabaseStepConnectionsSetting::PerProcess(1),
+    ] {
+        assert!(!with_a_database_step(enabled).problems().contains(&refused));
+    }
+}
 
 #[test]
 fn a_shared_task_with_no_shared_children_is_served_by_the_isolated_children() {

@@ -2110,6 +2110,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode
         }
+        CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
+            horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections
+        }
         CheckProblemCode::TimeZoneUnknown => horsies_core::check::CheckProblemCode::TimeZoneUnknown,
         CheckProblemCode::CronExpressionMalformed => {
             horsies_core::check::CheckProblemCode::CronExpressionMalformed
@@ -2560,6 +2563,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             Some(CheckProblemCode::WorkerHasNoSeatForTaskMode)
+        }
+        horsies_core::check::CheckProblemCode::WorkerHasNoDatabaseStepConnections => {
+            Some(CheckProblemCode::WorkerHasNoDatabaseStepConnections)
         }
         horsies_core::check::CheckProblemCode::TimeZoneUnknown => {
             Some(CheckProblemCode::TimeZoneUnknown)

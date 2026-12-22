@@ -1381,6 +1381,9 @@ class CheckProblemCode(Enum):
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE'
     """The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it."""
 
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = 'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS'
+    """The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one."""
+
     TIME_ZONE_UNKNOWN = 'TIME_ZONE_UNKNOWN'
     """The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it)."""
 

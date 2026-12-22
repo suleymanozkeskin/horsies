@@ -252,7 +252,7 @@ class SharedAsyncProcesses:
     _count: int
     _seats_per_process: int
     _max_drain_time: timedelta
-    _database_step_connections: int
+    _database_step_connections: int | None
     _recycle_after_count: int | None
     _recycle_above_memory_bytes: int | None
 
@@ -262,7 +262,7 @@ class SharedAsyncProcesses:
         count: int,
         seats_per_process: int,
         max_drain_time: timedelta,
-        database_step_connections: int = 0,
+        database_step_connections: int | None = None,
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:
@@ -289,7 +289,7 @@ class SharedThreadProcesses:
     _count: int
     _seats_per_process: int
     _max_drain_time: timedelta
-    _database_step_connections: int
+    _database_step_connections: int | None
     _recycle_after_count: int | None
     _recycle_above_memory_bytes: int | None
 
@@ -299,7 +299,7 @@ class SharedThreadProcesses:
         count: int,
         seats_per_process: int,
         max_drain_time: timedelta,
-        database_step_connections: int = 0,
+        database_step_connections: int | None = None,
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:

@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
-    DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
-    OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
-    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings, LogFormat,
+    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
+    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -308,7 +309,10 @@ fn convert_shared(dto: Option<SharedDto>) -> SharedProcessesSettings {
             count: s.count,
             seats_per_process: s.seats_per_process,
             max_drain_time: Duration::from_micros(s.max_drain_time_us),
-            database_step_connections: s.database_step_connections.unwrap_or(0),
+            database_step_connections: s.database_step_connections.map_or(
+                DatabaseStepConnectionsSetting::FromDefinitions,
+                DatabaseStepConnectionsSetting::PerProcess,
+            ),
             recycle: convert_recycle(s.recycle_after_count, s.recycle_above_memory_bytes),
         }),
         None => SharedProcessesSettings::NoProcesses,
