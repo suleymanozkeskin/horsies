@@ -911,10 +911,19 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             );
         ),
     };
+    let item_span = head.first().map_or(Span::call_site(), |token| token.span());
     let mut inner: TokenStream = items_with_denied_must_use(&items, parts.kind.body_function())
         .into_iter()
         .collect();
     inner.extend(facts);
+    inner.extend(quote::quote_spanned!(item_span=>
+        #[doc(hidden)]
+        const SITE_FILE: &'static str = ::core::file!();
+        #[doc(hidden)]
+        const SITE_LINE: u32 = ::core::line!();
+        #[doc(hidden)]
+        const SITE_COLUMN: u32 = ::core::column!();
+    ));
     let mut output: TokenStream = head.iter().cloned().collect();
     output.extend([TokenTree::Group(proc_macro2::Group::new(
         Delimiter::Brace,

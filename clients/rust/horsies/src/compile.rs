@@ -276,7 +276,7 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
             .iter()
             .map(|name| declared_published_value((*name).to_owned()))
             .collect(),
-        site: DefinitionSite::NotCaptured,
+        site: entry.site.clone(),
     }
 }
 
@@ -295,7 +295,7 @@ fn declared_database_step(entry: &DatabaseStepEntry) -> DeclaredTask {
             .map(|code| declared_error_code((*code).to_owned()))
             .collect(),
         published_values: Vec::new(),
-        site: DefinitionSite::NotCaptured,
+        site: entry.site.clone(),
     }
 }
 
@@ -678,7 +678,7 @@ fn merge_workflow(
                 form,
                 signals: Vec::new(),
                 published_values: Vec::new(),
-                site: DefinitionSite::NotCaptured,
+                site: entry.site.clone(),
             });
             workflows.len() - 1
         }
@@ -937,7 +937,7 @@ fn declared_workflow_version(
         run_hooks: entry.end_hooks().iter().map(hook_target_of).collect(),
         step_definitions,
         signals: entry.signals().iter().map(|s| s.name.to_owned()).collect(),
-        site: DefinitionSite::NotCaptured,
+        site: entry.site.clone(),
     }
 }
 
@@ -1161,7 +1161,7 @@ fn compile_code_schedule(
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
         input,
-        site: DefinitionSite::NotCaptured,
+        site: entry.site.clone(),
     })
 }
 
