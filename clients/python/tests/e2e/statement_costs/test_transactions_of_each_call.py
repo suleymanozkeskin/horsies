@@ -22,12 +22,13 @@ from enum import Enum
 from typing import Any, Final
 
 import pytest
+from _pytest.mark.structures import ParameterSet
 
 from tests.e2e.statement_costs.measure import Sizes, main
 
 FEW: Final = 1
 MANY: Final = 11
-SIZES: Final = Sizes(units=(FEW, MANY), long_units=(FEW, MANY), idle_seconds=5.0)
+SIZES: Final = Sizes(units=(FEW, MANY), long_units=(FEW, MANY), idle_seconds=2.0, quiet_seconds=0.5)
 
 
 class Kind(Enum):
@@ -135,7 +136,7 @@ def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
     )
 
 
-def _marked(case: Case) -> Any:  # SAFETY: a parameter set of pytest
+def _marked(case: Case) -> ParameterSet:
     marks = () if case.gap is None else (pytest.mark.xfail(strict=True, raises=AssertionError, reason=case.gap),)
     return pytest.param(case, id=case.name, marks=marks)
 

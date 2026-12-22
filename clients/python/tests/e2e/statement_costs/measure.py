@@ -1,4 +1,3 @@
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Count the database work of each operation with one live worker, and write one JSON file for each window.
 
 Run from `clients/python`, with the variables of the test database set:
@@ -33,7 +32,7 @@ from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransact
 
 WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/src/sql_tests/workflow_measures/wal_work.sql'
 QUIET_SECONDS: Final = 1.5
-"""How long a window stays open after the end of its work: the last notices and the feed order come after the end."""
+"""The quiet time of a measurement: a session reports its row counters at most once per second while it works."""
 END_BOUND: Final = timedelta(minutes=10)
 READS: Final = 10
 STARTS_AT_ONCE: Final = 20
@@ -42,14 +41,16 @@ BATCH_BOUND_SECONDS: Final = 60.0
 
 @dataclass(frozen=True)
 class Sizes:
-    """The numbers of units of the windows, and the length of the idle window."""
+    """The numbers of units of the windows, the length of the idle window, and how long each window stays open after
+    the end of its work: a transaction that follows the end (the claim turn of a freed seat, a drain) belongs to it."""
 
     units: tuple[int, ...]
     long_units: tuple[int, ...]
     idle_seconds: float
+    quiet_seconds: float
 
 
-FULL: Final = Sizes(units=(1, 11, 101), long_units=(1, 11, 101, 401), idle_seconds=20.0)
+FULL: Final = Sizes(units=(1, 11, 101), long_units=(1, 11, 101, 401), idle_seconds=20.0, quiet_seconds=QUIET_SECONDS)
 """The sizes of a measurement: large enough to show a cost that grows with the history of a run."""
 
 ROWS_SQL: Final = """
@@ -70,6 +71,11 @@ class WalRemoved:
     """The WAL of a window cannot be read: the server removed a segment of it."""
 
     detail: str
+
+
+type Program = horsies.DurableFunction[programs.Units, int, Any] | horsies.Graph[programs.Units, int]
+"""A measured program: it takes the number of its units and gives an int."""
+type RunRef = horsies.DurableRunRef[programs.Units, int, Any]
 
 
 class Counters:
@@ -104,7 +110,7 @@ class Counters:
         return dict(zip(('records', 'bytes', 'page_image_bytes', 'commits', 'index_entries'), map(int, row), strict=True))
 
 
-def summary(transactions: list[SeenTransaction]) -> dict[str, Any]:
+def summary(transactions: list[SeenTransaction]) -> dict[str, Any]:  # SAFETY: a part of the JSON report
     """The transactions of each process, grouped by their list of statements."""
     shapes: Counter[tuple[str, tuple[str, ...], int]] = Counter(
         (seen.process, seen.statements, seen.round_trips) for seen in transactions
@@ -123,21 +129,23 @@ def summary(transactions: list[SeenTransaction]) -> dict[str, Any]:
 class Measure:
     """One database, one worker and one caller, each behind a proxy of its own."""
 
-    def __init__(self, app: horsies.AsyncHorsies, counters: Counters, proxies: dict[str, CountingProxy], out: pathlib.Path) -> None:
+    def __init__(self, app: horsies.AsyncHorsies, counters: Counters, proxies: dict[str, CountingProxy], out: pathlib.Path,
+                 quiet_seconds: float) -> None:
         self.app = app
         self.counters = counters
         self.proxies = proxies
         self.out = out
+        self.quiet_seconds = quiet_seconds
 
     async def window(self, name: str, units: int, work: Callable[[], Awaitable[None]]) -> None:
-        await asyncio.sleep(QUIET_SECONDS)
+        await asyncio.sleep(self.quiet_seconds)
         rows, position, began = self.counters.rows(), self.counters.position(), time.monotonic()
         await work()
         worked = time.monotonic() - began
-        await asyncio.sleep(QUIET_SECONDS)
+        await asyncio.sleep(self.quiet_seconds)
         ended, last = time.monotonic(), self.counters.position()
         # A session reports its row counters at most once per second while it works.
-        await asyncio.sleep(QUIET_SECONDS)
+        await asyncio.sleep(self.quiet_seconds)
         after = self.counters.rows()
         wal = self.counters.wal(position, last)
         match wal:
@@ -145,7 +153,7 @@ class Measure:
                 wal_report, wal_text = {'removed': detail}, 'removed'
             case dict():
                 wal_report, wal_text = wal, str(wal['bytes'])
-        report: dict[str, Any] = {
+        report: dict[str, Any] = {  # SAFETY: the JSON report of one window
             'operation': name, 'units': units, 'work_seconds': worked, 'window_seconds': ended - began,
             'wal': wal_report,
             'rows': {
@@ -155,6 +163,8 @@ class Measure:
         }
         for group, proxy in self.proxies.items():
             seen = proxy.recording
+            broken = [process for at, process in seen.broken if began <= at < ended]
+            assert broken == [], f'{group}: connections broke during {name}, so its counts are not complete: {broken}'
             report[group] = summary([one for one in seen.transactions if began <= one.ended_at < ended])
             report[group]['notices'] = dict(
                 Counter(f'{process} {channel}' for at, process, channel in seen.notices if began <= at < ended)
@@ -168,11 +178,18 @@ class Measure:
             f'notices={sum(worker["notices"].values()):5} wal={wal_text:>9}', flush=True,
         )
 
-    async def run(self, workflow: Any, units: int) -> None:  # SAFETY: every program takes Units and gives an int
-        started = await self.app.start(workflow, programs.Units(count=units))
-        assert isinstance(started, horsies.Started), started
-        ended = await self.app.wait(started.run, max_wait=END_BOUND)
-        assert isinstance(ended, horsies.Completed), ended
+    async def run(self, workflow: Program, units: int) -> None:
+        value = programs.Units(count=units)
+        if isinstance(workflow, horsies.Graph):
+            graph = await self.app.start(workflow, value)
+            assert isinstance(graph, horsies.Started), graph
+            graph_end = await self.app.wait(graph.run, max_wait=END_BOUND)
+            assert isinstance(graph_end, horsies.Completed), graph_end
+        else:
+            started = await self.app.start(workflow, value)
+            assert isinstance(started, horsies.Started), started
+            ended = await self.app.wait(started.run, max_wait=END_BOUND)
+            assert isinstance(ended, horsies.Completed), ended
 
     async def tasks(self, units: int) -> None:
         for number in range(units):
@@ -220,7 +237,7 @@ class Measure:
             while self.ended_task_runs() < before + units:
                 await asyncio.sleep(0.05)
 
-    async def starts(self, workflow: Any, units: int) -> None:  # SAFETY: as in `run`
+    async def starts(self, workflow: Program, units: int) -> None:
         for _ in range(units):
             await self.run(workflow, 0)
 
@@ -238,7 +255,7 @@ class Measure:
 
     async def commands(self, units: int) -> None:
         """Start `units` runs that wait for a signal, then pause, resume and cancel them: one window for each."""
-        runs: list[Any] = []  # SAFETY: the typed refs of one program
+        runs: list[RunRef] = []
 
         async def start() -> None:
             for _ in range(units):
@@ -247,7 +264,7 @@ class Measure:
                 runs.append(started.run)
             await asyncio.sleep(QUIET_SECONDS)
 
-        async def each(command: Callable[[Any], Awaitable[object]]) -> None:
+        async def each(command: Callable[[RunRef], Awaitable[object]]) -> None:
             for run in runs:
                 answer = await command(run)
                 assert not isinstance(answer, (horsies.Err, horsies.TransientError)), answer
@@ -267,6 +284,7 @@ class Measure:
         assert isinstance(started, horsies.Started), started
         await self.app.wait(started.run, max_wait=END_BOUND)
         run = started.run
+        # SAFETY: the keys name the windows; each call answers a read of its own type, which the measure does not use
         calls: dict[str, Callable[[], Awaitable[object]]] = {
             'read_state': lambda: self.app.state(run),
             'read_steps': lambda: self.app.steps(run, page_size=10),
@@ -317,7 +335,7 @@ async def measure(
     assert isinstance(first, horsies.Sent), first
     await app.wait(first.run, max_wait=END_BOUND)
     await when_range_open(lambda: app.start(programs.nothing, programs.Units(count=0)))
-    durable: dict[str, tuple[Any, tuple[int, ...]]] = {  # SAFETY: as in `run`
+    durable: dict[str, tuple[Program, tuple[int, ...]]] = {
         'nothing': (programs.nothing, (1,)),
         'queued_steps': (programs.queued_steps, sizes.long_units),
         'inline_steps': (programs.inline_steps, sizes.long_units),
@@ -439,7 +457,10 @@ async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = 
                 await serving_worker_id(app, one.pid)
             port = proxies['caller'].port
             counted_app_url = None if app_url is None else through(app_url, port)
-            await measure(Measure(app, Counters(url), proxies, out), wanted, through(url, port), counted_app_url, sizes)
+            await measure(
+                Measure(app, Counters(url), proxies, out, sizes.quiet_seconds), wanted, through(url, port),
+                counted_app_url, sizes,
+            )
     except BaseException:
         print(workers.tails(), flush=True)
         raise

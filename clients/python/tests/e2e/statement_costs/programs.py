@@ -1,4 +1,3 @@
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The measured programs: each durable function repeats one kind of call `count` times.
 
 The cost of one unit is the difference between a run with many units and a run with few, divided by the difference of
@@ -7,6 +6,7 @@ the units: the start and the end of the run drop out. `app` is the worker app.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -51,19 +51,19 @@ async def one_statement(tx: horsies.AsyncCallerTransaction, value: int) -> horsi
     return horsies.Ok(value)
 
 
-def _durable(name: str, **options: Any) -> Any:  # SAFETY: the decorator keeps the type of each function it gets
-    return horsies.durable_function(
-        name, version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE, max_steps_per_segment=SEGMENT_STEPS, **options
-    )
-
-
-@_durable('cost_nothing')
+@horsies.durable_function(
+    'cost_nothing', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def nothing(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     _ = ctx
     return horsies.Ok(value.count)
 
 
-@_durable('cost_after_the_end')
+@horsies.durable_function(
+    'cost_after_the_end', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def after_the_end(
     ctx: horsies.AsyncWorkflowContext, value: horsies.RunEndHookInput[Units, int, Any]
 ) -> horsies.WorkflowResult[int]:
@@ -71,70 +71,101 @@ async def after_the_end(
     return horsies.Ok(0)
 
 
-@_durable('cost_hooked', end_hooks=(horsies.EndHook.workflow(after_the_end),))
+@horsies.durable_function(
+    'cost_hooked', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS, end_hooks=(horsies.EndHook.workflow(after_the_end),),
+)
 async def hooked(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     """As `nothing`, and its end starts one run more."""
     _ = ctx
     return horsies.Ok(value.count)
 
 
-@_durable('cost_queued_steps')
+@horsies.durable_function(
+    'cost_queued_steps', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def queued_steps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         assert isinstance(await ctx.run_step(echo, number), horsies.Completed)
     return horsies.Ok(value.count)
 
 
-@_durable('cost_inline_steps')
+@horsies.durable_function(
+    'cost_inline_steps', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def inline_steps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         assert isinstance(await ctx.run_inline_step(echo, number), horsies.Completed)
     return horsies.Ok(value.count)
 
 
-@_durable('cost_database_steps')
+@horsies.durable_function(
+    'cost_database_steps', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def database_steps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         assert isinstance(await ctx.run_database_step(one_statement, number), horsies.Completed)
     return horsies.Ok(value.count)
 
 
-@_durable('cost_records')
+@horsies.durable_function(
+    'cost_records', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def records(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         horsies.ignore(await ctx.record(lambda number=number: number))
     return horsies.Ok(value.count)
 
 
-@_durable('cost_sends')
+@horsies.durable_function(
+    'cost_sends', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def sends(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for number in range(value.count):
         horsies.ignore(await ctx.send(echo, number))
     return horsies.Ok(value.count)
 
 
-@_durable('cost_fan_out')
+@horsies.durable_function(
+    'cost_fan_out', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def fan_out(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     pending = [await ctx.start_step(echo, number) for number in range(value.count)]
-    horsies.ignore(await ctx.wait_all_list(pending))
+    ended = await ctx.wait_all_list(pending)
+    assert all(isinstance(one, horsies.Completed) for one in ended), ended
     return horsies.Ok(value.count)
 
 
-@_durable('cost_children')
+@horsies.durable_function(
+    'cost_children', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def children(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for _ in range(value.count):
         assert isinstance(await ctx.run_child(nothing, Units(count=0)), horsies.Completed)
     return horsies.Ok(value.count)
 
 
-@_durable('cost_sleeps')
+@horsies.durable_function(
+    'cost_sleeps', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
 async def sleeps(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for _ in range(value.count):
         await ctx.sleep(timedelta(seconds=1))
     return horsies.Ok(value.count)
 
 
-@_durable('cost_signals', signals=(Ping,))
+@horsies.durable_function(
+    'cost_signals', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS, signals=(Ping,),
+)
 async def signals(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
     for _ in range(value.count):
         match await ctx.wait_first(Ping.arrival(), until=SIGNAL_WINDOW):
@@ -204,13 +235,22 @@ def _app(definitions: horsies.Definitions, **options: Any) -> horsies.AsyncHorsi
     return created.value
 
 
+def _outbox_app() -> horsies.AsyncHorsies:
+    app_database = outbox_database(environment.required_variable(OUTBOX_URL_VARIABLE))
+    return _app(DEFINITIONS, app_databases=(app_database,))
+
+
+# SAFETY: the keys are the attribute names of this module that a worker locator can name
+_APPS: Final[dict[str, Callable[[], horsies.AsyncHorsies]]] = {
+    'app': lambda: _app(DEFINITIONS),
+    'app_scheduled': lambda: _app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler()),
+    'app_outbox': _outbox_app,
+}
+
+
 def __getattr__(name: str) -> horsies.AsyncHorsies:
     """The worker apps, made at their first use: only a worker process has a database in its environment. `app`;
     `app_scheduled`, which fires a schedule; `app_outbox`, which relays the outbox of one app database."""
-    if name == 'app':
-        return _app(DEFINITIONS)
-    if name == 'app_scheduled':
-        return _app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler())
-    if name == 'app_outbox':
-        return _app(DEFINITIONS, app_databases=(outbox_database(environment.required_variable(OUTBOX_URL_VARIABLE)),))
-    raise AttributeError(name)
+    if name not in _APPS:
+        raise AttributeError(name)
+    return _APPS[name]()

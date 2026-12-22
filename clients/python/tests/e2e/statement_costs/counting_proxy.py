@@ -55,6 +55,10 @@ class Recording:
     transactions: list[SeenTransaction] = field(default_factory=lambda: [])
     notices: list[tuple[float, str, str]] = field(default_factory=lambda: [])
     prepares: list[tuple[float, str]] = field(default_factory=lambda: [])
+    broken: list[tuple[float, str]] = field(default_factory=lambda: [])
+    """The connections that ended in the middle of the work: the counts of their processes can miss a transaction."""
+    uncounted_messages: int = 0
+    """The messages that change no count: rows, descriptions, settings and the like."""
     texts: list[str] = field(default_factory=lambda: [])
     """The full text of each prepared statement, in the order of its first Parse on each connection."""
 
@@ -97,7 +101,7 @@ class _Connection:
                 self.waiting.append(self.unit)
                 self.unit = _Unit()
             case _:
-                pass
+                self.recording.uncounted_messages += 1
 
     def from_server(self, kind: bytes, body: bytes) -> None:
         now = time.monotonic()
@@ -108,7 +112,7 @@ class _Connection:
             case b'Z':
                 self._ready(now, idle=body == b'I')
             case _:
-                pass
+                self.recording.uncounted_messages += 1
 
     def _ready(self, now: float, *, idle: bool) -> None:
         if not self.waiting:
@@ -180,7 +184,7 @@ class CountingProxy:
         try:
             await self._forward(reader, writer)
         except (ConnectionError, asyncio.IncompleteReadError):
-            pass  # A killed process ends its connection in the middle of a message: the recording keeps what came.
+            self.recording.broken.append((time.monotonic(), 'before its first message'))
         finally:
             writer.close()
 
@@ -205,6 +209,6 @@ class CountingProxy:
                 both.create_task(_typed_messages(reader, server_writer, see, client=True))
                 both.create_task(_typed_messages(server_reader, writer, see, client=False))
         except* ConnectionError:
-            pass  # As above: one side closed while the other still wrote.
+            self.recording.broken.append((time.monotonic(), process))
         finally:
             server_writer.close()
