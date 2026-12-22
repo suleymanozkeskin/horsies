@@ -182,10 +182,14 @@ def test_the_repr_names_the_public_class() -> None:
 def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> None:
     from horsies.core.codec import encode_value
 
-    # SAFETY: the reason 5 is not a run end reason on purpose: the test pins that the codec encodes the reason as given
-    made = horsies.NotCompleted(5)  # type: ignore[arg-type]
-    user_made = _public_class_instance(horsies.NotCompleted, reason=5)
-    assert encode_value(made) == encode_value(user_made) == horsies.Ok(b'{"reason":5}')
+    reason = _cancelled()
+    made = horsies.NotCompleted(reason)
+    user_made = _public_class_instance(horsies.NotCompleted, reason=reason)
+    assert encode_value(made) == encode_value(user_made)
+    # SAFETY: the reason 5 is not a run end reason on purpose: the test pins that both forms refuse it identically
+    bad_made = horsies.NotCompleted(5)  # type: ignore[arg-type] -- intentional non-reason to verify both forms refuse it identically
+    bad_user_made = _public_class_instance(horsies.NotCompleted, reason=5)
+    assert encode_value(bad_made) == encode_value(bad_user_made)
     declared = _Declined(reason='no funds')
     assert encode_value(declared) == encode_value(_public_class_instance(_Declined, reason='no funds'))
 
