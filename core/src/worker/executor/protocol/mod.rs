@@ -15,9 +15,19 @@
 //! field outside that set makes the frame malformed.
 //!
 //! Version 23 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 22, and adds the child frame `feed_written`, which has no member:
-//! a wake-up of the child committed, so the worker orders the feed soon. A
-//! peer of version 22 is refused at boot.
+//! version 22, and adds:
+//!
+//! - The child frame `feed_written`, which has no member: a wake-up of the
+//!   child committed, so the worker orders the feed soon.
+//! - The init frame carries `served_app`: the tasks, the workflows, the workflow
+//!   versions and the schedules that the worker serves, with a digest of each
+//!   compared field, `{"kind":"of_client","definitions":[{"kind":"task",
+//!   "name":..,"fields":{"timeout":..}}]}`, or `{"kind":"no_client"}` for a worker
+//!   that no client serves. A child whose program serves another app
+//!   answers `boot_failed` with the cause `another_app_served` and takes no
+//!   work. An init frame without the member is malformed.
+//!
+//! A peer of version 22 is refused at boot.
 //!
 //! Version 22 ([`PROTOCOL_VERSION`] before version 23) keeps the framing and the content of
 //! version 21, and adds:
@@ -26,13 +36,6 @@
 //!   setting of the client that serves the worker. A child that runs a wake-up
 //!   refuses the creating calls of its inline steps by it. An init frame
 //!   without the member is malformed.
-//! - The init frame carries `served_app`: the tasks, the workflows, the workflow
-//!   versions and the schedules that the worker serves, with a digest of each
-//!   compared field, `{"kind":"of_client","definitions":[{"kind":"task",
-//!   "name":..,"fields":{"timeout":..}}]}`, or `{"kind":"no_client"}` for a worker
-//!   that no client serves. A child whose program serves another app
-//!   answers `boot_failed` with the cause `another_app_served` and takes no
-//!   work. An init frame without the member is malformed.
 //!
 //! A peer of version 21 is refused at boot.
 //!
