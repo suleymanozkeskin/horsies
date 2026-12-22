@@ -216,6 +216,8 @@ pub enum DeployCode {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    /// A libpq variable of the environment is set (such as `PGSSLMODE`) and horsies does not apply it. The detail names the variable and what to do.
+    DatabaseConnectionVariableRefused,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.

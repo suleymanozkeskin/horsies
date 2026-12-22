@@ -163,6 +163,10 @@ fn connection_failure(refused: &crate::test_runtime::ConnectionRefused, detail: 
             RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
             detail,
         ),
+        ConnectionRefused::VariableRefused { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::DatabaseConnectionVariableRefused),
+            detail,
+        ),
         ConnectionRefused::ConnectFailed { .. } => Failure::refused(
             RefusalKind::Transient(TransientCode::DatabaseUnreachable),
             detail,

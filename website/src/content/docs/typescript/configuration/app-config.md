@@ -161,7 +161,7 @@ The check runs with no I/O, and one answer can hold several problems. `horsies c
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` writes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. |
 
-horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 

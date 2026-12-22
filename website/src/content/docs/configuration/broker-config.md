@@ -39,7 +39,7 @@ database = Database(
 - The scheme is `postgresql://` or `postgres://`. A driver suffix such as `postgresql+psycopg://` is refused with `DATABASE_URL_MALFORMED`.
 - Percent-encode special characters of the password.
 - Read the URL from the environment. Do not write the password in code.
-- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 ```python
 import os

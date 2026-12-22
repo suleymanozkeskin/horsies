@@ -84,6 +84,7 @@ DeployCode = [
   { add = "DATABASE_SERVER_VERSION_UNSUPPORTED", source = "PostgreSQL 16 is the minimum: the schema install reads server_version_num before any install statement and refuses a server below 160000 with this code and writes nothing; no upper bound" },
   { add = "WAKE_UP_ROUTE_NOT_REGISTERED", source = "the wake-up route of a registered workflow version is not registered; it was refused with WORKFLOW_VERSION_NOT_REGISTERED" },
   { add = "TASK_NOT_QUEUED", source = "a registered task that is not a queued task (an inline task or a database step task) cannot be sent; it was refused with TASK_NOT_REGISTERED" },
+  { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that horsies does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
@@ -156,6 +157,7 @@ members = [
   "DATABASE_INSTALLATION_TABLE_MISSING",
   "WORKER_STOPPED_DURING_CHECK",
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
+  "DATABASE_CONNECTION_VARIABLE_REFUSED",
 ]
 
 [catalog.CallerTransactionCode]
@@ -466,7 +468,8 @@ codes = ["DATABASE_READ_ONLY"]
 catalog = "DeployCode"
 source = "core/src/refusal/convert/connect.rs: the first connect and the schema gate"
 codes = [
-  "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
+  "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "DATABASE_CONNECTION_VARIABLE_REFUSED",
+  "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
   "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
   "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_INSTALLATION_NOT_RECORDED",
   "DATABASE_INSTALLATION_TABLE_MISSING",

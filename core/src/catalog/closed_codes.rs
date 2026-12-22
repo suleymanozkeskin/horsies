@@ -999,10 +999,11 @@ pub enum DeployCode {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1073,6 +1074,7 @@ impl DeployCode {
         Self::DatabaseServerVersionUnsupported,
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
+        Self::DatabaseConnectionVariableRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1153,6 +1155,7 @@ impl DeployCode {
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
+            Self::DatabaseConnectionVariableRefused => "DATABASE_CONNECTION_VARIABLE_REFUSED",
         }
     }
 
@@ -1238,6 +1241,7 @@ impl DeployCode {
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
+            "DATABASE_CONNECTION_VARIABLE_REFUSED" => Some(Self::DatabaseConnectionVariableRefused),
             _ => None,
         }
     }
@@ -3483,7 +3487,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 15);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 70);
+        assert_eq!(DeployCode::ALL.len(), 71);
         assert_eq!(InvalidCallCode::ALL.len(), 49);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

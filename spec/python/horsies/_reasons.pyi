@@ -154,6 +154,7 @@ class DeployCode(StrEnum):
     DATABASE_SERVER_VERSION_UNSUPPORTED = "DATABASE_SERVER_VERSION_UNSUPPORTED"
     WAKE_UP_ROUTE_NOT_REGISTERED = "WAKE_UP_ROUTE_NOT_REGISTERED"
     TASK_NOT_QUEUED = "TASK_NOT_QUEUED"
+    DATABASE_CONNECTION_VARIABLE_REFUSED = "DATABASE_CONNECTION_VARIABLE_REFUSED"
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""

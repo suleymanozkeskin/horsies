@@ -123,6 +123,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
+    RefusalCode::DatabaseConnectionVariableRefused,
 ];
 
 /// The codes of the class `InvalidCall`.

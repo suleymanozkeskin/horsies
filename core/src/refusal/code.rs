@@ -236,6 +236,8 @@ pub enum RefusalCode {
     WakeUpRouteNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     TaskNotQueued,
+    /// A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do.
+    DatabaseConnectionVariableRefused,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -590,6 +592,9 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
             DeployCode::WakeUpRouteNotRegistered => Self::WakeUpRouteNotRegistered,
             DeployCode::TaskNotQueued => Self::TaskNotQueued,
+            DeployCode::DatabaseConnectionVariableRefused => {
+                Self::DatabaseConnectionVariableRefused
+            }
         }
     };
 }

@@ -342,6 +342,13 @@ fn the_schema_refusals_of_a_connect_have_their_deploy_codes() {
             Some(DeployCode::DatabaseConnectionSettingsUnreadable),
         ),
         (
+            ProcessConnectError::ConnectionVariableRefused {
+                role: PoolRole::Main,
+                cause: UrlError::EnvironmentNotSupported { name: "PGSERVICE" },
+            },
+            Some(DeployCode::DatabaseConnectionVariableRefused),
+        ),
+        (
             ProcessConnectError::InstallLockWaitExpired {
                 waited: Duration::from_secs(1),
             },
@@ -1084,7 +1091,7 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
 /// refusal of the caller's environment; a refused URL or size is a defect of
 /// the check.
 #[test]
-fn a_pool_settings_error_is_unreadable_settings_or_a_defect_of_the_check() {
+fn a_pool_settings_error_is_unreadable_settings_a_refused_variable_or_a_defect_of_the_check() {
     let unreadable = settings_error(PoolSettingsError::Environment(
         EnvironmentError::NotUnicode { name: "PGPASSWORD" },
     ));
@@ -1109,8 +1116,9 @@ fn a_pool_settings_error_is_unreadable_settings_or_a_defect_of_the_check() {
         assert!(
             matches!(
                 variable,
-                ProcessConnectError::ConnectionSettingsUnreadable {
-                    source: ConnectionSettingsSource::LibpqVariable { .. }
+                ProcessConnectError::ConnectionVariableRefused {
+                    role: PoolRole::Main,
+                    ..
                 }
             ),
             "{variable:?}"

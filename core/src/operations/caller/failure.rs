@@ -160,6 +160,7 @@ fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
             | DeployCode::DatabaseDropped
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseConnectionSettingsUnreadable
+            | DeployCode::DatabaseConnectionVariableRefused
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
 }

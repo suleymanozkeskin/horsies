@@ -208,6 +208,8 @@ pub enum DeployCode {
     WakeUpRouteNotRegistered,
     /// The task is registered and is not a queued task (an inline task or a database step task): it cannot be sent.
     TaskNotQueued,
+    /// A libpq variable of the environment is set (such as `PGSSLMODE`) and horsies does not apply it. The detail names the variable and what to do.
+    DatabaseConnectionVariableRefused,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.

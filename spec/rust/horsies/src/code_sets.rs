@@ -170,6 +170,7 @@ pub enum ReasonCode {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -486,6 +487,7 @@ pub enum CallerStatementCause {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -550,7 +552,7 @@ code_parts!(DeployCode => CallerStatementCause {
     ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued,
+    DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -588,6 +590,7 @@ pub enum ApplyRefusedDeploy {
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ApplyRefusedDeploy => DeployCode {
@@ -597,7 +600,7 @@ code_set!(ApplyRefusedDeploy => DeployCode {
     RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ClusterSettingsNotRegistered, SendsAndStartsTurnedOff,
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, BatchTooLarge, RunValueUnreadable, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered, TaskNotQueued,
+    WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `apply_refused`.
@@ -646,6 +649,7 @@ pub enum CallAnswerDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(CallAnswerDeploy => DeployCode {
@@ -655,7 +659,7 @@ code_set!(CallAnswerDeploy => DeployCode {
     DatabaseDropped, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `call_answer`.
@@ -787,6 +791,7 @@ pub enum CommandDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(CommandDeploy => DeployCode {
@@ -796,6 +801,7 @@ code_set!(CommandDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -835,6 +841,7 @@ pub enum CommandMoveVersionDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(CommandMoveVersionDeploy => DeployCode {
@@ -844,7 +851,7 @@ code_set!(CommandMoveVersionDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, WorkflowVersionNotRegistered, ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_move_version`.
@@ -927,6 +934,7 @@ pub enum CommandRequestEndDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(CommandRequestEndDeploy => DeployCode {
@@ -936,6 +944,7 @@ code_set!(CommandRequestEndDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -1062,6 +1071,7 @@ pub enum FeedReadDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(FeedReadDeploy => DeployCode {
@@ -1071,6 +1081,7 @@ code_set!(FeedReadDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -1152,6 +1163,7 @@ pub enum FeedRegisterDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(FeedRegisterDeploy => DeployCode {
@@ -1161,6 +1173,7 @@ code_set!(FeedRegisterDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -1243,6 +1256,7 @@ pub enum FeedUnregisterDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(FeedUnregisterDeploy => DeployCode {
@@ -1252,6 +1266,7 @@ code_set!(FeedUnregisterDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -1354,6 +1369,7 @@ pub enum LimitCommandDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(LimitCommandDeploy => DeployCode {
@@ -1363,7 +1379,7 @@ code_set!(LimitCommandDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, RunLimitNotRegistered, ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_command`.
@@ -1444,6 +1460,7 @@ pub enum LimitListDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(LimitListDeploy => DeployCode {
@@ -1453,6 +1470,7 @@ code_set!(LimitListDeploy => DeployCode {
     DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_list`.
@@ -1541,6 +1559,7 @@ pub enum LimitReadDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(LimitReadDeploy => DeployCode {
@@ -1550,6 +1569,7 @@ code_set!(LimitReadDeploy => DeployCode {
     DatabaseDropped, RunLimitNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_read`.
@@ -1628,6 +1648,7 @@ pub enum ListRunsDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ListRunsDeploy => DeployCode {
@@ -1637,6 +1658,7 @@ code_set!(ListRunsDeploy => DeployCode {
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `list_runs`.
@@ -1846,6 +1868,7 @@ pub enum OpsDrainDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(OpsDrainDeploy => DeployCode {
@@ -1855,6 +1878,7 @@ code_set!(OpsDrainDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_drain`.
@@ -1932,6 +1956,7 @@ pub enum OpsReadDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(OpsReadDeploy => DeployCode {
@@ -1941,6 +1966,7 @@ code_set!(OpsReadDeploy => DeployCode {
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_read`.
@@ -2011,6 +2037,7 @@ pub enum OpsRegisteredWorkflowDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
@@ -2020,6 +2047,7 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     DatabaseDropped, WorkflowVersionNotRegistered, NameNeverRegistered, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -2213,6 +2241,7 @@ pub enum OutboxInstallDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(OutboxInstallDeploy => DeployCode {
@@ -2223,6 +2252,7 @@ code_set!(OutboxInstallDeploy => DeployCode {
     DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `outbox_install`.
@@ -2344,6 +2374,7 @@ pub enum QueueCommandDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(QueueCommandDeploy => DeployCode {
@@ -2353,7 +2384,7 @@ code_set!(QueueCommandDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, QueueNotRegistered, ClientClockSkewTooLarge,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -2433,6 +2464,7 @@ pub enum QueueReadDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(QueueReadDeploy => DeployCode {
@@ -2442,6 +2474,7 @@ code_set!(QueueReadDeploy => DeployCode {
     DatabaseDropped, QueueNotRegistered, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_read`.
@@ -2520,6 +2553,7 @@ pub enum ReadByIdDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadByIdDeploy => DeployCode {
@@ -2529,6 +2563,7 @@ code_set!(ReadByIdDeploy => DeployCode {
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `read_by_id`.
@@ -2600,6 +2635,7 @@ pub enum ReadEndHooksDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadEndHooksDeploy => DeployCode {
@@ -2609,6 +2645,7 @@ code_set!(ReadEndHooksDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_end_hooks`.
@@ -2694,6 +2731,7 @@ pub enum ReadPagesDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadPagesDeploy => DeployCode {
@@ -2703,6 +2741,7 @@ code_set!(ReadPagesDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -2788,6 +2827,7 @@ pub enum ReadPublishedDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadPublishedDeploy => DeployCode {
@@ -2797,6 +2837,7 @@ code_set!(ReadPublishedDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_published`.
@@ -2879,6 +2920,7 @@ pub enum ReadStateDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadStateDeploy => DeployCode {
@@ -2888,6 +2930,7 @@ code_set!(ReadStateDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_state`.
@@ -2969,6 +3012,7 @@ pub enum ReadStepDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadStepDeploy => DeployCode {
@@ -2978,6 +3022,7 @@ code_set!(ReadStepDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_step`.
@@ -3063,6 +3108,7 @@ pub enum ReadValueDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReadValueDeploy => DeployCode {
@@ -3072,6 +3118,7 @@ code_set!(ReadValueDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_value`.
@@ -3321,6 +3368,7 @@ pub enum RepeatRerunTaskDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatRerunTaskDeploy => DeployCode {
@@ -3333,6 +3381,7 @@ code_set!(RepeatRerunTaskDeploy => DeployCode {
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_rerun_task`.
@@ -3413,6 +3462,7 @@ pub enum RepeatRerunWorkflowDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatRerunWorkflowDeploy => DeployCode {
@@ -3425,6 +3475,7 @@ code_set!(RepeatRerunWorkflowDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `repeat_rerun_workflow`.
@@ -3507,6 +3558,7 @@ pub enum RepeatSendBatchDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatSendBatchDeploy => DeployCode {
@@ -3519,6 +3571,7 @@ code_set!(RepeatSendBatchDeploy => DeployCode {
     BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_send_batch`.
@@ -3611,6 +3664,7 @@ pub enum RepeatSendDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatSendDeploy => DeployCode {
@@ -3623,6 +3677,7 @@ code_set!(RepeatSendDeploy => DeployCode {
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_send`.
@@ -3708,6 +3763,7 @@ pub enum RepeatSignalDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatSignalDeploy => DeployCode {
@@ -3718,6 +3774,7 @@ code_set!(RepeatSignalDeploy => DeployCode {
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_signal`.
@@ -3808,6 +3865,7 @@ pub enum RepeatStartBatchDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatStartBatchDeploy => DeployCode {
@@ -3820,6 +3878,7 @@ code_set!(RepeatStartBatchDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_start_batch`.
@@ -3910,6 +3969,7 @@ pub enum RepeatStartDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RepeatStartDeploy => DeployCode {
@@ -3921,7 +3981,7 @@ code_set!(RepeatStartDeploy => DeployCode {
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
+    WakeUpRouteNotRegistered, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `repeat_start`.
@@ -4001,6 +4061,7 @@ pub enum ReplayTestDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ReplayTestDeploy => DeployCode {
@@ -4010,6 +4071,7 @@ code_set!(ReplayTestDeploy => DeployCode {
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `replay_test`.
@@ -4102,6 +4164,7 @@ pub enum RerunTaskDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RerunTaskDeploy => DeployCode {
@@ -4114,6 +4177,7 @@ code_set!(RerunTaskDeploy => DeployCode {
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_task`.
@@ -4165,6 +4229,7 @@ pub enum RerunTaskKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RerunTaskKeyedDeploy => DeployCode {
@@ -4177,6 +4242,7 @@ code_set!(RerunTaskKeyedDeploy => DeployCode {
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_task_keyed`.
@@ -4316,6 +4382,7 @@ pub enum RerunWorkflowDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RerunWorkflowDeploy => DeployCode {
@@ -4328,6 +4395,7 @@ code_set!(RerunWorkflowDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_workflow`.
@@ -4376,6 +4444,7 @@ pub enum RerunWorkflowKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RerunWorkflowKeyedDeploy => DeployCode {
@@ -4388,6 +4457,7 @@ code_set!(RerunWorkflowKeyedDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `rerun_workflow_keyed`.
@@ -4516,6 +4586,7 @@ pub enum RunForKeyDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(RunForKeyDeploy => DeployCode {
@@ -4525,6 +4596,7 @@ code_set!(RunForKeyDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -4613,6 +4685,7 @@ pub enum ScheduleChangeDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleChangeDeploy => DeployCode {
@@ -4624,6 +4697,7 @@ code_set!(ScheduleChangeDeploy => DeployCode {
     ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_change`.
@@ -4716,6 +4790,7 @@ pub enum ScheduleCommandDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleCommandDeploy => DeployCode {
@@ -4726,6 +4801,7 @@ code_set!(ScheduleCommandDeploy => DeployCode {
     ClientClockSkewTooLarge, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_command`.
@@ -4812,6 +4888,7 @@ pub enum ScheduleCreateDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleCreateDeploy => DeployCode {
@@ -4823,6 +4900,7 @@ code_set!(ScheduleCreateDeploy => DeployCode {
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_create`.
@@ -4919,6 +4997,7 @@ pub enum ScheduleFireDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleFireDeploy => DeployCode {
@@ -4930,6 +5009,7 @@ code_set!(ScheduleFireDeploy => DeployCode {
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fire`.
@@ -5019,6 +5099,7 @@ pub enum ScheduleFiresDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleFiresDeploy => DeployCode {
@@ -5028,6 +5109,7 @@ code_set!(ScheduleFiresDeploy => DeployCode {
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -5116,6 +5198,7 @@ pub enum ScheduleReadDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ScheduleReadDeploy => DeployCode {
@@ -5125,6 +5208,7 @@ code_set!(ScheduleReadDeploy => DeployCode {
     DatabaseDropped, ScheduleNotRegistered, ScheduleTargetNotRegistered, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -5217,6 +5301,7 @@ pub enum SendBatchDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SendBatchDeploy => DeployCode {
@@ -5229,6 +5314,7 @@ code_set!(SendBatchDeploy => DeployCode {
     BatchTooLarge, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch`.
@@ -5296,6 +5382,7 @@ pub enum SendBatchKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SendBatchKeyedDeploy => DeployCode {
@@ -5308,6 +5395,7 @@ code_set!(SendBatchKeyedDeploy => DeployCode {
     BatchTooLarge, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_batch_keyed`.
@@ -5461,6 +5549,7 @@ pub enum SendDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SendDeploy => DeployCode {
@@ -5473,6 +5562,7 @@ code_set!(SendDeploy => DeployCode {
     ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -5536,6 +5626,7 @@ pub enum SendKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SendKeyedDeploy => DeployCode {
@@ -5548,6 +5639,7 @@ code_set!(SendKeyedDeploy => DeployCode {
     RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send_keyed`.
@@ -5713,6 +5805,7 @@ pub enum ServeDeploy {
     DatabaseInstallationTableMissing,
     WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(ServeDeploy => DeployCode {
@@ -5729,7 +5822,7 @@ code_set!(ServeDeploy => DeployCode {
     AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported,
+    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -5814,6 +5907,7 @@ pub enum SignalDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SignalDeploy => DeployCode {
@@ -5824,6 +5918,7 @@ code_set!(SignalDeploy => DeployCode {
     ValueOverRegisteredLimit, RunValueUnreadable, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -5876,6 +5971,7 @@ pub enum SignalOrStartDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(SignalOrStartDeploy => DeployCode {
@@ -5888,6 +5984,7 @@ code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal_or_start`.
@@ -6060,6 +6157,7 @@ pub enum StartBatchDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(StartBatchDeploy => DeployCode {
@@ -6072,6 +6170,7 @@ code_set!(StartBatchDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_batch`.
@@ -6137,6 +6236,7 @@ pub enum StartBatchKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(StartBatchKeyedDeploy => DeployCode {
@@ -6149,6 +6249,7 @@ code_set!(StartBatchKeyedDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_batch_keyed`.
@@ -6300,6 +6401,7 @@ pub enum StartDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(StartDeploy => DeployCode {
@@ -6311,7 +6413,7 @@ code_set!(StartDeploy => DeployCode {
     ClientClockSkewTooLarge, ValueOverRegisteredLimit, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    WakeUpRouteNotRegistered,
+    WakeUpRouteNotRegistered, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -6373,6 +6475,7 @@ pub enum StartKeyedDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(StartKeyedDeploy => DeployCode {
@@ -6385,6 +6488,7 @@ code_set!(StartKeyedDeploy => DeployCode {
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start_keyed`.
@@ -6729,6 +6833,7 @@ pub enum TestClockAdvanceDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(TestClockAdvanceDeploy => DeployCode {
@@ -6738,6 +6843,7 @@ code_set!(TestClockAdvanceDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -6817,6 +6923,7 @@ pub enum TestClockNowDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(TestClockNowDeploy => DeployCode {
@@ -6826,6 +6933,7 @@ code_set!(TestClockNowDeploy => DeployCode {
     DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `test_clock_now`.
@@ -6904,6 +7012,7 @@ pub enum TestCreateDeploy {
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
     DatabaseServerVersionUnsupported,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(TestCreateDeploy => DeployCode {
@@ -6915,7 +7024,7 @@ code_set!(TestCreateDeploy => DeployCode {
     VersionDefinitionConflict, ScheduleNameOwnedByData, RegistryIdRangeExhausted, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
-    DatabaseServerVersionUnsupported,
+    DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -6996,6 +7105,7 @@ pub enum TestRunDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(TestRunDeploy => DeployCode {
@@ -7005,6 +7115,7 @@ code_set!(TestRunDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -7073,6 +7184,7 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(TestRunUntilIdleDeploy => DeployCode {
@@ -7082,6 +7194,7 @@ code_set!(TestRunUntilIdleDeploy => DeployCode {
     DatabaseConfigurationLimitReached, DatabaseDropped, DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted,
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -7187,6 +7300,7 @@ pub enum TxRerunCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7204,7 +7318,8 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -7287,6 +7402,7 @@ pub enum TxRerunKeyedCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7304,7 +7420,8 @@ code_set!(TxRerunKeyedCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun_keyed`.
@@ -7391,6 +7508,7 @@ pub enum TxSendBatchCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7408,7 +7526,8 @@ code_set!(TxSendBatchCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_batch`.
@@ -7515,6 +7634,7 @@ pub enum TxSendBatchKeyedCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7532,7 +7652,8 @@ code_set!(TxSendBatchKeyedCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_batch_keyed`.
@@ -7642,6 +7763,7 @@ pub enum TxSendCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7659,7 +7781,8 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -7761,6 +7884,7 @@ pub enum TxSendKeyedCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7778,7 +7902,8 @@ code_set!(TxSendKeyedCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send_keyed`.
@@ -7883,6 +8008,7 @@ pub enum TxSignalCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -7900,7 +8026,8 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -7985,6 +8112,7 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -8002,7 +8130,8 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -8106,6 +8235,7 @@ pub enum TxStartBatchCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -8123,7 +8253,8 @@ code_set!(TxStartBatchCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start_batch`.
@@ -8229,6 +8360,7 @@ pub enum TxStartCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -8246,7 +8378,8 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -8346,6 +8479,7 @@ pub enum TxStartKeyedCallerCause {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
     TransactionAlreadyAborted,
 }
 
@@ -8363,7 +8497,8 @@ code_set!(TxStartKeyedCallerCause => CallerStatementCause {
     DatabaseOfOtherClientFamily, DatabaseReadOnly, DatabaseConfigurationLimitReached, DatabaseDropped,
     DatabaseConnectionSettingsUnreadable, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TransactionAlreadyAborted,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
+    TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start_keyed`.
@@ -8440,6 +8575,7 @@ pub enum WaitChangeAfterDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitChangeAfterDeploy => DeployCode {
@@ -8449,6 +8585,7 @@ code_set!(WaitChangeAfterDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_change_after`.
@@ -8534,6 +8671,7 @@ pub enum WaitChangeDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitChangeDeploy => DeployCode {
@@ -8543,6 +8681,7 @@ code_set!(WaitChangeDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_change`.
@@ -8627,6 +8766,7 @@ pub enum WaitOutputDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitOutputDeploy => DeployCode {
@@ -8636,6 +8776,7 @@ code_set!(WaitOutputDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_output`.
@@ -8721,6 +8862,7 @@ pub enum WaitPublishedAfterDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitPublishedAfterDeploy => DeployCode {
@@ -8730,6 +8872,7 @@ code_set!(WaitPublishedAfterDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_published_after`.
@@ -8818,6 +8961,7 @@ pub enum WaitPublishedDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitPublishedDeploy => DeployCode {
@@ -8827,6 +8971,7 @@ code_set!(WaitPublishedDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_published`.
@@ -8912,6 +9057,7 @@ pub enum WaitReplyDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitReplyDeploy => DeployCode {
@@ -8921,6 +9067,7 @@ code_set!(WaitReplyDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_reply`.
@@ -9004,6 +9151,7 @@ pub enum WaitRunDeploy {
     DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 }
 
 code_set!(WaitRunDeploy => DeployCode {
@@ -9013,6 +9161,7 @@ code_set!(WaitRunDeploy => DeployCode {
     DatabaseDropped, RunValueUnreadable, RunErrorCodeUnknown, ValueCodecRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    DatabaseConnectionVariableRefused,
 });
 
 /// The `InvalidCall` codes of the calls of profile `wait_run`.

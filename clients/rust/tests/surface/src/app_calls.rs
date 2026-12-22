@@ -1321,10 +1321,11 @@ pub async fn caller_transaction_transient(
     }
 }
 
-/// An unreadable connection setting is a `DeployCode`; the four live-check codes name what the check cannot read or accept.
+/// An unreadable connection setting and a refused libpq variable are a `DeployCode` each; the four live-check codes name what the check cannot read or accept.
 pub fn settings_and_live_check_codes(code: DeployCode, check: CheckProblemCode) -> &'static str {
     let settings = match code {
         DeployCode::DatabaseConnectionSettingsUnreadable => "settings",
+        DeployCode::DatabaseConnectionVariableRefused => "variable",
         _ => "",
     };
     match check {

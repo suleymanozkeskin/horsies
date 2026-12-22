@@ -373,6 +373,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
             horsies_core::catalog::DeployCode::WakeUpRouteNotRegistered
         }
         DeployCode::TaskNotQueued => horsies_core::catalog::DeployCode::TaskNotQueued,
+        DeployCode::DatabaseConnectionVariableRefused => {
+            horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused
+        }
     }
 }
 
@@ -560,6 +563,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
             DeployCode::WakeUpRouteNotRegistered
         }
         horsies_core::catalog::DeployCode::TaskNotQueued => DeployCode::TaskNotQueued,
+        horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused => {
+            DeployCode::DatabaseConnectionVariableRefused
+        }
     }
 }
 
@@ -3380,6 +3386,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
             Some(ReasonCode::WakeUpRouteNotRegistered)
         }
         horsies_core::refusal::RefusalCode::TaskNotQueued => Some(ReasonCode::TaskNotQueued),
+        horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused => None,
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
         horsies_core::refusal::RefusalCode::ValueTooLarge => Some(ReasonCode::ValueTooLarge),
