@@ -10,7 +10,8 @@
 //! and gives each a bounded count of deletes, so no range waits for the work of
 //! another. A range that fails is recorded, and the pass goes on with the next
 //! one. A range whose bound is spent goes on behind its last handled run at the
-//! next pass ([`places`]). For a range the pass:
+//! next pass ([`places`]), which the purge loop of a worker runs at once. For a
+//! range the pass:
 //! 1. checks that every leaf is attached;
 //! 2. seals it ([`seal`]): open to pinned with `purged_at` set, under the
 //!    tried id range lock, before the first delete;

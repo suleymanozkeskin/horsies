@@ -19,11 +19,32 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::core::history::purge::PurgePassReport;
 use crate::worker::recovery::pass_memory::PurgeTurnMemory;
+use crate::worker::recovery::ReaperPassReport;
 use crate::worker::worker::WorkerCoordinator;
 
-/// Runs one purge turn at once, and one more each time the purge interval of
-/// `coordinator` passed since the end of the turn before, until `stop` is
+/// When the purge loop runs its next turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextTurn {
+    /// The turn stopped at the bound of a range: more ended runs can wait there.
+    AtOnce,
+    AfterTheInterval,
+}
+
+/// The next turn after `report`. The bound of a turn keeps one range from holding
+/// back the others; it is no rate of the purge. So a class that ends more runs in
+/// one interval than one turn deletes does not grow without end. Pure.
+fn next_turn_of(report: &ReaperPassReport) -> NextTurn {
+    match report.purge.done().map(PurgePassReport::stopped_at_a_bound) {
+        Some(true) => NextTurn::AtOnce,
+        Some(false) | None => NextTurn::AfterTheInterval,
+    }
+}
+
+/// Runs one purge turn at once. The next turn follows at once when a range had
+/// more to delete than one turn takes ([`next_turn_of`]), else once the purge
+/// interval of `coordinator` passed since the end of the turn, until `stop` is
 /// cancelled. A failed turn is logged; the next turn goes on.
 ///
 /// The stop drops the running turn: the server cancels an index build (its
@@ -38,14 +59,64 @@ pub(crate) async fn purge_turns(coordinator: Arc<WorkerCoordinator>, stop: Cance
         crate::worker::from_manifest::loop_tasks::unit_runs(
             crate::worker::from_manifest::ServiceLoop::PurgeTurns,
         );
-        tokio::select! {
+        let report = tokio::select! {
             biased;
             () = stop.cancelled() => return,
-            _report = Box::pin(coordinator.run_purge_turn(&mut memory, &stop)) => {}
+            report = Box::pin(coordinator.run_purge_turn(&mut memory, &stop)) => report,
+        };
+        match next_turn_of(&report) {
+            NextTurn::AtOnce => {}
+            NextTurn::AfterTheInterval => tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(coordinator.purge_every()) => {}
+            },
         }
-        tokio::select! {
-            () = stop.cancelled() => return,
-            () = tokio::time::sleep(coordinator.purge_every()) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::history::purge::SealOutcome;
+    use crate::core::history::purge::{PurgeEnd, PurgedCounts, RangePurgeOutcome, RangePurged};
+    use crate::worker::recovery::step::StepOutcome;
+
+    fn turn_that_ended(end: PurgeEnd) -> ReaperPassReport {
+        let range = RangePurgeOutcome::Purged(RangePurged {
+            range_id: 7,
+            retention_class_id: 1,
+            seal: SealOutcome::AlreadyPurging,
+            indexes_built: 0,
+            batches_committed: 1,
+            counts: PurgedCounts::default(),
+            leaves_vacuumed: 0,
+            end,
+        });
+        ReaperPassReport {
+            purge: StepOutcome::Done(PurgePassReport {
+                ranges: vec![range],
+                failures: Vec::new(),
+            }),
+            ..ReaperPassReport::default()
+        }
+    }
+
+    #[test]
+    fn a_turn_that_stopped_at_the_bound_of_a_range_is_followed_at_once() {
+        assert_eq!(
+            next_turn_of(&turn_that_ended(PurgeEnd::BoundSpent)),
+            NextTurn::AtOnce
+        );
+    }
+
+    #[test]
+    fn a_turn_with_nothing_left_or_with_no_result_waits_for_the_interval() {
+        for report in [
+            turn_that_ended(PurgeEnd::CandidatesExhausted),
+            turn_that_ended(PurgeEnd::RangeLockHeldByAnotherSession),
+            ReaperPassReport::default(),
+        ] {
+            assert_eq!(next_turn_of(&report), NextTurn::AfterTheInterval);
         }
     }
 }
