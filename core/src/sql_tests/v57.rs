@@ -59,9 +59,9 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 271;
+const EXPECTED_TOTAL_CHECKS: usize = 273;
 const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 107;
-const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 164;
+const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 166;
 /// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned

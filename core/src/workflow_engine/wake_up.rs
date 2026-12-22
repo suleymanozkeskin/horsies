@@ -2954,6 +2954,18 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(res, WakeUpReleaseOutcome::Released);
+            // The wake-up after a database failure waits: its delay passes.
+            let moved = fx
+                .db
+                .client()
+                .execute(
+                    "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+                     WHERE workflow_run_id = $1 AND state = 1",
+                    &[&run_id],
+                )
+                .await
+                .unwrap();
+            assert_eq!(moved, 1);
         }
 
         let row = fx
