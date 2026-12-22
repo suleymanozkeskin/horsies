@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Final, Literal, NoReturn
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
 from horsies.core.compile import compile_app_code
+from horsies.core.settings import forget_app_locator
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
 from horsies.core.worker.child_loop import set_executor_and_task_factory
@@ -296,6 +297,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.stderr.write('horsies child: bad arguments: no app locator (--app or HORSIES_APP_LOCATOR)\n')
         sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
+    forget_app_locator()
     try:
         app_obj = load_app_object(app_locator)
     except BaseException as exc:

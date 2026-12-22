@@ -37,7 +37,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 horsies worker app:app
 ```
 
-The command sets the variable `HORSIES_APP_LOCATOR` to the locator. The child processes of the worker read it and import the same app. Then it runs `app.serve()`:
+The command sets the variable `HORSIES_APP_LOCATOR` to the locator. The child processes of the worker read it and import the same app. Each child then removes it from its environment, so a program that a task starts does not inherit it. Then it runs `app.serve()`:
 
 1. The worker installs the schema if the database has none, and registers the definitions and the schedules.
 2. It starts its child processes and the scheduler, if the app has one.
