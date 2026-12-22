@@ -945,7 +945,7 @@ fn each_boundary_cause_of_a_refused_send_answers_its_own_code() {
         }),
         RefusalKind::InvalidCall {
             code: InvalidCallCode::QueueNameInvalid,
-            field: CallField::Task
+            field: CallField::Queue
         }
     );
     assert_eq!(

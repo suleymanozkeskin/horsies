@@ -128,7 +128,7 @@ pub struct TaskItem {
 wire_request!(TaskItem {
     input: UserJson => CallField::Input,
     priority: Option<TaskPriority> => CallField::Priority,
-    queue: Option<QueueOption> => CallField::Task,
+    queue: Option<QueueOption> => CallField::Queue,
     retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: Option<TaskDeadlineWire> => CallField::Deadline,
