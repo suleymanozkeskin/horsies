@@ -993,7 +993,7 @@ async fn boot_serving(
         ids.worker_id,
         beats,
         stop,
-        notices_pipeline.route(),
+        notices_pipeline.route(Arc::clone(context.pools) as _),
     )
     .await
     {

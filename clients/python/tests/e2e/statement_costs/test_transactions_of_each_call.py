@@ -135,7 +135,11 @@ OPERATIONS: Final = frozenset(case.operation for case in CASES) | {'idle'}
 def reports(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
     """One live worker measures every operation once; the cases read its reports."""
     folder = tmp_path_factory.mktemp('statement-costs') / 'reports'
-    asyncio.run(main(folder, 0, set(OPERATIONS), SHORT))
+    try:
+        asyncio.run(main(folder, 0, set(OPERATIONS), SHORT))
+    except AssertionError as failed:
+        # No AssertionError: a marked case must not take a failed measurement for its known gap.
+        raise RuntimeError(f'the measurement did not end: {failed}') from failed
     yield folder
 
 

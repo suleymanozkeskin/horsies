@@ -52,13 +52,14 @@
     clippy::unused_result_ok
 )]
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use super::link::FrameWriter;
@@ -73,6 +74,7 @@ use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
 use crate::caught_future::{caught, Panicked};
 use crate::client::{AttemptAppFacts, FaultSeam};
+use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::host::DurableBody;
@@ -150,6 +152,9 @@ pub(super) struct ChildWakeUpCore {
     /// parent has not got yet; none when the parent does not forward
     /// notices.
     notice_tap: NoticeTap,
+    /// Rung by each commit of the pool of the wake-ups and of the pool of the
+    /// database steps.
+    committed: Arc<Notify>,
 }
 
 /// Whether the pool of a child taps the feed events that it commits.
@@ -172,6 +177,12 @@ impl ChildWakeUpCore {
     #[cfg(test)]
     pub(super) fn step_pool(&self) -> &StepPool {
         &self.step_pool
+    }
+
+    /// Resolves after the next commit of a pool of the child.
+    #[cfg(test)]
+    pub(super) async fn next_commit(&self) {
+        self.committed.notified().await;
     }
 
     /// The `notice_events` frames of the feed events that the pool committed
@@ -254,6 +265,12 @@ pub(super) fn open_wake_up_database(
             NoticeTap::Tapped(tap)
         }
     };
+    let committed = Arc::new(Notify::new());
+    ring_at_commits_of_new_pool(&pool, &committed);
+    match &step_pool {
+        StepPool::SameAsWakeUp => {}
+        StepPool::Separate { pool } => ring_at_commits_of_new_pool(pool, &committed),
+    }
     Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
         _handle: handle,
         pools,
@@ -266,6 +283,7 @@ pub(super) fn open_wake_up_database(
         ),
         app_facts,
         notice_tap,
+        committed,
     })))
 }
 
@@ -280,6 +298,31 @@ fn tap_new_pool(pool: &CorePool, tap: &Arc<FeedTap>) {
         TapFeedOutcome::AlreadyTapped => {
             unreachable!("a pool of a child is made here and tapped once")
         }
+    }
+}
+
+/// Rings `committed` at each commit of `pool`.
+///
+/// # Panics
+///
+/// When `pool` has a bell: it was built for this child just before.
+fn ring_at_commits_of_new_pool(pool: &CorePool, committed: &Arc<Notify>) {
+    match pool.ring_at_commits(Arc::clone(committed)) {
+        Ok(()) => {}
+        Err(_refused_bell) => unreachable!("a pool of a child is made here and gets its bell once"),
+    }
+}
+
+/// Tells the parent of the commits of the wake-ups of `core` while a wake-up
+/// runs: one `feed_written` frame for all commits since the last one, at most
+/// one for each shortest time between two looks of the sequencer. The frame
+/// that reports the end of the wake-up tells of the commits after the last
+/// one.
+pub(super) async fn tell_commits(core: &ChildWakeUpCore, writer: &FrameWriter) -> Infallible {
+    loop {
+        core.committed.notified().await;
+        writer.send(ChildFrame::FeedWritten).await;
+        tokio::time::sleep(Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS)).await;
     }
 }
 
@@ -339,9 +382,12 @@ pub(super) async fn serve_isolated_wake_up(
         &mut control,
     );
     tokio::pin!(turn);
+    let telling = tell_commits(&core, &context.writer);
+    tokio::pin!(telling);
     let (end, next) = loop {
         tokio::select! {
             end = &mut turn => break (end, WakeUpServed::ReadOn),
+            never = &mut telling => match never {},
             parent = frames.recv() => match route_frame(parent, key, &signals) {
                 FrameRoute::Routed => {}
                 FrameRoute::Held(held) => {
