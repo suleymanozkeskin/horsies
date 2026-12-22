@@ -25,6 +25,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use horsies_core::client::SqlStateOf;
 use horsies_core::db::{
     open_connection, parse_connection_url, AbortedBy, ChannelName, CheckoutClass, CheckoutFailure,
     ConnectFailure, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool,
@@ -35,7 +36,6 @@ use horsies_core::db::{
     UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
     WORKER_RESERVED_CONNECTIONS,
 };
-use horsies_core::SqlStateOf;
 
 /// The time a test gives one unit of work on a healthy test database.
 const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
