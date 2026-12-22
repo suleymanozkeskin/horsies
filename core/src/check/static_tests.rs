@@ -1319,21 +1319,46 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
     }
 }
 
-/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
-/// expression have a stored form of 282 bytes, above the bound of the column.
-#[test]
-fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+/// The problems of definitions with one schedule of the pattern `text`.
+fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
     f.defs.code_schedules = vec![schedule("s", Vec::new())];
-    f.declared_edits.push(Box::new(|declared| {
+    f.declared_edits.push(Box::new(move |declared| {
         for schedule in &mut declared.code_schedules {
-            schedule.pattern_text = "0 9 1,15 * 1-5".to_owned();
+            schedule.pattern_text = text.clone();
         }
     }));
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
-    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
+    f.problems()
+}
+
+/// The registration stores the JSON form of a pattern: 282 bytes for the 14
+/// bytes of this expression. The bound of the expression is not the bound of its
+/// stored form.
+#[test]
+fn a_cron_expression_whose_stored_form_is_longer_than_the_bound_of_an_expression_passes() {
+    assert_eq!(
+        problems_of_a_pattern("0 9 1,15 * 1-5".to_owned()),
+        Vec::new()
+    );
+}
+
+/// The declared JSON text leaves out the step of each range, and the stored form
+/// names it: a text below the bound has a stored form above it.
+#[test]
+fn a_pattern_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+    let ranges = [r#"{"kind":"range","start":1,"end":5}"#; 200].join(",");
+    let every = r#"[{"kind":"every"}]"#;
+    let text = format!(
+        r#"{{"kind":"cron","minute":[{ranges}],"hour":{every},"month":{every},"day":{{"kind":"every_day"}}}}"#
+    );
+    assert!(text.len() < crate::worker::scheduler::calculator::STORED_PATTERN_MAX_BYTES);
+    assert_eq!(
+        problems_of_a_pattern(text),
+        vec![CheckProblemCode::ValueOutOfBound]
+    );
 }
 
 #[test]

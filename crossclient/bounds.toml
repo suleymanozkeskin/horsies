@@ -782,6 +782,18 @@ uses = [
 ]
 
 [[bound]]
+name = "STORED_PATTERN_MAX_BYTES"
+value = 8192
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
+reason_source = "core/baseline/0001_schema.sql (`horsies_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
+uses = [
+  { language = "core", file = "core/src/worker/scheduler/calculator.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
+]
+
+[[bound]]
 name = "MAX_WORKFLOW_VERSION"
 value = 32767
 unit = "version"

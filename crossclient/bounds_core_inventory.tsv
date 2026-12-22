@@ -87,8 +87,8 @@ core/src/broker/schedules/fire_list.rs	61	CURSOR_ENTRY_WORKFLOW_RUN	u8	2	no
 core/src/broker/task_waits.rs	43	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	46	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
 core/src/broker/terminalization.rs	235	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
-core/src/broker/workflow_reads.rs	81	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
-core/src/broker/workflow_reads.rs	82	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
+core/src/broker/workflow_reads.rs	83	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
+core/src/broker/workflow_reads.rs	84	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_waits/change.rs	59	CHANGE_TOKEN_BYTES	usize	25	no
 core/src/broker/workflow_waits/change.rs	61	KIND_STATE	u8	1	no
 core/src/broker/workflow_waits/change.rs	62	KIND_PUBLISHED	u8	2	no
@@ -529,6 +529,7 @@ core/src/operations/wire/families/feed_ops/ops.rs	239	REPLAY_RUNS_WIRE_MINIMUM	i
 core/src/operations/wire/families/feed_ops/ops.rs	242	REPLAY_RUNS_WIRE_MAXIMUM	i64	REPLAY_RUNS_MAXIMUM as i64	no
 core/src/operations/wire/families/feed_ops/runs.rs	54	RETENTION_CLASS_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/feed_ops/runs.rs	57	PAGE_SIZE_MAXIMUM	i64	PAGE_MAXIMUM as i64	no
+core/src/operations/wire/families/reads/arguments.rs	403	FIRST_STEP_NUMBER	i32	1	no
 core/src/operations/wire/families/reads/task_records.rs	73	OPERATION_KEY_BYTES	usize	36	no
 core/src/operations/wire/families/reads/task_records.rs	76	TRACE_ID_TEXT_BYTES	usize	32	no
 core/src/operations/wire/families/sends/answers.rs	44	INT4_LOWEST	i64	i32::MIN as i64	no
@@ -573,10 +574,10 @@ core/src/telemetry/otlp.rs	63	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(
 core/src/telemetry/otlp.rs	67	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	109	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/telemetry/registry.rs	112	MAX_LABELS_PER_METRIC	usize	5	no
-core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
-core/src/telemetry/trace_carrier.rs	24	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
-core/src/telemetry/trace_carrier.rs	27	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
-core/src/telemetry/trace_carrier.rs	35	TRACE_ID_BYTES	usize	16	no
+core/src/telemetry/trace_carrier.rs	22	MAX_TRACE_CARRIER_KEYS	usize	8	no
+core/src/telemetry/trace_carrier.rs	25	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
+core/src/telemetry/trace_carrier.rs	28	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
+core/src/telemetry/trace_carrier.rs	36	TRACE_ID_BYTES	usize	16	no
 core/src/test_runtime/clock.rs	59	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
 core/src/test_runtime/engine.rs	57	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/engine.rs	63	CLAIM_LIMIT	usize	16	no
@@ -801,12 +802,13 @@ core/src/worker/retry.rs	33	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
 core/src/worker/retry.rs	35	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
 core/src/worker/retry.rs	58	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
 core/src/worker/runner_beats/suspend.rs	23	NANOSECONDS_PER_SECOND	u32	1_000_000_000	no
-core/src/worker/scheduler/calculator.rs	23	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
-core/src/worker/scheduler/calculator.rs	477	MAX_CRON_SCAN_DAYS	i64	146097	no
-core/src/worker/scheduler/calculator.rs	482	HOURLY_SCAN_HOURS	i64	48	no
-core/src/worker/scheduler/calculator.rs	483	DAILY_SCAN_DAYS	i64	8	no
-core/src/worker/scheduler/calculator.rs	484	WEEKLY_SCAN_DAYS	i64	15	no
-core/src/worker/scheduler/calculator.rs	485	MONTHLY_SCAN_MONTHS	u32	24	no
+core/src/worker/scheduler/calculator.rs	30	STORED_PATTERN_MAX_BYTES	usize	8_192	yes
+core/src/worker/scheduler/calculator.rs	33	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
+core/src/worker/scheduler/calculator.rs	496	MAX_CRON_SCAN_DAYS	i64	146097	no
+core/src/worker/scheduler/calculator.rs	501	HOURLY_SCAN_HOURS	i64	48	no
+core/src/worker/scheduler/calculator.rs	502	DAILY_SCAN_DAYS	i64	8	no
+core/src/worker/scheduler/calculator.rs	503	WEEKLY_SCAN_DAYS	i64	15	no
+core/src/worker/scheduler/calculator.rs	504	MONTHLY_SCAN_MONTHS	u32	24	no
 core/src/worker/scheduler/service.rs	40	MIN_CHECK_INTERVAL_SECONDS	u32	1	no
 core/src/worker/scheduler/service.rs	43	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
 core/src/worker/scheduler/service.rs	46	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
@@ -823,7 +825,6 @@ core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	69	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1196	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	61	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	94	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
@@ -879,7 +880,7 @@ core/src/workflow_engine/start_statement/resolve.rs	353	FOREVER_KIND	i16	2	no
 core/src/workflow_engine/stored_input.rs	37	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	23	CHILD_REFUSED_EXIT_CODE	i32	2	no
-clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
+clients/rust/horsies/src/client.rs	195	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	48	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
 clients/rust/horsies/src/compile.rs	53	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	1164	SITE_LINE	u32	0	no

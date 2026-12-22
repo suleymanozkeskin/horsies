@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::test_support::{invalid_call_of, shape_refused_path, REASON};
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::test_support::sql;
+use crate::worker::scheduler::calculator::parse_schedule_pattern;
 
 /// The input of the schedules of the tests, in its value slot.
 const INPUT: &[u8] = br#"{"k":"v"}"#;
@@ -65,6 +66,36 @@ async fn a_schedule_created_on_the_wire_keeps_the_retention_class_of_its_days_an
     assert_eq!(stored, fixture.fx.period_14d_class);
 }
 
+/// The database stores the JSON form of a pattern, which is longer than its
+/// expression: 282 and 344 bytes for these two.
+#[tokio::test]
+async fn a_schedule_of_an_ordinary_cron_expression_is_stored_with_its_whole_pattern() {
+    let fixture = WireFixture::new().await;
+    for (name, expression) in [
+        ("wire.cron_days", "0 9 1,15 * 1-5"),
+        ("wire.cron_months", "0 7 * 1-6,9-12 1-5"),
+    ] {
+        let mut args = definition(name);
+        args["pattern"] = json!(expression);
+        let (created, _) = answered(fixture.call("create_schedule", args, INPUT).await);
+        assert_eq!(created["effect"], "APPLIED", "{expression}");
+        let stored: String = sql::query_scalar(
+            "SELECT d.pattern FROM horsies.horsies_schedule_definitions d \
+             JOIN horsies.horsies_schedule_names n USING (schedule_name_id) WHERE n.name = $1",
+        )
+        .bind(name)
+        .fetch_one(&fixture.fx.pool)
+        .await
+        .expect("the definition is stored");
+        assert!(stored.len() > expression.len());
+        assert_eq!(
+            parse_schedule_pattern(&stored),
+            parse_schedule_pattern(expression),
+            "{stored}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_retention_that_no_class_registers_is_refused_with_its_deploy_code_on_the_schedule() {
     let fixture = WireFixture::new().await;
@@ -93,6 +124,11 @@ async fn a_pattern_a_time_zone_and_a_retention_outside_their_bounds_are_refused_
             "pattern",
             json!({"kind": "hourly", "minute": 60}),
             "TEXT_FORM_MALFORMED",
+        ),
+        (
+            "pattern",
+            json!(format!("0 0 * * *{}", " ".repeat(247))),
+            "TEXT_SIZE_OUT_OF_RANGE",
         ),
         ("timezone", json!("Mars/Olympus"), "TIME_ZONE_MISSING"),
         (

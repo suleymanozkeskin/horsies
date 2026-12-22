@@ -58,8 +58,8 @@ use crate::refusal::{
     CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId, SubjectTarget,
 };
 use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
-    SCHEDULE_TIMEZONE_MAX_BYTES,
+    canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
+    STORED_PATTERN_MAX_BYTES,
 };
 use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
@@ -252,15 +252,15 @@ impl WriteWire for RetentionArgs {
 
 /// The pattern of a schedule: its JSON document (`{"kind": "interval",
 /// "every": "PT30S"}`), or a JSON text of the five-field crontab form
-/// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
-/// the stored text is.
+/// (`"0 * * * *"`, v9 `SchedulePattern.cron`). An expression has its own bound,
+/// and the stored form of both is checked and bounded.
 #[derive(Clone)]
 pub struct PatternDocument(pub SchedulePattern);
 
 impl WireShape for PatternDocument {
     const SHAPE: WireType = WireType::Document {
         name: "SchedulePattern",
-        max_bytes: SCHEDULE_PATTERN_MAX_BYTES,
+        max_bytes: STORED_PATTERN_MAX_BYTES,
     };
 }
 
