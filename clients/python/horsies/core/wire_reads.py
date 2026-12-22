@@ -107,7 +107,6 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelCause,
-    CheckProblemCode,
     ChildStepReleased,
     DeployCode,
     DeployError,
@@ -224,6 +223,7 @@ from horsies._runs import (
     WorkflowRunState,
 )
 from horsies.core.zone_key import zone_key_of
+from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.codec import (
     decode_bytes,
     cancelled_end,
@@ -232,7 +232,6 @@ from horsies.core.codec import (
     decode_error_outcome,
     encode_value,
     end_join_not_met_end,
-    make_encoded_value,
     system_failure_end,
 )
 from horsies.core.codec_failures import DecodeFailure
@@ -241,6 +240,7 @@ from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
 from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
+from horsies.core.wire_sends import _encoded
 
 from horsies._outcome_support import is_instance_of_class_without_marking
 
@@ -257,6 +257,9 @@ if TYPE_CHECKING:
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
+_STEP_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.STEP, target=None)
+"""The subject of each end that `app.step` reads."""
+
 
 def _limit_place_from_wire(raw: str) -> LimitPlace:
     return LimitPlace(raw)
@@ -264,6 +267,16 @@ def _limit_place_from_wire(raw: str) -> LimitPlace:
 
 def _expected_name(name: str | None) -> str | None:
     return name if name else None
+
+
+def form_of_ref(run: AnyWorkflowRunRef) -> Literal['GRAPH', 'DURABLE_FUNCTION']:
+    """The form that a workflow run ref names. The core refuses a read or a wait of a run of the other form
+    (`RunOfAnotherDefinition`), also for a ref made from an id alone."""
+    match run:
+        case GraphRunRef():
+            return 'GRAPH'
+        case DurableRunRef():
+            return 'DURABLE_FUNCTION'
 
 
 def _decoded_or_unreadable(decoded: Ok[object] | Err[DecodeFailure], call: CallName) -> Ok[object] | NotRead[DeployError[DeployCode]]:
@@ -485,7 +498,7 @@ def build_state_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tupl
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_state(wo.ReadTaskStateReq(run=run.id._uuid, expected=_expected_name(run._task_name)))
     return wo.encode_read_workflow_state(
-        wo.ReadWorkflowStateReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
+        wo.ReadWorkflowStateReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run))
     )
 
 
@@ -504,7 +517,7 @@ def build_input_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tupl
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_input(wo.ReadTaskInputReq(run=run.id._uuid, expected=_expected_name(run._task_name)))
     return wo.encode_read_workflow_input(
-        wo.ReadWorkflowInputReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
+        wo.ReadWorkflowInputReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run))
     )
 
 
@@ -535,7 +548,7 @@ def build_published_call(
             wo.ReadTaskPublishedReq(run=run.id._uuid, expected=_expected_name(run._task_name), value=published.name)
         )
     return wo.encode_read_workflow_published(
-        wo.ReadWorkflowPublishedReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), value=published.name)
+        wo.ReadWorkflowPublishedReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run), value=published.name)
     )
 
 
@@ -611,6 +624,9 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Attempt
                 )
             case wo.ReadAttemptsAnsAttemptsItemStatusSuperseded() | wo.ReadAttemptsAnsAttemptsItemStatusFinal():
                 end_obj = _decode_attempt_end(item, _attempt_time(item.ended_at, 'end time'))
+                if isinstance(end_obj, NotRead):
+                    # SAFETY: the failure is `RUN_VALUE_UNREADABLE`, a deploy code of `ReadStateDeploy`.
+                    return cast('AttemptsReadOutcome', end_obj)
                 out.append(
                     AttemptEnded(
                         number=item.attempt,
@@ -629,7 +645,8 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Attempt
 
 def _decode_attempt_end(
     item: wo.ReadAttemptsAnsAttemptsItem, ended_at: datetime
-) -> AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled:
+) -> AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | NotRead[DeployError[DeployCode]]:
+    """How an ended attempt ended, or `NotRead` when the data of its error is no text."""
     cause = item.cause
     match cause:
         case wo.ReadAttemptsAnsAttemptsItemCauseNoCause():
@@ -639,14 +656,20 @@ def _decode_attempt_end(
                 case wo.ReadAttemptsAnsAttemptsItemErrorDataErased():
                     data: EncodedValue | ErrorDataErased | None = ErrorDataErased()
                 case wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded(value=value):
-                    data = make_encoded_value(value, 'wire.attempts')
+                    stored = _decoded_or_unreadable(decode_bytes(value, EncodedValue), CallName.ATTEMPTS)
+                    if isinstance(stored, NotRead):
+                        return stored
+                    # SAFETY: `decode_bytes` with the target `EncodedValue` gives a value of that type.
+                    data = cast('EncodedValue', stored.value)
                 case None:
                     data = None
             return AttemptFailed(error=EncodedError(code=error.code, data=data), ended_at=ended_at)
         case wo.ReadAttemptsAnsAttemptsItemCauseCancel(cause=cancel_cause):
             return AttemptCancelled(cause=CancelCause(cancel_cause), ended_at=ended_at)
         case wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest():
-            return AttemptCancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended_at)
+            raise HorsiesDefect(
+                'wire.attempts', 'the attempts read gives a stopped attempt its cancel cause, never as a stop request'
+            )
         case wo.ReadAttemptsAnsAttemptsItemCauseBuiltIn(code=code_text):
             return AttemptEndedByHorsies(
                 code=BuiltInCode(code_text), ended_by=_attempt_ended_by(item.ended_by), ended_at=ended_at
@@ -845,6 +868,7 @@ def build_step_call(
     req = wo.ReadStepReq(
         run=run.id._uuid,
         expected=_expected_name(run._workflow_name),
+        form=form_of_ref(run),
         step=step_arg,
         definition=wo.ReadStepReqDefinition(kind=kind, name=definition.name),
     )
@@ -896,7 +920,7 @@ def _decode_step_outcome_wire(
                 return _value_erased(CallName.STEP)
             data_bytes = data.value if isinstance(data, wo.ReadStepAnsOutcomeFailedDataDecoded) else None
             return _outcome_or_unreadable(
-                decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at()), CallName.STEP
+                decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at(), reason_subject=_STEP_SUBJECT), CallName.STEP
             )
         case wo.ReadStepAnsOutcomeSignalConsumed(payload=p):
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadErased):
@@ -908,29 +932,29 @@ def _decode_step_outcome_wire(
             if isinstance(c, wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn):
                 deadline = deadline_cause_from_code(c.code)
                 if deadline is not None:
-                    return deadline_passed_end(deadline, ended_at())
+                    return deadline_passed_end(deadline, ended_at(), subject=_STEP_SUBJECT)
                 sf_code: BuiltInCode | WorkflowFailureCause = BuiltInCode(c.code)
             else:
                 sf_code = WorkflowFailureCause(c.cause)
-            return system_failure_end(sf_code, msg, ended_at())
+            return system_failure_end(sf_code, msg, ended_at(), subject=_STEP_SUBJECT)
         case wo.ReadStepAnsOutcomeCancelled(cause=c):
-            return cancelled_end(CancelCause(c), ended_at())
+            return cancelled_end(CancelCause(c), ended_at(), subject=_STEP_SUBJECT)
         case wo.ReadStepAnsOutcomeDeadlinePassed(cause=c):
-            return deadline_passed_end(DeadlineCause(c), ended_at())
+            return deadline_passed_end(DeadlineCause(c), ended_at(), subject=_STEP_SUBJECT)
         case wo.ReadStepAnsOutcomeEndJoinNotMet(not_completed=nc, total=tot):
-            return end_join_not_met_end(nc, tot, ended_at())
+            return end_join_not_met_end(nc, tot, ended_at(), subject=_STEP_SUBJECT)
         case wo.ReadStepAnsOutcomeEndJoinNotMetErased():
             return _value_erased(CallName.STEP)
         case wo.ReadStepAnsOutcomeNodeSkipped(node=n):
             return NotCompleted(
-                NodeSkipped(node=n, subject=ReasonSubject(call=CallName.STEP, target=None), detail='the node was skipped')
+                NodeSkipped(node=n, subject=_STEP_SUBJECT, detail='the node was skipped')
             )
         case wo.ReadStepAnsOutcomeChildStepReleased(child=cid, released_at=at):
             return NotCompleted(
                 ChildStepReleased(
                     child=WorkflowRunId._from_uuid(cid),
                     released_at=at,
-                    subject=ReasonSubject(call=CallName.STEP, target=None),
+                    subject=_STEP_SUBJECT,
                     detail='the parent run ended and released the child run of this step',
                 )
             )
@@ -941,13 +965,13 @@ def _decode_step_outcome_wire(
 def build_end_hooks_call(run: AnyWorkflowRunRef, step: str | int | None) -> tuple[bytes, bytes]:
     if step is None:
         return wo.encode_read_run_end_hooks(
-            wo.ReadRunEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name))
+            wo.ReadRunEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run))
         )
     step_arg: wo.ReadStepEndHooksReqStep = (
         wo.ReadStepEndHooksReqStepNode(node=step) if isinstance(step, str) else wo.ReadStepEndHooksReqStepNumber(number=step)
     )
     return wo.encode_read_step_end_hooks(
-        wo.ReadStepEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), step=step_arg)
+        wo.ReadStepEndHooksReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run), step=step_arg)
     )
 
 
@@ -984,7 +1008,7 @@ def build_wait_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, max_wait
             wo.WaitTaskRunReq(run=run.id._uuid, expected=_expected_name(run._task_name), max_wait=max_wait)
         )
     return wo.encode_wait_workflow_run(
-        wo.WaitWorkflowRunReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), max_wait=max_wait)
+        wo.WaitWorkflowRunReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run), max_wait=max_wait)
     )
 
 
@@ -1114,12 +1138,13 @@ def build_wait_change_call(
 ) -> tuple[bytes, bytes]:
     if after is None:
         return wo.encode_wait_change(
-            wo.WaitChangeReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), max_wait=max_wait)
+            wo.WaitChangeReq(run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run), max_wait=max_wait)
         )
     return wo.encode_wait_change_after(
         wo.WaitChangeAfterReq(
             run=run.id._uuid,
             expected=_expected_name(run._workflow_name),
+            form=form_of_ref(run),
             after=after.to_text(),
             max_wait=max_wait,
         )
@@ -1167,13 +1192,14 @@ def build_wait_published_call(
     if after is None:
         return wo.encode_wait_workflow_published(
             wo.WaitWorkflowPublishedReq(
-                run=run.id._uuid, expected=_expected_name(run._workflow_name), value=published.name, max_wait=max_wait
+                run=run.id._uuid, expected=_expected_name(run._workflow_name), form=form_of_ref(run), value=published.name, max_wait=max_wait
             )
         )
     return wo.encode_wait_workflow_published_after(
         wo.WaitWorkflowPublishedAfterReq(
             run=run.id._uuid,
             expected=_expected_name(run._workflow_name),
+            form=form_of_ref(run),
             value=published.name,
             after=after.to_text(),
             max_wait=max_wait,
@@ -1341,7 +1367,7 @@ def decode_move_to_version_reply(answered: bool, meta: bytes, values: bytes) -> 
 # --- Schedules / Queues / Limits / Feed / Ops
 
 
-# SAFETY: `input_val` is the user value that the schedule stores as its input: `encode_value` checks it and a value that cannot cross the wire gives `InvalidCall(INPUT_REFUSED)`.
+# SAFETY: `input_val` is the user value that the schedule stores as its input: `_encoded` checks it, and a value that cannot cross the wire or does not read back as the input type of the target gives `InvalidCall(INPUT_REFUSED)`.
 def build_schedule_create_or_change_call(
     *,
     is_change: bool,
@@ -1367,15 +1393,9 @@ def build_schedule_create_or_change_call(
             subject=ReasonSubject(call=call, target=None),
             detail=f'the time zone {timezone_val!r} has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")',
         )
-    encoded_input = encode_value(input_val)
-    if isinstance(encoded_input, Err):
-        return InvalidCall(
-            code=InvalidCallCode.INPUT_REFUSED,
-            field='input',
-            subject=ReasonSubject(call=call, target=None),
-            detail=encoded_input.error.message,
-        )
-    plain_input = encoded_input.value
+    plain_input = _encoded(input_val, call, 'input', declared=target._input_type)
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
     ret = retention if retention is not None else explicit_retention(target._retention)
     if not is_change:
         t_wire: wo.CreateScheduleReqTarget = (
@@ -1595,7 +1615,9 @@ def build_list_limit_runs_call(
 
 
 # SAFETY: `item` is a run summary of one of several answers, one generated class in each answer (`wire_ops`); the function reads only attributes that all of them declare.
-def _decode_run_summary(item: Any, forms: Mapping[str, RunForm]) -> RunSummary:
+def _decode_run_summary(item: Any) -> RunSummary:
+    """One run of a list. The core gives the form of the run, so the list also shows a run whose workflow the app does
+    not define."""
     match item.run.kind:
         case 'task':
             return TaskRunSummary(
@@ -1606,17 +1628,14 @@ def _decode_run_summary(item: Any, forms: Mapping[str, RunForm]) -> RunSummary:
                 sent_at=item.sent_at,
             )
         case 'workflow':
-            found = forms.get(item.name)
-            if found is None or found is RunForm.TASK:
-                raise HorsiesDefect(
-                    'wire.run_summary',
-                    f'core fact missing: a run of workflow {item.name!r} has no form in the list, and the app does not define it',
-                )
+            form = RunForm(item.form)
+            if form is RunForm.TASK:
+                raise HorsiesDefect('wire.run_summary', 'core fact broken: the form of a listed workflow run is TASK')
             if item.workflow_version is None:
                 raise HorsiesDefect('wire.run_summary', 'core fact missing: a workflow run of a list has no version')
             return WorkflowRunSummary(
                 run=WorkflowRunId._from_uuid(item.run.id),
-                form=RunForm.GRAPH if found is RunForm.GRAPH else RunForm.DURABLE_FUNCTION,
+                form=form,
                 name=item.name,
                 workflow_version=item.workflow_version,
                 state=workflow_status_of(
@@ -1670,12 +1689,12 @@ def _parse_feed_pos_trusted(text: str) -> FeedPosition:
     raise HorsiesDefect('wire.feed_position', f'core returned unparseable feed position {text!r}')
 
 
-def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes, forms: Mapping[str, RunForm]) -> LimitRunsOutcome:
+def decode_list_limit_runs_reply(answered: bool, meta: bytes, values: bytes) -> LimitRunsOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('LimitRunsOutcome', not_read(decode_refusal(meta), CallName.LIMIT_RUNS, lambda r: r))
     ans = wo.decode_list_limit_runs_answer(meta, values)
-    items = tuple(_decode_run_summary(r.summary, forms) for r in ans.runs)
+    items = tuple(_decode_run_summary(r.summary) for r in ans.runs)
     nxt = None if ans.next is None else PageCursor._from_raw(ans.next)
     return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), False))
 
@@ -1746,12 +1765,12 @@ def build_list_runs_call(run_filter: RunFilter, *, page_size: int, after: PageCu
     return wo.encode_list_runs(req)
 
 
-def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes, forms: Mapping[str, RunForm]) -> ListRunsOutcome:
+def decode_list_runs_reply(answered: bool, meta: bytes, values: bytes) -> ListRunsOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('ListRunsOutcome', not_read(decode_refusal(meta), CallName.LIST_RUNS, lambda r: r))
     ans = wo.decode_list_runs_answer(meta, values)
-    items = tuple(_decode_run_summary(it, forms) for it in ans.items)
+    items = tuple(_decode_run_summary(it) for it in ans.items)
     nxt = None if ans.next_page is None else PageCursor._from_raw(ans.next_page)
     scan_limit_reached = ans.scan == 'SCAN_LIMIT_REACHED'
     return Found(RunPage(items, nxt, _parse_feed_pos_trusted(ans.position), scan_limit_reached))
@@ -1908,7 +1927,7 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
 
     probs = tuple(
         ConfigProblem(
-            code=CheckProblemCode(p.code),
+            code=check_problem_code_of(p.code),
             severity=p.severity,
             subject=CheckSubject(text=p.subject),
             detail=p.detail,
@@ -1917,7 +1936,7 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
         for p in ans.problems
     )
     if not probs:
-        return LiveCheckPassed(installation=ans.installation)
+        raise HorsiesDefect('ops.check_live', 'the core answered problems and listed none')
     return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]), installation=ans.installation)
 
 
@@ -1984,7 +2003,7 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Repl
 
 def build_workflow_run_of_id_call(run: WorkflowRunId) -> tuple[bytes, bytes]:
     """`app.workflow_run(id)`: reads the state of the run with no expected name, to find its form."""
-    return wo.encode_read_workflow_state(wo.ReadWorkflowStateReq(run=run._uuid, expected=None))
+    return wo.encode_read_workflow_state(wo.ReadWorkflowStateReq(run=run._uuid, expected=None, form='ANY'))
 
 
 def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunOfIdOutcome:
