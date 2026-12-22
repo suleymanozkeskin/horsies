@@ -160,15 +160,18 @@ async fn scenario(mode: Mode) {
         process_is_stopped(scenario.workers.pid(w1)),
         "W1 was not frozen at the recovery"
     );
-    let expected_keys: BTreeSet<String> = keys().into_iter().collect();
-    let first_keys: BTreeSet<String> = starts_both[..ITEMS.len()]
+    let mut expected_keys = keys();
+    expected_keys.sort();
+    let mut first_keys: Vec<String> = starts_both[..ITEMS.len()]
         .iter()
         .map(|start| start.key.clone())
         .collect();
-    let second_keys: BTreeSet<String> = starts_both[ITEMS.len()..]
+    first_keys.sort();
+    let mut second_keys: Vec<String> = starts_both[ITEMS.len()..]
         .iter()
         .map(|start| start.key.clone())
         .collect();
+    second_keys.sort();
     // guarantee: C20
     assert_eq!(first_keys, expected_keys, "{starts_both:?}");
     // guarantee: E1
@@ -375,3 +378,78 @@ scenario_per_mode!(
     scenario,
     [Isolated => flt_04_isolated, SharedAsync => flt_04_shared_async]
 );
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_04_health_reads_the_frozen_worker_declared_dead() {
+    let mut scenario = Scenario::start(WORKER, "flt04health")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let mode = Mode::SharedAsync;
+    let selection = Selection::standard(Program::BatchImport, mode);
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let w2 = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    scenario
+        .workers
+        .get(w1)
+        .signal_tree(Signal::Stop)
+        .expect("the freeze of W1");
+    let read = async || match app.ops().health().await {
+        Ok(report) => {
+            let found = report.workers.iter().find_map(|entry| match entry {
+                WorkerEntry::Reported(facts) if facts.id == w1_id => Some(facts.state),
+                WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+            });
+            match found {
+                None => Some(("absent", None)),
+                Some(WorkerStateCode::Live) => None,
+                Some(state) => Some(("state", Some(state))),
+            }
+        }
+        Err(_) => None,
+    };
+    let seen = wait_until(
+        read,
+        RECOVERY_BOUND,
+        "the health read of frozen W1 after its declaration",
+    )
+    .await;
+    if scenario.workers.get(w1).alive().expect("poll W1") {
+        scenario
+            .workers
+            .get(w1)
+            .signal_tree(Signal::Continue)
+            .expect("the continuation of W1");
+    }
+    let _exit = wait_process_exit(&mut scenario, w1, WORKER_STOP_BOUND).await;
+    assert_eq!(
+        seen,
+        ("state", Some(WorkerStateCode::DeclaredDead)),
+        "ops.health read {seen:?} of frozen W1 after its declaration, expected DECLARED_DEAD"
+    );
+    let w2_exit = scenario
+        .workers
+        .get(w2)
+        .terminate()
+        .expect("the exit status of W2");
+    match w2_exit {
+        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "W2 exit code {code}"),
+        other => panic!("W2 exit {other:?}"),
+    }
+    let leaked = scenario
+        .workers
+        .get(w2)
+        .leaked_children()
+        .expect("the leaked children of W2");
+    assert!(leaked.is_empty(), "W2 left child processes: {leaked:?}");
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

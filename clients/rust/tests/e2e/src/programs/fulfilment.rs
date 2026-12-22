@@ -401,6 +401,11 @@ macro_rules! async_plan {
                             damaged_item: None,
                         },
                     )
+                    .check_input(PackIn {
+                        order_id: "check".to_owned(),
+                        items: vec!["a".to_owned(), "b".to_owned()],
+                        damaged_item: Some("b".to_owned()),
+                    })
                 }
 
                 fn build(g: &mut GraphBuilder, input: PackIn) -> GraphEnd<Packed> {
@@ -1330,12 +1335,20 @@ pub fn price_batch_definition() -> horsies::DefinitionRef<PriceBatchRef> {
     isolated::PriceBatch::definition()
 }
 
+pub fn price_batch_ref(id: horsies::TaskRunId) -> PriceBatchRef {
+    isolated::PriceBatch::ref_of(id)
+}
+
 pub fn reserve_task_ref(id: horsies::TaskRunId) -> ReserveTaskRef {
     isolated::ReserveStock::ref_of(id)
 }
 
 pub fn seal_task_ref(id: horsies::TaskRunId) -> SealTaskRef {
     isolated::SealBox::ref_of(id)
+}
+
+pub fn seal_box_definition() -> horsies::DefinitionRef<SealTaskRef> {
+    isolated::SealBox::definition()
 }
 
 pub fn ship_task_ref(id: horsies::TaskRunId) -> ShipTaskRef {

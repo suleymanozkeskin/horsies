@@ -425,16 +425,54 @@ async fn scenario(mode: Mode) {
     .await;
     for (ticket_id, left) in [(T1, 1usize), (T2, 2usize)] {
         let events = invariants::history(&app, &runs[ticket_id]).await;
-        let consumed = events
+        let consumed_events: Vec<&horsies::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
-            .count();
-        assert_eq!(consumed, REPLIES_PER_TICKET as usize, "{ticket_id}");
-        let unconsumed = events
+            .collect();
+        assert_eq!(
+            consumed_events.len(),
+            REPLIES_PER_TICKET as usize,
+            "{ticket_id}"
+        );
+        let left_events: Vec<&horsies::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
-            .count();
-        assert_eq!(unconsumed, left, "{ticket_id}");
+            .collect();
+        assert_eq!(left_events.len(), left, "{ticket_id}");
+        let accepted_names: std::collections::BTreeSet<String> = events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalAccepted { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            accepted_names,
+            std::collections::BTreeSet::from([CUSTOMER_REPLY.name().to_owned()]),
+            "{ticket_id}: accepted signal names"
+        );
+        let consumed_names: std::collections::BTreeSet<String> = consumed_events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalConsumed { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            consumed_names, accepted_names,
+            "{ticket_id}: consumed signal names"
+        );
+        let left_names: std::collections::BTreeSet<String> = left_events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalNotConsumedAtEnd { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            left_names, accepted_names,
+            "{ticket_id}: unconsumed signal names"
+        );
     }
 
     // effects_once, bodies_bounded, history_matches_effects, no_overlap.
@@ -470,6 +508,15 @@ async fn scenario(mode: Mode) {
                 attempts: attempts.clone(),
             });
         }
+        let expected_starts = expected_body_starts()
+            .get(&body_key(body, key))
+            .copied()
+            .unwrap_or_else(|| panic!("{body} {key}: no expected starts"));
+        assert_eq!(
+            attempts.len(),
+            expected_starts,
+            "{body} {key}: attempts {attempts:?}"
+        );
         for attempt in &attempts {
             match attempt {
                 AttemptFacts::Ended(ended) => assert!(

@@ -333,6 +333,23 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
     });
   });
 
+  test("sig_04_a_durable_body_starts_a_seller_with_a_signal_and_waits_for_the_reply", async () => {
+    await harness.withScenario("sig04_buyer_or_start", async ({ url, workers }) => {
+      const prog = program("shared_async");
+
+      workers.start("quotes:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        await ledger.openGate(url, "price:or1");
+        const buyer = await startWorkflow(app, prog.buyerOrStart, { label: "or1" });
+        const end = await helpers.waitForEnd(app, buyer, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: offerFor("or1") }, JSON.stringify(end));
+      });
+    });
+  });
+
   test("sig_04_bug_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable", async () => {
     await harness.withScenario("sig04_history", async ({ url, workers }) => {
       const prog = program("shared_async");

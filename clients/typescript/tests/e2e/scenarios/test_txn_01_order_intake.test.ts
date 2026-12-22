@@ -34,6 +34,31 @@ interface Placed {
   readonly keyed: Extract<RawPlaced["keyed"], { readonly kind: "SEND_HELD" }>;
 }
 
+interface TaskRefFields {
+  readonly id: H.TaskRunId;
+  readonly taskName: string | H.NotKnown;
+}
+
+interface WorkflowRefFields {
+  readonly form: string;
+  readonly id: H.WorkflowRunId;
+  readonly workflowName: string | H.NotKnown;
+  readonly workflowVersion: number | H.NotKnown;
+}
+
+/** Ref equality of a task run, as the Python client compares two task refs: id and task name. */
+function sameTaskRunRef(left: TaskRefFields, right: TaskRefFields): boolean {
+  return invariants.isSameId(left.id, right.id) && left.taskName === right.taskName;
+}
+
+/** Ref equality of a workflow run, as the Python client compares two workflow refs: class, id, name and version. */
+function sameWorkflowRunRef(left: WorkflowRefFields, right: WorkflowRefFields): boolean {
+  return left.form === right.form
+    && invariants.isSameId(left.id, right.id)
+    && left.workflowName === right.workflowName
+    && left.workflowVersion === right.workflowVersion;
+}
+
 function requireKind<O extends { readonly kind: string }, K extends O["kind"]>(
   outcome: O,
   kind: K,
@@ -244,7 +269,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(started.run.id, committed.started.run.id) && !started.alreadyStarted,
+          sameWorkflowRunRef(started.run, committed.started.run) && !started.alreadyStarted,
           JSON.stringify(started),
         );
 
@@ -263,7 +288,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(invoiced.run.id, committed.invoiced.run.id) && !invoiced.alreadyStarted,
+          sameWorkflowRunRef(invoiced.run, committed.invoiced.run) && !invoiced.alreadyStarted,
           JSON.stringify(invoiced),
         );
 
@@ -274,7 +299,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(keyed.run.id, committed.keyed.run.id) && !keyed.alreadySent,
+          sameTaskRunRef(keyed.run, committed.keyed.run) && !keyed.alreadySent,
           JSON.stringify(keyed),
         );
 
