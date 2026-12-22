@@ -12,16 +12,21 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use chrono::DateTime;
 use uuid::Uuid;
 
 use super::model::{EndHookList, HookNotStartedCause, HookStart};
 use super::steps::StepHookPlan;
 use super::tests::{
-    harness, hook_task_runs, hook_workflow_runs, not_started_events, owner_of, step_hook_target,
-    task_target, workflow_target,
+    harness, harness_config, hook_task_runs, hook_workflow_runs, limit, not_started_events,
+    one_task_graph, owner_of, step_hook_target, task_target, workflow_target,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+};
 use crate::catalog::WorkflowRunState;
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::test_support::LogCapture;
@@ -29,7 +34,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
     GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
 
 static TEST_CHECKOUT: TypedStatement =
     TypedStatement::new("hooks_set_start_tests_checkout", "SELECT 1", &[]);
@@ -104,6 +109,62 @@ async fn the_hooks_of_forty_steps_start_with_the_statements_of_one_step() {
         assert_eq!(hook_workflow_runs(&h, run).await.len(), expected);
     }
     assert_eq!(statements[0], statements[1]);
+    h.teardown().await;
+}
+
+/// The one place of `t.paced` can be taken again one hour after it was taken. The
+/// hook of a later end gets that time for its entry, and its deadline of five minutes
+/// comes before. The end is written, and the hook run passes its deadline while it
+/// waits, as a send does.
+#[tokio::test]
+async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_of_the_hook() {
+    let paced_limit = RunLimitDeclaration {
+        place_reuse_after: Some(Duration::from_secs(3_600)),
+        ..limit("hooks.paced", RunLimitWhenFull::Wait)
+    };
+    let binding = RunLimitBinding {
+        limit_name: "hooks.paced".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    let config = harness_config()
+        .with_run_limit(paced_limit)
+        .with_task("t.paced", Some(binding));
+    let mut h = GraphTestHarness::new(config).await;
+    h.register_builder("wf.plain", 1, |_| {
+        Ok(one_task_graph(GraphTaskNodeSpec::new("t.a")))
+    });
+    let five_minutes = Some(Duration::from_secs(300));
+    let paced = step_hook_target(&h, &task_target("t.paced", five_minutes)).await;
+    let list = EndHookList::new(vec![paced]).expect("a list");
+    let first = h.start_graph("wf.plain", 1, b"{}").await;
+    let _first_starts = start_for_steps(&h, first, 1, &list).await;
+    let holder = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the hook run of the first end");
+    h.finish_running_attempt(&holder, TaskHandlerOutcome::Completed(b"1".to_vec()), None)
+        .await;
+    let second = h.start_graph("wf.plain", 1, b"{}").await;
+
+    let (starts, _statements) = start_for_steps(&h, second, 1, &list).await;
+
+    assert!(matches!(starts[0].as_slice(), [HookStart::Started { .. }]));
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT t.due_at < t.deadline, q.due_at > t.deadline \
+             FROM horsies.horsies_task_runs t \
+             JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+             WHERE t.workflow_run_id = $1 AND t.origin = 5",
+            &[&second],
+        )
+        .await
+        .expect("the hook run of the second end");
+    assert_eq!(
+        (row.get::<_, bool>(0), row.get::<_, bool>(1)),
+        (true, true),
+        "the run is due at its end, and its place comes after its deadline"
+    );
     h.teardown().await;
 }
 

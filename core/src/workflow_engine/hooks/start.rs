@@ -732,7 +732,7 @@ struct PlacedHook<'a> {
 }
 
 impl PlacedHook<'_> {
-    /// The due time of the hook run.
+    /// The due time of the entry of the hook run: the time of its limit place.
     fn due_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         match self.place {
             EntryPlace::Waiting { due_at } => due_at,
@@ -994,7 +994,9 @@ async fn insert_task_runs_in(
         .iter()
         .map(|(h, _)| h.limit_key.map(|k| k.0))
         .collect();
-    let due_ats: Vec<DateTime<Utc>> = hooks.iter().map(|(h, _)| h.due_at(now)).collect();
+    // The run is due at its end, as a send is due at its asked time. The time of its limit
+    // place stands on its entry only: the deadline of the hook can come before that time.
+    let due_ats: Vec<DateTime<Utc>> = vec![now; hooks.len()];
     let deadlines = task_deadlines(hooks, now);
     let scopes: Vec<Option<i16>> = deadlines
         .iter()
