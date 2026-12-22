@@ -45,6 +45,7 @@ use crate::db::{IsolationLevel, TypedStatement};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::workflow_start::RerunWorkflowRunInCaller;
 use crate::operations::dispatch_caller;
+use crate::workflow_engine::graph_runtime::GraphBuildUserError;
 use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandError, CommandRefusal, WorkflowRunCommandAction,
 };
@@ -1138,7 +1139,10 @@ async fn answer_of(h: &GraphTestHarness, run: Uuid, action: WorkflowRunCommandAc
 #[tokio::test]
 async fn a_pause_or_resume_of_a_quarantined_or_ending_run_is_refused_not_allowed_in_state_and_a_resume_of_an_active_run_answers_its_target_state(
 ) {
-    let h = harness().await;
+    let mut h = harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Err(GraphBuildUserError::new("simulated builder exception"))
+    });
     let quarantined = h.start_graph("wf.main", 1, b"{}").await;
     let _built = crate::workflow_engine::port_tests::run_end_support::pump_graph_of(&h, "wf.main")
         .await
