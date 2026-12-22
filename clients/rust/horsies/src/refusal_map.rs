@@ -11,8 +11,8 @@
 //!   ([`AnyRefusal::ScheduleNameTaken`]);
 //! - the lost reply of a write ([`AnyRefusal::LostReplyRepeatable`] with the facts that a later `repeat` needs, and
 //!   [`AnyRefusal::LostReplySameCall`]);
-//! - refusals that the API model gives no reason (`CoreOnly`): the v9 refusals that the types of this API make
-//!   impossible or that the core records instead (see [`CoreOnlyRefusal`]).
+//! - refusals that the API model gives no reason (`CoreOnly`): the call that meets one gives no outcome, and the core
+//!   records the refusal (see [`CoreOnlyRefusal`]).
 
 use horsies_core::refusal as core_refusal;
 use horsies_core::refusal::{RefusalKind, SubjectTarget};
@@ -35,16 +35,6 @@ pub struct LostCallFacts {
 /// A core refusal that has no reason in the API model. Each code has its own variant.
 #[derive(Debug, Clone)]
 pub enum CoreOnlyRefusal {
-    /// A graph run refuses an end request. The API makes the call impossible: a graph run ref has no `request_end`.
-    GraphRunRefusesEndRequest {
-        subject: ReasonSubject,
-        detail: String,
-    },
-    /// A graph run cannot move to another version. The API makes the call impossible: a graph run ref has no move.
-    VersionMoveOfGraphRun {
-        subject: ReasonSubject,
-        detail: String,
-    },
     /// The attempt no longer holds its task run. `output.write` and `publish` give no outcome: horsies records it.
     AttemptLostClaim {
         subject: ReasonSubject,
@@ -72,8 +62,6 @@ impl CoreOnlyRefusal {
     /// The name of the core code, for a defect message.
     pub(crate) fn code_name(&self) -> &'static str {
         match self {
-            Self::GraphRunRefusesEndRequest { .. } => "GraphRunRefusesEndRequest",
-            Self::VersionMoveOfGraphRun { .. } => "VersionMoveOfGraphRun",
             Self::AttemptLostClaim { .. } => "AttemptLostClaim",
             Self::OutputAfterLimit { .. } => "OutputAfterLimit",
             Self::InlineStepHasNoOutput { .. } => "InlineStepHasNoOutput",
@@ -164,6 +152,26 @@ impl AnyRefusal {
     }
 }
 
+impl AnyRefusal {
+    /// The call and the code of the refusal, for the defect of a refusal that is outside the set of its call.
+    fn call_and_code(&self) -> (String, String) {
+        if let Self::CallerTransactionFailed(found) = self {
+            // The class is in the set of each call in a caller transaction: the cause is what the set lacks.
+            return (
+                format!("{:?}", found.subject.call),
+                format!("{} with the cause {}", found.code(), found.cause),
+            );
+        }
+        match self.as_reason() {
+            Some(reason) => (
+                format!("{:?}", reason.subject().call),
+                reason.code().to_string(),
+            ),
+            None => ("refusal_map".to_owned(), self.variant_name()),
+        }
+    }
+}
+
 /// A type that is built from one [`AnyRefusal`]: a reason struct (by its variant), or the reason set of a call (by
 /// the first variant that takes it).
 pub trait FromAnyRefusal: Sized {
@@ -172,16 +180,32 @@ pub trait FromAnyRefusal: Sized {
 }
 
 macro_rules! struct_from_any {
-    ($($name:ident),* $(,)?) => {$(
-        impl FromAnyRefusal for $name {
+    ($($name:ident),* $(,)?) => {
+        $(impl FromAnyRefusal for $name {
             fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
                 match any {
                     AnyRefusal::$name(found) => Ok(found),
                     other => Err(other),
                 }
             }
+        })*
+
+        impl AnyRefusal {
+            /// The refusal as a reason, with its call and its code. `None` for an answer of a call and for a refusal
+            /// that the API model gives no reason.
+            fn as_reason(&self) -> Option<&dyn Reason> {
+                match self {
+                    $(Self::$name(found) => Some(found),)*
+                    Self::TransientError(found) => Some(found),
+                    Self::DeployError(found) => Some(found),
+                    Self::InvalidCall(found) => Some(found),
+                    Self::LostReplyRepeatable { reply, .. } => Some(reply),
+                    Self::LostReplySameCall(reply) => Some(reply),
+                    Self::KeyConflict { .. } | Self::ScheduleNameTaken | Self::CoreOnly(_) => None,
+                }
+            }
         }
-    )*};
+    };
 }
 
 struct_from_any!(
@@ -269,23 +293,53 @@ pub(crate) fn refusal_of<E: FromAnyRefusal>(refusal: core_refusal::Refusal) -> E
     }
 }
 
-/// `E` from an already-mapped [`AnyRefusal`]. A refusal outside the set is a defect.
+/// `E` from an already-mapped [`AnyRefusal`]. A refusal outside the set is a defect that names the call and the code.
 pub(crate) fn from_any<E: FromAnyRefusal>(any: AnyRefusal) -> E {
     match E::from_any(any) {
         Ok(found) => found,
-        Err(rest) => crate::link::defect(
-            "refusal_map".to_owned(),
-            format!(
-                "the core answered a refusal that this call does not list ({})",
-                rest.variant_name()
-            ),
-        ),
+        Err(rest) => {
+            let (call, code) = rest.call_and_code();
+            crate::link::defect(
+                call,
+                format!("the core answered {code}, which the reasons of this call do not list"),
+            )
+        }
     }
 }
 
 /// The refusal that the client itself found (a value it refuses before the core), as the reason set `E` of its call.
 pub(crate) fn any_refusal_of_struct<E: FromAnyRefusal>(any: AnyRefusal) -> E {
     from_any(any)
+}
+
+impl From<InvalidCall> for AnyRefusal {
+    fn from(invalid: InvalidCall) -> Self {
+        AnyRefusal::InvalidCall(invalid)
+    }
+}
+
+/// A batch that the client refuses before it reaches the core.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RefusedBatch {
+    /// The batch as a whole: it has no item or too many, its items are calls of two definitions, or its trace is
+    /// refused.
+    Whole(InvalidCall),
+    /// The item `item`, by its index from 0, fails the check `cause`.
+    Item { item: u32, cause: InvalidCall },
+}
+
+impl From<RefusedBatch> for AnyRefusal {
+    fn from(refused: RefusedBatch) -> Self {
+        match refused {
+            RefusedBatch::Whole(invalid) => AnyRefusal::InvalidCall(invalid),
+            RefusedBatch::Item { item, cause } => AnyRefusal::BatchItemRefused(BatchItemRefused {
+                item,
+                subject: cause.subject.clone(),
+                detail: format!("item {item}: {}", cause.detail),
+                cause,
+            }),
+        }
+    }
 }
 
 /// The reason or answer of `refusal`. Pure.
@@ -371,9 +425,6 @@ fn any_domain_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String)
                 subject,
                 detail,
             })
-        }
-        RefusalKind::GraphRunRefusesEndRequest => {
-            AnyRefusal::CoreOnly(CoreOnlyRefusal::GraphRunRefusesEndRequest { subject, detail })
         }
         RefusalKind::SignalDedupKeyConflict { first_sent_at } => {
             AnyRefusal::SignalDedupKeyConflict(SignalDedupKeyConflict {
@@ -505,9 +556,6 @@ fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String
                 subject,
                 detail,
             })
-        }
-        RefusalKind::VersionMoveOfGraphRun => {
-            AnyRefusal::CoreOnly(CoreOnlyRefusal::VersionMoveOfGraphRun { subject, detail })
         }
         RefusalKind::VersionMoveChangesRunLimit => {
             AnyRefusal::VersionMoveChangesRunLimit(VersionMoveChangesRunLimit { subject, detail })
@@ -930,19 +978,30 @@ mod tests {
 
     #[test]
     fn a_refusal_that_the_set_does_not_list_is_a_defect_that_names_the_call_and_the_code() {
-        let caught = std::panic::catch_unwind(|| {
-            let _: SignalReason = refusal_of(core_refusal(RefusalKind::NotQuarantined));
-        });
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("the payload is a HorsiesDefect");
-        assert!(
-            defect.cause.contains("this call does not list"),
-            "{}",
-            defect.cause
-        );
-        assert!(defect.cause.contains("NotQuarantined"), "{}", defect.cause);
+        use horsies_core::catalog::TransientCode as CoreCode;
+        let cases: [(fn() -> RefusalKind, &str); 3] = [
+            (|| RefusalKind::NotQuarantined, "NOT_QUARANTINED"),
+            (
+                || RefusalKind::Transient(CoreCode::AppDatabaseUnreachable),
+                "APP_DATABASE_UNREACHABLE",
+            ),
+            (|| RefusalKind::ScheduleNameTaken, "ScheduleNameTaken"),
+        ];
+        for (kind, code) in cases {
+            let caught = std::panic::catch_unwind(|| {
+                let _: SignalReason = refusal_of(core_refusal(kind()));
+            });
+            let defect = caught
+                .expect_err("a defect")
+                .downcast::<crate::HorsiesDefect>()
+                .expect("the payload is a HorsiesDefect");
+            assert!(defect.cause.contains(code), "{code}: {}", defect.cause);
+            assert!(
+                defect.subject == "Send" || code == "ScheduleNameTaken",
+                "{code}: {}",
+                defect.subject
+            );
+        }
     }
 
     #[test]
@@ -1028,11 +1087,6 @@ mod tests {
     #[test]
     fn each_refusal_without_a_reason_in_the_model_keeps_its_own_core_only_variant() {
         let cases = [
-            (
-                RefusalKind::GraphRunRefusesEndRequest,
-                "GraphRunRefusesEndRequest",
-            ),
-            (RefusalKind::VersionMoveOfGraphRun, "VersionMoveOfGraphRun"),
             (RefusalKind::AttemptLostClaim, "AttemptLostClaim"),
             (RefusalKind::OutputAfterLimit, "OutputAfterLimit"),
             (RefusalKind::InlineStepHasNoOutput, "InlineStepHasNoOutput"),
