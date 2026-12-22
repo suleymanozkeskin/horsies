@@ -98,13 +98,14 @@ use super::shared::{
 };
 use super::shared_stop::{BlockedLoop, DeadlineState, KillReason, KillSent, LoopHolder};
 use super::shared_wake_up::{
-    finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpOutOfTurn, WakeUpReport, WakeUpStep,
+    finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
+    WakeUpReport, WakeUpStep,
 };
 use crate::broker::registries::ExecutionMode;
 use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
-    AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
+    AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake, WakeUpFenceKey,
 };
 use crate::worker::executor::protocol::{
     AttemptOccupant, CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame,
@@ -972,6 +973,8 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             tracing::error!(
                 task_run_id = %frame.task_id,
                 attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
                 trace_id = log.trace_id.log_field(),
                 pid = channel.pid().get(),
                 "the runner heartbeats failed closed; the task is not sent, and its child is killed",
@@ -995,6 +998,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             worker_id: frame.worker_id,
             attempt: frame.attempt,
             tree_root: frame.codec_root(),
+            step: log.step,
         },
     );
     answer.child_took_it(channel.pid());
@@ -1030,6 +1034,8 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             tracing::error!(
                 task_run_id = %run.task_id,
                 attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
                 trace_id = log.trace_id.log_field(),
                 error = %error,
                 "a shared run frame could not be encoded: {error}",
@@ -1041,6 +1047,8 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             tracing::warn!(
                 task_run_id = %run.task_id,
                 attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
                 trace_id = log.trace_id.log_field(),
                 failure = %failure,
                 "a shared run frame could not be sent",
@@ -1059,7 +1067,7 @@ async fn send_wake_up(
     generation: &mut Generation,
     queued: QueuedSeatWakeUp,
 ) {
-    let workflow_run_id = queued.frame.workflow_run_id;
+    let key = WakeUpFenceKey::new(queued.frame.workflow_run_id, queued.frame.claim_generation);
     let pid = generation.channel.pid();
     let seat = HeldSeat {
         budget: pool.class,
@@ -1070,7 +1078,8 @@ async fn send_wake_up(
         Ok(frame) => frame,
         Err(RegistryClosed) => {
             tracing::error!(
-                workflow_run_id = %workflow_run_id,
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 pid = pid.get(),
                 "the runner heartbeats failed closed; the wake-up is not sent, and its child is \
                  killed",
@@ -1079,8 +1088,53 @@ async fn send_wake_up(
             return;
         }
     };
-    let sent = generation.channel.send(&frame).await;
-    after_send(generation, sent, SentFrames::WakeUpRun).await;
+    let sent = generation
+        .channel
+        .send(&frame)
+        .await
+        .map_err(|failure| WakeUpFrameNotSent { key, failure });
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::WakeUpRun,
+    )
+    .await;
+}
+
+/// A frame that did not reach the child, by what it was for.
+enum FrameNotSent {
+    OfWakeUp(WakeUpFrameNotSent),
+    OfRun { run: RunRef, failure: SendFailure },
+}
+
+impl FrameNotSent {
+    /// The wake-up of the frame. Pure.
+    fn wake_up(&self) -> Option<WakeUpFenceKey> {
+        match self {
+            Self::OfWakeUp(not_sent) => Some(not_sent.key),
+            Self::OfRun { .. } => None,
+        }
+    }
+
+    /// What the frame was for, in words. Pure.
+    fn subject(&self) -> String {
+        match self {
+            Self::OfWakeUp(not_sent) => {
+                format!(
+                    "the wake-up of workflow run {}",
+                    not_sent.key.workflow_run_id
+                )
+            }
+            Self::OfRun { run, .. } => format!("task run {}", run.task_id),
+        }
+    }
+
+    fn failure(self) -> SendFailure {
+        match self {
+            Self::OfWakeUp(not_sent) => not_sent.failure,
+            Self::OfRun { failure, .. } => failure,
+        }
+    }
 }
 
 /// The frames that the slot sent to its child.
@@ -1100,25 +1154,32 @@ enum SentFrames {
 /// slot; a failed write kills the child.
 async fn after_send(
     generation: &mut Generation,
-    sent: Result<(), SendFailure>,
+    sent: Result<(), FrameNotSent>,
     frames: SentFrames,
 ) {
-    match sent {
-        Ok(()) => {}
-        Err(SendFailure::Encode(error)) => {
+    let Err(not_sent) = sent else {
+        return;
+    };
+    let (key, subject) = (not_sent.wake_up(), not_sent.subject());
+    match not_sent.failure() {
+        SendFailure::Encode(error) => {
             tracing::error!(
+                workflow_run_id = key.map(|key| tracing::field::display(key.workflow_run_id)),
+                wake_up_generation = key.map(|key| key.claim_generation),
                 frames = ?frames,
                 error = %error,
-                "a frame for a shared child could not be encoded: {error}",
+                "a frame of {subject} for a shared child could not be encoded: {error}",
             );
             generation.defect = Some(SlotDefect::frame_not_encoded(&error));
             send_kill(generation, KillReason::SlotDefect).await;
         }
-        Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
+        failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
             tracing::warn!(
+                workflow_run_id = key.map(|key| tracing::field::display(key.workflow_run_id)),
+                wake_up_generation = key.map(|key| key.claim_generation),
                 frames = ?frames,
                 failure = %failure,
-                "a frame for a shared child could not be sent; killing the child",
+                "a frame of {subject} for a shared child could not be sent; killing the child",
             );
             send_kill(generation, KillReason::SendFailed).await;
         }
@@ -1132,7 +1193,12 @@ async fn forward_wake_up_signals(generation: &mut Generation) {
         .wake_ups
         .forward_signals(&mut generation.channel)
         .await;
-    after_send(generation, sent, SentFrames::LingerSignals).await;
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::LingerSignals,
+    )
+    .await;
 }
 
 /// Once the pools stop, send `cancel_wake_up` for the worker's stop once to
@@ -1145,7 +1211,12 @@ async fn cancel_wake_ups_at_stop(pool: &SharedPoolShared, generation: &mut Gener
         .wake_ups
         .cancel_at_stop(&mut generation.channel)
         .await;
-    after_send(generation, sent, SentFrames::WakeUpStopCancels).await;
+    after_send(
+        generation,
+        sent.map_err(FrameNotSent::OfWakeUp),
+        SentFrames::WakeUpStopCancels,
+    )
+    .await;
 }
 
 /// Once the pools stop, close the child and tell each run of it once that
@@ -1168,14 +1239,20 @@ async fn tell_runs_of_stop(pool: &SharedPoolShared, generation: &mut Generation)
 
 /// Sends the notice of the worker's drain to each run of `runs`.
 ///
-/// Errors: [`SendFailure`] of the first notice that the child did not take.
-async fn send_stop_notices(channel: &mut ChildChannel, runs: &[RunRef]) -> Result<(), SendFailure> {
+/// Errors: [`FrameNotSent`] of the first notice that the child did not take.
+async fn send_stop_notices(
+    channel: &mut ChildChannel,
+    runs: &[RunRef],
+) -> Result<(), FrameNotSent> {
     for run in runs {
         let notice = ParentFrame::CancelRun {
             target: CancelTarget::Shared(*run),
             cause: CancelRunCause::WorkerDraining,
         };
-        channel.send_notice(&notice).await?;
+        channel
+            .send_notice(&notice)
+            .await
+            .map_err(|failure| FrameNotSent::OfRun { run: *run, failure })?;
     }
     Ok(())
 }
@@ -1231,6 +1308,8 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
                 tracing::debug!(
                     task_run_id = %requested_run.task_id,
                     attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
                     trace_id = log.trace_id.log_field(),
                     pid = generation.channel.pid().get(),
                     cause = ?cause,
@@ -1257,6 +1336,8 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
                 tracing::error!(
                     task_run_id = %run.task_id,
                     attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
                     trace_id = log.trace_id.log_field(),
                     error = %error,
                     "a cancel frame could not be encoded: {error}",
@@ -1269,6 +1350,8 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
                 tracing::warn!(
                     task_run_id = %run.task_id,
                     attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
                     trace_id = log.trace_id.log_field(),
                     failure = %failure,
                     "a cancel frame could not be sent; killing the child",
@@ -1304,6 +1387,8 @@ fn close_at_lost_claim(
         tracing::warn!(
             task_run_id = %run.task_id,
             attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),
             "closing a shared thread child: a task lost its claim, and a thread cannot be \
@@ -1321,6 +1406,8 @@ fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId)
         | StopCause::RunCancel => tracing::info!(
             task_run_id = %run.task_id,
             attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
             cause = ?cause,
@@ -1329,6 +1416,8 @@ fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId)
         StopCause::ClaimLost => tracing::warn!(
             task_run_id = %run.task_id,
             attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             trace_id = log.trace_id.log_field(),
             pid = pid.get(),
             "the claim of the task is lost; sending the stop to its child",
@@ -1387,16 +1476,17 @@ async fn on_wait(
 /// Mark stuck each wake-up of the child whose report bound passed, and
 /// close the child: it drains.
 fn note_wake_up_bounds(generation: &mut Generation) {
-    for workflow_run_id in generation.wake_ups.note_bounds(Instant::now()) {
+    for key in generation.wake_ups.note_bounds(Instant::now()) {
         tracing::error!(
-            workflow_run_id = %workflow_run_id,
+            workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
             pid = generation.channel.pid().get(),
             "a wake-up of a shared child sent no end within its time limit, its cancel grace and \
              the report margin; it is stuck, and its child drains",
         );
-        generation
-            .service
-            .close_for_stop(CloseReason::WakeUpStuck { workflow_run_id });
+        generation.service.close_for_stop(CloseReason::WakeUpStuck {
+            workflow_run_id: key.workflow_run_id,
+        });
     }
 }
 
@@ -1440,6 +1530,8 @@ async fn on_frame(
             tracing::info!(
                 task_run_id = %run.task_id,
                 attempt = log.map(|log| log.attempt.get()),
+                workflow_run_id = log.and_then(|log| log.step.run_field()),
+                step_seq = log.and_then(|log| log.step.seq_field()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
                 timeout_micros = timeout.get(),
                 pid,
@@ -1451,6 +1543,8 @@ async fn on_frame(
                 tracing::warn!(
                     task_run_id = %run.task_id,
                     attempt = log.map(|log| log.attempt.get()),
+                    workflow_run_id = log.and_then(|log| log.step.run_field()),
+                    step_seq = log.and_then(|log| log.step.seq_field()),
                     trace_id = log.and_then(|log| log.trace_id.log_field()),
                     pid,
                     "closing a shared thread child: a task passed its deadline, and a thread \
@@ -1476,6 +1570,8 @@ async fn on_frame(
             tracing::debug!(
                 task_run_id = %run.task_id,
                 attempt = log.map(|log| log.attempt.get()),
+                workflow_run_id = log.and_then(|log| log.step.run_field()),
+                step_seq = log.and_then(|log| log.step.seq_field()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
                 pid,
                 cause = ?cause,
@@ -1594,16 +1690,17 @@ fn on_wake_up_report(
                 .note_rss(pool.first + local, generation.channel.pid(), rss);
             note_occupant_finished(pool, generation, rss, child);
         }
-        WakeUpStep::Stuck { workflow_run_id } => {
+        WakeUpStep::Stuck { key } => {
             tracing::error!(
-                workflow_run_id = %workflow_run_id,
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 pid = generation.channel.pid().get(),
                 "a wake-up of a shared child did not stop within its cancel grace; its child \
                  drains",
             );
-            generation
-                .service
-                .close_for_stop(CloseReason::WakeUpStuck { workflow_run_id });
+            generation.service.close_for_stop(CloseReason::WakeUpStuck {
+                workflow_run_id: key.workflow_run_id,
+            });
         }
     }
     Ok(())
@@ -1654,6 +1751,8 @@ fn on_end_progress(
     tracing::debug!(
         task_run_id = %progress.run.task_id,
         attempt = log.map(|log| log.attempt.get()),
+        workflow_run_id = log.and_then(|log| log.step.run_field()),
+        step_seq = log.and_then(|log| log.step.seq_field()),
         trace_id = log.and_then(|log| log.trace_id.log_field()),
         pid = generation.channel.pid().get(),
         work = progress.work.get(),
@@ -1717,6 +1816,8 @@ async fn kill_at_reported_failure(
     tracing::error!(
         task_run_id = %run.task_id,
         attempt = log.map(|log| log.attempt.get()),
+        workflow_run_id = log.and_then(|log| log.step.run_field()),
+        step_seq = log.and_then(|log| log.step.seq_field()),
         trace_id = log.and_then(|log| log.trace_id.log_field()),
         pid = generation.channel.pid().get(),
         occupants = generation.occupant_count(),
@@ -1731,17 +1832,36 @@ async fn kill_at_reported_failure(
 /// Record a step of the stop of an async run, and close the child.
 fn on_stop_report(generation: &mut Generation, report: &StopReportFrame) -> Result<(), BadFrame> {
     let pid = generation.channel.pid().get();
-    match generation
+    let run = report.run();
+    let step = generation
         .runs
         .note_stop_report(report)
-        .map_err(BadFrame::OutOfTurn)?
-    {
+        .map_err(BadFrame::OutOfTurn)?;
+    let log = generation
+        .runs
+        .get(run.dispatch)
+        .map(|seat| seat.attached.log);
+    match step {
         StopStep::Close(reason) => {
             generation.service.close_for_stop(reason);
-            tracing::warn!(pid, report = ?report, "closing a shared child: {reason}");
+            tracing::warn!(
+                task_run_id = %run.task_id,
+                attempt = log.map(|log| log.attempt.get()),
+                workflow_run_id = log.and_then(|log| log.step.run_field()),
+                step_seq = log.and_then(|log| log.step.seq_field()),
+                trace_id = log.and_then(|log| log.trace_id.log_field()),
+                pid,
+                report = ?report,
+                "closing a shared child: {reason}",
+            );
         }
         StopStep::Recorded => {
             tracing::debug!(
+                task_run_id = %run.task_id,
+                attempt = log.map(|log| log.attempt.get()),
+                workflow_run_id = log.and_then(|log| log.step.run_field()),
+                step_seq = log.and_then(|log| log.step.seq_field()),
+                trace_id = log.and_then(|log| log.trace_id.log_field()),
                 pid,
                 report = ?report,
                 "a task returned, and the work it left is stuck; it ends with what it returned",
@@ -1818,6 +1938,8 @@ fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_
         EndPathLog::Reported { work } => tracing::warn!(
             task_run_id = %run.task_id,
             attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),
             work,
@@ -1827,6 +1949,8 @@ fn log_backstop_kill(generation: &Generation, run: RunRef, log: AttemptLog, end_
         EndPathLog::NotReported => tracing::warn!(
             task_run_id = %run.task_id,
             attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             trace_id = log.trace_id.log_field(),
             pid = generation.channel.pid().get(),
             "a task passed its backstop, and its shared child reported neither the due \

@@ -68,8 +68,8 @@ The core names these fields to find a record again:
 | Field | Value |
 |-------|-------|
 | `workflow_run_id` | The workflow run that the record is about |
-| `step_seq` | The step of that run |
-| `wake_up_generation` | The wake-up of that run |
+| `step_seq` | The position of the step in that run |
+| `wake_up_generation` | The generation of the wake-up of that run, the `generation` of its event in the history of the run |
 | `task_run_id` | The task run |
 | `attempt` | The attempt of the task run |
 | `worker_id` | The worker that the record is about (`wk_...`) |
@@ -77,7 +77,12 @@ The core names these fields to find a record again:
 
 - An id field holds the text form of the id of the API, the same text as `to_text()` of the id: a workflow run id reads `wr_...`, a task run id `tr_...`, and a worker id `wk_...`. In Python, the attribute of the record holds the same text. A log query on `task_run_id` finds the records of the core and the records of your task body that use `attempt.run.to_text()`.
 - A record sets only the fields that it is about. Read a field that may be absent with `getattr(record, "name", None)`.
-- One WARNING call sets `step_seq`: the one for a wait step with more signal events than the span event limit. No other log call sets `step_seq`. One DEBUG call sets `span_id`: the one for a span of an attempt that the worker ended itself. No log call sets `wake_up_generation`. A record has `workflow_run_id`, `task_run_id`, `attempt`, `worker_id` and `trace_id` when its call sets them.
+- A record about an attempt sets `task_run_id` and `attempt`. When the attempt runs a step, the record also sets `workflow_run_id` and `step_seq`. Three kinds of records name a task run without its step:
+  - the WARNING record of a claim that the worker could not give back
+  - the WARNING record of a call from a child process for a run that the worker does not hold
+  - the DEBUG record of a child process that gets a stop for a run that ended before it
+- A record about a wake-up sets `workflow_run_id` and `wake_up_generation`.
+- One DEBUG call sets `span_id`: the one for a span of an attempt that the worker ended itself. A record has `worker_id` and `trace_id` when its call sets them.
 - A log call of the core names ids, counts and codes.
 - Every core log call that names a task run uses `task_run_id`.
 

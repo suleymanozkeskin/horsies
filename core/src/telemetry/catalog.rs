@@ -18,9 +18,9 @@ use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
     FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
-    LiveWorkflowStatus, MemoryProcess, PassFailure, ProcessFact, ReaperAction, RelayResult,
-    RelaySource, ReplaceReason, ResendCause, RunFamily, WakeUpUnwrittenCause, CAUSE_CODE_VALUES,
-    ERROR_CODE_VALUES,
+    LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
+    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
+    WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
@@ -260,7 +260,9 @@ pub enum MetricId {
     FeedPendingGroups,
     RunsEnded,
     WorkflowQuarantines,
+    WorkflowHooksStarted,
     WorkflowHooksNotStarted,
+    WorkflowSignals,
     RetentionPinnedRanges,
     RetentionPinnedOldestOpenAge,
     EventsDropped,
@@ -283,6 +285,7 @@ pub enum MetricId {
     FleetSeatsInUse,
     FleetUnservedClasses,
     Workflows,
+    WorkflowOpenWaits,
     ScheduleLastRunAge,
     FleetQueryDuration,
     FleetQueryErrors,
@@ -291,7 +294,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 68] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -330,7 +333,9 @@ impl MetricId {
         Self::FeedPendingGroups,
         Self::RunsEnded,
         Self::WorkflowQuarantines,
+        Self::WorkflowHooksStarted,
         Self::WorkflowHooksNotStarted,
+        Self::WorkflowSignals,
         Self::RetentionPinnedRanges,
         Self::RetentionPinnedOldestOpenAge,
         Self::EventsDropped,
@@ -353,6 +358,7 @@ impl MetricId {
         Self::FleetSeatsInUse,
         Self::FleetUnservedClasses,
         Self::Workflows,
+        Self::WorkflowOpenWaits,
         Self::ScheduleLastRunAge,
         Self::FleetQueryDuration,
         Self::FleetQueryErrors,
@@ -400,7 +406,9 @@ impl MetricId {
             Self::FeedPendingGroups => &FEED_PENDING_GROUPS,
             Self::RunsEnded => &RUNS_ENDED,
             Self::WorkflowQuarantines => &WORKFLOW_QUARANTINES,
+            Self::WorkflowHooksStarted => &WORKFLOW_HOOKS_STARTED,
             Self::WorkflowHooksNotStarted => &WORKFLOW_HOOKS_NOT_STARTED,
+            Self::WorkflowSignals => &WORKFLOW_SIGNALS,
             Self::RetentionPinnedRanges => &RETENTION_PINNED_RANGES,
             Self::RetentionPinnedOldestOpenAge => &RETENTION_PINNED_OLDEST_OPEN_AGE,
             Self::EventsDropped => &EVENTS_DROPPED,
@@ -423,6 +431,7 @@ impl MetricId {
             Self::FleetSeatsInUse => &FLEET_SEATS_IN_USE,
             Self::FleetUnservedClasses => &FLEET_UNSERVED_CLASSES,
             Self::Workflows => &WORKFLOWS,
+            Self::WorkflowOpenWaits => &WORKFLOW_OPEN_WAITS,
             Self::ScheduleLastRunAge => &SCHEDULE_LAST_RUN_AGE,
             Self::FleetQueryDuration => &FLEET_QUERY_DURATION,
             Self::FleetQueryErrors => &FLEET_QUERY_ERRORS,
@@ -901,6 +910,20 @@ static WORKFLOW_QUARANTINES: MetricSpec = MetricSpec {
     ],
 };
 
+static WORKFLOW_HOOKS_STARTED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.hooks.started",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Family,
+            values: <RunFamily as LabelValue>::VALUES,
+        },
+    ],
+};
+
 static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
     name: "horsies.workflow.hooks.not_started",
     kind: MetricKind::Counter,
@@ -911,6 +934,20 @@ static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
         LabelSpec {
             name: LabelName::HookCause,
             values: <HookNotStartedCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static WORKFLOW_SIGNALS: MetricSpec = MetricSpec {
+    name: "horsies.workflow.signals",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::SignalOutcome,
+            values: <SignalOutcome as LabelValue>::VALUES,
         },
     ],
 };
@@ -1153,6 +1190,18 @@ static WORKFLOWS: MetricSpec = MetricSpec {
     labels: &[LabelSpec {
         name: LabelName::Status,
         values: <LiveWorkflowStatus as LabelValue>::VALUES,
+    }],
+};
+
+static WORKFLOW_OPEN_WAITS: MetricSpec = MetricSpec {
+    name: "horsies.workflow.open_waits",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::FleetCollector,
+    help: "Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.",
+    labels: &[LabelSpec {
+        name: LabelName::WaitKind,
+        values: <OpenWaitKind as LabelValue>::VALUES,
     }],
 };
 

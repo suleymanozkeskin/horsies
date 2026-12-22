@@ -35,7 +35,7 @@ use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
     ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
-    ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
+    ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
     WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
@@ -215,7 +215,9 @@ struct PointMetrics {
     feed_pending_groups: Gauge<()>,
     runs_ended: Counter<(RunFamily, RunEndKind)>,
     workflow_quarantines: Counter<(QuarantineReason,)>,
+    hooks_started: Counter<(RunFamily,)>,
     hooks_not_started: Counter<(HookNotStartedCause,)>,
+    workflow_signals: Counter<(SignalOutcome,)>,
     retention_pinned_ranges: Gauge<()>,
     retention_pinned_oldest_open_age: Gauge<()>,
 }
@@ -265,7 +267,9 @@ impl PointMetrics {
             feed_pending_groups: registry.gauge(MetricId::FeedPendingGroups)?,
             runs_ended: registry.counter(MetricId::RunsEnded)?,
             workflow_quarantines: registry.counter(MetricId::WorkflowQuarantines)?,
+            hooks_started: registry.counter(MetricId::WorkflowHooksStarted)?,
             hooks_not_started: registry.counter(MetricId::WorkflowHooksNotStarted)?,
+            workflow_signals: registry.counter(MetricId::WorkflowSignals)?,
             retention_pinned_ranges: registry.gauge(MetricId::RetentionPinnedRanges)?,
             retention_pinned_oldest_open_age: registry
                 .gauge(MetricId::RetentionPinnedOldestOpenAge)?,

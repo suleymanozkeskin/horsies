@@ -17,7 +17,7 @@
 use uuid::Uuid;
 
 use crate::broker::claims::ReleaseAttemptOutcome;
-use crate::worker::executor::slots::{Settlement, WrittenEnd};
+use crate::worker::executor::slots::{AttemptLog, Settlement, WrittenEnd};
 
 /// What the release of the claim of one attempt came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,29 +93,42 @@ impl ClaimRelease {
     }
 }
 
-/// Logs what the release `release` of the claim of the attempt `attempt` of
+/// Logs what the release `release` of the claim of the attempt `log` of
 /// `task_run_id` came to ([`release_text`]): an error for a release that no
 /// send wrote and for an attempt in a state that the worker does not expect,
 /// an information for every other answer.
-pub(crate) fn log_claim_release(task_run_id: Uuid, attempt: i64, release: &ClaimRelease) {
+pub(crate) fn log_claim_release(task_run_id: Uuid, log: AttemptLog, release: &ClaimRelease) {
     let text = release_text(task_run_id, release);
     match release {
         ClaimRelease::NotWritten(not_written) => tracing::error!(
             task_run_id = %task_run_id,
-            attempt,
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             sends = not_written.sends,
             cause = not_written.cause.as_str(),
             "{text}"
         ),
-        ClaimRelease::OtherState => {
-            tracing::error!(task_run_id = %task_run_id, attempt, "{text}");
-        }
+        ClaimRelease::OtherState => tracing::error!(
+            task_run_id = %task_run_id,
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
+            "{text}"
+        ),
         ClaimRelease::Released
         | ClaimRelease::ClaimLost
         | ClaimRelease::TaskRunGone
-        | ClaimRelease::StopRequested { .. } => {
-            tracing::info!(task_run_id = %task_run_id, attempt, "{text}");
-        }
+        | ClaimRelease::StopRequested { .. } => tracing::info!(
+            task_run_id = %task_run_id,
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
+            "{text}"
+        ),
     }
 }
 
@@ -166,21 +179,26 @@ fn end_of_a_stop(end: Settlement) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::logged_step::LoggedStep;
     use crate::test_support::LogCapture;
 
     const RUN: Uuid = Uuid::from_u128(7);
+    const WORKFLOW_RUN: Uuid = Uuid::from_u128(8);
 
     /// The level and the message of the one line that `release` logs. The line
-    /// names the task run and the attempt.
+    /// names the task run, the attempt and the workflow run.
     fn logged(release: &ClaimRelease) -> (tracing::Level, String) {
         let capture = LogCapture::new();
         let _default = capture.set_default();
-        log_claim_release(RUN, 2, release);
+        let attempt = AttemptLog::of_columns(2, LoggedStep::of_claim(Some(WORKFLOW_RUN)), None);
+        log_claim_release(RUN, attempt, release);
         let events = capture.events();
         assert_eq!(events.len(), 1, "{events:?}");
         let run_text = RUN.to_string();
         assert_eq!(events[0].field("task_run_id"), Some(run_text.as_str()));
         assert_eq!(events[0].field("attempt"), Some("2"));
+        let flow_text = WORKFLOW_RUN.to_string();
+        assert_eq!(events[0].field("workflow_run_id"), Some(flow_text.as_str()));
         (events[0].level, events[0].message.clone())
     }
 

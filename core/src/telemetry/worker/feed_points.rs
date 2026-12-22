@@ -4,7 +4,7 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::feed_moved`] | `horsies.feed.events{kind}`, `horsies.feed.sequencer.groups`, `horsies.runs.ended{family, end}`, `horsies.workflow.quarantines{reason}`, `horsies.workflow.hooks.not_started{cause}` |
+//! | [`WorkerTelemetry::feed_moved`] | `horsies.feed.events{kind}`, `horsies.feed.sequencer.groups`, `horsies.runs.ended{family, end}`, `horsies.workflow.quarantines{reason}`, `horsies.workflow.hooks.started{family}`, `horsies.workflow.hooks.not_started{cause}`, `horsies.workflow.signals{outcome}` |
 //! | [`WorkerTelemetry::feed_pending_read`] | `horsies.feed.pending.groups`, `horsies.feed.sequencer.stalled_for` |
 //! | [`WorkerTelemetry::pinned_ranges_read`] | `horsies.retention.pinned.ranges`, `horsies.retention.pinned.oldest_open_age` |
 //!
@@ -26,13 +26,16 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::catalog::{QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowRunState};
+use crate::catalog::{
+    QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+};
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::purge::PinnedRange;
+use crate::core::task::TaskRunOrigin;
 use crate::core::width::u64_of_usize;
 use crate::feed::health::PendingGroups;
 use crate::feed::packed::FeedEventKind;
-use crate::telemetry::labels::RunFamily;
+use crate::telemetry::labels::{RunFamily, SignalOutcome};
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// How many events of each kind one sequencer pass moved: one entry per
@@ -72,7 +75,8 @@ impl FeedKindCounts {
 pub(crate) struct FeedHeadRow {
     pub kind: FeedEventKind,
     /// The `code` field of the head. Read for the kinds that name a fact
-    /// in it (a task end kind, a workflow event kind); 0 for the others.
+    /// in it (the origin of a sent or started run, a task end kind, a workflow
+    /// event kind); 0 for the others.
     pub code: i16,
     /// The `detail` field of the head. Read for the kinds that name a fact
     /// in it; 0 for the others.
@@ -94,14 +98,16 @@ pub(crate) struct UnrecognisedHead {
 }
 
 /// The counts of one pass that the head of the events gives: the kinds, the
-/// ends of runs, the quarantines by reason and the end hooks that started no
-/// run.
+/// ends of runs, the quarantines by reason, the end hooks that started a run
+/// and that started none, and the signals by outcome.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FeedHeaderCounts {
     pub kinds: FeedKindCounts,
     pub run_ends: Vec<(RunFamily, RunEndKind, u64)>,
     pub quarantines: Vec<(QuarantineReason, u64)>,
+    pub hooks_started: Vec<(RunFamily, u64)>,
     pub hooks_not_started: Vec<(HookNotStartedCause, u64)>,
+    pub signals: Vec<(SignalOutcome, u64)>,
     pub unrecognised: Vec<UnrecognisedHead>,
 }
 
@@ -109,7 +115,9 @@ pub(crate) struct FeedHeaderCounts {
 enum HeadFact {
     RunEnded(RunFamily, RunEndKind),
     Quarantined(QuarantineReason),
+    HookStarted(RunFamily),
     HookNotStarted(HookNotStartedCause),
+    Signal(SignalOutcome),
     /// A fact that no typed count holds (a state change that does not end
     /// the run, an event of another kind).
     NoTypedCount,
@@ -133,17 +141,53 @@ fn workflow_end_of(state_after: i16) -> Option<RunEndKind> {
     }
 }
 
+/// What a sent task run of the stored origin `code` counts as: an end hook
+/// started it, or no typed count holds it. Pure.
+fn task_sent_fact_of(code: i16) -> HeadFact {
+    match TaskRunOrigin::from_db_code(code) {
+        Some(TaskRunOrigin::StepHook | TaskRunOrigin::RunHook) => {
+            HeadFact::HookStarted(RunFamily::Task)
+        }
+        Some(
+            TaskRunOrigin::Send
+            | TaskRunOrigin::ScheduleFire
+            | TaskRunOrigin::Rerun
+            | TaskRunOrigin::WorkflowStep
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun,
+        ) => HeadFact::NoTypedCount,
+        None => HeadFact::Unrecognised,
+    }
+}
+
+/// What a started workflow run of the stored origin `code` counts as: an end
+/// hook started it, or no typed count holds it. Pure.
+fn workflow_started_fact_of(code: i16) -> HeadFact {
+    match WorkflowOrigin::from_db_code(code) {
+        Some(WorkflowOrigin::EndHook) => HeadFact::HookStarted(RunFamily::Workflow),
+        Some(
+            WorkflowOrigin::CallerStart
+            | WorkflowOrigin::ScheduleFire
+            | WorkflowOrigin::ChildStart
+            | WorkflowOrigin::Rerun
+            | WorkflowOrigin::DurableStart
+            | WorkflowOrigin::StartedByTaskRun,
+        ) => HeadFact::NoTypedCount,
+        None => HeadFact::Unrecognised,
+    }
+}
+
 /// What `row` counts as. Pure.
 fn head_fact_of(row: &FeedHeadRow) -> HeadFact {
     match row.kind {
+        FeedEventKind::TaskRunSent => task_sent_fact_of(row.code),
+        FeedEventKind::WorkflowRunStarted => workflow_started_fact_of(row.code),
         FeedEventKind::TaskRunEnded => match RunEndKind::from_db_code(row.code) {
             Some(end) => HeadFact::RunEnded(RunFamily::Task, end),
             None => HeadFact::Unrecognised,
         },
         FeedEventKind::WorkflowRunEvent => workflow_fact_of(row),
-        FeedEventKind::TaskRunSent
-        | FeedEventKind::AttemptSuperseded
-        | FeedEventKind::WorkflowRunStarted
+        FeedEventKind::AttemptSuperseded
         | FeedEventKind::SignalReceived
         | FeedEventKind::WakeUpEnded
         | FeedEventKind::ChildProcessIncident
@@ -168,15 +212,17 @@ fn workflow_fact_of(row: &FeedHeadRow) -> HeadFact {
                 None => HeadFact::Unrecognised,
             }
         }
+        Some(WorkflowEventKind::SignalConsumed) => HeadFact::Signal(SignalOutcome::Consumed),
+        Some(WorkflowEventKind::UnconsumedSignalAtEnd) => {
+            HeadFact::Signal(SignalOutcome::NotConsumedAtEnd)
+        }
         Some(
             WorkflowEventKind::NonTaskStepChange
-            | WorkflowEventKind::UnconsumedSignalAtEnd
             | WorkflowEventKind::DuplicateInboxDropped
             | WorkflowEventKind::ReleasedChildStep
             | WorkflowEventKind::NoStateChangeCommand
             | WorkflowEventKind::VersionMoveRefused
-            | WorkflowEventKind::VersionMoved
-            | WorkflowEventKind::SignalConsumed,
+            | WorkflowEventKind::VersionMoved,
         ) => HeadFact::NoTypedCount,
     }
 }
@@ -205,8 +251,14 @@ impl FeedHeaderCounts {
                 HeadFact::Quarantined(reason) => {
                     add_count(&mut counts.quarantines, reason, row.events);
                 }
+                HeadFact::HookStarted(family) => {
+                    add_count(&mut counts.hooks_started, family, row.events);
+                }
                 HeadFact::HookNotStarted(cause) => {
                     add_count(&mut counts.hooks_not_started, cause, row.events);
+                }
+                HeadFact::Signal(outcome) => {
+                    add_count(&mut counts.signals, outcome, row.events);
                 }
                 HeadFact::NoTypedCount => {}
                 HeadFact::Unrecognised => counts.unrecognised.push(UnrecognisedHead {
@@ -311,8 +363,14 @@ impl TelemetryOn {
         for (reason, events) in &counts.quarantines {
             let _quarantines = self.metrics.workflow_quarantines.add((*reason,), *events);
         }
+        for (family, events) in &counts.hooks_started {
+            let _hooks = self.metrics.hooks_started.add((*family,), *events);
+        }
         for (cause, events) in &counts.hooks_not_started {
             let _hooks = self.metrics.hooks_not_started.add((*cause,), *events);
+        }
+        for (outcome, events) in &counts.signals {
+            let _signals = self.metrics.workflow_signals.add((*outcome,), *events);
         }
         for head in &counts.unrecognised {
             tracing::error!(

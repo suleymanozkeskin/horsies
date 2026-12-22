@@ -38,8 +38,9 @@ use crate::core::task::result_blocks::{
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
-    ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
+    ResultEnvelopeText, RunEnd, RunWorkflow, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
@@ -119,7 +120,25 @@ pub(super) struct RunFacts {
     pub(super) begun_at: DateTime<Utc>,
 }
 
+/// The log fields of the attempt that a run of this child is: its task run,
+/// its attempt number and the step that it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RunLog {
+    pub(super) task_id: Uuid,
+    pub(super) attempt: AttemptNumber,
+    pub(super) step: LoggedStep,
+}
+
 impl RunFacts {
+    /// The log fields of the run, which is the workflow node `workflow`.
+    pub(super) fn log(&self, workflow: RunWorkflow) -> RunLog {
+        RunLog {
+            task_id: self.task_id,
+            attempt: self.attempt,
+            step: LoggedStep::from(workflow),
+        }
+    }
+
     /// The attempt facts of the run: the task id, the attempt number and the
     /// retry budget. Its fencing token is the task id and the attempt number.
     pub(super) fn task_attempt(&self) -> TaskAttempt {

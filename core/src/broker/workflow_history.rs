@@ -503,47 +503,48 @@ async fn read_wake_ups(
     let Some(keyset) = Keyset::of(after, HistorySource::WakeUp) else {
         return Ok(Vec::new());
     };
-    let wake_ups = leaves.events.replacen(
-        "horsies_workflow_run_events",
-        "horsies_workflow_run_wake_ups",
-        1,
-    );
     let (condition, types) = keyset.condition("w.ended_at", "w.wake_up_generation", 4);
     let sql = format!(
         "SELECT w.wake_up_generation, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                 w.ended_how, w.exit_kind, w.exit_value \
-         FROM horsies.{wake_ups} w \
+         FROM horsies.{} w \
          WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2{condition} \
-         ORDER BY w.ended_at, w.wake_up_generation LIMIT $3"
+         ORDER BY w.ended_at, w.wake_up_generation LIMIT $3",
+        leaves.wake_ups
     );
     let rows = run_keyset_query(
         tx, log, STMT, &sql, location, limit, &keyset, types, deadline,
     )
     .await?;
-    rows.iter()
-        .map(|row| {
-            let how_raw: i16 = col(row, STMT, "ended_how")?;
-            let ended_how = WakeUpEndCode::from_db_code(how_raw)
-                .ok_or_else(|| shape(STMT, format!("unknown ended_how {how_raw}")))?;
-            let kind_raw: Option<i16> = col(row, STMT, "exit_kind")?;
-            let exit_kind = kind_raw
-                .map(|code| {
-                    ChildProcessExitKind::from_db_code(code)
-                        .ok_or_else(|| shape(STMT, format!("unknown exit_kind {code}")))
-                })
-                .transpose()?;
-            Ok(WakeUpRow {
-                generation: col(row, STMT, "wake_up_generation")?,
-                began_at: col(row, STMT, "began_at")?,
-                ended_at: col(row, STMT, "ended_at")?,
-                worker_id: col(row, STMT, "worker_id")?,
-                steps_recorded: col(row, STMT, "steps_recorded")?,
-                ended_how,
-                exit_kind,
-                exit_value: col(row, STMT, "exit_value")?,
-            })
+    rows.iter().map(|row| wake_up_row(row, STMT)).collect()
+}
+
+/// The wake-up of a row of `statement`, which selects the columns of
+/// [`WakeUpRow`] by their names.
+pub(crate) fn wake_up_row(
+    row: &Row,
+    statement: &'static str,
+) -> Result<WakeUpRow, WorkflowReadError> {
+    let how_raw: i16 = col(row, statement, "ended_how")?;
+    let ended_how = WakeUpEndCode::from_db_code(how_raw)
+        .ok_or_else(|| shape(statement, format!("unknown ended_how {how_raw}")))?;
+    let kind_raw: Option<i16> = col(row, statement, "exit_kind")?;
+    let exit_kind = kind_raw
+        .map(|code| {
+            ChildProcessExitKind::from_db_code(code)
+                .ok_or_else(|| shape(statement, format!("unknown exit_kind {code}")))
         })
-        .collect()
+        .transpose()?;
+    Ok(WakeUpRow {
+        generation: col(row, statement, "wake_up_generation")?,
+        began_at: col(row, statement, "began_at")?,
+        ended_at: col(row, statement, "ended_at")?,
+        worker_id: col(row, statement, "worker_id")?,
+        steps_recorded: col(row, statement, "steps_recorded")?,
+        ended_how,
+        exit_kind,
+        exit_value: col(row, statement, "exit_value")?,
+    })
 }
 
 /// The version that the version move `row` replaced.

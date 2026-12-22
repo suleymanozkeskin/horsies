@@ -34,8 +34,7 @@ use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkError, ReadOutputChunksRequest, ReadOutputOutcome,
 };
 use crate::broker::published_values::{
-    read_all_published_values, read_published_value, PublishedValueError,
-    ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome,
+    read_published_value, PublishedValueError, ReadPublishedValueOutcome,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::broker::schedules::ScheduleFiredBy;
@@ -54,9 +53,8 @@ use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
     RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
     TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage,
-    TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead,
-    TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
-    TaskRunRecord,
+    TaskListPageRequest, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
+    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
@@ -2281,97 +2279,6 @@ pub async fn read_task_run_published_value(
     }
 }
 
-/// Reads all published values for a task run with monotonic retention-loss
-/// absence classification.
-pub async fn read_task_run_published_values(
-    pool: &CorePool,
-    log: StatementLog,
-    task_run_id: Uuid,
-    retention_class_id: i16,
-    codec: Option<&dyn ValueCodec>,
-    codec_root: Option<CodecRoot>,
-) -> Result<TaskReadOutcome<TaskPublishedValuesRead>, TaskReadError> {
-    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
-        return Ok(TaskReadOutcome::Absent {
-            task_run_id,
-            reason: TaskAbsenceReason::RunNotFound,
-        });
-    };
-
-    match read_all_published_values(
-        pool,
-        log,
-        task_run_id,
-        retention_class_id,
-        codec,
-        codec_root,
-    )
-    .await?
-    {
-        ReadAllPublishedValuesOutcome::Values(values) => {
-            if values.is_empty() {
-                let deadline = pool.caller_work_deadline();
-                let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
-                let mut tx = conn
-                    .begin(IsolationLevel::RepeatableRead, deadline)
-                    .await
-                    .map_err(BrokerError::from)?;
-                let (located, missing) = locate_task_run_class_in(
-                    &mut tx,
-                    log,
-                    family,
-                    task_run_id,
-                    Some(retention_class_id),
-                    deadline,
-                )
-                .await?;
-                roll_back(tx, deadline).await?;
-                if located.is_none() {
-                    let reason = classify_absent_task_run_on(
-                        &mut conn,
-                        log,
-                        family,
-                        task_run_id,
-                        Some(retention_class_id),
-                        &missing,
-                        deadline,
-                    )
-                    .await?;
-                    return Ok(TaskReadOutcome::Absent {
-                        task_run_id,
-                        reason,
-                    });
-                }
-            }
-            Ok(TaskReadOutcome::Found(TaskPublishedValuesRead {
-                task_run_id,
-                retention_class_id,
-                values,
-            }))
-        }
-        ReadAllPublishedValuesOutcome::MissingLeaf { .. } => {
-            let deadline = pool.caller_work_deadline();
-            let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
-            let mut missing = HashSet::new();
-            missing.insert(retention_class_id);
-            let reason = classify_absent_task_run_on(
-                &mut conn,
-                log,
-                family,
-                task_run_id,
-                Some(retention_class_id),
-                &missing,
-                deadline,
-            )
-            .await?;
-            Ok(TaskReadOutcome::Absent {
-                task_run_id,
-                reason,
-            })
-        }
-    }
-}
-
 /// Lists task runs using bounded keyset pagination (`1..=PAGE_MAXIMUM = 1,000`),
 /// ordered descending by `(task_run_id DESC, retention_class_id DESC)`.
 pub async fn list_task_runs(
@@ -3108,22 +3015,6 @@ mod tests {
                 &fx.core,
                 StatementLog::Off,
                 &ReadOutputChunksRequest::new(period_id, fx.period_14d_class, 1, 0),
-                None,
-            )
-            .await
-            .unwrap(),
-            TaskReadOutcome::Absent {
-                task_run_id: period_id,
-                reason: TaskAbsenceReason::RunDroppedByRetention,
-            }
-        );
-        assert_eq!(
-            read_task_run_published_values(
-                &fx.core,
-                StatementLog::Off,
-                period_id,
-                fx.period_14d_class,
-                None,
                 None,
             )
             .await

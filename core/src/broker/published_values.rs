@@ -47,8 +47,15 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
 };
 
+mod named;
+#[cfg(test)]
+mod named_tests;
 mod workflow_run;
 
+pub(crate) use named::{
+    list_task_published_values, list_workflow_published_values_in, NamedPublishedValue,
+    StoredPublishedForm, TaskPublishedValueList,
+};
 pub use workflow_run::{
     read_workflow_published_snapshot, read_workflow_published_value,
     ReadWorkflowPublishedValueOutcome, RunPublishedValue, WorkflowPublishedSnapshot,
@@ -149,13 +156,6 @@ pub struct TaskPublishedValue {
 pub enum ReadPublishedValueOutcome {
     Found(TaskPublishedValue),
     NotPublishedYet,
-    MissingLeaf { leaf_name: String },
-}
-
-/// Outcome of reading all published values for a task run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReadAllPublishedValuesOutcome {
-    Values(Vec<TaskPublishedValue>),
     MissingLeaf { leaf_name: String },
 }
 
@@ -424,86 +424,6 @@ pub async fn read_published_value(
     Ok(ReadPublishedValueOutcome::Found(parsed))
 }
 
-/// Reads all published values for `(task_run_id, retention_class_id)` directly
-/// from its leaf partition, ordered by `value_name_id ASC`.
-pub async fn read_all_published_values(
-    pool: &CorePool,
-    log: StatementLog,
-    task_run_id: Uuid,
-    retention_class_id: i16,
-    codec: Option<&dyn ValueCodec>,
-    codec_root: Option<CodecRoot>,
-) -> Result<ReadAllPublishedValuesOutcome, PublishedValueError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
-    let leaf_name = resolve_leaf_on(
-        &mut conn,
-        log,
-        "horsies_task_run_published_values",
-        task_run_id,
-        retention_class_id,
-        deadline,
-    )
-    .await?;
-
-    let sql = format!(
-        "SELECT \
-             task_run_id, published_at, claim_generation, value_name_id, \
-             publish_count, attempt, value \
-         FROM horsies.{leaf_name} \
-         WHERE task_run_id = $1 \
-           AND retention_class_id = $2 \
-         ORDER BY value_name_id ASC"
-    );
-
-    let rows = match query_unnamed_on(
-        &mut conn,
-        log,
-        "published_values_read_all_leaf",
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&task_run_id, &retention_class_id],
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            return Ok(ReadAllPublishedValuesOutcome::MissingLeaf { leaf_name });
-        }
-        Err(failure) => return Err(BrokerError::from(failure).into()),
-    };
-
-    if rows.is_empty() {
-        return Ok(ReadAllPublishedValuesOutcome::Values(Vec::new()));
-    }
-    let root = match codec_root_of_task_run_on(
-        &mut conn,
-        log,
-        task_run_id,
-        retention_class_id,
-        codec_root,
-        deadline,
-    )
-    .await?
-    {
-        CodecRootRead::Root(root) => root,
-        CodecRootRead::LeafMissing { leaf_name } => {
-            return Ok(ReadAllPublishedValuesOutcome::MissingLeaf { leaf_name });
-        }
-    };
-    let mut values = Vec::with_capacity(rows.len());
-    for row in &rows {
-        values.push(decode_published_row(
-            row,
-            "published_values_read_all_leaf",
-            codec,
-            root,
-        )?);
-    }
-    Ok(ReadAllPublishedValuesOutcome::Values(values))
-}
-
 fn decode_published_row(
     row: &crate::db::Row,
     statement: &'static str,
@@ -584,9 +504,9 @@ mod tests {
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
-    struct XorCodec {
-        key: u8,
-        erased_root: Option<CodecRoot>,
+    pub(super) struct XorCodec {
+        pub(super) key: u8,
+        pub(super) erased_root: Option<CodecRoot>,
     }
 
     impl ValueCodec for XorCodec {
@@ -602,7 +522,11 @@ mod tests {
         }
     }
 
-    async fn register_value_name(fx: &TaskSendFixture, task_name: &str, value_name: &str) -> i32 {
+    pub(super) async fn register_value_name(
+        fx: &TaskSendFixture,
+        task_name: &str,
+        value_name: &str,
+    ) -> i32 {
         let task_name_id = fx.ids.task_names[task_name];
         let next_id: i32 = sql::query_scalar(
             "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names",
@@ -623,7 +547,7 @@ mod tests {
         next_id
     }
 
-    async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
+    pub(super) async fn send_and_begin(fx: &TaskSendFixture, tag: &str) -> (Uuid, AttemptFence) {
         let cfg = PrepareSendConfig::default();
         let item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
         let ans = send_task(
@@ -831,33 +755,26 @@ mod tests {
         assert_eq!(after_end, PublishTaskValueOutcome::AttemptNotRunning);
 
         // Published values remain readable after task run ends.
-        let all = read_all_published_values(
+        let read_stage = read_published_value(
             &fx.core,
             StatementLog::Off,
             task_run_id,
             fx.period_14d_class,
+            stage_id,
             Some(&codec),
             None,
         )
         .await
         .unwrap();
-        match all {
-            ReadAllPublishedValuesOutcome::Values(vals) => {
-                assert_eq!(vals.len(), 2);
-                assert_eq!(vals[0].value_name_id, progress_id);
-                assert_eq!(vals[0].publish_count, 2);
+        match read_stage {
+            ReadPublishedValueOutcome::Found(found) => {
+                assert_eq!((found.value_name_id, found.publish_count), (stage_id, 1));
                 assert_eq!(
-                    vals[0].value,
-                    PublishedValueData::Decoded(br#"{"pct":100}"#.to_vec())
-                );
-                assert_eq!(vals[1].value_name_id, stage_id);
-                assert_eq!(vals[1].publish_count, 1);
-                assert_eq!(
-                    vals[1].value,
+                    found.value,
                     PublishedValueData::Decoded(br#""charging""#.to_vec())
                 );
             }
-            other => panic!("expected Values, got {other:?}"),
+            other => panic!("expected Found, got {other:?}"),
         }
 
         // Erased codec reports PublishedValueData::Erased cleanly.
@@ -1040,20 +957,16 @@ mod tests {
             ReadPublishedValueOutcome::MissingLeaf { .. }
         ));
 
-        let read_all = read_all_published_values(
+        let listed = list_task_published_values(
             &fx.core,
             StatementLog::Off,
             uncovered_id,
             fx.period_14d_class,
-            None,
-            None,
+            1_024,
         )
         .await
         .unwrap();
-        assert!(matches!(
-            read_all,
-            ReadAllPublishedValuesOutcome::MissingLeaf { .. }
-        ));
+        assert!(matches!(listed, TaskPublishedValueList::MissingLeaf { .. }));
     }
     async fn owed_run_changes(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         sql::query_scalar(

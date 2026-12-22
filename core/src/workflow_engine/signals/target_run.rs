@@ -191,6 +191,7 @@ pub(crate) struct WorkflowRunLeaves {
     pub replies: String,
     pub events: String,
     pub published: String,
+    pub wake_ups: String,
 }
 
 /// The leaves of one workflow run, whose run leaf `tx` holds from here on
@@ -218,6 +219,7 @@ pub(crate) async fn workflow_run_leaves_in(
         replies: leaf("horsies_workflow_run_signal_replies")?,
         events: leaf("horsies_workflow_run_events")?,
         published: leaf("horsies_workflow_run_published_values")?,
+        wake_ups: leaf("horsies_workflow_run_wake_ups")?,
     };
     match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
         LeafPresence::Present => Ok(Some(leaves)),

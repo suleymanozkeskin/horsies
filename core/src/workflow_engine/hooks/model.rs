@@ -225,6 +225,13 @@ pub enum HookNotStartedCause {
 }
 
 impl HookNotStartedCause {
+    /// Every cause, in code order.
+    pub const ALL: [Self; 3] = [
+        Self::DepthLimitReached,
+        Self::RunLimitFull,
+        Self::TargetIsNotAQueuedTask,
+    ];
+
     /// The stored event code.
     pub const fn to_db_code(self) -> i16 {
         match self {
@@ -241,6 +248,15 @@ impl HookNotStartedCause {
             2 => Some(Self::RunLimitFull),
             3 => Some(Self::TargetIsNotAQueuedTask),
             _ => None,
+        }
+    }
+
+    /// The text of the cause in a metric label and in the web views.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DepthLimitReached => "DEPTH_LIMIT_REACHED",
+            Self::RunLimitFull => "RUN_LIMIT_FULL",
+            Self::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
         }
     }
 }

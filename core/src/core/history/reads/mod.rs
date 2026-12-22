@@ -20,5 +20,4 @@ pub use pages::{
 };
 pub use result::{
     TaskAttemptsRead, TaskEndRead, TaskInputRead, TaskOutputRead, TaskPublishedValueRead,
-    TaskPublishedValuesRead,
 };

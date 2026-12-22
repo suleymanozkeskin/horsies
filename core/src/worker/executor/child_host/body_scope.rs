@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::run::RunFacts;
+use super::run::{RunFacts, RunLog};
 use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
@@ -165,14 +165,14 @@ pub enum BodyCarrier {
 }
 
 impl BodyCarrier {
-    /// The carrier of the stored trace `trace` of a run frame.
+    /// The carrier of the stored trace `trace` of the frame of the run `run`.
     ///
     /// The decoder of the run frames takes only a carrier text that reads
     /// as one JSON object of texts, so the read here does not fail for the
     /// trace of a decoded frame. A text that does not read is a defect: it
     /// is logged at ERROR, and the run gets no carrier, because telemetry
     /// never changes how a task ends.
-    pub(super) fn of_trace(task_id: Uuid, trace: &RunTrace) -> BodyCarrier {
+    pub(super) fn of_trace(run: RunLog, trace: &RunTrace) -> BodyCarrier {
         let text = match trace {
             RunTrace::NoCarrier => return BodyCarrier::NoCarrier,
             RunTrace::Carrier { text } => text,
@@ -181,11 +181,14 @@ impl BodyCarrier {
             Ok(carrier) => BodyCarrier::Carrier(carrier),
             Err(error) => {
                 tracing::error!(
-                    task_run_id = %task_id,
+                    task_run_id = %run.task_id,
+                    attempt = run.attempt.get(),
+                    workflow_run_id = run.step.run_field(),
+                    step_seq = run.step.seq_field(),
                     error = %error,
-                    "the trace carrier of task {task_id} is not one JSON object of texts, which \
-                     the run frame decoder admits only: {error}; the attempt runs with no parent \
-                     span",
+                    "the trace carrier of task {} is not one JSON object of texts, which the run \
+                     frame decoder admits only: {error}; the attempt runs with no parent span",
+                    run.task_id,
                 );
                 BodyCarrier::NoCarrier
             }
@@ -280,7 +283,7 @@ impl BodyScope {
         match self {
             BodyScope::NoScope => OpenBody::Unscoped,
             BodyScope::Spans(spans) => {
-                let carrier = BodyCarrier::of_trace(facts.task_id, source.trace);
+                let carrier = BodyCarrier::of_trace(facts.log(source.workflow), source.trace);
                 let worker_id = facts.worker_id.to_string();
                 let run = BodyRun {
                     task_id: facts.task_id,

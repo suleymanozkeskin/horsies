@@ -1,17 +1,49 @@
-// The JSON of the web routes. One type per view of `core/src/web/view.rs` and
-// `core/src/web/worker_facts.rs`. Times are UTC instants as text. A stored
-// value is a size or an erasure, never the value.
+// The JSON of the web routes. One type per view of the server (`core/src/web`).
+// The closed codes come from `server-codes.ts`, which the core writes, and the
+// core also writes one example of each view to `test/server-views.ts`: a field
+// or a variant that these types do not hold fails the type check there. Times
+// are UTC instants as text. A stored value is a size or an erasure; the one
+// value that a view shows is a published value.
+
+import type {
+  ActionsDisabledReason,
+  ActionSwitch,
+  AttemptEndedBy,
+  AttemptQueueState,
+  ChildExitKind,
+  ChildState,
+  EndingTaskPolicy,
+  ExecutionMode,
+  GraphBuildStage,
+  HookNotStartedCause,
+  LimitPlace,
+  LoadWindow,
+  PauseReason,
+  QuarantineReason,
+  RunEndKind,
+  SchemaState,
+  SignalDelivery,
+  StepKind,
+  StepState,
+  TaskRunOrigin,
+  TaskRunState,
+  TelemetryState,
+  WakeUpEnd,
+  WakeUpQueueState,
+  WorkflowCommand,
+  WorkflowOrigin,
+  WorkflowRunState,
+  WorkflowRunStateCode,
+} from '@/types/server-codes';
+
+export type * from '@/types/server-codes';
 
 export type Instant = string;
-
-export type SchemaState = 'MATCH' | 'ABSENT' | 'LEDGER_EMPTY' | 'NEWER' | 'OLDER';
-
-export type ActionsDisabledReason = 'DEPLOYMENT_SWITCH' | 'SCHEMA_INCOMPATIBLE';
 
 export interface Meta {
   horsies_version: string;
   base_path: string;
-  actions: 'ENABLED' | 'DISABLED';
+  actions: ActionSwitch;
   can_act: boolean;
   schema: {
     state: SchemaState;
@@ -32,27 +64,11 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
-export type TaskRunState =
-  | 'WAITING'
-  | 'WAITS_FOR_WORKFLOW_RUN'
-  | 'CLAIMED'
-  | 'RUNNING'
-  | 'CANCELLING'
-  | 'ENDED';
-
-export type RunEndKind = 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'DEADLINE_PASSED';
-
-export type LimitPlace =
-  | 'NO_RUN_LIMIT'
-  | 'HOLDS_PLACE'
-  | 'WAITS_FOR_PLACE'
-  | 'ARRIVES_WHEN_DUE';
-
 export interface TaskEntry {
   task_run_id: string;
   retention_class_id: number;
   task_name: string;
-  origin: string;
+  origin: TaskRunOrigin;
   priority: number;
   max_attempts: number;
   sent_at: Instant;
@@ -66,7 +82,7 @@ export interface TaskEntry {
 
 export interface LiveAttempt {
   kind: 'live';
-  state: string;
+  state: AttemptQueueState;
   state_code: TaskRunState;
   limit_place: LimitPlace;
   attempt: number;
@@ -85,13 +101,14 @@ export interface LiveAttempt {
 export interface EndedRun {
   kind: 'ended';
   outcome: RunEndKind;
-  ended_by: string;
+  ended_by: AttemptEndedBy;
   ended_at: Instant;
   final_attempt: number | null;
   claims: number | null;
   worker_id: number | null;
   began_at: Instant | null;
-  exit_kind: number | null;
+  exit_kind: ChildExitKind | null;
+  /** The signal number of an `OS_SIGNAL`, else the exit code. */
   exit_value: number | null;
   error_code: string | null;
   error_message: string | null;
@@ -107,7 +124,7 @@ export interface TaskRun {
   run_limit_id: number | null;
   priority: number;
   max_attempts: number;
-  origin: string;
+  origin: TaskRunOrigin;
   workflow_run_id: string | null;
   step_seq: number | null;
   sent_by_workflow_run_id: string | null;
@@ -120,8 +137,11 @@ export interface TaskRun {
   lifecycle: LiveAttempt | EndedRun;
 }
 
+/** Where an attempt stands. An attempt that a drain released goes on: a later
+ * entry has the same attempt number. */
 export type AttemptStatus =
-  | { kind: 'live'; state: string }
+  | { kind: 'live'; state: AttemptQueueState }
+  | { kind: 'released_at_drain' }
   | { kind: 'superseded' }
   | { kind: 'final'; outcome: RunEndKind };
 
@@ -134,19 +154,30 @@ export interface Attempt {
   began_at: Instant | null;
   ended_at: Instant | null;
   retry_due_at: Instant | null;
-  ended_by: string | null;
-  exit_kind: number | null;
+  ended_by: AttemptEndedBy | null;
+  exit_kind: ChildExitKind | null;
+  /** The signal number of an `OS_SIGNAL`, else the exit code. */
   exit_value: number | null;
   error_code: string | null;
   error_message: string | null;
 }
 
+/** A published value as the server shows it. */
+export type ShownValue =
+  /** The JSON text of the value, exact: a parse can round a large number. */
+  | { kind: 'shown'; json: string }
+  /** `bytes` counts the stored form. */
+  | { kind: 'too_large_to_show'; bytes: number }
+  | { kind: 'erased' }
+  /** The value codec of the app does not read the stored form. */
+  | { kind: 'unreadable' };
+
+/** The latest value that a run published under one name. */
 export interface PublishedValue {
-  value_name_id: number;
+  name: string;
   publish_count: number;
-  attempt: number;
   published_at: Instant;
-  value: ValueView;
+  value: ShownValue;
 }
 
 export interface TaskDetail {
@@ -155,17 +186,8 @@ export interface TaskDetail {
   published_values: PublishedValue[];
 }
 
-export type WorkflowRunState =
-  | 'ACTIVE'
-  | 'PAUSED'
-  | 'QUARANTINED'
-  | 'ENDING'
-  | 'QUARANTINED_WHILE_ENDING'
-  | 'QUARANTINED_WHILE_PAUSED'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'EXPIRED';
+/** What a run is: a task run, or a run of a graph or a durable function. */
+export type RunKind = 'TASK_RUN' | 'WORKFLOW_RUN';
 
 export type WorkflowForm = 'GRAPH' | 'DURABLE_FUNCTION';
 
@@ -175,26 +197,48 @@ export interface WorkflowEntry {
   workflow_name: string;
   version: number;
   form: WorkflowForm;
-  origin: string;
+  origin: WorkflowOrigin;
   depth: number;
   state: WorkflowRunState;
-  state_code: string;
+  state_code: WorkflowRunStateCode;
   end_kind: RunEndKind | null;
   limit_place: LimitPlace;
-  build_stage: 'BUILT' | 'AWAITING_BUILD' | null;
+  build_stage: GraphBuildStage | null;
   started_at: Instant;
   due_at: Instant;
   deadline: Instant | null;
   ended_at: Instant | null;
 }
 
+/** The wake-up that is queued or runs now. */
 export interface WakeUp {
-  queue_state: 'WAITING' | 'CLAIMED' | 'WAITS_FOR_LIMIT_PLACE' | 'ARRIVES_WHEN_DUE';
+  queue_state: WakeUpQueueState;
   due_at: Instant;
   claimed_at: Instant | null;
   claim_generation: number | null;
   worker_id: number | null;
   priority: number;
+}
+
+/** One wake-up that ended: one turn of the code of a durable function, or one
+ * turn of the engine for a graph. */
+export interface WakeUpTurn {
+  generation: number;
+  began_at: Instant;
+  ended_at: Instant;
+  worker_id: number;
+  steps_recorded: number;
+  ended_how: WakeUpEnd;
+  exit_kind: ChildExitKind | null;
+  /** The signal number of an `OS_SIGNAL`, else the exit code. */
+  exit_value: number | null;
+}
+
+/** The fill of a segment that is near its step limit. */
+export interface SegmentFillWarning {
+  segment: number;
+  steps_used: number;
+  step_limit: number;
 }
 
 export interface WorkflowRun {
@@ -206,22 +250,35 @@ export interface WorkflowRun {
   workflow_name: string;
   version: number;
   form: WorkflowForm;
-  origin: string;
+  origin: WorkflowOrigin;
+  /** The run key. `null` with `idempotency_key_erased` false: the run has none. */
+  idempotency_key: string | null;
+  idempotency_key_erased: boolean;
   depth: number;
   state: WorkflowRunState;
-  state_code: string;
-  allowed_commands: string[];
+  state_code: WorkflowRunStateCode;
+  allowed_commands: WorkflowCommand[];
   end_kind: RunEndKind | null;
   limit_place: LimitPlace;
-  build_stage: 'BUILT' | 'AWAITING_BUILD' | null;
+  build_stage: GraphBuildStage | null;
   segment: number | null;
   open_steps: number;
   failed_steps: number;
-  pause_reason: 'OPERATOR' | 'RUN' | 'PARENT' | null;
-  quarantine_reason: string | null;
+  pause_reason: PauseReason | null;
+  quarantine_reason: QuarantineReason | null;
+  /** The facts of the quarantine in words; for a journal mismatch, the
+   * recorded call and the call of the code. */
+  quarantine_detail: string | null;
+  /** The id of the current quarantine, which an unblock names. */
+  quarantine_id: number | null;
   quarantined_at: Instant | null;
+  /** What the run waits on when a quarantined child run holds it. */
+  wait_summary: string | null;
+  /** Set while a quarantined run holds a place of its run limit. */
+  limit_place_warning: string | null;
+  segment_fill_warning: SegmentFillWarning | null;
   intended_end: WorkflowRunState | null;
-  ending_task_policy: string | null;
+  ending_task_policy: EndingTaskPolicy | null;
   pending_version_id: number | null;
   run_limit_id: number | null;
   trace_id: string | null;
@@ -245,27 +302,86 @@ export interface WorkflowRun {
 export interface Step {
   step_seq: number;
   node_id: string | null;
-  kind: string;
-  state: string;
+  kind: StepKind;
+  state: StepState;
   task_run_id: string | null;
   child_workflow_run_id: string | null;
+  /** A sleep: its wake time. A wait: its deadline. */
   due_at: Instant | null;
   started_at: Instant | null;
   ended_at: Instant | null;
+  recorded_at: Instant;
   remaining_dependencies: number | null;
+  /** The code of the error of a failed step. */
+  error_code: string | null;
 }
+
+export type GraphNodeKind = 'TASK' | 'CHILD_WORKFLOW' | 'SLEEP' | 'SIGNAL_WAIT' | 'JOIN';
 
 export interface GraphNode {
   step_seq: number;
   node_id: string;
-  kind: string;
+  kind: GraphNodeKind;
   depends_on: { from_step_seq: number; allow_failure: boolean }[];
+}
+
+/** One open wait of a run. */
+export interface OpenWait {
+  step_seq: number;
+  kind: OpenWaitKind;
+  /** The signals that end the wait. Empty: no signal ends it. */
+  signal_names: string[];
+  /** When the sleep ends or the wait gives up. */
+  due_at: Instant | null;
+}
+
+/** The step kinds that a run waits on. */
+export type OpenWaitKind = Extract<
+  StepKind,
+  'SLEEP' | 'SIGNAL_WAIT' | 'WAIT_FOR_FIRST' | 'WAIT_FOR_ALL' | 'STOP_STEPS'
+>;
+
+/** One accepted signal. */
+export interface Signal {
+  name: string;
+  arrived_at: Instant;
+  delivery: SignalDelivery;
+  /** The step whose wait took the signal. */
+  consumed_by_step_seq: number | null;
+}
+
+/** What one end hook of a run did. */
+export type EndHookOutcome =
+  | { kind: 'starts_at_the_end' }
+  | { kind: 'started'; run_id: string }
+  | { kind: 'not_started'; cause: HookNotStartedCause }
+  | { kind: 'not_recorded' };
+
+export interface EndHook {
+  /** The place of the hook in the list of the version, from 1. */
+  hook_index: number;
+  run_kind: RunKind;
+  target_name: string;
+  /** The version that the hook starts; `null` for a task. */
+  workflow_version: number | null;
+  outcome: EndHookOutcome;
 }
 
 export interface WorkflowDetail {
   run: WorkflowRun;
   steps: Step[];
   graph: GraphNode[] | null;
+  open_waits: OpenWait[];
+  /** The newest signals, in the order of their arrival. */
+  signals: Signal[];
+  /** The run received older signals than the list holds. */
+  signals_truncated: boolean;
+  published_values: PublishedValue[];
+  end_hooks: EndHook[];
+  /** The newest wake-ups that ended, in the order of their generation. */
+  wake_ups: WakeUpTurn[];
+  /** The run had older wake-ups than the list holds. */
+  wake_ups_truncated: boolean;
 }
 
 export interface Quarantine {
@@ -274,7 +390,7 @@ export interface Quarantine {
   workflow_name: string;
   version: number;
   state: WorkflowRunState;
-  reason: string;
+  reason: QuarantineReason;
   quarantine_id: number;
   since: Instant;
   started_at: Instant;
@@ -301,6 +417,7 @@ export interface DataSchedule {
   retention_class_id: number;
   next_fire_at: Instant;
   last_fire_at: Instant | null;
+  /** The run that the last fire started. */
   last_fire_subject_id: string | null;
   paused_at: Instant | null;
   fire_count: number;
@@ -315,18 +432,21 @@ export interface PausedQueue {
 export type WorkerLiveness =
   | { kind: 'live' }
   | { kind: 'draining'; requested_at: Instant }
+  | { kind: 'stopped'; stopped_at: Instant }
   | { kind: 'dead'; dead_at: Instant };
 
-export type ChildState = 'SERVING' | 'DRAINING' | 'KILLED';
-export type ChildMode = 'ISOLATED' | 'SHARED_ASYNC' | 'SHARED_THREAD';
-export type TelemetryState = 'OFF' | 'BINDING' | 'SERVING' | 'DOWN';
+/** The drain clock of a child process: it runs while the child drains. */
+export type ChildDrain =
+  | { kind: 'no_drain_clock' }
+  | { kind: 'running'; started_at: Instant; deadline: Instant };
 
 export interface ChildFacts {
   pid: number;
-  mode: ChildMode;
+  mode: ExecutionMode;
   state: ChildState;
   occupants: number;
   stuck: number;
+  drain: ChildDrain;
 }
 
 export interface WorkerSnapshot {
@@ -367,6 +487,36 @@ export interface WorkerFactsRead {
   database_time: Instant;
 }
 
+/** The load of a worker in one bucket of a window: the most of each number
+ * that a snapshot of the bucket has, and the mean of the busy seats. */
+export interface LoadPoint {
+  from: Instant;
+  seats: number;
+  seats_down: number;
+  seats_busy: number;
+  seats_busy_mean: number;
+  /** The attempts that the worker held and that had not begun. */
+  attempts_claimed: number;
+  /** `null`: no snapshot of the bucket has the value. */
+  cpu_millicores: number | null;
+  memory_bytes: number | null;
+  children_memory_bytes: number | null;
+}
+
+/** The load of one worker in a window, in time order. A bucket with no
+ * snapshot has no point. */
+export interface WorkerLoad {
+  worker_id: number;
+  window: LoadWindow;
+  from: Instant;
+  until: Instant;
+  bucket_seconds: number;
+  /** Two points further apart than this have a time between them in which the
+   * worker wrote no snapshot. */
+  gap_after_seconds: number;
+  points: LoadPoint[];
+}
+
 /** The body of every refusal of the web routes. */
 export interface ErrorBody {
   code: string;
@@ -376,9 +526,9 @@ export interface ErrorBody {
 /** The answer of an operator command. */
 export interface CommandAnswer {
   command_id: string;
-  outcome: string;
+  outcome: 'APPLIED' | 'ALREADY_APPLIED' | 'ALREADY_IN_TARGET_STATE';
+  /** When it committed; `null` for a version move. */
   at: Instant | null;
-  state: WorkflowRunState | null;
 }
 
 export type HealthCheckName =
@@ -415,16 +565,16 @@ export type RelatedRunList = 'CHILDREN_OF' | 'STEPS_OF' | 'RERUNS_OF';
 
 /** One run of a `list_runs` page. */
 export interface RunSummary {
-  kind: 'TASK_RUN' | 'WORKFLOW_RUN';
+  kind: RunKind;
   run_id: string;
   retention_class_id: number;
   name: string;
   workflow_version: number | null;
   /** The public state code of a task run or of a workflow run. */
-  state: string;
+  state: TaskRunState | WorkflowRunStateCode;
   sent_at: Instant;
   end: RunEndKind | null;
-  quarantine: { quarantine_id: number; reason: string; since: Instant } | null;
+  quarantine: { quarantine_id: number; reason: QuarantineReason; since: Instant } | null;
 }
 
 export interface RunPage extends Page<RunSummary> {
@@ -442,6 +592,8 @@ export interface LimitedRun {
   run: RunSummary;
   key_digest: string;
   standing: LimitStanding;
+  /** The warning line of a place that a quarantined run holds. */
+  line: string | null;
 }
 
 export interface LimitRunsPage extends Page<LimitedRun> {

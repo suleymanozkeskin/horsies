@@ -1,9 +1,11 @@
-// Scenario OBS-01: the worker metrics endpoint compared with the history of one composed CMP-01 run.
+// Scenario OBS-01: the worker metrics endpoint compared with the history of one composed CMP-01 run, and the series of
+// open waits, signals and end hooks compared with one run that takes one of two signals.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { createServer as createNetServer } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { test } from "bun:test";
 import { createNoopMeter, metrics as otelMetrics, type MeterProvider } from "@opentelemetry/api";
 import { Client } from "pg";
@@ -16,9 +18,10 @@ import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { Approved, PACK_GATE, PackFailed, UNIT_PRICE_CENTS, type Batch, type BatchReport } from "./programs/fulfilment.ts";
-import { METRICS_PORT_VARIABLE, program as observedMetricsProgram } from "./programs/observed_metrics.ts";
+import { Letter, METRICS_PORT_VARIABLE, program as observedMetricsProgram, receiverProgram } from "./programs/observed_metrics.ts";
 
 const LOCATOR = "observed_metrics:shared_async";
+const RECEIVER_LOCATOR = "observed_metrics:isolated";
 const APPROVER = "obs01metricsapprover";
 const ORDER_ID = "o1";
 
@@ -36,6 +39,7 @@ interface Sample {
 }
 
 type Metrics = Map<string, Sample[]>;
+type WebUi = ReturnType<H.Horsies["ops"]["webUi"]>;
 
 function parseMetrics(text: string): Metrics {
   const series: Metrics = new Map();
@@ -158,6 +162,25 @@ async function scrape(port: number): Promise<Metrics> {
   assert.ok(parsed !== undefined, "no metrics");
 
   return parsed;
+}
+
+/** The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
+ * request, and then at most once in 15 seconds. */
+async function openWaits(web: WebUi): Promise<Record<string, number>> {
+  const response = await web.handle({
+    method: "GET",
+    path: "/metrics",
+    headers: new Map<string, string>(),
+    body: new Uint8Array(),
+  });
+
+  const body = new TextDecoder().decode(response.body);
+
+  assert.equal(response.status, 200, body.slice(0, 500));
+
+  const samples = parseMetrics(body).get("horsies_workflow_open_waits") ?? [];
+
+  return Object.fromEntries(samples.map((sample) => [sample.labels["kind"] ?? "", sample.value]));
 }
 
 async function withClient<T>(url: string, body: (client: Client) => Promise<T>): Promise<T> {
@@ -566,6 +589,97 @@ test("obs_01_ended_runs_are_counted_by_their_end", async () => {
           `ended runs by their end: ${end}: ${JSON.stringify(counted.get("horsies_runs_ended_total"))}`,
         );
       }
+    });
+  });
+}, 240_000);
+
+test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a_run", async () => {
+  await harness.withScenario("obs01_receiver", async ({ url, workers }) => {
+    const prog = receiverProgram();
+    const port = await freePort();
+    const worker = workers.start(RECEIVER_LOCATOR, { name: "w1", env: { [METRICS_PORT_VARIABLE]: String(port) } });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const web = app.ops.webUi({ allowCommands: false });
+      const noWait = { SLEEP: 0, SIGNAL_WAIT: 0, WAIT_FOR_FIRST: 0, WAIT_FOR_ALL: 0, STOP_STEPS: 0 };
+      const started = await harness.whenRangeOpen(() => app.start(prog.receiver, { awaited: "second" }));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      const run = started.run;
+
+      await harness.waitUntil(
+        async () => {
+          const steps = await invariants.steps(app, run);
+
+          const open = steps.some(
+            (step) =>
+              step.kind === "WAIT_FOR_FIRST"
+              && (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED"),
+          );
+
+          return open ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the wait for a letter open" },
+      );
+      // guarantee: E10p
+      assert.deepEqual(await openWaits(web), { ...noWait, WAIT_FOR_FIRST: 1 });
+
+      // No wait of the run takes the first letter; the second one ends the run.
+      for (const matchKey of ["first", "second"]) {
+        const sent = await app.signal(run, Letter, { text: matchKey }, { matchKey });
+
+        assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+      }
+
+      const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: { text: "second" } }, JSON.stringify(end));
+
+      // The run and the task run of its end hook.
+      await harness.waitUntil(
+        async () => {
+          const parsed = await scrape(port);
+
+          const ready = metricTotal(parsed, "horsies_runs_ended_total") >= 2
+            && metricTotal(parsed, "horsies_feed_pending_groups") === 0;
+
+          return ready ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the metrics counters of the run and its end hook" },
+      );
+      const metrics = await scrape(port);
+      const signals = JSON.stringify(metrics.get("horsies_workflow_signals_total"));
+
+      // guarantee: E10p
+      assert.equal(metricTotal(metrics, "horsies_workflow_signals_total", { outcome: "CONSUMED" }), 1, signals);
+      // guarantee: E10p
+      assert.equal(metricTotal(metrics, "horsies_workflow_signals_total", { outcome: "NOT_CONSUMED_AT_END" }), 1, signals);
+
+      const hooks = JSON.stringify(metrics.get("horsies_workflow_hooks_started_total"));
+
+      // guarantee: E10p
+      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_started_total", { family: "task" }), 1, hooks);
+      // guarantee: E10p
+      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_started_total", { family: "workflow" }), 0, hooks);
+      // guarantee: E10p
+      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_not_started_total"), 0);
+      await harness.waitUntil(
+        async () => (isDeepStrictEqual(await openWaits(web), noWait) ? true : undefined),
+        { bound: harness.STEP_BOUND, what: "the metrics route giving no open wait of any kind" },
+      );
+      // guarantee: E10p
+      assert.deepEqual(await openWaits(web), noWait);
+
+      const exitCode = await worker.terminate();
+
+      assert.equal(exitCode, 0, `${String(exitCode)}: ${worker.logTail()}`);
+      assert.deepEqual(await worker.leakedChildren(), [], `w1 left child processes: ${JSON.stringify(await worker.leakedChildren())}`);
     });
   });
 }, 240_000);

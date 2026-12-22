@@ -13,9 +13,9 @@ use horsies::{
     StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
     WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use horsies_e2e::harness::{live_worker_id, producer, wait_until, when_range_open, Scenario};
 use horsies_e2e::helpers::{
-    AttemptsOfBody, check_attempts_match_ledger, wait_body_keys, wait_effect_keys, wait_for_end,
+    check_attempts_match_ledger, wait_body_keys, wait_effect_keys, wait_for_end, AttemptsOfBody,
 };
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
@@ -26,7 +26,7 @@ use horsies_e2e::obs_ver_helpers::{
 };
 use horsies_e2e::programs::body_guards::{self, GuardIn};
 use horsies_e2e::programs::claim_flow::{
-    self, Claim, ClaimRunRef, DECISION, Decision, INTAKE_QUEUE_NAME, Paid,
+    self, Claim, ClaimRunRef, Decision, Paid, DECISION, INTAKE_QUEUE_NAME,
 };
 use horsies_e2e::programs::ending_poison::{self, Label as PoisonLabel};
 use horsies_e2e::scenario_per_mode;
@@ -241,11 +241,9 @@ async fn scenario(mode: Mode) {
         );
         let _previous = quarantines.insert(claim, quarantine);
     }
-    assert!(
-        quarantine_of(&app, runs.get(R3).expect("R3 run"))
-            .await
-            .is_none()
-    );
+    assert!(quarantine_of(&app, runs.get(R3).expect("R3 run"))
+        .await
+        .is_none());
     let r1_detail = quarantines[R1].detail.clone();
     for claim in PAST_BOTH_STEPS {
         assert_eq!(quarantines[claim].detail, r1_detail, "{claim}");
@@ -420,6 +418,13 @@ async fn scenario(mode: Mode) {
     assert_eq!(
         r5_quarantine.reason,
         QuarantineReason::StepInputChanged,
+        "{r5_quarantine:?}"
+    );
+    // The detail names the changed field, and no value of it.
+    // guarantee: D31p
+    assert_eq!(
+        r5_quarantine.detail,
+        "step 2: the task step \"ver02_assess\" has another input than in the record. Changed: rules.",
         "{r5_quarantine:?}"
     );
     let cancelled = app
@@ -714,7 +719,7 @@ async fn early_return(mode: Mode) {
     assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
     assert_eq!(
         held.detail,
-        "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
+        "step 2: the code returned at step 2, where the record has the task step \"ver02_assess\"",
         "{}",
         held.detail
     );

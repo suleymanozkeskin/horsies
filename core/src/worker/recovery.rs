@@ -40,8 +40,10 @@ use crate::core::history::periods::sql_days;
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
+use crate::telemetry::logged_step::LoggedStep;
+use crate::worker::executor::slots::AttemptLog;
 use crate::worker::relay::{
     log_relay_failures, relay_held_commands, PassLimits, RelayError, RelayInputs, RelayPassReport,
     RelaySource,
@@ -246,8 +248,16 @@ static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-static READ_TASK_RETRY_META_MARKER: TypedStatement =
-    TypedStatement::new("recovery_read_task_retry_meta", "SELECT 1", &[]);
+static READ_LOST_TASK_RUNS_MARKER: TypedStatement =
+    TypedStatement::new("recovery_read_lost_task_runs", "SELECT 1", &[]);
+
+/// The name of the statement that reads the lost task runs of one leaf.
+const READ_LOST_TASK_RUNS_LEAF: &str = "recovery_read_lost_task_runs_leaf";
+
+/// The state code of a queue entry whose attempt began and has no stop
+/// request. A begun entry of a dead worker is in this state or in state 5
+/// (stop requested).
+const BEGUN: i16 = 3;
 
 // ---------------------------------------------------------------------------
 // DeadWorkerEntryReleaser implementation for state IN (3, 5)
@@ -277,23 +287,23 @@ impl TaskEndDeadWorkerReleaser {
     }
 }
 
-struct TaskRetryMeta {
+/// What the end of a dead worker's attempt needs of its task run: the retry
+/// facts, and the step and the trace that its log record names.
+struct LostTaskRun {
     max_attempts: i16,
     options_encoded: Vec<u8>,
+    step_seq: Option<i32>,
+    trace_id: Option<Uuid>,
 }
 
-async fn load_task_retry_metadata(
+/// The task runs of `entries`, by id. A task run whose leaf or row is gone is
+/// left out.
+async fn read_lost_task_runs(
     pool: &CorePool,
     log: StatementLog,
     entries: &[DeadWorkerBegunAttempt],
-) -> Result<HashMap<Uuid, TaskRetryMeta>, BrokerError> {
-    let begun_only: Vec<&DeadWorkerBegunAttempt> =
-        entries.iter().filter(|e| e.state == 3).collect();
-    if begun_only.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let class_ids: Vec<i16> = begun_only
+) -> Result<HashMap<Uuid, LostTaskRun>, BrokerError> {
+    let class_ids: Vec<i16> = entries
         .iter()
         .map(|e| e.retention_class_id)
         .collect::<BTreeSet<_>>()
@@ -306,14 +316,14 @@ async fn load_task_retry_metadata(
         .await
         .map_err(|cause| {
             BrokerError::Statement(crate::db::StatementFailure::NotSent {
-                statement: READ_TASK_RETRY_META_MARKER.name(),
+                statement: READ_LOST_TASK_RUNS_MARKER.name(),
                 cause: crate::db::NotSentCause::Checkout(cause),
             })
         })?;
     let class_meta = load_retention_classes_on(&mut conn, log, &class_ids, deadline).await?;
 
     let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
-    for entry in &begun_only {
+    for entry in entries {
         if let Some(&meta) = class_meta.get(&entry.retention_class_id) {
             let leaf = retention_leaf_name(
                 "horsies_task_runs",
@@ -328,10 +338,10 @@ async fn load_task_retry_metadata(
         }
     }
 
-    let mut result = HashMap::with_capacity(begun_only.len());
+    let mut result = HashMap::with_capacity(entries.len());
     for ((retention_class_id, leaf_name), ids) in by_leaf {
         let sql = format!(
-            "SELECT t.id, t.max_attempts, o.options AS options_encoded \
+            "SELECT t.id, t.max_attempts, o.options AS options_encoded, t.step_seq, t.trace_id \
              FROM horsies.{leaf_name} t \
              JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
@@ -340,7 +350,7 @@ async fn load_task_retry_metadata(
         let rows = match query_unnamed_on(
             &mut conn,
             log,
-            "recovery_read_task_retry_meta_leaf",
+            READ_LOST_TASK_RUNS_LEAF,
             &sql,
             &[ParameterType::UuidArray, ParameterType::Int2],
             &[&ids, &retention_class_id],
@@ -354,30 +364,13 @@ async fn load_task_retry_metadata(
         };
 
         for row in &rows {
-            let id: Uuid = row.try_get("id").map_err(|cause| RowDecodeError::Column {
-                statement: "recovery_read_task_retry_meta_leaf",
-                column: "id",
-                cause,
-            })?;
-            let max_attempts: i16 =
-                row.try_get("max_attempts")
-                    .map_err(|cause| RowDecodeError::Column {
-                        statement: "recovery_read_task_retry_meta_leaf",
-                        column: "max_attempts",
-                        cause,
-                    })?;
-            let options_encoded: Vec<u8> =
-                row.try_get("options_encoded")
-                    .map_err(|cause| RowDecodeError::Column {
-                        statement: "recovery_read_task_retry_meta_leaf",
-                        column: "options_encoded",
-                        cause,
-                    })?;
             result.insert(
-                id,
-                TaskRetryMeta {
-                    max_attempts,
-                    options_encoded,
+                lost_column(row, "id")?,
+                LostTaskRun {
+                    max_attempts: lost_column(row, "max_attempts")?,
+                    options_encoded: lost_column(row, "options_encoded")?,
+                    step_seq: lost_column(row, "step_seq")?,
+                    trace_id: lost_column(row, "trace_id")?,
                 },
             );
         }
@@ -386,10 +379,22 @@ async fn load_task_retry_metadata(
     Ok(result)
 }
 
+/// The column `name` of a row of [`READ_LOST_TASK_RUNS_LEAF`].
+fn lost_column<'row, T: FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: READ_LOST_TASK_RUNS_LEAF,
+        column: name,
+        cause,
+    })
+}
+
 /// Evaluates whether a dead worker's `state = 3` attempt should retry with
 /// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
-fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<EndTaskRunRetry> {
-    let meta = meta?;
+fn compute_recovery_retry(attempt: i16, lost: Option<&LostTaskRun>) -> Option<EndTaskRunRetry> {
+    let meta = lost?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
         return None;
     }
@@ -428,7 +433,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                 return Ok(0);
             }
 
-            let meta_by_id = load_task_retry_metadata(pool, log, entries).await?;
+            let lost_runs = read_lost_task_runs(pool, log, entries).await?;
             let mut total_handled: u64 = 0;
 
             for chunk in entries.chunks(END_BATCH_MAXIMUM) {
@@ -450,8 +455,8 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
 
                     // State 5 (StopRequested) never retries; horsies_end_task_run overrides
                     // to Cancelled using stop_cause.
-                    let retry = if entry.state == 3 {
-                        compute_recovery_retry(entry.attempt, meta_by_id.get(&entry.task_run_id))
+                    let retry = if entry.state == BEGUN {
+                        compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id))
                     } else {
                         None
                     };
@@ -482,11 +487,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                                 if let Some(entry) =
                                     chunk.iter().find(|e| e.task_run_id == *task_run_id)
                                 {
-                                    log_stale_running_task_failed(
-                                        *task_run_id,
-                                        entry.attempt,
-                                        None,
-                                    );
+                                    log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
                                 }
                             }
                         }
@@ -1428,16 +1429,33 @@ pub async fn run_purge_turn(
     report
 }
 
-/// Emits the structured attempt-scoped log event when recovery marks a stale
-/// running attempt as failed.
-pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: i16, trace_id: Option<Uuid>) {
-    tracing::info!(
-        target: STALE_RUNNING_PASS,
-        task_run_id = %task_id,
-        attempt,
-        trace_id = trace_id.map(tracing::field::display),
-        "stale RUNNING task marked FAILED",
-    );
+/// Logs that recovery ended the task run of a dead worker's attempt `entry`
+/// for good. A begun attempt with no retry left ends as failed; the stop of a
+/// stop-requested attempt ends it as cancelled. `lost` is absent when the
+/// leaf of the task run is gone: the record then names no step and no trace.
+fn log_lost_attempt_ended(entry: &DeadWorkerBegunAttempt, lost: Option<&LostTaskRun>) {
+    let step = LoggedStep::of_columns(entry.workflow_run_id, lost.and_then(|run| run.step_seq));
+    let named = AttemptLog::of_columns(entry.attempt, step, lost.and_then(|run| run.trace_id));
+    match entry.state == BEGUN {
+        true => tracing::info!(
+            target: STALE_RUNNING_PASS,
+            task_run_id = %entry.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            trace_id = named.trace_id.log_field(),
+            "stale RUNNING task marked FAILED",
+        ),
+        false => tracing::info!(
+            target: STALE_RUNNING_PASS,
+            task_run_id = %entry.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            trace_id = named.trace_id.log_field(),
+            "stale stop-requested task marked CANCELLED",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -1469,6 +1487,7 @@ mod dead_worker_releaser_tests {
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::test_support::LogCapture;
 
     #[tokio::test]
     async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
@@ -1636,6 +1655,8 @@ mod dead_worker_releaser_tests {
         assert!(p1.declared_dead.expect_done().is_empty());
 
         // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
+        let capture = LogCapture::new();
+        let capturing = capture.set_default();
         let p2 = run_reaper_pass(
             ReaperPassContext {
                 main_pool: &fx.core,
@@ -1652,6 +1673,7 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
+        drop(capturing);
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(p2.declared_dead.expect_done()[0].worker_id, dead_worker_id);
         assert_eq!(p2.reaped.expect_done().total_reaped_workers(), 1);
@@ -1709,6 +1731,24 @@ mod dead_worker_releaser_tests {
         assert_eq!(out_c, RunEndKind::Cancelled.to_db_code());
         assert_eq!(by_c, AttemptEndedBy::TaskRunCancel.to_db_code());
         assert_eq!(code_c, "TASK_CANCELLED");
+
+        // The record of each end names the end that its row has. The attempt
+        // that waits for its retry has no end and no record.
+        let ended = |message: &str| -> Vec<Option<String>> {
+            capture
+                .lines_starting(tracing::Level::INFO, message)
+                .iter()
+                .map(|line| line.field("task_run_id").map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(
+            ended("stale RUNNING task marked FAILED"),
+            vec![Some(id_begun_term.to_string())]
+        );
+        assert_eq!(
+            ended("stale stop-requested task marked CANCELLED"),
+            vec![Some(id_cancelling.to_string())]
+        );
 
         // 5. Dead worker has reaped_at stamped!
         let reaped_at: Option<DateTime<Utc>> =

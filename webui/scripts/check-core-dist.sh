@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# Rebuilds core/webui-dist from webui/ (`bun run build`)
-# and fails when the result differs from the committed build: a changed or
-# deleted tracked file, or a file that git does not track (ignored files
-# included).
+# Builds webui/ into webui/dist (ignored by git) and fails when the build that
+# the core embeds, core/webui-dist, differs from it: a changed file, a missing
+# file or a file too many. It changes nothing in core/webui-dist and reads no
+# git state, so it also runs on a copy of the tree.
 set -euo pipefail
 
-repo_root="$(git rev-parse --show-toplevel)"
-dist_dir="core/webui-dist"
+webui_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+core_dist="$webui_dir/../core/webui-dist"
 
-cd "$repo_root/webui"
-bun run build
+cd "$webui_dir"
+bun run typecheck
+bunx vite build --outDir dist --emptyOutDir
 
-cd "$repo_root"
-changed="$(git diff --name-status -- "$dist_dir")"
-untracked="$(git ls-files --others -- "$dist_dir")"
-if [[ -n "$changed" || -n "$untracked" ]]; then
-  echo "$dist_dir is stale; run 'cd webui && bun run build' and commit the result" >&2
-  git status --short --untracked-files=all --ignored -- "$dist_dir" >&2
+if ! diff -rq dist "$core_dist"; then
+  echo "core/webui-dist is stale; run 'cd webui && bun run build' and commit the result" >&2
   exit 1
 fi
-echo "$dist_dir matches the build of webui/"
+echo "core/webui-dist matches the build of webui/"

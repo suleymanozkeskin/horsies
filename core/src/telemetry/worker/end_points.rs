@@ -212,9 +212,13 @@ impl TelemetryOn {
             (_, ChildPlacement::NotPlaced) => {
                 // A child sent this end, so it took the task: the placement
                 // of a task is told before its end.
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "the end of task {} came from a child with no placement; its end is not \
                      recorded",
                     task.task_id,
@@ -302,9 +306,13 @@ impl TelemetryOn {
         let cause = match error_code.as_cause() {
             Ok(cause) => cause,
             Err(NoCauseCode) => {
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "the retry of task {} has no error code; it counts under undeclared",
                     task.task_id,
                 );

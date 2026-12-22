@@ -53,6 +53,9 @@ pub mod input_text;
 #[cfg(test)]
 mod input_text_tests;
 pub mod model;
+pub(crate) mod outcomes;
+#[cfg(test)]
+mod outcomes_tests;
 #[cfg(test)]
 mod pure_tests;
 pub mod read;

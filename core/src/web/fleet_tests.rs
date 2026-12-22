@@ -1241,3 +1241,66 @@ async fn workflows_count_open_active_and_paused_rows_only() {
     );
     h.teardown().await;
 }
+
+/// The open waits of a graph and of a durable function count by the kind of
+/// the step that waits, and a run that ended counts nowhere.
+#[tokio::test]
+async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
+    use std::time::Duration;
+
+    use crate::telemetry::labels::OpenWaitKind;
+    use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
+    };
+    use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+    use crate::workflow_engine::port_tests::support::{
+        DurableBodyFuture, GraphTestHarness, HarnessConfig,
+    };
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    fn sleeps_an_hour(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
+            Ok(DurableBodyResult::Completed(b"1".to_vec()))
+        })
+    }
+
+    fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
+    }
+
+    let config = HarnessConfig::default().with_workflow(durable_spec("dur.sleeper"));
+    let mut h = GraphTestHarness::new(config).await;
+    let nap = |step_seq: i32, node: &str| {
+        GraphNodeSpec::sleep(
+            step_seq,
+            node,
+            GraphTimerTarget::after_duration(HOUR),
+            vec![],
+        )
+    };
+    h.register_builder("wf.main", 1, move |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![nap(1, "first_nap"), nap(2, "second_nap")],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+    let _graph = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+    let _sleeper = h.start_graph("dur.sleeper", 1, b"{}").await;
+    let _sleeps = h.durable_turn_of("dur.sleeper", sleeps_an_hour).await;
+    let _ended = h.start_graph("dur.sleeper", 1, b"{}").await;
+    let _completes = h.durable_turn_of("dur.sleeper", completes).await;
+
+    let reading = read_fleet(&h.pool).await;
+
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    assert_eq!(answered(&reading.open_waits), &[(OpenWaitKind::Sleep, 3)]);
+    h.teardown().await;
+}

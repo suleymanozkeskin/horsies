@@ -251,6 +251,12 @@ pub(crate) async fn read_commit_span_rows_in(
     }
 }
 
+/// The id column `name` of `row` for a log record: no value when the row
+/// does not hold a readable id.
+fn logged_id(row: &Row, name: &'static str) -> Option<tracing::field::DisplayValue<Uuid>> {
+    get::<Uuid>(row, name).ok().map(tracing::field::display)
+}
+
 /// The column `name` of a row that [`read_commit_span_rows_in`] read. Pure.
 ///
 /// Errors: the column does not decode.
@@ -602,7 +608,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_run_span(run_row, &rows.run_signals) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a run span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(run_row, "id"),
+                    "a run span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -610,7 +619,11 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_wake_up_span(row) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a wake-up span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    wake_up_generation = get::<i64>(row, "wake_up_generation").ok(),
+                    "a wake-up span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -624,7 +637,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         let step_seq = match get::<i32>(row, "step_seq") {
             Ok(step_seq) => step_seq,
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    "a step span could not be built and is dropped: {error}"
+                );
                 continue;
             }
         };
@@ -632,7 +648,11 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_step_span(row, &signal_rows) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    step_seq,
+                    "a step span could not be built and is dropped: {error}"
+                );
             }
         }
     }

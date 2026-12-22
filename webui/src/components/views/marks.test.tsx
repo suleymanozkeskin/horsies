@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import {
-  ATTEMPT_KEY,
-  attemptColor,
+  ATTEMPT_MARKS,
+  attemptKey,
+  attemptMarkName,
   attemptWords,
   childCounts,
   OCCUPANCY_KEY,
@@ -11,11 +12,31 @@ import {
   occupancyModel,
   SEAT_KEY,
   seatSegments,
-  STEP_KEY,
-  stepColor,
+  SegmentBar,
+  STEP_MARKS,
+  stepKey,
   StepStrip,
 } from '@/components/views/marks';
+import type { RunToOpen } from '@/components/views/run-trail';
+import { markStyle } from '@/components/views/shared';
 import { taskDetail, workers, workflowDetail } from '@/test/fixtures';
+import { quarantinedDurableRun, runningTask, waitingGraphRun, workerFacts } from '@/test/server-views';
+import { STEP_STATES } from '@/types/server-codes';
+
+describe('the bar of shares', () => {
+  it('gives each segment its share of the whole bar', () => {
+    render(<SegmentBar segments={seatSegments({ isolated: 2, shared_async: 4, shared_thread: 1, down: 1 })} label="Seats" />);
+    // The items of the flex row are the children of the bar: a width on
+    // anything below them does not size them.
+    const items = [...screen.getByRole('img', { name: 'Seats' }).children] as HTMLElement[];
+    expect(items.map(item => item.style.width)).toEqual(['25%', '50%', '12.5%', '12.5%']);
+  });
+
+  it('draws no segment for a share of zero', () => {
+    render(<SegmentBar segments={seatSegments({ isolated: 1, shared_async: 0, shared_thread: 0, down: 1 })} label="Seats" />);
+    expect(screen.getByRole('img', { name: 'Seats' }).children).toHaveLength(2);
+  });
+});
 
 describe('the occupancy of a run limit', () => {
   it('splits the places into held and free', () => {
@@ -72,23 +93,43 @@ describe('the seats of a worker', () => {
   it('counts the child processes by state', () => {
     const snapshot = workers[0]?.snapshot;
     expect(snapshot).not.toBeNull();
-    expect(childCounts(snapshot?.children ?? [])).toEqual({ SERVING: 1, DRAINING: 1, KILLED: 0 });
+    expect(childCounts(snapshot?.children ?? [])).toEqual({ SERVING: 1, CLOSING: 0, DRAINING: 1, KILLED: 0 });
+    const served = workerFacts.workers.flatMap(worker => worker.snapshot?.children ?? []);
+    expect(childCounts(served)).toEqual({ SERVING: 1, CLOSING: 1, DRAINING: 1, KILLED: 1 });
   });
 });
 
 describe('the steps of a run', () => {
-  it('colors each state, and each key entry names a color that a step can have', () => {
-    const colors = workflowDetail.steps.map(stepColor);
-    expect(colors).toEqual(['var(--success)', 'var(--info)']);
-    const keyColors = STEP_KEY.map(item => item.color);
-    for (const color of colors) {
-      expect(keyColors).toContain(color);
-    }
+  it('gives each state a mark that looks like no other mark', () => {
+    const looks = STEP_STATES.map(state => JSON.stringify(markStyle(STEP_MARKS[state])));
+    expect(new Set(looks).size).toBe(STEP_STATES.length);
   });
 
   it('draws one cell per step, with its state', () => {
-    render(<StepStrip steps={workflowDetail.steps} />);
-    expect(screen.getByRole('img', { name: '2 steps' })).toBeTruthy();
+    render(<StepStrip steps={workflowDetail.steps} onOpen={() => undefined} />);
+    const strip = screen.getByRole('list', { name: '2 steps' });
+    const cells = within(strip).getAllByRole('listitem');
+    expect(cells.map(cell => cell.dataset['state'])).toEqual(['SUCCEEDED', 'STARTED']);
+  });
+
+  it('opens the run of a step that works through one, and only of such a step', () => {
+    const opened: RunToOpen[] = [];
+    render(<StepStrip steps={quarantinedDurableRun.steps} onOpen={run => opened.push(run)} />);
+    const links = screen.getAllByRole('link');
+    expect(links.map(link => link.getAttribute('aria-label'))).toEqual([
+      'step 1: queued task, succeeded, open its run',
+      'step 2: queued task, failed, error CLAIM_REJECTED, open its run',
+      'step 4: child workflow, cancelled, open its run',
+    ]);
+    fireEvent.click(links[1]!);
+    expect(opened).toEqual([
+      { kind: 'TASK_RUN', runId: quarantinedDurableRun.steps[1]?.task_run_id, label: 'step 2' },
+    ]);
+  });
+
+  it('has a key entry for each state that the steps have, and for no other', () => {
+    expect(stepKey(workflowDetail.steps).map(item => item.label)).toEqual(['started', 'succeeded']);
+    expect(stepKey(waitingGraphRun.steps).map(item => item.label)).toEqual(['pending', 'started', 'succeeded']);
   });
 });
 
@@ -99,11 +140,26 @@ describe('the attempts of a task run', () => {
     expect(attemptWords(second!)).toBe('attempt 2: completed on worker 7');
   });
 
-  it('colors a retried attempt apart from a completed one, both in the key', () => {
-    const [first, second] = taskDetail.attempts;
-    const keyColors = ATTEMPT_KEY.map(item => item.color);
-    expect(keyColors).toContain(attemptColor(first!));
-    expect(keyColors).toContain(attemptColor(second!));
-    expect(attemptColor(first!)).not.toBe(attemptColor(second!));
+  it('says that a drain released an attempt, and which worker goes on with it', () => {
+    expect(runningTask.attempts.map(attemptWords)).toEqual([
+      'attempt 1: replaced by a retry on worker 7, error TASK_TIMEOUT',
+      'attempt 2: released at the drain of worker 7',
+      'attempt 2: begun on worker 8',
+    ]);
+  });
+
+  it('has a mark of its own for each way that an attempt stands', () => {
+    expect(runningTask.attempts.map(attemptMarkName)).toEqual(['retried', 'released', 'live']);
+    const looks = Object.values(ATTEMPT_MARKS).map(item => JSON.stringify(markStyle(item)));
+    expect(new Set(looks).size).toBe(looks.length);
+  });
+
+  it('has a key entry for each mark that the attempts have, and for no other', () => {
+    expect(attemptKey(taskDetail.attempts).map(item => item.label)).toEqual(['retried', 'completed']);
+    expect(attemptKey(runningTask.attempts).map(item => item.label)).toEqual([
+      'live',
+      'released at a drain',
+      'retried',
+    ]);
   });
 });

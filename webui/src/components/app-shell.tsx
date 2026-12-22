@@ -33,7 +33,7 @@ import {
 import type { Meta } from '@/types/api';
 
 const NAV = [
-  { to: '/', label: 'Tasks' },
+  { to: '/tasks', label: 'Tasks' },
   { to: '/workflows', label: 'Durable functions' },
   { to: '/quarantines', label: 'Quarantines' },
   { to: '/run-limits', label: 'Run limits' },
@@ -133,7 +133,6 @@ function TopBar({ version }: { version: string }): ReactNode {
                 className: 'bg-nav-on font-semibold shadow-(--segment-on-shadow)',
               }}
               inactiveProps={{ className: 'hover:bg-surface-hover' }}
-              activeOptions={{ exact: item.to === '/' }}
             >
               {item.label}
             </Link>

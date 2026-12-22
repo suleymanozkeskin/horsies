@@ -36,10 +36,12 @@ use uuid::Uuid;
 
 use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::panic::catch_body_panic;
+use super::run::RunLog;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
 use crate::events::AttemptNumber;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 use crate::worker::executor::protocol::WorkerEndedSpanFrame;
 use crate::worker_manifest::WorkerEndedSpans;
@@ -161,7 +163,12 @@ impl EndedSpans {
         let EndedSpanScope::MakeSpans(maker) = &self.scope else {
             return EndedSpanStep::SpansOff;
         };
-        let carrier = BodyCarrier::of_trace(frame.task_id, &frame.trace);
+        let named = RunLog {
+            task_id: frame.task_id,
+            attempt: frame.attempt,
+            step: LoggedStep::from(frame.workflow),
+        };
+        let carrier = BodyCarrier::of_trace(named, &frame.trace);
         let attempt = EndedAttempt {
             task_id: frame.task_id,
             task_name: frame.task_name.as_str(),
@@ -179,7 +186,7 @@ impl EndedSpans {
         match catch_body_panic(|| maker.make(&attempt)) {
             Ok(()) => EndedSpanStep::Made,
             Err(panic) => {
-                log_make_panic(frame.task_id, &panic.text, &MAKE_PANIC_LOGGED);
+                log_make_panic(named, &panic.text, &MAKE_PANIC_LOGGED);
                 EndedSpanStep::Panicked
             }
         }
@@ -190,14 +197,18 @@ impl EndedSpans {
 static MAKE_PANIC_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Log at ERROR, once per `logged`, that the client panicked when it made
-/// the span of an attempt of task `task_id`.
-fn log_make_panic(task_id: Uuid, text: &str, logged: &AtomicBool) {
+/// the span of the attempt `named`.
+fn log_make_panic(named: RunLog, text: &str, logged: &AtomicBool) {
     match logged.swap(true, Ordering::Relaxed) {
         true => {}
         false => tracing::error!(
-            task_run_id = %task_id,
-            "the span of the attempt of task {task_id} that the worker ended panicked: {text}. \
-             This span is not complete. Later panics are not logged.",
+            task_run_id = %named.task_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            "the span of the attempt of task {} that the worker ended panicked: {text}. This \
+             span is not complete. Later panics are not logged.",
+            named.task_id,
         ),
     }
 }

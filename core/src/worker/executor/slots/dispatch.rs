@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
+use crate::broker::claims::ClaimedAttempt;
 use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::CodecRoot;
@@ -14,6 +15,7 @@ use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
 };
+use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
@@ -136,26 +138,53 @@ impl ClaimedTask {
     pub fn log(&self) -> AttemptLog {
         AttemptLog {
             attempt: self.retry.attempt(),
+            step: LoggedStep::from(self.workflow),
             trace_id: self.trace_id,
         }
     }
 }
 
-/// The log fields of one attempt besides its task id: the attempt number
-/// and the trace id of the send. Each log record of the worker parent that
-/// names the task of an attempt carries both (`attempt = log.attempt.get()`,
-/// `trace_id = log.trace_id.log_field()`).
+/// The log fields of one attempt besides its task id: the attempt number,
+/// the step that it runs and the trace id of the send. Each log record of the
+/// worker parent that names the task of an attempt carries all of them
+/// (`attempt = log.attempt.get()`, `workflow_run_id = log.step.run_field()`,
+/// `step_seq = log.step.seq_field()`, `trace_id = log.trace_id.log_field()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttemptLog {
     pub attempt: AttemptNumber,
+    pub step: LoggedStep,
     pub trace_id: StoredTraceId,
+}
+
+impl AttemptLog {
+    /// The log fields of the attempt `attempt` of a stored task run, from
+    /// the columns of its rows. Pure.
+    pub fn of_columns(attempt: i16, step: LoggedStep, trace_id: Option<Uuid>) -> Self {
+        Self {
+            attempt: attempt_of(i32::from(attempt) - 1),
+            step,
+            trace_id: match trace_id {
+                Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
+                None => StoredTraceId::NoTraceId,
+            },
+        }
+    }
+
+    /// The log fields of a claimed attempt whose task run was not read: the
+    /// claim row stores neither the step position nor a trace id. Pure.
+    pub fn of_claim(claimed: &ClaimedAttempt) -> Self {
+        let step = LoggedStep::of_claim(claimed.workflow_run_id);
+        Self::of_columns(claimed.attempt, step, None)
+    }
 }
 
 #[cfg(test)]
 impl AttemptLog {
-    /// The log fields of a first attempt whose row stores no trace id.
+    /// The log fields of a first attempt of a task run that is no step and
+    /// whose row stores no trace id.
     pub(crate) const FIRST_UNTRACED: Self = Self {
         attempt: AttemptNumber::SMALLEST,
+        step: LoggedStep::NotAStep,
         trace_id: StoredTraceId::NoTraceId,
     };
 }

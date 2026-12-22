@@ -216,6 +216,25 @@ async fn a_run_quarantined_while_paused_is_listed_with_its_state_and_its_stored_
     h.teardown().await;
 }
 
+#[tokio::test]
+async fn the_first_quarantined_run_of_a_list_is_the_first_in_the_order_of_the_list() {
+    let h = GraphTestHarness::default_harness().await;
+    let (earlier, _) = quarantined_run(&h, "wf.main", QuarantineReason::RecordUnreadable).await;
+    let (later, _) = quarantined_run(&h, "wf.main", QuarantineReason::RecordUnreadable).await;
+    let open = h.start_graph("wf.main", 1, b"{}").await;
+    let first_of = async |runs: &[Uuid]| {
+        first_quarantined_of(&h.pool, StatementLog::Off, runs)
+            .await
+            .expect("the first quarantined run")
+    };
+
+    assert_eq!(first_of(&[open, later, earlier]).await, Some(later));
+    assert_eq!(first_of(&[earlier, open, later]).await, Some(earlier));
+    assert_eq!(first_of(&[open]).await, None);
+    assert_eq!(first_of(&[]).await, None);
+    h.teardown().await;
+}
+
 /// One repair loop: pages the quarantines of `reason` on `workflow` before
 /// `bound` and unblocks each by its quarantine id; returns the runs it
 /// unblocked.

@@ -492,7 +492,7 @@ fn route_frame(
         true => give_signal(signals, signal, key),
         false => tracing::debug!(
             workflow_run_id = %run,
-            claim_generation = generation,
+            wake_up_generation = generation,
             "a wake-up control frame names a wake-up that this child does not run; it is ignored"
         ),
     }
@@ -509,7 +509,7 @@ pub(super) fn give_signal(
     if let Err(refused) = signals.try_send(signal) {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
-            claim_generation = key.claim_generation,
+            wake_up_generation = key.claim_generation,
             "the control signal {signal:?} of the running wake-up was dropped ({refused}); its \
              time limit ends it"
         );
@@ -562,7 +562,7 @@ pub(super) async fn run_wake_up_turn(
         Ok(WakeUpTurnOutcome::EnginePanicked(panic)) => {
             tracing::error!(
                 workflow_run_id = %panic.workflow_run_id,
-                claim_generation = panic.claim_generation,
+                wake_up_generation = panic.claim_generation,
                 cause = panic.cause.as_str(),
                 "the workflow engine of the wake-up panicked outside its body ({}); no end is \
                  sent, and the child ends itself",
@@ -1096,7 +1096,7 @@ fn not_written(
     };
     tracing::error!(
         workflow_run_id = %hosted.workflow_run_id,
-        claim_generation = hosted.claim_generation,
+        wake_up_generation = hosted.claim_generation,
         %error,
         "the end of the wake-up was not committed ({error}); the worker writes it"
     );

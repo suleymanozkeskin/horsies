@@ -107,6 +107,19 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The first of the runs `$1`, in the order of the array, that is quarantined
+/// now. The table has one narrow row per current quarantine and no index that
+/// starts with the run, so the plan reads it once, whatever the length of the
+/// array.
+static FIRST_QUARANTINED_OF: TypedStatement = TypedStatement::new(
+    "quarantined_runs_first_of",
+    "SELECT given.id \
+     FROM unnest($1::uuid[]) WITH ORDINALITY AS given(id, place) \
+     JOIN horsies.horsies_workflow_run_quarantines q ON q.workflow_run_id = given.id \
+     ORDER BY given.place LIMIT 1",
+    &[ParameterType::UuidArray],
+);
+
 static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
     "quarantined_runs_of_every_version",
     concat!(
@@ -329,6 +342,30 @@ pub async fn list_quarantined_runs(
         }
     };
     page_of(statement, &rows, request.size)
+}
+
+/// The first of `runs`, in their order, that is quarantined now; `None` when
+/// none is. One statement, and none for an empty list.
+///
+/// Errors: a failed statement or a row that does not decode
+/// ([`BrokerError`]).
+pub(crate) async fn first_quarantined_of(
+    pool: &CorePool,
+    log: StatementLog,
+    runs: &[Uuid],
+) -> Result<Option<Uuid>, BrokerError> {
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &FIRST_QUARANTINED_OF, deadline).await?;
+    let bound = FIRST_QUARANTINED_OF.bind().value(&runs).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let first = rows
+        .first()
+        .map(|row| column(row, &FIRST_QUARANTINED_OF, "id"))
+        .transpose()?;
+    Ok(first)
 }
 
 /// The version ids of a version filter: `None` for every version.

@@ -20,7 +20,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
-use super::{AttemptCalls, WorkerAttemptCalls};
+use super::{AdmittedRun, AttemptCalls, WorkerAttemptCalls};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
@@ -33,6 +33,7 @@ use crate::core::value_codec::NoValueCodec;
 use crate::db::{CheckoutClass, ConnectionEnvironment};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
@@ -270,7 +271,13 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
         4242,
     );
     let held: Vec<_> = (1..=SEATS)
-        .map(|index| admissions.admit(seat(index), load.attempt))
+        .map(|index| {
+            let run = AdmittedRun {
+                attempt: load.attempt,
+                step: LoggedStep::NotAStep,
+            };
+            admissions.admit(seat(index), run)
+        })
         .collect();
     Flood {
         pools,

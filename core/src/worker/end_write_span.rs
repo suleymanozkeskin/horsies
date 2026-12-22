@@ -495,6 +495,9 @@ fn note_replaced(held: &HeldEnd, replacement: &EndTaskRunItem, detail: &str) {
     tracing::error!(
         task_run_id = %replacement.task_run_id,
         attempt = replacement.fence.map(|fence| fence.attempt),
+        // The end names its task run alone.
+        workflow_run_id = tracing::field::Empty,
+        step_seq = tracing::field::Empty,
         error = detail,
         "the reported end of {subject} cannot be stored ({detail}); a failed end takes its place",
     );
