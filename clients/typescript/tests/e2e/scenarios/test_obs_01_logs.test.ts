@@ -1,0 +1,108 @@
+// Scenario OBS-01: JSON log lines of a live worker name the task run and the worker in the API text form.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "bun:test";
+
+import { taskRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import { program } from "./programs/observed_logs.ts";
+
+const LOCATOR = "observed_logs:shared_async";
+const LABEL = "e13p";
+const CLEAN_EXIT = 0;
+
+type JsonLine = Record<string, unknown>;
+
+function jsonLinesOf(worker: harness.WorkerProcess): JsonLine[] {
+  const lines: JsonLine[] = [];
+
+  for (const line of readFileSync(worker.logPath, "utf8").split(/\r?\n/u)) {
+    if (line.startsWith("{")) {
+      lines.push(JSON.parse(line) as JsonLine);
+    }
+  }
+
+  return lines;
+}
+
+function linesWith(lines: readonly JsonLine[], field: string, value: string): JsonLine[] {
+  return lines.filter((line) => line[field] === value);
+}
+
+test("obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_form", async () => {
+  await harness.withScenario("obs01_logs", async ({ url, workers }) => {
+    const prog = program();
+    const worker = workers.start(LOCATOR, { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      const workerId = await helpersH.liveWorkerId(app, worker.pid);
+      const started = await harness.whenRangeOpen(() => app.start(prog.duty, { label: LABEL }));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      const end = await helpers.waitForEnd(app, started.run, { bound: harness.STEP_BOUND });
+
+      // guarantee: E13p
+      assert.deepEqual(end, { kind: "COMPLETED", value: { label: LABEL, timedOut: true } }, JSON.stringify(end));
+
+      const steps = await invariants.steps(app, started.run);
+      const taskSteps = steps.filter((step) => step.kind === "TASK");
+
+      assert.equal(taskSteps.length, 1, JSON.stringify(steps));
+      const taskStep = helpersH.must(taskSteps[0], "missing task step");
+      const taskRun = invariants.taskRunIdOfStep(taskStep);
+      const taskText = taskRun.toText();
+      const workerText = workerId.toText();
+
+      const drained = await app.ops.drainWorker(workerId, { reason: "e13p log fields" });
+
+      assert.equal(drained.kind, "APPLIED", JSON.stringify(drained));
+      const exitCode = await worker.waitForExit(harness.WORKER_STOP_BOUND_MS);
+
+      assert.equal(exitCode, CLEAN_EXIT, `${String(exitCode)}: ${worker.logTail()}`);
+
+      const lines = jsonLinesOf(worker);
+      const taskLines = linesWith(lines, "task_run_id", taskText);
+      const workerLines = linesWith(lines, "worker_id", workerText);
+
+      // guarantee: E13p
+      assert.ok(
+        taskText.startsWith("tr_") && taskText !== taskRunIdToUuid(taskRun),
+        taskText,
+      );
+      // guarantee: E13p
+      assert.ok(workerText.startsWith("wk_"), workerText);
+      // guarantee: E13p
+      assert.ok(taskLines.length > 0, JSON.stringify(lines.filter((line) => line["task_run_id"] !== undefined)));
+      const timeoutLines = taskLines.filter((line) => String(line["message"] ?? "").includes("timeout"));
+
+      assert.ok(timeoutLines.length > 0, JSON.stringify(taskLines));
+      const timeoutLine = helpersH.must(timeoutLines[0], "missing timeout line");
+
+      // guarantee: E13p
+      assert.ok(
+        timeoutLine["task_run_id"] === taskText && timeoutLine["attempt"] === 1,
+        JSON.stringify(timeoutLine),
+      );
+      // guarantee: E13p
+      assert.ok(workerLines.length > 0, JSON.stringify(lines.filter((line) => line["worker_id"] !== undefined)));
+      const drainLines = workerLines.filter((line) => String(line["message"] ?? "").includes("drain"));
+
+      assert.ok(drainLines.length > 0, JSON.stringify(workerLines));
+      const drainLine = helpersH.must(drainLines[0], "missing drain line");
+
+      // guarantee: E13p
+      assert.equal(drainLine["worker_id"], workerText, JSON.stringify(drainLine));
+      assert.deepEqual(await worker.leakedChildren(), [], `w1 left child processes: ${JSON.stringify(await worker.leakedChildren())}`);
+    });
+  });
+}, 180_000);

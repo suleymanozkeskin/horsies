@@ -836,8 +836,11 @@ export function createSchedules(
         ) as never;
       }
 
-      const ret =
-        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
+      const explicit =
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as RetentionInternal | undefined;
+
+      // Absent: the target's explicit retention. An unset target retention stays for the core to resolve.
+      const ret = explicit ?? target._retention;
 
       const wireTarget: CreateScheduleReqTarget =
         target.kind === "TASK"
@@ -934,8 +937,11 @@ export function createSchedules(
         ) as never;
       }
 
-      const ret =
-        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
+      const explicit =
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as RetentionInternal | undefined;
+
+      // Absent: the target's explicit retention. An unset target retention stays for the core to resolve.
+      const ret = explicit ?? target._retention;
 
       const wireTarget: ChangeScheduleReqTarget =
         target.kind === "TASK"

@@ -45,6 +45,12 @@ export const FinanceApproval = defineSignal({
   bufferLimit: 1,
 });
 
+export const RaceSignal = defineSignal({
+  name: "sig03_race_signal",
+  payload: h.object({ label: h.string() }),
+  bufferLimit: 1,
+});
+
 export interface Expense {
   readonly expenseId: string;
 }
@@ -58,14 +64,25 @@ export interface Audited {
   readonly expenseId: string;
 }
 
+export interface RaceIn {
+  readonly label: string;
+  readonly timeoutMs: number;
+}
+
+export interface RaceDone {
+  readonly label: string;
+}
+
 export interface Program {
   readonly mode: Mode;
   readonly definitions: DefinitionsType;
   readonly expenseApproval: GraphDefinition<Expense, Payment>;
+  readonly signalRace: GraphDefinition<RaceIn, RaceDone>;
   readonly submit: TaskDefinition<Label, Done, never>;
   readonly pay: TaskDefinition<any, Payment, never>;
   readonly book: TaskDefinition<Expense, Done, never>;
   readonly audit: TaskDefinition<any, Audited, never>;
+  readonly raceObserve: TaskDefinition<RaceDone, RaceDone, never>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -110,6 +127,27 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
   });
 
+  const raceObserve = defineTask({
+    name: "sig03_race_observe",
+    input: h.object({ label: h.string() }),
+    output: h.object({ label: h.string() }),
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const signalRace = defineGraph({
+    name: "sig03_signal_race",
+    version: 1,
+    input: h.object({ label: h.string(), timeoutMs: h.int() }),
+    output: h.object({ label: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [RaceSignal],
+  });
+
   const expenseApproval = defineGraph({
     name: "sig03_expense_approval",
     version: 1,
@@ -146,6 +184,29 @@ export function program(mode: Mode): Program {
     await ledger.applyEffect("audit", value.expenseId, facts);
 
     return ok({ expenseId: value.expenseId });
+  });
+
+  const raceObserveBody = implement(raceObserve, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+
+    await ledger.recordStart("race_observe", value.label, facts);
+    await ledger.applyEffect("race_observe", value.label, facts);
+
+    return ok({ label: value.label });
+  });
+
+  const signalRaceBody = implement(signalRace, {
+    checkInputs: [{ label: "check", timeoutMs: 1000 }],
+    build(g, value) {
+      const wait = g.signalWait("wait", RaceSignal, {
+        until: Duration.milliseconds(value.timeoutMs),
+        matchKey: value.label,
+      });
+
+      const observe = g.task("observe", raceObserve, { label: value.label }, { waitsFor: AllOf([wait.ended()]) });
+
+      return g.end({ output: observe, completesWhen: AllOf([observe]) });
+    },
   });
 
   const expenseApprovalBody = implement(expenseApproval, {
@@ -187,18 +248,20 @@ export function program(mode: Mode): Program {
   });
 
   const definitions = scenarioDefinitions({
-    tasks: [submit.body, payBody, bookBody, auditBody],
-    workflows: [expenseApprovalBody],
+    tasks: [submit.body, payBody, bookBody, auditBody, raceObserveBody],
+    workflows: [expenseApprovalBody, signalRaceBody],
   });
 
   const result: Program = {
     mode,
     definitions,
     expenseApproval,
+    signalRace,
     submit: submit.definition,
     pay,
     book,
     audit,
+    raceObserve,
   };
 
   programs.set(mode, result);
