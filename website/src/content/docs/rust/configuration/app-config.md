@@ -147,7 +147,7 @@ is `app.feed()`. See [Event Handlers](/horsies/rust/monitoring/event-handlers/) 
 
 - Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 - The impl of every task, durable function and graph carries `#[horsies::task]` or `#[horsies::workflow]`. `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
-- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::run(client)` for its commands. See [CLI Reference](/horsies/rust/cli/).
+- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::create_and_run(definitions, config)` for its commands. See [CLI Reference](/horsies/rust/cli/).
 
 ## Queues
 

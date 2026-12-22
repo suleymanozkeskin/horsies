@@ -246,6 +246,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only). Gives a `tokio::task::JoinHandle`, or `Err(SpawnRefused)`. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`. A drain releases the attempt with no failure and no retry.
 
@@ -284,6 +285,17 @@ impl Task for ImportRows {
     }
 }
 ```
+
+### Work that a body starts
+
+An attempt ends after its body returned and the work that it started ended. Start that work with `attempt.spawn(name, future)`:
+
+- After the return of the body, the work has the `cancel_grace` of the task. Work that still runs then is dropped at its next `await`.
+- A cancel and a timeout stop the work together with the body. The work reads `attempt.stop_request()` too.
+- No later attempt and no successor of the run starts beside the work. Work that does not stop is reported by its name, and the worker replaces the child process.
+- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), when it has 10,000 pieces of work alive (`TooMuchWork`), and in the stand-in of a queued task in the test runtime (`NoRun`).
+
+A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it. The test runtime drops the work of `attempt.spawn` when the body returns, so a body under test waits for its handle.
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec. Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
 

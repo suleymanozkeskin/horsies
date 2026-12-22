@@ -121,8 +121,9 @@ How a worker starts in Rust:
   `Client::create` only records that the process is a child. `serve()` runs the child. Every path of `main` that child arguments take must reach `serve()`, or `horsies::cli::run`.
   Build the client first in `main`, before work that has side effects, in the worker and in every child.
 - Register `app.ops().on_notice(handler)` before `serve`. A call with no worker, after `serve` started, or as the 33rd handler is a defect.
-- Form 1: `horsies::cli::run(client)` is the command line of the binary (`worker`, `check`, `check --live`). It serves worker children too: it hands a child process to the child host before it reads the command line.
-  Call it from a plain `fn main` with the blocking client. It closes the client before it returns.
+- Form 1: `horsies::cli::create_and_run(definitions, config)` is the command line of the binary (`worker`, `check`, `check --live`). It creates the blocking client and serves worker children too: it hands a child process to the child host before it reads the command line.
+  Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` prints its problems: `check` exits 2, `worker` exits 1.
+  `horsies::cli::run(client)` is the same for a client that you created yourself, for example to register a notice handler.
 - Form 2: your own `main` calls `serve` and maps its refusal to an exit code with `WorkerExitCode::of_serve_reason`.
 
 ```rust
@@ -136,13 +137,7 @@ fn main() -> ExitCode {
         return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
     let config = Config::new(Database::new(&database_url)).worker(full_worker());
-    match horsies::blocking::Client::create(definitions(), config) {
-        Ok(client) => horsies::cli::run(client),
-        Err(invalid) => {
-            eprintln!("invalid config: {:?}", invalid.problems);
-            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
-        }
-    }
+    horsies::cli::create_and_run(definitions(), config)
 }
 ```
 
@@ -279,7 +274,7 @@ A real codec encrypts with a key that it derives from `context.root` (the root o
 
 ## Commands and checks in CI
 
-The Rust client has no installed `horsies` command. The commands come from `horsies::cli::run` in your binary (see above). A test or a program can call the library:
+The Rust client has no installed `horsies` command. The commands come from `horsies::cli::create_and_run` in your binary (see above). A test or a program can call the library:
 
 | Need | Call |
 |---|---|

@@ -365,6 +365,38 @@ impl StopSource {
     }
 }
 
+/// The run that the work of a body belongs to.
+#[derive(Debug)]
+enum WorkOwner {
+    /// The run of the attempt. The attempt holds it, so a task that the body started can start work of the run too.
+    OfRun(horsies_core::host::RunHandle),
+    /// No run holds the attempt: the stand-in of a queued task in the test runtime, or the body of a thread.
+    NoRun,
+}
+
+impl WorkOwner {
+    fn of_current_scope() -> WorkOwner {
+        match horsies_core::host::current_run() {
+            Ok(run) => WorkOwner::OfRun(run),
+            Err(horsies_core::host::RunHandleRefused::NotInAnAsyncRun) => WorkOwner::NoRun,
+        }
+    }
+}
+
+/// Why [`Attempt::spawn`] started no work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SpawnRefused {
+    /// The attempt has ended, and the work that its body left is being stopped.
+    #[error("the attempt has ended; it takes no new work")]
+    AttemptEnded,
+    /// The attempt has `bound` pieces of work alive already. Wait for one of them.
+    #[error("the attempt has {bound} pieces of work alive already")]
+    TooMuchWork { bound: usize },
+    /// No run holds the attempt: the body is the stand-in of a queued task in the test runtime.
+    #[error("the attempt of a stand-in of a queued task has no run that can hold work")]
+    NoRun,
+}
+
 /// One attempt of a task run, as its `async fn` body sees it.
 #[derive(Debug)]
 pub struct Attempt {
@@ -373,6 +405,7 @@ pub struct Attempt {
     app: NoWaitApp,
     facts: AttemptFacts,
     stop: StopSource,
+    work: WorkOwner,
 }
 
 /// The origin of a task attempt, as the client names it.
@@ -574,7 +607,40 @@ impl Attempt {
     }
 }
 
+// The blocking attempt has no `spawn`: the generator of the blocking forms copies the first block only.
 impl Attempt {
+    /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
+    ///
+    /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
+    /// cancel grace of the task; then it is dropped at its next `await`. A cancel and a timeout stop it with the body.
+    /// Work that does not stop is reported by its name, and the child process is replaced. No later attempt, and no
+    /// successor of the run, starts beside it.
+    ///
+    /// Work of plain `tokio::spawn` belongs to no attempt: horsies does not wait for it and does not stop it. The test
+    /// runtime drops this work when the body returns.
+    ///
+    /// Refuses: [`SpawnRefused`]; nothing is started then.
+    pub fn spawn<F>(
+        &self,
+        name: &str,
+        future: F,
+    ) -> Result<tokio::task::JoinHandle<F::Output>, SpawnRefused>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        use horsies_core::host::RunSpawnRefused;
+        let run = match &self.work {
+            WorkOwner::OfRun(run) => run,
+            WorkOwner::NoRun => return Err(SpawnRefused::NoRun),
+        };
+        run.spawn(name, future).map_err(|refused| match refused {
+            RunSpawnRefused::NotInARun => SpawnRefused::NoRun,
+            RunSpawnRefused::RunEnded => SpawnRefused::AttemptEnded,
+            RunSpawnRefused::TooMuchWork { bound } => SpawnRefused::TooMuchWork { bound },
+        })
+    }
+
     fn from_parts(
         handle: crate::link::HeldAttempt,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
@@ -597,6 +663,7 @@ impl Attempt {
             handle,
             facts,
             stop,
+            work: WorkOwner::of_current_scope(),
         }
     }
 

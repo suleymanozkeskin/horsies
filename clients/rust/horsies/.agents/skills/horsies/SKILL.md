@@ -101,8 +101,9 @@ A worker runs task bodies in child processes. A child process is the same binary
 Build the app first in `main`, and start nothing else before it.
 Two forms of `main` exist.
 
-Form 1: the command line. `horsies::cli::run(client)` reads the command line of the binary and gives the exit code. It also serves the worker children: it hands a child process to the child host before it reads the command line.
-Call it from a plain `fn main` with the blocking client. It closes the client before it returns.
+Form 1: the command line. `horsies::cli::create_and_run(definitions, config)` creates the blocking client, reads the command line of the binary and gives the exit code. It also serves the worker children: it hands a child process to the child host before it reads the command line.
+Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` is an answer of the command: it prints the problems, `check` exits 2 and `worker` exits 1.
+A program that registers a notice handler creates the blocking client itself and calls `horsies::cli::run(client)`.
 
 ```rust
 use std::process::ExitCode;
@@ -114,13 +115,7 @@ fn main() -> ExitCode {
         eprintln!("DATABASE_URL is not set");
         return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
-    match horsies::blocking::Client::create(definitions(), config(&database_url)) {
-        Ok(client) => horsies::cli::run(client),
-        Err(invalid) => {
-            eprintln!("invalid config: {:?}", invalid.problems);
-            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
-        }
-    }
+    horsies::cli::create_and_run(definitions(), config(&database_url))
 }
 ```
 

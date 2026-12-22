@@ -1,4 +1,4 @@
-//! Scenario CLI-01: a Rust program that gives its command line to `horsies::cli::run`.
+//! Scenario CLI-01: a Rust program that gives its command line to `horsies::cli::create_and_run`.
 //!
 //! The program is the binary `e2e-cli` (one task that names only its timeout, one shared async worker). Each test runs
 //! it as a process and reads its exit status, its standard output and its standard error:
@@ -158,10 +158,9 @@ fn an_argument_that_is_not_utf_8_prints_the_usage_and_exits_64() {
     assert!(ran.stderr.starts_with("usage: "), "{}", ran.stderr);
 }
 
-/// Expected failure: the documented `main` builds the client before `horsies::cli::run` reads the command line, so
-/// the client is refused first, and `check` ends with the exit of a refused config.
+/// The program gives its definitions to `horsies::cli::create_and_run`, so a refused `Client::create` is an answer of
+/// the command.
 #[test]
-#[should_panic(expected = "the exit of a check that found a problem")]
 fn a_check_of_definitions_with_a_problem_exits_2() {
     let ran = run(
         "check-problem",
@@ -174,6 +173,23 @@ fn a_check_of_definitions_with_a_problem_exits_2() {
         "the exit of a check that found a problem: {}",
         ran.stderr
     );
+    assert!(
+        ran.stderr.starts_with("[PROBLEM] "),
+        "the problem: {}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_worker_of_definitions_with_a_problem_prints_it_and_exits_1() {
+    let ran = run(
+        "worker-problem",
+        UNREACHABLE_URL,
+        REPEATED_TASK_NAME,
+        &["worker"],
+    );
+    assert_eq!(ran.status, 1, "{}", ran.stderr);
+    assert!(ran.stderr.starts_with("[PROBLEM] "), "{}", ran.stderr);
 }
 
 #[tokio::test]

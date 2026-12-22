@@ -255,6 +255,49 @@ impl Attempt {
     }
 }
 
+// The blocking attempt has no `spawn`: the work of a thread belongs to no attempt.
+impl Attempt {
+    /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
+    ///
+    /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
+    /// cancel grace of the task; then it is dropped at its next `await`. A cancel and a timeout stop it with the body.
+    /// Work that does not stop is reported by its name, and the child process is replaced. No later attempt, and no
+    /// successor of the run, starts beside it.
+    ///
+    /// Work of plain `tokio::spawn` belongs to no attempt: horsies does not wait for it and does not stop it. The test
+    /// runtime drops this work when the body returns.
+    ///
+    /// Refuses: [`SpawnRefused`]; nothing is started then.
+    pub fn spawn<F>(
+        &self,
+        name: &str,
+        future: F,
+    ) -> Result<tokio::task::JoinHandle<F::Output>, SpawnRefused>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        unimplemented!("API design crate")
+    }
+}
+
+/// Why [`Attempt::spawn`] started no work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnRefused {
+    /// The attempt has ended, and the work that its body left is being stopped.
+    AttemptEnded,
+    /// The attempt has `bound` pieces of work alive already. Wait for one of them.
+    TooMuchWork { bound: usize },
+    /// No run holds the attempt: the body is the stand-in of a queued task in the test runtime.
+    NoRun,
+}
+impl std::fmt::Display for SpawnRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unimplemented!("API design crate")
+    }
+}
+impl std::error::Error for SpawnRefused {}
+
 /// The answer of `attempt.stop_request()`.
 #[derive(Debug, Clone)]
 #[must_use = "a stop request answer says whether a stop request came"]
@@ -1333,11 +1376,11 @@ impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize, N: serde::S
 {
 }
 impl<
-    'de,
-    In: serde::Deserialize<'de>,
-    T: serde::Deserialize<'de>,
-    E: serde::Deserialize<'de>,
-    N: serde::Deserialize<'de>,
-> serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
+        'de,
+        In: serde::Deserialize<'de>,
+        T: serde::Deserialize<'de>,
+        E: serde::Deserialize<'de>,
+        N: serde::Deserialize<'de>,
+    > serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
 {
 }
