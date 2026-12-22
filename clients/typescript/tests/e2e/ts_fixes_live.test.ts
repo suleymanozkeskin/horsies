@@ -178,14 +178,17 @@ describe("a live worker ends and refuses as the spec says", () => {
 
   test("a send of a record with a member its type does not name is refused with the path and writes nothing", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_unnamed_member", async (client) => {
-      const extras = [
-        { input: { seat: 3, line: { quantity: 1 }, note: "extra" }, path: "note" },
-        { input: { seat: 3, line: { quantity: 1, note: "extra" } }, path: "line.note" },
+      // The type check accepts both values, since a value with more members fits a type with fewer: only the send refuses them.
+      const noteOnTheTicket = { seat: 3, line: { quantity: 1 }, note: "extra" };
+      const noteOnTheLine = { seat: 3, line: { quantity: 1, note: "extra" } };
+      const extras: ReadonlyArray<{ readonly input: { seat: number; line: { quantity: number } }; readonly path: string }> = [
+        { input: noteOnTheTicket, path: "note" },
+        { input: noteOnTheLine, path: "line.note" },
       ];
 
       for (const task of [TICKET, TICKET_THREAD, TICKET_ISOLATED]) {
         for (const extra of extras) {
-          const refused = await client.send(task, extra.input as never);
+          const refused = await client.send(task, extra.input);
 
           // guarantee: K4
           assert.ok(
