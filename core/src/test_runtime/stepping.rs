@@ -66,10 +66,19 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
+use crate::workflow_engine::wake_up::{
+    is_transient_wake_up_db_error, BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The time after which a durable wake-up that gave no end is stuck: its time
+/// limit, and the cancel grace that the host of a child process gives to a
+/// stopped wake-up.
+const WAKE_UP_STUCK_AFTER: std::time::Duration = WAKE_UP_TIME_LIMIT.saturating_add(
+    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
+);
 
 /// The text of the end of an attempt whose child died in its body.
 const CHILD_DIED_TEXT: &str =
@@ -170,6 +179,27 @@ fn broker_error(stage: &'static str, error: &crate::broker::error::BrokerError) 
         cause: error.to_string(),
         retryable: is_transient_wake_up_db_error(error),
     }
+}
+
+fn overran_time_limit(workflow_run_id: Uuid) -> StepError {
+    StepError::WakeUpOverranTimeLimit {
+        workflow_run_id,
+        limit: WAKE_UP_TIME_LIMIT,
+    }
+}
+
+/// Runs the durable wake-up `run` of `workflow_run_id`, for at most
+/// [`WAKE_UP_STUCK_AFTER`]. A step whose code does not stop gives its wake-up
+/// no end, and this runtime has no child process that ends with the code.
+///
+/// Errors: [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
+async fn run_until_stuck<T>(
+    workflow_run_id: Uuid,
+    run: impl std::future::Future<Output = T>,
+) -> Result<T, StepError> {
+    tokio::time::timeout(WAKE_UP_STUCK_AFTER, run)
+        .await
+        .map_err(|_elapsed| overran_time_limit(workflow_run_id))
 }
 
 /// What a step needs of its runtime.
@@ -374,21 +404,19 @@ impl Stepper<'_> {
             database_app: database_step_app_database(),
             ids: crate::client::IdClock::DatabaseClock,
         };
-        let report = run_hosted_wake_up(
+        let run = Box::pin(run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
             crate::broker::core_rows::StatementLog::Off,
             begun,
             &options,
             hosted,
             durable.body.as_ref(),
-        )
-        .await
-        .map_err(|error| broker_error("durable wake-up", &error))?;
+        ));
+        let report = run_until_stuck(wake_up.workflow_run_id, run)
+            .await?
+            .map_err(|error| broker_error("durable wake-up", &error))?;
         if let DurableTurnOutcome::WakeUpTimeLimit { .. } = report.outcome {
-            return Err(StepError::WakeUpOverranTimeLimit {
-                workflow_run_id: wake_up.workflow_run_id,
-                limit: WAKE_UP_TIME_LIMIT,
-            });
+            return Err(overran_time_limit(wake_up.workflow_run_id));
         }
         Ok(())
     }
@@ -807,5 +835,26 @@ fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
             error_data,
             retry_placement: RetryPlacement::SameClass,
         },
+    }
+}
+
+#[cfg(test)]
+mod stuck_wake_up_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_that_gives_no_end_fails_its_step_as_an_overrun() {
+        let run = Uuid::from_u128(7);
+        let started = tokio::time::Instant::now();
+        let ended = run_until_stuck(run, std::future::pending::<()>()).await;
+        assert!(
+            matches!(
+                ended,
+                Err(StepError::WakeUpOverranTimeLimit { workflow_run_id, .. })
+                    if workflow_run_id == run
+            ),
+            "{ended:?}"
+        );
+        assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
     }
 }

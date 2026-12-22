@@ -297,19 +297,74 @@ pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F
     output
 }
 
-/// Run `future` as an inline step body with the attempt facts `attempt` and
-/// cancel signal `cancel`, so the body reads `run_task_attempt()` and
-/// `run_cancel_signal()` (for example [`CancelCause::WakeUpTimeLimit`]).
-pub(crate) async fn with_inline_step_scope<F: Future>(
-    attempt: TaskAttempt,
-    cancel: RunCancelSignal,
-    future: F,
-) -> F::Output {
-    let scope = RunScope::with_timing(PollTiming::Untimed, attempt, cancel);
-    let output = RUN_SCOPE.scope(scope.clone(), future).await;
-    scope.close();
-    scope.abort_alive();
-    output
+/// One attempt of an inline step, on the seat of its wake-up. Its body and the
+/// work that the body starts belong to the attempt, as they belong to the run
+/// of a task.
+///
+/// The attempt is over when nothing of it is alive. The drop of a body does
+/// not end all of it: the body of a host program runs on the loop of the host,
+/// and a blocking body on its thread. Both are host-held work
+/// ([`RunHandle::register_host_work`]), alive until the host ends it.
+pub(crate) struct InlineAttemptScope {
+    scope: RunScope,
+}
+
+impl InlineAttemptScope {
+    /// The scope of the attempt with the facts `attempt`: it holds no work,
+    /// and its cancel signal has not fired.
+    pub(crate) fn new(attempt: TaskAttempt) -> Self {
+        Self {
+            scope: RunScope::new(attempt),
+        }
+    }
+
+    /// Runs `body` as the body of the attempt: it reads the attempt facts
+    /// ([`run_task_attempt`]) and the cancel signal ([`run_cancel_signal`]).
+    ///
+    /// When `body` ends, and when this future is dropped, the attempt takes no
+    /// new work and the first cancel round asks the work alive to stop. The
+    /// body itself is dropped after that round, so a host that cancels its
+    /// code at the drop counts one cancel, not two.
+    pub(crate) async fn run_body<F: Future>(&self, body: F) -> F::Output {
+        let running = RUN_SCOPE.scope(self.scope.clone(), body);
+        tokio::pin!(running);
+        let _stops_work = StopsWorkAtDrop(&self.scope);
+        running.await
+    }
+
+    /// Fires the cancel signal of the attempt with `cause`. A signal that
+    /// fired already keeps its first cause.
+    pub(crate) fn fire(&self, cause: CancelCause) {
+        let _fire: Fire = self.scope.fire_cancel(cause);
+    }
+
+    /// Waits until nothing of the attempt is alive. Call it after the body
+    /// ended or was dropped. Work that is alive `grace` later is asked again
+    /// in the other cancel rounds of a run.
+    ///
+    /// The wait has no bound of its own. The wake-up of the attempt has one:
+    /// its host reports a wake-up that does not stop as stuck, and the worker
+    /// kills the child.
+    pub(crate) async fn all_ended(&self, grace: Duration) {
+        if self.scope.wait_done(grace).await == WorkWait::Done {
+            return;
+        }
+        match self.scope.end_in_rounds().await {
+            RoundsEnd::Ended => {}
+            RoundsEnd::Stuck => self.scope.wait_all_ended().await,
+        }
+    }
+}
+
+/// Stops the work of a run when it is dropped: the run takes no new work, and
+/// one cancel round asks the work alive to stop.
+struct StopsWorkAtDrop<'a>(&'a RunScope);
+
+impl Drop for StopsWorkAtDrop<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+        self.0.abort_alive();
+    }
 }
 
 /// Run `body` on the calling thread with the attempt facts `attempt` and
@@ -1787,7 +1842,8 @@ impl HostStop {
 /// [`run_cancel_signal`] in the async body too and keeps it next to the
 /// handle: the stop request of host-held work
 /// ([`HostWork::stop_requested`]) comes only at the cancel rounds, after the
-/// cancel grace, and at the stop of left work.
+/// cancel grace, and at the stop of left work. An inline step attempt has its
+/// first cancel round at once when it is stopped.
 #[derive(Clone)]
 pub struct RunHandle {
     scope: RunScope,
@@ -2758,24 +2814,116 @@ mod tests {
         assert_eq!(upgraded.fire(CancelCause::Operator), Fire::Won);
         assert_eq!(upgraded.cancelling_cause().await, CancelCause::Operator);
 
-        // Inline step scope exposes WakeUpTimeLimit via run_cancel_state().
-        let inline_signal = RunCancelSignal::new();
-        let inline_attempt = TaskAttempt::new(
-            uuid::Uuid::from_u128(99),
-            uuid::Uuid::from_u128(99),
-            AttemptNumber::SMALLEST,
-            MaxRetries::SMALLEST,
-        );
-        let seen = with_inline_step_scope(inline_attempt, inline_signal.clone(), async move {
-            let _ = inline_signal.fire(CancelCause::WakeUpTimeLimit);
-            run_cancel_state()
-        })
-        .await;
+        // The body of an inline step attempt reads the signal of its attempt.
+        let inline = InlineAttemptScope::new(test_token());
+        inline.fire(CancelCause::WakeUpTimeLimit);
+        let seen = inline.run_body(async { run_cancel_state() }).await;
         assert_eq!(
             seen,
             RunCancelState::Requested {
                 cause: CancelCause::WakeUpTimeLimit
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod inline_attempt_tests {
+    use super::*;
+    use crate::events::{AttemptNumber, MaxRetries};
+
+    fn attempt_scope() -> InlineAttemptScope {
+        let task_id = uuid::Uuid::new_v4();
+        InlineAttemptScope::new(TaskAttempt::new(
+            task_id,
+            task_id,
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+        ))
+    }
+
+    fn host_code() -> HostWork {
+        current_run()
+            .expect("the body runs in its attempt")
+            .register_host_work("host code")
+            .expect("the attempt takes work")
+    }
+
+    /// The host code of a body, which its host cancels when the body is
+    /// dropped. It notes how many cancel rounds asked the code to stop before.
+    struct CancelledAtDrop {
+        code: HostWork,
+        rounds_before: Arc<Mutex<Option<u32>>>,
+    }
+
+    impl Drop for CancelledAtDrop {
+        fn drop(&mut self) {
+            *self.rounds_before.lock().expect("the note") = Some(self.code.stop_rounds());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_cancel_round_of_a_dropped_body_comes_before_its_drop() {
+        let attempt = attempt_scope();
+        let rounds_before = Arc::new(Mutex::new(None));
+        let note = Arc::clone(&rounds_before);
+        let body = attempt.run_body(async move {
+            let _code = CancelledAtDrop {
+                code: host_code(),
+                rounds_before: note,
+            };
+            std::future::pending::<()>().await;
+        });
+        tokio::select! {
+            biased;
+            () = body => unreachable!("the body never ends"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert_eq!(*rounds_before.lock().expect("the note"), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_attempt_whose_body_ended_takes_no_new_work() {
+        let attempt = attempt_scope();
+        let run = attempt
+            .run_body(async { current_run().expect("the body runs in its attempt") })
+            .await;
+        assert_eq!(
+            run.register_host_work("late").err(),
+            Some(HostWorkRefused::RunEnded)
+        );
+        // Nothing is alive: the attempt is over at once.
+        tokio::select! {
+            biased;
+            () = attempt.all_ended(Duration::from_secs(5)) => {}
+            () = std::future::ready(()) => panic!("the attempt waits for nothing"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_is_over_after_its_host_code_which_is_asked_again_after_the_grace() {
+        const GRACE: Duration = Duration::from_secs(5);
+        const AFTER_THE_ROUNDS: Duration = Duration::from_secs(60);
+        let attempt = attempt_scope();
+        let code = attempt.run_body(async { host_code() }).await;
+        assert_eq!(code.stop_rounds(), 1, "the end of the body asks once");
+        let ended_at = Instant::now();
+        let host = tokio::spawn(async move {
+            let _rounds = code.stop_round_after(1).await;
+            let asked_again = ended_at.elapsed();
+            tokio::time::sleep(AFTER_THE_ROUNDS).await;
+            code.end();
+            asked_again
+        });
+
+        attempt.all_ended(GRACE).await;
+
+        let over = ended_at.elapsed();
+        let asked_again = host.await.expect("the host code ends");
+        assert!(asked_again >= GRACE, "asked again after {asked_again:?}");
+        assert!(
+            over >= asked_again + AFTER_THE_ROUNDS,
+            "the attempt is over after {over:?}, while its host code ran"
         );
     }
 }

@@ -1262,7 +1262,8 @@ BEGIN
             0::smallint AS next_suspect_count,
             NULL::uuid AS req_key_digest,
             false AS lookup_key_digest,
-            true AS has_attempt,
+            -- a step whose task run ends between two attempts names no attempt
+            (inp.attempt IS NOT NULL) AS has_attempt,
             greatest(v_now, greatest(inp.direct_began_at, inp.direct_claimed_at)) AS final_ended_at,
             (
                 inp.do_retry IS TRUE

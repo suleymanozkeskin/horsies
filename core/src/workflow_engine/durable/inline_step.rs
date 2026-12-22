@@ -12,6 +12,18 @@
 //!   `min(attempt_timeout, remaining_wake_up_time_limit)`.
 //! - Every attempt end and superseded attempt flows exclusively through
 //!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`).
+//! - The begin and the end of an attempt are a unit of database work each,
+//!   with a deadline each: the body between them runs for any time up to its
+//!   bound.
+//! - No attempt starts beside the work of the attempt before it. A stop drops
+//!   the body and asks its work to stop. The end of a stopped attempt, and an
+//!   end that starts another attempt, are written when nothing of the attempt
+//!   runs any more ([`InlineAttemptScope::all_ended`]). Work that does not
+//!   stop makes its wake-up a stuck occupant of its seat.
+//! - An end write that a database failure stopped is written again while the
+//!   wake-up has time ([`write_attempt_end`]). An end that is still not
+//!   written fails the wake-up as a database failure, never as a clean end:
+//!   the next wake-up recovers the attempt by the record of this one.
 //! - When `WAKE_UP_TIME_LIMIT` elapses during an inline step (or when a later
 //!   wake-up recovers a lost inline attempt whose owning wake-up ended with
 //!   `ended_how IN (9, 17, 18)`), the attempt ends with code **`22`**
@@ -56,9 +68,14 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::refusal::{RunId, WorkflowRunId};
+use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
+use crate::worker::executor::child_host::{CancelCause, InlineAttemptScope};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::worker::retry::{admit_retry, stored_retry_of, RetryAdmission};
+use crate::worker::retry::{
+    admit_retry, read_stored_options, stored_retry_of, RetryAdmission, StoredCancelGrace,
+    StoredOptions,
+};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
@@ -102,9 +119,10 @@ pub(crate) fn step_attempt_claimed_at(
 
 static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
     "durable_inline_lookup_task_name",
-    "SELECT task_name_id, options_id \
-     FROM horsies.horsies_task_names \
-     WHERE name = $1",
+    "SELECT t.task_name_id, t.options_id, o.options \
+     FROM horsies.horsies_task_names t \
+     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     WHERE t.name = $1",
     &[ParameterType::Text],
 );
 
@@ -427,6 +445,7 @@ where
     };
     let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
     let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
+    let stored_options: Vec<u8> = column(tn_row, &LOOKUP_TASK_NAME_META, "options")?;
     require_step_listed_on(
         &mut conn,
         log,
@@ -471,31 +490,17 @@ where
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
-        /// Where the wake-up time limit fired for an inline step.
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum LimitFiredAt {
-            /// Before the inline body started, during `begin_inline_attempt_tx`
-            /// (a Horsies DB call).
-            BeforeBody,
-            /// While the inline body ran under `WakeUpPhase::InlineStep`.
-            InBody,
-        }
-        enum BodyRunOutcome {
-            Ok(Vec<u8>),
-            Err(InlineStepBodyError),
-            StepTimedOut,
-            WakeUpTimeLimitHit(LimitFiredAt),
-        }
-
-        let wake_up_rem = wake_up_deadline.saturating_duration_since(Instant::now());
-        let body_outcome = if cancel.is_cancelled() || wake_up_rem.is_zero() {
+        let time = WakeUpTimeLeft {
+            limit: wake_up_deadline,
+            stop: cancel,
+        };
+        let work = InlineAttemptScope::new(attempt_facts_of(req, task_run_id, attempt)?);
+        let body_outcome = if time.is_over() {
             BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
-            let (attempt_number, max_retries) =
-                checked_step_attempt_facts(task_run_id, attempt, max_attempts)?;
-            let raw_fut = body(
+            // On the heap: the future of a body is as large as its code makes it.
+            let running = Box::pin(body(
                 InlineAttemptFacts {
                     worker_id: req.worker_id,
                     claim_generation: req.claim_generation,
@@ -503,82 +508,8 @@ where
                     step_task_run_id: task_run_id,
                 },
                 req.plain_input.clone(),
-            );
-            let origin = AttemptOrigin::SentByRun {
-                run: RunId::Workflow(WorkflowRunId::new(req.workflow_run_id)),
-                step: Some(req.step_seq),
-            };
-            let attempt_facts =
-                TaskAttempt::new(task_run_id, task_run_id, attempt_number, max_retries)
-                    .placed(AttemptPlace::Claimed(ClaimedPlace {
-                        worker_id: req.worker_id,
-                        retention_class_id: req.retention_class_id,
-                        origin_code: TaskRunOrigin::WorkflowStep.to_db_code(),
-                    }))
-                    .with_lineage(AttemptLineage::new(
-                        RerunEpoch::NotARerun,
-                        origin,
-                        req.root_origin.clone(),
-                    ));
-            let fut = crate::worker::executor::child_host::with_inline_step_scope(
-                attempt_facts,
-                inline_signal.clone(),
-                raw_fut,
-            );
-            tokio::pin!(fut);
-
-            let wake_sleep = tokio::time::sleep(wake_up_rem);
-            tokio::pin!(wake_sleep);
-
-            if let Some(step_to) = req.config.attempt_timeout {
-                let step_sleep = tokio::time::sleep(step_to);
-                tokio::pin!(step_sleep);
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        let _ = inline_signal.fire(
-                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
-                        );
-                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
-                    }
-                    () = &mut wake_sleep => {
-                        let _ = inline_signal.fire(
-                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
-                        );
-                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
-                    }
-                    res = &mut fut => match res {
-                        Ok(out) => BodyRunOutcome::Ok(out),
-                        Err(err) => BodyRunOutcome::Err(err),
-                    },
-                    () = &mut step_sleep => {
-                        let _ = inline_signal.fire(
-                            crate::worker::executor::child_host::CancelCause::Deadline,
-                        );
-                        BodyRunOutcome::StepTimedOut
-                    }
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        let _ = inline_signal.fire(
-                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
-                        );
-                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
-                    }
-                    () = &mut wake_sleep => {
-                        let _ = inline_signal.fire(
-                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
-                        );
-                        BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
-                    }
-                    res = &mut fut => match res {
-                        Ok(out) => BodyRunOutcome::Ok(out),
-                        Err(err) => BodyRunOutcome::Err(err),
-                    },
-                }
-            }
+            ));
+            run_body_in(&work, running, &time, req.config.attempt_timeout).await
         };
 
         // 3. Commit fenced attempt end through `horsies_end_task_run_batch` + step CAS.
@@ -594,188 +525,441 @@ where
             | BodyRunOutcome::StepTimedOut => WakeUpPhase::HorsiesDbCall,
         };
         let _end_phase = phase.enter(end_phase);
-        match body_outcome {
-            BodyRunOutcome::Ok(plain_output) => {
-                match encode_stored_bytes(
-                    Some(codec),
-                    &plain_output,
-                    &CodecContext {
-                        root: CodecRoot::workflow_run(req.root_workflow_run_id),
-                        role: CodecRole::Output,
-                    },
-                    Some(req.config.stored_value_limit),
-                ) {
-                    Ok(stored_output) => {
-                        return finish_inline_success_tx(
-                            pool,
-                            log,
-                            &run_leaf,
-                            &steps_leaf,
-                            &outcomes_leaf,
-                            req,
-                            task_run_id,
-                            task_name_id,
-                            attempt,
-                            began_at,
-                            plain_output,
-                            stored_output,
-                            deadline,
-                        )
-                        .await;
-                    }
-                    Err(ValueCodecError::StoredSizeExceeded {
-                        actual: stored_bytes,
-                        limit: limit_bytes,
-                        ..
-                    }) => {
-                        let msg = format!(
-                            "inline step result size {stored_bytes} exceeds limit {limit_bytes}"
-                        );
-                        return finish_inline_failure_tx(
-                            pool,
-                            log,
-                            codec,
-                            &run_leaf,
-                            &steps_leaf,
-                            &outcomes_leaf,
-                            req,
-                            task_run_id,
-                            task_name_id,
-                            attempt,
-                            began_at,
-                            SeatEndCode::BodyEnded,
-                            &ErrorCodeText::engine_written(BuiltInCode::ResultTooLarge.as_str()),
-                            Some(&msg),
-                            None,
-                            AfterFailure::EndStep,
-                            false,
-                            deadline,
-                        )
-                        .await;
-                    }
-                    Err(err) => Err(DurableBodyError::Quarantine(
-                        QuarantineDetail::record_unreadable(
-                            UnreadableRecord::ValueToStore,
-                            &format!("failed to encode inline step output: {err}"),
-                        ),
-                    )),
-                }
-            }
-            BodyRunOutcome::Err(InlineStepBodyError::Declared {
-                error_code,
-                error_message,
-                error_data,
-                retryable,
-            }) => {
-                let declared_code = declared_error_code_of(&error_code)?;
-                let res = finish_inline_failure_tx(
-                    pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    attempt,
-                    began_at,
-                    SeatEndCode::BodyEnded,
-                    &declared_code,
-                    error_message.as_deref(),
-                    error_data.as_deref(),
-                    after_declared_failure(&req.config.retry, attempt, &error_code, retryable),
-                    false,
-                    deadline,
-                )
-                .await?;
-                Ok(res)
-            }
-            BodyRunOutcome::Err(InlineStepBodyError::Unhandled { message, retryable }) => {
-                let res = finish_inline_failure_tx(
-                    pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    attempt,
-                    began_at,
-                    SeatEndCode::BodyEnded,
-                    &ErrorCodeText::engine_written(BuiltInCode::UnhandledException.as_str()),
-                    Some(&message),
-                    None,
-                    after_declared_failure(
-                        &req.config.retry,
-                        attempt,
-                        BuiltInCode::UnhandledException.as_str(),
-                        retryable,
-                    ),
-                    false,
-                    deadline,
-                )
-                .await?;
-                Ok(res)
-            }
-            BodyRunOutcome::StepTimedOut => {
-                let msg = "inline step exceeded its configured attempt timeout";
-                let res = finish_inline_failure_tx(
-                    pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    attempt,
-                    began_at,
-                    SeatEndCode::TimeLimitAloneInOwnCode,
-                    &ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
-                    Some(msg),
-                    None,
-                    req.config
-                        .retry
-                        .after_failure(attempt, BuiltInCode::TaskTimeout.as_str()),
-                    false,
-                    deadline,
-                )
-                .await?;
-                Ok(res)
-            }
-            BodyRunOutcome::WakeUpTimeLimitHit(_) => {
-                // Code 22: INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT!
-                let msg =
-                    "inline step stopped because enclosing wake-up reached WAKE_UP_TIME_LIMIT";
-                return finish_inline_failure_tx(
-                    pool,
-                    log,
-                    codec,
-                    &run_leaf,
-                    &steps_leaf,
-                    &outcomes_leaf,
-                    req,
-                    task_run_id,
-                    task_name_id,
-                    attempt,
-                    began_at,
-                    SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
-                    &ErrorCodeText::engine_written(
-                        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
-                    ),
-                    Some(msg),
-                    None,
-                    req.config.retry.after_stop(attempt),
-                    true,
-                    deadline,
-                )
-                .await;
-            }
+        let end = attempt_end_of(codec, req, attempt, body_outcome)?;
+        if end.follows_the_end_of_all_work() {
+            // A time limit that passes in this wait passed in the step's own code.
+            let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
+            work.all_ended(cancel_grace_of(&stored_options)).await;
         }
+        let begun = BegunInlineAttempt {
+            req,
+            run_leaf: &run_leaf,
+            steps_leaf: &steps_leaf,
+            outcomes_leaf: &outcomes_leaf,
+            task_run_id,
+            task_name_id,
+            attempt,
+            began_at,
+        };
+        write_attempt_end(pool, log, &begun, &end, &time).await
+    }
+}
+
+/// The facts that the body of attempt `attempt` of the inline step `req`
+/// reads: its numbers, its place and its lineage. Pure.
+///
+/// Errors: as [`checked_step_attempt_facts`].
+fn attempt_facts_of(
+    req: &InlineStepRequest,
+    task_run_id: Uuid,
+    attempt: i16,
+) -> Result<TaskAttempt, DurableBodyError> {
+    let (attempt_number, max_retries) =
+        checked_step_attempt_facts(task_run_id, attempt, req.config.retry.max_attempts())?;
+    let origin = AttemptOrigin::SentByRun {
+        run: RunId::Workflow(WorkflowRunId::new(req.workflow_run_id)),
+        step: Some(req.step_seq),
+    };
+    Ok(
+        TaskAttempt::new(task_run_id, task_run_id, attempt_number, max_retries)
+            .placed(AttemptPlace::Claimed(ClaimedPlace {
+                worker_id: req.worker_id,
+                retention_class_id: req.retention_class_id,
+                origin_code: TaskRunOrigin::WorkflowStep.to_db_code(),
+            }))
+            .with_lineage(AttemptLineage::new(
+                RerunEpoch::NotARerun,
+                origin,
+                req.root_origin.clone(),
+            )),
+    )
+}
+
+/// The cancel grace in the stored options `stored_options` of a step's task:
+/// the time that its stopped body has before the other cancel rounds. Zero
+/// for a task that stores none (a blocking body cannot be cancelled), and for
+/// options that do not read. Pure.
+fn cancel_grace_of(stored_options: &[u8]) -> Duration {
+    match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
+        Ok(StoredOptions::Readable {
+            cancel_grace: StoredCancelGrace::Grace(grace),
+            ..
+        }) => grace,
+        Ok(StoredOptions::Readable {
+            cancel_grace: StoredCancelGrace::NotStored | StoredCancelGrace::Invalid(_),
+            ..
+        })
+        | Ok(StoredOptions::Unreadable { .. })
+        | Err(_) => Duration::ZERO,
+    }
+}
+
+/// Runs `body` in the scope `work` of its attempt, until it ends, the wake-up
+/// has no time left, or the attempt passed `attempt_timeout`. A stop fires the
+/// cancel signal of the attempt with its cause, and drops the body: work of
+/// the attempt can still be alive then ([`InlineAttemptScope::all_ended`]).
+async fn run_body_in<Fut>(
+    work: &InlineAttemptScope,
+    body: Fut,
+    time: &WakeUpTimeLeft<'_>,
+    attempt_timeout: Option<Duration>,
+) -> BodyRunOutcome
+where
+    Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
+{
+    // Both clocks start before the first poll of the body.
+    let limit = tokio::time::sleep(time.left());
+    let timeout = attempt_timeout.map(tokio::time::sleep);
+    let wake_up_stops = async {
+        tokio::select! {
+            () = time.stop.cancelled() => {}
+            () = limit => {}
+        }
+    };
+    let attempt_times_out = async {
+        match timeout {
+            Some(timeout) => timeout.await,
+            None => std::future::pending().await,
+        }
+    };
+    let running = work.run_body(body);
+    tokio::pin!(running);
+    tokio::select! {
+        biased;
+        () = wake_up_stops => {
+            work.fire(CancelCause::WakeUpTimeLimit);
+            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
+        }
+        ended = &mut running => match ended {
+            Ok(output) => BodyRunOutcome::Ok(output),
+            Err(error) => BodyRunOutcome::Err(error),
+        },
+        () = attempt_times_out => {
+            work.fire(CancelCause::Deadline);
+            BodyRunOutcome::StepTimedOut
+        }
+    }
+}
+
+/// Where the wake-up time limit fired for an inline step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LimitFiredAt {
+    /// Before the inline body started, during `begin_inline_attempt_tx`
+    /// (a Horsies DB call).
+    BeforeBody,
+    /// While the inline body ran under `WakeUpPhase::InlineStep`.
+    InBody,
+}
+
+/// How the run of an inline body ended.
+#[derive(Debug)]
+enum BodyRunOutcome {
+    Ok(Vec<u8>),
+    Err(InlineStepBodyError),
+    StepTimedOut,
+    WakeUpTimeLimitHit(LimitFiredAt),
+}
+
+/// The end of an inline attempt, as its wake-up records it. The values are
+/// in their stored form already, and the delay of a retry is chosen: a
+/// repeated write records the same end.
+#[derive(Debug)]
+enum InlineAttemptEnd {
+    Succeeded(InlineResult),
+    Failed(InlineFailure),
+}
+
+impl InlineAttemptEnd {
+    /// Whether this end is written only when nothing of its attempt runs any
+    /// more: the end of a stopped attempt, because it says that the attempt
+    /// stopped, and an end that starts another attempt, because no attempt
+    /// starts beside the work of the one before it. The end of a body that
+    /// ended, and that no attempt follows, waits for nothing: work that does
+    /// not stop never costs the result of its attempt. Pure.
+    fn follows_the_end_of_all_work(&self) -> bool {
+        match self {
+            Self::Succeeded(_) => false,
+            Self::Failed(failure) => match (failure.cause, failure.after) {
+                (InlineFailureCause::AttemptTimeout | InlineFailureCause::WakeUpStopped, _)
+                | (InlineFailureCause::BodyEnded, AfterFailure::RetryAfter(_)) => true,
+                (InlineFailureCause::BodyEnded, AfterFailure::EndStep) => false,
+            },
+        }
+    }
+}
+
+/// The result of an inline attempt: the value that the function receives,
+/// and its stored form.
+#[derive(Debug)]
+struct InlineResult {
+    plain: Vec<u8>,
+    stored: Vec<u8>,
+}
+
+/// The failure of an inline attempt.
+#[derive(Debug)]
+struct InlineFailure {
+    cause: InlineFailureCause,
+    error_code: ErrorCodeText,
+    error_message: Option<String>,
+    /// The error data, when the body gave some and the record holds it.
+    error_data: Option<RecordedErrorData>,
+    after: AfterFailure,
+}
+
+/// What ended a failed inline attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineFailureCause {
+    /// The body ended: it failed, or its result is too large to store.
+    BodyEnded,
+    /// The attempt passed its own timeout.
+    AttemptTimeout,
+    /// The wake-up reached its time limit, or was stopped.
+    WakeUpStopped,
+}
+
+impl InlineFailureCause {
+    const fn seat_end(self) -> SeatEndCode {
+        match self {
+            Self::BodyEnded => SeatEndCode::BodyEnded,
+            Self::AttemptTimeout => SeatEndCode::TimeLimitAloneInOwnCode,
+            Self::WakeUpStopped => SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
+        }
+    }
+}
+
+/// The error data that the record of a failed attempt holds: the value that
+/// the function receives, and its stored form.
+#[derive(Debug)]
+struct RecordedErrorData {
+    plain: Vec<u8>,
+    stored: Vec<u8>,
+}
+
+impl InlineFailure {
+    /// A failure with the built-in code `code` and no error data. Pure.
+    fn of_built_in(
+        cause: InlineFailureCause,
+        code: BuiltInCode,
+        message: String,
+        after: AfterFailure,
+    ) -> Self {
+        Self {
+            cause,
+            error_code: ErrorCodeText::engine_written(code.as_str()),
+            error_message: Some(message),
+            error_data: None,
+            after,
+        }
+    }
+}
+
+/// The end of attempt `attempt` of the inline step `req`, whose body run ended
+/// with `run`. Calls the codec for the values of the end; writes nothing.
+///
+/// Errors: an output that the codec refuses for another cause than its size
+/// (the run's quarantine); a declared code that is not an [`ErrorCodeText`]
+/// (the refusal of the call).
+fn attempt_end_of(
+    codec: &dyn ValueCodec,
+    req: &InlineStepRequest,
+    attempt: i16,
+    run: BodyRunOutcome,
+) -> Result<InlineAttemptEnd, DurableBodyError> {
+    let retry = &req.config.retry;
+    let failure = match run {
+        BodyRunOutcome::Ok(plain) => return end_of_returned_body(codec, req, plain),
+        BodyRunOutcome::Err(InlineStepBodyError::Declared {
+            error_code,
+            error_message,
+            error_data,
+            retryable,
+        }) => InlineFailure {
+            cause: InlineFailureCause::BodyEnded,
+            error_code: declared_error_code_of(&error_code)?,
+            error_message,
+            error_data: error_data.and_then(|plain| recorded_error_data(codec, req, plain)),
+            after: after_declared_failure(retry, attempt, &error_code, retryable),
+        },
+        BodyRunOutcome::Err(InlineStepBodyError::Unhandled { message, retryable }) => {
+            let code = BuiltInCode::UnhandledException;
+            let after = after_declared_failure(retry, attempt, code.as_str(), retryable);
+            InlineFailure::of_built_in(InlineFailureCause::BodyEnded, code, message, after)
+        }
+        BodyRunOutcome::StepTimedOut => InlineFailure::of_built_in(
+            InlineFailureCause::AttemptTimeout,
+            BuiltInCode::TaskTimeout,
+            "inline step exceeded its configured attempt timeout".to_owned(),
+            retry.after_failure(attempt, BuiltInCode::TaskTimeout.as_str()),
+        ),
+        BodyRunOutcome::WakeUpTimeLimitHit(_) => InlineFailure::of_built_in(
+            InlineFailureCause::WakeUpStopped,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+            "inline step stopped because enclosing wake-up reached WAKE_UP_TIME_LIMIT".to_owned(),
+            retry.after_stop(attempt),
+        ),
+    };
+    Ok(InlineAttemptEnd::Failed(failure))
+}
+
+/// The end of an inline attempt whose body returned `plain`: its result, or
+/// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
+/// limit. Calls the codec; writes nothing.
+///
+/// Errors: as [`attempt_end_of`] for a refused output.
+fn end_of_returned_body(
+    codec: &dyn ValueCodec,
+    req: &InlineStepRequest,
+    plain: Vec<u8>,
+) -> Result<InlineAttemptEnd, DurableBodyError> {
+    let context = CodecContext {
+        root: CodecRoot::workflow_run(req.root_workflow_run_id),
+        role: CodecRole::Output,
+    };
+    let limit = Some(req.config.stored_value_limit);
+    match encode_stored_bytes(Some(codec), &plain, &context, limit) {
+        Ok(stored) => Ok(InlineAttemptEnd::Succeeded(InlineResult { plain, stored })),
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            Ok(InlineAttemptEnd::Failed(InlineFailure::of_built_in(
+                InlineFailureCause::BodyEnded,
+                BuiltInCode::ResultTooLarge,
+                format!("inline step result size {actual} exceeds limit {limit}"),
+                AfterFailure::EndStep,
+            )))
+        }
+        Err(refused) => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &format!("failed to encode inline step output: {refused}"),
+            ),
+        )),
+    }
+}
+
+/// The error data `plain` of a declared failure as its record holds it.
+/// `None` when the codec refuses the data or its stored form is above the
+/// stored value limit: the record then holds the failure with no data, and
+/// the function receives none, in this wake-up and in every replay. Calls
+/// the codec; writes only the log.
+fn recorded_error_data(
+    codec: &dyn ValueCodec,
+    req: &InlineStepRequest,
+    plain: Vec<u8>,
+) -> Option<RecordedErrorData> {
+    let context = CodecContext {
+        root: CodecRoot::workflow_run(req.root_workflow_run_id),
+        role: CodecRole::ErrorData,
+    };
+    let limit = Some(req.config.stored_value_limit);
+    match encode_stored_bytes(Some(codec), &plain, &context, limit) {
+        Ok(stored) => Some(RecordedErrorData { plain, stored }),
+        Err(refused) => {
+            tracing::warn!(
+                workflow_run_id = %req.workflow_run_id,
+                step_seq = req.step_seq,
+                "the error data of an inline step is not stored: {refused}"
+            );
+            None
+        }
+    }
+}
+
+/// A begun inline attempt, and the leaves of its run that its end writes.
+#[derive(Clone, Copy)]
+struct BegunInlineAttempt<'a> {
+    req: &'a InlineStepRequest,
+    run_leaf: &'a str,
+    steps_leaf: &'a str,
+    outcomes_leaf: &'a str,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    attempt: i16,
+    began_at: DateTime<Utc>,
+}
+
+/// The time that a wake-up has left: up to its time limit, or to its stop
+/// when that comes first.
+struct WakeUpTimeLeft<'a> {
+    limit: Instant,
+    stop: &'a CancellationToken,
+}
+
+/// Whether the end of an attempt is written again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextEndWrite {
+    Now,
+    /// The wake-up reached its time limit, or was stopped.
+    NoTimeLeft,
+}
+
+impl WakeUpTimeLeft<'_> {
+    /// The time up to the time limit; zero when it passed.
+    fn left(&self) -> Duration {
+        self.limit.saturating_duration_since(Instant::now())
+    }
+
+    /// Whether the wake-up passed its time limit, or was stopped.
+    fn is_over(&self) -> bool {
+        self.stop.is_cancelled() || self.left().is_zero()
+    }
+
+    /// Waits for `wait`, or for the time left when that is shorter, before the
+    /// next write of an end. The last write starts at the time limit at the
+    /// latest.
+    async fn wait_for_next_write(&self, wait: Duration) -> NextEndWrite {
+        let left = self.left();
+        if left.is_zero() {
+            return NextEndWrite::NoTimeLeft;
+        }
+        tokio::select! {
+            biased;
+            () = self.stop.cancelled() => NextEndWrite::NoTimeLeft,
+            () = tokio::time::sleep(wait.min(left)) => NextEndWrite::Now,
+        }
+    }
+}
+
+/// Writes the end `end` of the attempt `begun`, each write in a transaction
+/// of its own. A write that a database failure stopped, and that may succeed
+/// later, is followed by another one while the wake-up has time, after the
+/// waits of every end write ([`END_RESEND_FIRST_WAIT`], doubled up to
+/// [`END_RESEND_LONGEST_WAIT`]). Each write is fenced by the claim, and one
+/// that finds the end of an earlier write whose reply was lost gives that end.
+///
+/// Errors: the failure of the last write. The attempt can then be in flight
+/// in the record, so the wake-up must not end cleanly.
+async fn write_attempt_end(
+    pool: &CorePool,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    end: &InlineAttemptEnd,
+    time: &WakeUpTimeLeft<'_>,
+) -> Result<InlineStepOutcome, DurableBodyError> {
+    let mut wait = END_RESEND_FIRST_WAIT;
+    loop {
+        let deadline = pool.worker_parent_work_deadline();
+        let written = match end {
+            InlineAttemptEnd::Succeeded(result) => {
+                finish_inline_success_tx(pool, log, begun, result, deadline).await
+            }
+            InlineAttemptEnd::Failed(failure) => {
+                finish_inline_failure_tx(pool, log, begun, failure, deadline).await
+            }
+        };
+        let failed = match written {
+            Err(DurableBodyError::Broker(error)) if error.is_retryable() => error,
+            settled => return settled,
+        };
+        match time.wait_for_next_write(wait).await {
+            NextEndWrite::Now => tracing::warn!(
+                workflow_run_id = %begun.req.workflow_run_id,
+                step_seq = begun.req.step_seq,
+                attempt = begun.attempt,
+                "the end of an inline step attempt was not written, and is written again: {failed}"
+            ),
+            NextEndWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
+        }
+        wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
     }
 }
 
@@ -1061,22 +1245,27 @@ async fn begin_inline_attempt_tx(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Writes the end of the attempt `begun` with its result, the succeeded step,
+/// its outcome, the counters of the run and the step's hook runs in one
+/// transaction. An end that an earlier write committed is answered, and
+/// nothing more is written.
 async fn finish_inline_success_tx(
     pool: &CorePool,
     log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    req: &InlineStepRequest,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    attempt: i16,
-    began_at: DateTime<Utc>,
-    plain_output: Vec<u8>,
-    stored_output: Vec<u8>,
+    begun: &BegunInlineAttempt<'_>,
+    result: &InlineResult,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
+    let BegunInlineAttempt {
+        req,
+        run_leaf,
+        steps_leaf,
+        outcomes_leaf,
+        task_run_id,
+        task_name_id,
+        attempt,
+        began_at,
+    } = *begun;
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
@@ -1157,8 +1346,12 @@ async fn finish_inline_success_tx(
         .map_err(BrokerError::from)?;
 
         let ended_at = match end_res {
-            EndTaskRunItemOutcome::Applied { ended_at, .. }
-            | EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => ended_at,
+            EndTaskRunItemOutcome::Applied { ended_at, .. } => ended_at,
+            // An earlier write of this end committed, and its reply was lost.
+            EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => {
+                let ended_rank = recorded_rank_in(&mut tx, log, begun, deadline).await?;
+                return Ok(begun.succeeded(result, ended_at, ended_rank));
+            }
             // The wake-up no longer holds this step's attempt (the same rule as a task end).
             EndTaskRunItemOutcome::LostClaim { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
@@ -1190,7 +1383,7 @@ async fn finish_inline_success_tx(
                 &ended_at,
                 &req.step_seq,
                 &req.retention_class_id,
-                &stored_output,
+                &result.stored,
             ],
             deadline,
         )
@@ -1251,14 +1444,7 @@ async fn finish_inline_success_tx(
             .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
             .await?;
 
-        Ok(InlineStepOutcome::Succeeded {
-            step_seq: req.step_seq,
-            task_run_id,
-            plain_output,
-            stored_envelope: stored_output,
-            ended_at,
-            ended_rank: next_rank,
-        })
+        Ok(begun.succeeded(result, ended_at, next_rank))
     }
     .await;
 
@@ -1290,41 +1476,175 @@ fn after_declared_failure(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+impl BegunInlineAttempt<'_> {
+    /// The step that ended with `result`. Pure.
+    fn succeeded(
+        &self,
+        result: &InlineResult,
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    ) -> InlineStepOutcome {
+        InlineStepOutcome::Succeeded {
+            step_seq: self.req.step_seq,
+            task_run_id: self.task_run_id,
+            plain_output: result.plain.clone(),
+            stored_envelope: result.stored.clone(),
+            ended_at,
+            ended_rank,
+        }
+    }
+
+    /// The step that ended with `failure`. Pure.
+    fn failed(
+        &self,
+        failure: &InlineFailure,
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    ) -> InlineStepOutcome {
+        let step_seq = self.req.step_seq;
+        let task_run_id = self.task_run_id;
+        let stored_envelope = failure.envelope();
+        match failure.cause {
+            InlineFailureCause::WakeUpStopped => InlineStepOutcome::StoppedByWakeUpTimeLimit {
+                step_seq,
+                task_run_id,
+                ended_at,
+                ended_rank: Some(ended_rank),
+                stored_envelope: Some(stored_envelope),
+                retry_scheduled: false,
+            },
+            InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
+                InlineStepOutcome::Failed {
+                    step_seq,
+                    task_run_id,
+                    error_code: failure.error_code.to_string(),
+                    error_message: failure.error_message.clone(),
+                    error_data: failure.error_data.as_ref().map(|data| data.plain.clone()),
+                    stored_envelope,
+                    seat_end: failure.cause.seat_end(),
+                    ended_at,
+                    ended_rank,
+                }
+            }
+        }
+    }
+
+    /// The attempt that ended at `ended_at` with `failure`, and whose retry
+    /// `next_attempt` is due at `retry_due_at`. Pure.
+    fn retried(
+        &self,
+        failure: &InlineFailure,
+        ended_at: DateTime<Utc>,
+        next_attempt: i16,
+        retry_due_at: DateTime<Utc>,
+    ) -> InlineStepOutcome {
+        let step_seq = self.req.step_seq;
+        let task_run_id = self.task_run_id;
+        match failure.cause {
+            InlineFailureCause::WakeUpStopped => InlineStepOutcome::StoppedByWakeUpTimeLimit {
+                step_seq,
+                task_run_id,
+                ended_at,
+                ended_rank: None,
+                stored_envelope: None,
+                retry_scheduled: true,
+            },
+            InlineFailureCause::BodyEnded | InlineFailureCause::AttemptTimeout => {
+                InlineStepOutcome::RetryScheduled {
+                    step_seq,
+                    task_run_id,
+                    next_attempt,
+                    retry_due_at,
+                }
+            }
+        }
+    }
+}
+
+impl InlineFailure {
+    /// The stored error of the step that this failure ends. Pure.
+    fn envelope(&self) -> Vec<u8> {
+        encode_step_error_envelope(
+            self.error_code.as_str(),
+            self.error_message.as_deref(),
+            self.error_data.as_ref().map(|data| data.stored.as_slice()),
+        )
+    }
+}
+
+/// The ended rank of the step of `begun`, whose end an earlier write
+/// committed. Reads in `tx` under the lock of the run.
+///
+/// Errors: a failed read; [`BrokerError::HistoryReadContract`] for a step with
+/// no rank: the end of an attempt writes the rank with the end of the task run.
+async fn recorded_rank_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    deadline: WorkDeadline,
+) -> Result<i32, BrokerError> {
+    const STATEMENT: &str = "durable_inline_read_recorded_rank";
+    let sql = format!(
+        "SELECT ended_rank FROM horsies.{steps_leaf} \
+         WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
+        steps_leaf = begun.steps_leaf,
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+        ],
+        &[
+            &begun.req.workflow_run_id,
+            &begun.req.step_seq,
+            &begun.req.retention_class_id,
+        ],
+        deadline,
+    )
+    .await?;
+    let rank: Option<i32> = match rows.first() {
+        Some(row) => get_col(row, STATEMENT, "ended_rank")?,
+        None => None,
+    };
+    rank.ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "step {} of workflow run {} has no ended rank, and its task run {} has an end",
+            begun.req.step_seq, begun.req.workflow_run_id, begun.task_run_id
+        ))
+    })
+}
+
+/// Writes the end of the attempt `begun` with its failure in one transaction:
+/// the superseded attempt of a retry, or the end of the task run with the
+/// failed step, its outcome, the counters of the run and the step's hook runs.
+/// An end that an earlier write committed is answered, and nothing more is
+/// written.
 async fn finish_inline_failure_tx(
     pool: &CorePool,
     log: StatementLog,
-    codec: &dyn ValueCodec,
-    run_leaf: &str,
-    steps_leaf: &str,
-    outcomes_leaf: &str,
-    req: &InlineStepRequest,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    attempt: i16,
-    began_at: DateTime<Utc>,
-    seat_end: SeatEndCode,
-    error_code_text: &ErrorCodeText,
-    error_message: Option<&str>,
-    error_data_plain: Option<&[u8]>,
-    after: AfterFailure,
-    stopped_by_wake_up_limit: bool,
+    begun: &BegunInlineAttempt<'_>,
+    failure: &InlineFailure,
     deadline: WorkDeadline,
 ) -> Result<InlineStepOutcome, DurableBodyError> {
+    let BegunInlineAttempt {
+        req,
+        run_leaf,
+        steps_leaf,
+        outcomes_leaf,
+        task_run_id,
+        task_name_id,
+        attempt,
+        began_at,
+    } = *begun;
+    let error_code_text = &failure.error_code;
     let error_code = error_code_text.as_str();
-    let encoded_err_data = match error_data_plain {
-        Some(plain) => encode_stored_bytes(
-            Some(codec),
-            plain,
-            &CodecContext {
-                root: CodecRoot::workflow_run(req.root_workflow_run_id),
-                role: CodecRole::ErrorData,
-            },
-            Some(req.config.stored_value_limit),
-        )
-        .ok(),
-        None => None,
-    };
+    let error_message = failure.error_message.as_deref();
+    let seat_end = failure.cause.seat_end();
 
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
@@ -1376,7 +1696,7 @@ async fn finish_inline_failure_tx(
         }
         let hooks = lock_inline_step_hooks_in(&mut tx, log, steps_leaf, req, deadline).await?;
 
-        let retry_cfg = match after {
+        let retry_cfg = match failure.after {
             AfterFailure::RetryAfter(delay) => Some(EndTaskRunRetry {
                 delay,
                 retry_route_id: None,
@@ -1407,7 +1727,7 @@ async fn finish_inline_failure_tx(
                 exit_facts: None,
                 error_code: Some(error_code.to_owned()),
                 error_message: error_message.map(str::to_owned),
-                error_data: encoded_err_data.clone(),
+                error_data: failure.error_data.as_ref().map(|data| data.stored.clone()),
                 retry: retry_cfg,
                 time: EndBatchTime::ReadByTheEnd,
             },
@@ -1416,6 +1736,17 @@ async fn finish_inline_failure_tx(
         .await
         .map_err(BrokerError::from)?;
 
+        // An earlier write of this end committed, and its reply was lost: the step ended
+        // with it.
+        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: None,
+            ..
+        } = end_res
+        {
+            let ended_rank = recorded_rank_in(&mut tx, log, begun, deadline).await?;
+            return Ok(begun.failed(failure, ended_at, ended_rank));
+        }
         let (ended_at, next_attempt, retry_due_at) = match end_res {
             EndTaskRunItemOutcome::Applied {
                 ended_at,
@@ -1460,28 +1791,12 @@ async fn finish_inline_failure_tx(
             )
             .await?;
 
-            if stopped_by_wake_up_limit {
-                return Ok(InlineStepOutcome::StoppedByWakeUpTimeLimit {
-                    step_seq: req.step_seq,
-                    task_run_id,
-                    ended_at,
-                    ended_rank: None,
-                    stored_envelope: None,
-                    retry_scheduled: true,
-                });
-            }
-            return Ok(InlineStepOutcome::RetryScheduled {
-                step_seq: req.step_seq,
-                task_run_id,
-                next_attempt: next_att,
-                retry_due_at: due_at,
-            });
+            return Ok(begun.retried(failure, ended_at, next_att, due_at));
         }
 
         // Terminal failure: persist step outcome envelope and mark step failed (state = 5).
         let err_id = lookup_error_code_id_in(&mut tx, log, error_code_text, deadline).await?;
-        let env =
-            encode_step_error_envelope(error_code, error_message, encoded_err_data.as_deref());
+        let env = failure.envelope();
 
         let ins_out_sql = format!(
             "INSERT INTO horsies.{outcomes_leaf} ( \
@@ -1571,28 +1886,7 @@ async fn finish_inline_failure_tx(
             .start_for_ended_in(&mut tx, log, &[req.step_seq], ended_at, deadline)
             .await?;
 
-        if stopped_by_wake_up_limit {
-            Ok(InlineStepOutcome::StoppedByWakeUpTimeLimit {
-                step_seq: req.step_seq,
-                task_run_id,
-                ended_at,
-                ended_rank: Some(next_rank),
-                stored_envelope: Some(env),
-                retry_scheduled: false,
-            })
-        } else {
-            Ok(InlineStepOutcome::Failed {
-                step_seq: req.step_seq,
-                task_run_id,
-                error_code: error_code.to_owned(),
-                error_message: error_message.map(str::to_owned),
-                error_data: error_data_plain.map(|b| b.to_vec()),
-                stored_envelope: env,
-                seat_end,
-                ended_at,
-                ended_rank: next_rank,
-            })
-        }
+        Ok(begun.failed(failure, ended_at, next_rank))
     }
     .await;
 
@@ -2616,6 +2910,36 @@ mod lost_attempt_tests {
                 lost_attempt_retries(count, options, code),
                 retry,
                 "{count:?} {code:?} {}",
+                String::from_utf8_lossy(options)
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cancel_grace_tests {
+    use std::time::Duration;
+
+    use super::cancel_grace_of;
+
+    #[test]
+    fn the_grace_of_a_stopped_body_is_the_one_of_the_stored_options_of_its_task() {
+        for (options, grace) in [
+            (
+                br#"{"execution":"SHARED_ASYNC","cancel_grace_micros":1500000}"#.as_slice(),
+                Duration::from_millis(1_500),
+            ),
+            (
+                br#"{"execution":"SHARED_THREAD"}"#.as_slice(),
+                Duration::ZERO,
+            ),
+            (b"not json".as_slice(), Duration::ZERO),
+            (b"\xff\xfe".as_slice(), Duration::ZERO),
+        ] {
+            assert_eq!(
+                cancel_grace_of(options),
+                grace,
+                "{}",
                 String::from_utf8_lossy(options)
             );
         }

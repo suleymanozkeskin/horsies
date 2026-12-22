@@ -20,7 +20,11 @@
 //!    parent cancel), the body future is dropped and confirmed dropped BEFORE
 //!    the final suspend/re-arm/release/end commit starts. A database step
 //!    that runs at the time limit is cancelled by its own watchdog
-//!    (`workflow_engine::durable::database_step`), not by the host.
+//!    (`workflow_engine::durable::database_step`), not by the host. A wake-up
+//!    that the worker cancels ends as a clean yield only when its body gave a
+//!    decision without a failed database call: a body that met a database
+//!    failure at its stop can leave an attempt in flight, which the next
+//!    wake-up recovers by the record of this one.
 //! 4. **Reconnect reconciliation on `OutcomeUnknown`**: if the final commit
 //!    returns an ambiguous reply, the host calls `reconcile_lost_wake_up_reply`
 //!    (`horsies_commit_waits_for_replication()` + generation fence) to avoid
@@ -60,8 +64,8 @@ mod turn;
 pub use body_hosting::{
     BodyFuture, BodyHosting, SeatJob, SeatThreadRefused, SeatThreads, TimedBodies,
 };
-use body_task::BodyTask;
 pub use body_task::WakeUpBodyPlace;
+use body_task::{BodyEnd, BodyTask};
 
 // ---------------------------------------------------------------------------
 // Seat kind & phase tracking
@@ -730,42 +734,47 @@ async fn linger_after_suspend(
     }
 }
 
+/// How a body that the host cancelled stopped.
+enum StoppedBody {
+    /// It ended within its cancel grace with this end, and its future was
+    /// dropped.
+    InGrace(BodyEnd),
+    /// It did not end within its cancel grace, or its future was not dropped.
+    Stuck,
+}
+
 /// Cancels and awaits the spawned body task within `cancel_grace`, ensuring
-/// its future and [`BodyDropSentinel`] have been dropped before returning `true`.
+/// its future and [`BodyDropSentinel`] have been dropped before returning its
+/// end ([`StoppedBody::InGrace`]).
 async fn stop_body_within_grace(
     mut handle: BodyTask,
     body_dropped: &AtomicBool,
     cancel_grace: Duration,
-) -> bool {
+) -> StoppedBody {
     let grace = tokio::time::sleep(cancel_grace);
     tokio::pin!(grace);
 
-    let finished_cooperatively = tokio::select! {
+    let ended = tokio::select! {
         biased;
-        _ = &mut handle => true,
-        () = &mut grace => false,
-    };
-
-    if !finished_cooperatively {
-        handle.abort();
-        // Give tokio a bounded window to poll-abort and drop the task future.
-        let abort_wait = tokio::time::timeout(Duration::from_millis(50), handle).await;
-        if abort_wait.is_err() || !body_dropped.load(Ordering::SeqCst) {
-            return false;
+        ended = &mut handle => ended,
+        () = &mut grace => {
+            handle.abort();
+            // Give tokio a bounded window to poll-abort and drop the task future. A body
+            // that had to be aborted is stuck, dropped or not.
+            let _dropped_or_not = tokio::time::timeout(Duration::from_millis(50), handle).await;
+            return StoppedBody::Stuck;
         }
-        // Uncooperative body had to be aborted after cancel grace expired -> stuck!
-        return false;
-    }
+    };
 
     // Cooperative completion: ensure sentinel drop is observed.
     let spin_start = Instant::now();
     while !body_dropped.load(Ordering::SeqCst) {
         if spin_start.elapsed() > Duration::from_millis(50) {
-            return false;
+            return StoppedBody::Stuck;
         }
         tokio::task::yield_now().await;
     }
-    true
+    StoppedBody::InGrace(ended)
 }
 
 /// Executes the final commit and reconciles `OutcomeUnknown` via
@@ -1249,6 +1258,112 @@ mod tests {
                 other => panic!("expected Ended({expected_code:?}), got {other:?}"),
             }
         }
+    }
+
+    /// The seat end of a wake-up that a failed database call ended, for a cause
+    /// that may clear.
+    const DATABASE_FAILURE: SeatEndCode = SeatEndCode::TimeLimitInDatabaseCall;
+
+    /// Who stops the body of [`stopped_turn`].
+    #[derive(Debug, Clone, Copy)]
+    enum StoppedBy {
+        /// The worker cancels the wake-up; its time limit is far away.
+        Worker,
+        TimeLimit,
+    }
+
+    /// Runs a turn whose body is stopped by `by` and then ends by `end`. Gives
+    /// the outcome of the turn and the count of its final commits.
+    async fn stopped_turn(
+        by: StoppedBy,
+        end: fn() -> WakeUpBodyDecision,
+    ) -> (WakeUpTurnOutcome, usize) {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let commit_calls = Arc::new(AtomicUsize::new(0));
+        let committer = MockCommitter {
+            body_dropped_flag: Arc::clone(&body_dropped),
+            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+            commit_calls: Arc::clone(&commit_calls),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        };
+        let time_limit_ms = match by {
+            StoppedBy::Worker => 30_000,
+            StoppedBy::TimeLimit => 40,
+        };
+        let hosted = test_hosted(WakeUpSeatKind::Alone, time_limit_ms, 0, 5_000);
+        let (worker, mut control) = mpsc::channel(1);
+        let outcome = WakeUpHost::run_turn(&hosted, &committer, &mut control, move |ctx| {
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
+            let worker = worker.clone();
+            async move {
+                let _recorder = recorder;
+                match by {
+                    StoppedBy::Worker => worker
+                        .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+                        .await
+                        .expect("the host reads its control channel"),
+                    StoppedBy::TimeLimit => {}
+                }
+                ctx.cancel.cancelled().await;
+                end()
+            }
+        })
+        .await
+        .expect("the turn has an outcome");
+        (outcome, commit_calls.load(Ordering::SeqCst))
+    }
+
+    /// The seat end and the recorded steps of a wake-up that `outcome` ended.
+    fn end_and_steps(outcome: &WakeUpTurnOutcome) -> Option<(i16, i32)> {
+        match outcome {
+            WakeUpTurnOutcome::Ended { frame, .. } => Some((frame.ended_how, frame.steps_recorded)),
+            WakeUpTurnOutcome::Stuck(_) | WakeUpTurnOutcome::EnginePanicked(_) => None,
+        }
+    }
+
+    /// A stopped wake-up ends by how its body stopped. The worker's cancel is
+    /// a clean yield after a decision of the body, and the database failure
+    /// that the body met at its stop; a panic of the engine commits no end.
+    /// The time limit keeps its own code. The steps that the body recorded
+    /// before the stop count in each end.
+    #[tokio::test]
+    async fn a_stopped_wake_up_ends_by_how_its_body_stopped() {
+        let yields = || WakeUpBodyDecision::Yield { steps_recorded: 4 };
+        let fails = || WakeUpBodyDecision::TransientDbFailure {
+            steps_recorded: 4,
+            retry_due_at: None,
+        };
+        let cases: [(StoppedBy, fn() -> WakeUpBodyDecision, SeatEndCode); 3] = [
+            (StoppedBy::Worker, yields, SeatEndCode::Yielded),
+            (StoppedBy::Worker, fails, DATABASE_FAILURE),
+            (
+                StoppedBy::TimeLimit,
+                yields,
+                SeatEndCode::TimeLimitAloneInOwnCode,
+            ),
+        ];
+        for (by, end, code) in cases {
+            let (outcome, commits) = stopped_turn(by, end).await;
+            assert_eq!(
+                end_and_steps(&outcome),
+                Some((code.to_db_code(), 4)),
+                "{by:?} {code:?}"
+            );
+            assert_eq!(commits, 1, "{by:?} {code:?}");
+        }
+
+        let (outcome, commits) = stopped_turn(StoppedBy::Worker, || {
+            std::panic::resume_unwind(Box::new("the engine failed at its stop"))
+        })
+        .await;
+        assert!(
+            matches!(&outcome, WakeUpTurnOutcome::EnginePanicked(panicked)
+                if panicked.cause == "the engine failed at its stop"),
+            "{outcome:?}"
+        );
+        assert_eq!(commits, 0, "a panic of the engine commits no end");
     }
 
     #[tokio::test]

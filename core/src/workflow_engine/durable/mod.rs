@@ -40,6 +40,8 @@ pub mod frontier;
 mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
+#[cfg(test)]
+mod inline_attempt_work_tests;
 pub mod inline_step;
 pub mod invalid_call;
 pub(crate) mod journal_state;
@@ -67,6 +69,8 @@ mod semantics_tests;
 #[cfg(test)]
 mod started_step_tests;
 #[cfg(test)]
+mod step_attempt_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
@@ -74,6 +78,7 @@ pub(crate) mod step_hooks;
 mod step_retry;
 #[cfg(test)]
 mod step_run_read_tests;
+mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;

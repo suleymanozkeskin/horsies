@@ -171,7 +171,7 @@ impl DurableFunction for SettleOrder {
 |---|---|
 | `ctx.run_step(Task::call(input)).await` | Run a queued task and wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. |
+| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout ends when its code has stopped, so a retry never starts beside it. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction, exactly once. |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |

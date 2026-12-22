@@ -236,6 +236,22 @@ pub(crate) async fn raised_server_error(
     error
 }
 
+/// Moves the client clock (its deadlines and its timers) `by` ahead, with no
+/// real wait. The clock of the server stays. For a test with a runtime of one
+/// thread.
+pub(crate) async fn pass_time(by: std::time::Duration) {
+    /// Starts the clock again, also when the future that moves it is dropped.
+    struct StandingClock;
+    impl Drop for StandingClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+    tokio::time::pause();
+    let _standing = StandingClock;
+    tokio::time::advance(by).await;
+}
+
 /// Installs the baseline schema into the template of this process: the
 /// statement-layer install for the Rust client, then the handle is closed so
 /// that the template has no session left.
