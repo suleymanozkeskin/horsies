@@ -312,19 +312,15 @@ pub struct DurableContextHandle {
 }
 
 impl DurableContextHandle {
-    /// The handle of `context`, with no call in flight and no suspend armed.
-    /// It has no registered code: a step call that needs a registered body
-    /// quarantines the run. A step with a recorded outcome needs none.
-    pub(crate) fn new(context: DurableContext) -> DurableContextHandle {
-        Self::with_code(context, CodeAccess::NoCode)
-    }
-
     /// The handle of `context` over the registered code `hosted`: the calls
     /// that run step bodies find them there.
     pub(crate) fn hosted(context: DurableContext, hosted: HostedCode) -> DurableContextHandle {
         Self::with_code(context, CodeAccess::Hosted(Arc::new(hosted)))
     }
 
+    /// The handle of `context`, with no call in flight and no suspend armed.
+    /// `code` says where a step call finds its step body. A step with a
+    /// recorded outcome needs none.
     pub(crate) fn with_code(context: DurableContext, code: CodeAccess) -> DurableContextHandle {
         DurableContextHandle {
             inner: Arc::new(ContextCell {

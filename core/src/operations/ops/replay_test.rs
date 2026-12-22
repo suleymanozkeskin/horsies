@@ -3,13 +3,16 @@
 //! runs, with no side effect.
 //!
 //! - Each live durable run (active or paused) runs the body of its version
-//!   once over its recorded steps, in dry replay mode: the first call beyond
-//!   the journal ends the replay and nothing is written. The body is the one
-//!   that the [`AppCode`] of the client registers for the version, with the
-//!   segment step limit of the version's declaration.
+//!   once over its recorded steps, in dry replay mode: the first call that
+//!   starts work (a call beyond the journal, or the next attempt of an open
+//!   inline or database step) ends the replay, no step body runs and nothing
+//!   is written. The body is the one that the [`AppCode`] of the client
+//!   registers for the version, with the segment step limit of the version's
+//!   declaration; its step calls find the step bodies in the same [`AppCode`].
 //! - The first difference (a journal mismatch, a changed step input, a body
-//!   that raises) is the difference of the run. The report groups the runs
-//!   that differ by workflow, version and text.
+//!   that raises, a step that has to run and has no body in the build) is the
+//!   difference of the run. The report groups the runs that differ by workflow,
+//!   version and text.
 //! - A run that the replay could not test (no body for its version, a failed
 //!   read) is listed in [`ReplayReport::could_not_test`], never counted as
 //!   clean.
@@ -36,6 +39,7 @@ use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use crate::host::hosted_steps::CodeAccess;
 use crate::host::{AppCode, WorkflowCodeKey};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{invalid_call, open_pools, read_site};
@@ -246,6 +250,7 @@ impl CoreOperation for ReplayTest {
                     max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT
                         as i32,
                     run: run.run,
+                    code: CodeAccess::ReplayTest(Arc::clone(&self.code)),
                 };
                 tally.note(
                     run,

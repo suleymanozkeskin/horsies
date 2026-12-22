@@ -1,14 +1,20 @@
-//! A call of an inline step or a database step whose task has no body in this
-//! process.
+//! A call of an inline step or a database step whose body does not run: its
+//! task has no body in this process, or a replay test makes the call.
 //!
-//! The journal and the definitions answer before the missing body does:
-//! - A step with a recorded outcome gives it again: a replay runs no body.
-//! - A replay test runs no attempt: the body stops at a step that has not
-//!   ended, as at its first call beyond the journal.
+//! The journal answers first: a step with a recorded outcome gives it again,
+//! and needs no body.
+//!
+//! In a wake-up, the definitions answer before the missing body does:
 //! - A task that the definitions of the version do not list quarantines the
 //!   run with `STEP_NOT_IN_DEFINITIONS`.
 //! - A listed task quarantines the run with the detail of the missing body. A
 //!   process that has the body runs the step after an unblock.
+//!
+//! A replay test ends at a step that has to run (a new step, or the next
+//! attempt of an open one):
+//! - A build that has the body stops there clean.
+//! - A build that has no body for the task would quarantine the run there: the
+//!   missing body is the difference.
 //!
 //! The call writes no row of the step.
 
@@ -58,43 +64,91 @@ impl InProcessStep {
     }
 }
 
-/// The facts of a step call whose task has no body in this process.
+/// Why the body of a step call does not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BodyNotRun {
+    /// No body is registered for the task. The detail is the quarantine of a
+    /// run whose attempt must run.
+    Missing(QuarantineDetail),
+    /// A replay test makes the call. Its build has the body.
+    InReplayTest,
+}
+
+/// The facts of a step call whose body does not run.
 pub(crate) struct StepWithoutBody<'a> {
     pub(crate) form: InProcessStep,
     pub(crate) task_name: &'a str,
     pub(crate) plain_input: &'a [u8],
-    /// The quarantine of a listed task whose attempt must run.
-    pub(crate) missing: QuarantineDetail,
+    pub(crate) not_run: BodyNotRun,
 }
 
 impl DurableContext {
     /// The answer of the call `step`: the recorded outcome of a step that
     /// ended.
     ///
-    /// Errors: the quarantine `STEP_NOT_IN_DEFINITIONS` with the number of the
-    /// step when the definitions of the version do not list the task; the
-    /// quarantine [`StepWithoutBody::missing`] when they do; the suspend of a
-    /// replay test at a step that has not ended; and, as every step call, a
-    /// replay mismatch, a run that is not active, a lost claim and a failed
-    /// statement.
+    /// Errors in a wake-up: the quarantine `STEP_NOT_IN_DEFINITIONS` with the
+    /// number of the step when the definitions of the version do not list the
+    /// task; the quarantine of the missing body when they do; and, as every
+    /// step call, a replay mismatch, a run that is not active, a lost claim and
+    /// a failed statement. In a replay test:
+    /// [`Self::answer_in_replay_test`].
+    ///
+    /// Panics for [`BodyNotRun::InReplayTest`] in a wake-up: only a replay test
+    /// gives its context the code of [`CodeAccess::ReplayTest`].
+    ///
+    /// [`CodeAccess::ReplayTest`]: crate::host::hosted_steps::CodeAccess::ReplayTest
     pub(crate) async fn step_without_body(
         &mut self,
         step: StepWithoutBody<'_>,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let op = step.form.replay_op(step.task_name, step.plain_input);
-        let step_seq = match self.advance_cursor(&op).await? {
+        let advanced = self.advance_cursor(&op).await;
+        if self.wake_up.is_dry_replay() {
+            return self.answer_in_replay_test(advanced, step.not_run);
+        }
+        let step_seq = match advanced? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_outcome(row.step_seq);
-            }
-            ReplayDecision::Replayed(row) if self.wake_up.is_dry_replay() => {
-                return Err(self.stop_dry_replay_at(row.step_seq));
             }
             ReplayDecision::Replayed(row) => row.step_seq,
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         self.fence_new_work_before_side_effects().await?;
         self.require_listed_task(step_seq, step.task_name).await?;
-        Err(DurableBodyError::Quarantine(step.missing))
+        match step.not_run {
+            BodyNotRun::Missing(missing) => Err(DurableBodyError::Quarantine(missing)),
+            BodyNotRun::InReplayTest => panic!(
+                "step {step_seq} on the task {} is in a wake-up, and its code access is the one \
+                 of a replay test",
+                step.task_name
+            ),
+        }
+    }
+
+    /// The answer of a step call in a replay test, from the advance of the
+    /// replay: the recorded outcome of a step that ended.
+    ///
+    /// Errors: at a step that has to run, the quarantine of the missing body,
+    /// or the suspend that ends the test when the build has the body; else the
+    /// error of the advance (a replay mismatch).
+    fn answer_in_replay_test(
+        &mut self,
+        advanced: Result<ReplayDecision, DurableBodyError>,
+        not_run: BodyNotRun,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        let end_of_test = match advanced {
+            Ok(ReplayDecision::Replayed(row)) if row.state.is_ended() => {
+                return self.recorded_outcome(row.step_seq);
+            }
+            Ok(ReplayDecision::Replayed(row)) => self.stop_dry_replay_at(row.step_seq),
+            Ok(ReplayDecision::NewStep { step_seq }) => self.stop_dry_replay_at(step_seq),
+            Err(suspend @ DurableBodyError::Suspend(_)) => suspend,
+            Err(refused) => return Err(refused),
+        };
+        match not_run {
+            BodyNotRun::Missing(missing) => Err(DurableBodyError::Quarantine(missing)),
+            BodyNotRun::InReplayTest => Err(end_of_test),
+        }
     }
 
     /// Checks that the definitions of the version list the task `task_name` of

@@ -262,7 +262,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 
 ## `app.ops.replayTest({ maxRuns })`
 
-The call replays the open runs of each durable function on this build. The replay has no side effect. It answers:
+The call replays the open runs of each durable function on this build. The replay has no side effect and runs no step. A run whose next inline or database step has no body in this build is a problem. The call answers:
 
 | Outcome | Meaning |
 |---------|---------|

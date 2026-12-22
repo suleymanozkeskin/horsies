@@ -44,7 +44,9 @@ use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
-use crate::workflow_engine::durable::step_without_body::{InProcessStep, StepWithoutBody};
+use crate::workflow_engine::durable::step_without_body::{
+    BodyNotRun, InProcessStep, StepWithoutBody,
+};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts, InlineStepBodyError,
     InlineStepConfig,
@@ -80,12 +82,15 @@ impl HostedCode {
     }
 }
 
-/// Whether a wake-up has registered code to run steps with.
+/// The registered code that the step calls of a body find their step bodies
+/// in.
 #[derive(Clone)]
 pub(crate) enum CodeAccess {
-    /// The replay test of a run, or a borrowed body (an engine test): no step
-    /// body is registered.
+    /// A borrowed body (an engine test): no step body is registered.
     NoCode,
+    /// The replay test of a run on the code of a build. A step call finds
+    /// whether the build has its body, and no step body runs.
+    ReplayTest(Arc<AppCode>),
     /// The wake-up runs the code of an app.
     Hosted(Arc<HostedCode>),
 }
@@ -106,53 +111,65 @@ impl HostServices {
         }
     }
 
-    /// The hosted code that has the body of the step task `task_name`.
+    /// The hosted code, and the step body that `find` finds in it, for a call
+    /// of the step task `task_name`.
     ///
-    /// Errors: the detail of a missing body when there is no registered code.
-    fn hosted(&self, task_name: &str) -> Result<&Arc<HostedCode>, QuarantineDetail> {
+    /// Errors: why no body runs.
+    fn body_to_run<B>(
+        &self,
+        task_name: &str,
+        find: impl FnOnce(&AppCode) -> Result<B, QuarantineDetail>,
+    ) -> Result<(&Arc<HostedCode>, B), BodyNotRun> {
         match &self.code {
-            CodeAccess::Hosted(hosted) => Ok(hosted),
-            CodeAccess::NoCode => Err(missing_body(
+            CodeAccess::Hosted(hosted) => match find(&hosted.code) {
+                Ok(body) => Ok((hosted, body)),
+                Err(missing) => Err(BodyNotRun::Missing(missing)),
+            },
+            CodeAccess::ReplayTest(code) => match find(code) {
+                Ok(_not_run) => Err(BodyNotRun::InReplayTest),
+                Err(missing) => Err(BodyNotRun::Missing(missing)),
+            },
+            CodeAccess::NoCode => Err(BodyNotRun::Missing(missing_body(
                 task_name,
                 "this wake-up has no registered code",
-            )),
+            ))),
         }
     }
 
     /// The hosted code and the registered task of an inline step.
     ///
-    /// Errors: the detail of a missing body.
+    /// Errors: why no body runs.
     fn inline_step_task(
         &self,
         task_name: &str,
-    ) -> Result<(&Arc<HostedCode>, RegisteredTask), QuarantineDetail> {
-        let hosted = self.hosted(task_name)?;
-        match hosted.code.tasks().get(task_name) {
-            Some(task) => Ok((hosted, task.clone())),
+    ) -> Result<(&Arc<HostedCode>, RegisteredTask), BodyNotRun> {
+        self.body_to_run(task_name, |code| match code.tasks().get(task_name) {
+            Some(task) => Ok(task.clone()),
             None => Err(missing_body(
                 task_name,
                 "no body is registered under the task name",
             )),
-        }
+        })
     }
 
     /// The hosted code and the registered body of a database step.
     ///
-    /// Errors: the detail of a missing body.
+    /// Errors: why no body runs.
     fn database_step_body(
         &self,
         task_name: &str,
-    ) -> Result<(&Arc<HostedCode>, Arc<dyn DatabaseStepBody>), QuarantineDetail> {
-        let hosted = self.hosted(task_name)?;
-        let name = RegisteredName::new(task_name.to_owned())
-            .map_err(|refused| missing_body(task_name, &refused.to_string()))?;
-        match hosted.code.database_step(&name) {
-            Some(body) => Ok((hosted, body)),
-            None => Err(missing_body(
-                task_name,
-                "the app registers no database step body",
-            )),
-        }
+    ) -> Result<(&Arc<HostedCode>, Arc<dyn DatabaseStepBody>), BodyNotRun> {
+        self.body_to_run(task_name, |code| {
+            let name = RegisteredName::new(task_name.to_owned())
+                .map_err(|refused| missing_body(task_name, &refused.to_string()))?;
+            match code.database_step(&name) {
+                Some(body) => Ok(body),
+                None => Err(missing_body(
+                    task_name,
+                    "the app registers no database step body",
+                )),
+            }
+        })
     }
 }
 
@@ -179,12 +196,12 @@ pub(crate) async fn run_hosted_inline_step(
 ) -> Result<DurableStepOutcome, DurableBodyError> {
     let (hosted, task) = match services.inline_step_task(&step.task_name) {
         Ok(registered) => registered,
-        Err(missing) => {
+        Err(not_run) => {
             let call = StepWithoutBody {
                 form: InProcessStep::Inline,
                 task_name: &step.task_name,
                 plain_input: &step.plain_input,
-                missing,
+                not_run,
             };
             return context.step_without_body(call).await;
         }
@@ -344,12 +361,12 @@ pub(crate) async fn run_hosted_database_step(
 ) -> Result<DurableStepOutcome, DurableBodyError> {
     let (hosted, body) = match services.database_step_body(&step.task_name) {
         Ok(registered) => registered,
-        Err(missing) => {
+        Err(not_run) => {
             let call = StepWithoutBody {
                 form: InProcessStep::Database,
                 task_name: &step.task_name,
                 plain_input: &step.plain_input,
-                missing,
+                not_run,
             };
             return context.step_without_body(call).await;
         }

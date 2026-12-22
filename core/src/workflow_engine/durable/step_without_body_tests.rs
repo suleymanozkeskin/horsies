@@ -53,7 +53,7 @@ const STEP_OUTPUT: &[u8] = b"{\"kept\":1}";
 const RETRY_DELAY_SECONDS: u32 = 60;
 
 /// The task of the form `form` that the definitions of `dur.parent` list.
-pub(super) const fn listed_task_of(form: InProcessStep) -> &'static str {
+const fn listed_task_of(form: InProcessStep) -> &'static str {
     match form {
         InProcessStep::Inline => INLINE_TASK,
         InProcessStep::Database => DATABASE_TASK,
@@ -62,7 +62,7 @@ pub(super) const fn listed_task_of(form: InProcessStep) -> &'static str {
 
 /// How the registered bodies of a process end their first attempt.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum FirstAttempt {
+enum FirstAttempt {
     /// The attempt gives [`STEP_OUTPUT`].
     Succeeds,
     /// The attempt fails with the code `FLAKY`, which the step retries once.
@@ -105,7 +105,7 @@ impl DatabaseStepBody for Registered {
 }
 
 /// The code of a process that has a body for the listed task of each form.
-pub(super) fn code_with_bodies(first: FirstAttempt) -> Arc<AppCode> {
+fn code_with_bodies(first: FirstAttempt) -> Arc<AppCode> {
     let mut tasks = TaskRegistry::new();
     tasks
         .register(
@@ -129,7 +129,7 @@ fn code_with_no_body() -> Arc<AppCode> {
 }
 
 /// Calls the step of `task` in the form `form`, with one retry.
-pub(super) async fn call_step(
+async fn call_step(
     context: &DurableContextHandle,
     form: InProcessStep,
     task: &str,
@@ -168,7 +168,7 @@ pub(super) async fn call_step(
 
 /// A body of three steps: a recorded time, the step of `task` in the form
 /// `form`, whose output it checks, and a queued step that it waits for.
-pub(super) fn body_of(form: InProcessStep, task: &'static str) -> impl DurableBody {
+fn body_of(form: InProcessStep, task: &'static str) -> impl DurableBody {
     move |context: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
             let _started_at = context.now().await?;
@@ -183,7 +183,7 @@ pub(super) fn body_of(form: InProcessStep, task: &'static str) -> impl DurableBo
 }
 
 /// Runs the next wake-up of the parent run over `code`.
-pub(super) async fn next_wake_up(
+async fn next_wake_up(
     fx: &DurableFixture,
     code: &Arc<AppCode>,
     body: &dyn DurableBody,

@@ -72,7 +72,7 @@ A durable function or a graph names its `version` (1 to 32,767). A run keeps the
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
 3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in runs that started after the patch.
-4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay.
+4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
