@@ -19,6 +19,7 @@ import dataclasses
 import re
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
+from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 from horsies._class_markers import error_code_mark_of
@@ -375,17 +376,27 @@ def _unreadable_values(path: str, value: object, found: list[ConfigProblem]) -> 
             _unreadable_values(f'{path}[{index}]', item, found)
 
 
+# SAFETY: `value` is a choice of the compiled client settings as an untyped caller can give it; the function compares it with the values of `choices`.
+def _choice_problem(path: str, value: object, choices: type[Enum]) -> ConfigProblem | None:
+    """The problem of the choice at `path` that is no value of the enum `choices`, else `None`. Pure."""
+    values = [choice.value for choice in choices]
+    if value in values:
+        return None
+    field = path.rsplit('.', 1)[-1]
+    return _out_of_bound(f'config {path}', f'{field} is {value!r}; it is one of {", ".join(values)}')
+
+
 def config_bound_problems(
     # SAFETY: `config` is the compiled client settings from `compile_client_config`: a mapping from section name to a value that each section reads and checks by its own type.
     config: Mapping[str, object], duplicate_app_databases: tuple[str, ...] = ()
 ) -> list[ConfigProblem]:
     """The bound problems of the compiled settings (`compile_client_config`), which are not declarations and which the
     bridge reads in a fixed width: a number outside the width of its field, a duration below zero
-    (`DURATION_NOT_ABOVE_ZERO`), a metrics port outside 1 to 65535, a logs value outside its enum, an app database
+    (`DURATION_NOT_ABOVE_ZERO`), a metrics port outside 1 to 65535, a choice outside its enum, an app database
     name listed twice (`APP_DATABASE_NAME_REPEATED`), and a text that UTF-8 cannot encode. The cluster settings are part
     of the definitions, whose numbers the core checks; every other positive setting goes to the core, which gives its
     cause code. The launch command of the children is a text of the operating system, which the bridge reads as it is."""
-    from horsies._app import LogFormat
+    from horsies._app import LogFormat, ParentCpu
 
     found: list[ConfigProblem] = []
     # The scheduler section below owns `scheduler.check_interval` once for all its causes.
@@ -394,8 +405,12 @@ def config_bound_problems(
     worker = config.get('worker')
     if isinstance(worker, Mapping):
         # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
-        for key, value in cast('Mapping[str, object]', worker).items():
-            if key != 'launch':
+        worker_settings = cast('Mapping[str, object]', worker)
+        parent_cpu = _choice_problem('worker.parent_cpu', worker_settings['parent_cpu'], ParentCpu)
+        if parent_cpu is not None:
+            found.append(parent_cpu)
+        for key, value in worker_settings.items():
+            if key not in ('launch', 'parent_cpu'):
                 _unreadable_values(f'worker.{key}', value, found)
     for name in map(_shown, duplicate_app_databases):
         found.append(
@@ -407,13 +422,9 @@ def config_bound_problems(
         )
     # SAFETY: `compile_client_config` always writes the `telemetry` section as a mapping.
     telemetry = cast('Mapping[str, object]', config['telemetry'])
-    logs = telemetry['logs']
-    if logs not in {log_format.value for log_format in LogFormat}:
-        found.append(
-            _out_of_bound(
-                'config telemetry.logs', f'logs is {logs!r}; it is one of {", ".join(f.value for f in LogFormat)}'
-            )
-        )
+    logs = _choice_problem('telemetry.logs', telemetry['logs'], LogFormat)
+    if logs is not None:
+        found.append(logs)
     port = telemetry['metrics_port']
     if isinstance(port, int) and not isinstance(port, bool) and not METRICS_PORT_MINIMUM <= port <= METRICS_PORT_MAXIMUM:
         found.append(

@@ -1,5 +1,5 @@
-// A text of the configuration that UTF-8 cannot encode, and a length with a part below one microsecond:
-// `Horsies.create` answers `INVALID_CONFIG` with the place of each one and throws nothing. One answer holds every
+// A text of the configuration that UTF-8 cannot encode, a length with a part below one microsecond, and a choice outside
+// its closed set: `Horsies.create` answers `INVALID_CONFIG` with the place of each one and throws nothing. One answer holds every
 // problem of the configuration and of the definitions. A definition problem that the core finds needs the addon
 // (HORSIES_NATIVE_ADDON_PATH). No database is opened.
 
@@ -52,6 +52,32 @@ describe("a text of the configuration that UTF-8 cannot encode", () => {
       assert.deepEqual(problemsOf(Definitions({}), config), [[code, `config ${place}`]]);
     });
   }
+});
+
+/** A configuration that the types refuse, as a JavaScript program can write it. */
+function untyped(config: Readonly<Record<string, unknown>>): Config {
+  return config as unknown as Config;
+}
+
+const CHOICES: Readonly<Record<string, Config>> = {
+  "telemetry.logs": untyped({ database: DATABASE, telemetry: { logs: "YAML" } }),
+  "worker.parentCpu": untyped({ database: DATABASE, worker: { name: "w", sharedAsync: POOL, parentCpu: 2 } }),
+  "appDatabases[0].relayWake.kind": untyped({ database: DATABASE, appDatabases: [{ ...LEDGER, relayWake: { kind: "LISTEN" } }] }),
+};
+
+describe("a choice of the configuration outside its closed set", () => {
+  for (const [place, config] of Object.entries(CHOICES)) {
+    test(`is refused with its place, and nothing is thrown: ${place}`, () => {
+      assert.deepEqual(problemsOf(Definitions({}), config), [["VALUE_OUT_OF_BOUND", `config ${place}`]]);
+    });
+  }
+
+  test("names the value and the set", () => {
+    const created = Horsies.create(Definitions({}), untyped({ database: DATABASE, telemetry: { logs: "YAML" } }));
+
+    assert.ok(created.kind === "ERR");
+    assert.equal(created.error.problems[0].detail, 'config telemetry.logs is "YAML"; it is one of TEXT, JSON');
+  });
 });
 
 describe("a length of the configuration", () => {

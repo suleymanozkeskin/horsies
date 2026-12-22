@@ -969,7 +969,7 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> BridgeDict:
-    from horsies._app import LogFormat
+    from horsies._app import LogFormat, ParentCpu
 
     app_dbs: dict[str, BridgeDict] = {}
     for adb in app_databases:
@@ -991,6 +991,8 @@ def compile_client_config(
 
     worker_dict: BridgeDict | None = None
     if worker is not None:
+        # SAFETY: `_parent_cpu` is typed `ParentCpu`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
+        parent_cpu = cast('object', worker._parent_cpu)
         worker_dict = {
             'name': worker._name,
             'launch': _default_child_launch(),
@@ -1038,7 +1040,7 @@ def compile_client_config(
             'self_stop_after_us': td_us(worker._self_stop_after),
             'liveness_margin_us': td_us(worker._liveness_margin),
             'shutdown_wait_limit_us': td_us(worker._shutdown_wait_limit),
-            'parent_cpu': worker._parent_cpu.value,
+            'parent_cpu': parent_cpu.value if isinstance(parent_cpu, ParentCpu) else parent_cpu,
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}

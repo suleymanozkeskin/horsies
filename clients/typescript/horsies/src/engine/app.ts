@@ -310,8 +310,10 @@ import type {
   Origin,
   OutputChunk,
   Page,
+  ParentCpu,
   PublishedValue,
   Quarantine,
+  RelayWake,
   Retention,
   RunEndKind,
   Scheduler,
@@ -461,6 +463,33 @@ function configNumberProblem(path: string, value: number): ConfigProblem | undef
   };
 }
 
+/** The members of each closed choice of the configuration. The types make each list complete. */
+const LOG_FORMATS: Readonly<Record<LogFormat, true>> = { TEXT: true, JSON: true };
+const PARENT_CPUS: Readonly<Record<ParentCpu, true>> = { SHARED: true, OWN_CORE: true };
+const RELAY_WAKES: Readonly<Record<RelayWake["kind"], true>> = { LISTEN_ON_DATABASE_URL: true, LISTEN_ON_SESSION_URL: true, POLL: true };
+
+/** The closed choices of the configuration, by place (`[]` is each entry of a list), with the texts that each one takes. */
+const CONFIG_CHOICES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["telemetry.logs", Object.keys(LOG_FORMATS)],
+  ["worker.parentCpu", Object.keys(PARENT_CPUS)],
+  ["appDatabases[].relayWake.kind", Object.keys(RELAY_WAKES)],
+]);
+
+/** The problem of the choice `value` at `path` of the configuration, which is none of `choices`, or `undefined`. Pure. */
+function configChoiceProblem(path: string, value: unknown, choices: readonly string[]): ConfigProblem | undefined {
+  if (typeof value === "string" && choices.includes(value)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "VALUE_OUT_OF_BOUND",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${typeof value === "string" ? JSON.stringify(value) : `a ${typeof value}`}; it is one of ${choices.join(", ")}`,
+  };
+}
+
 /** The fields of the configuration that hold a database URL. */
 const CONFIG_URLS: ReadonlySet<string> = new Set(["url", "poolerSessionUrl"]);
 
@@ -506,8 +535,9 @@ function configLengthProblem(path: string, micros: number): ConfigProblem | unde
   };
 }
 
-/** The configuration problems the bridge cannot take as JSON: a text that UTF-8 cannot encode (`TEXT_NOT_UTF8`, or
- * `DATABASE_URL_MALFORMED` for a URL), a length below zero (`DURATION_NOT_ABOVE_ZERO`) or with a part below one
+/** The configuration problems the bridge cannot take as JSON: a choice outside its closed set (`VALUE_OUT_OF_BOUND`), a
+ * text that UTF-8 cannot encode (`TEXT_NOT_UTF8`, or `DATABASE_URL_MALFORMED` for a URL), a length below zero
+ * (`DURATION_NOT_ABOVE_ZERO`) or with a part below one
  * microsecond (`DURATION_NOT_WHOLE_MICROSECONDS`), a number outside its range (`VALUE_OUT_OF_BOUND`), and one app database
  * name listed twice (`APP_DATABASE_NAME_REPEATED`). `config` is the part of the configuration of `Horsies.create` that
  * goes to the bridge: plain values, lists and records. Pure. */
@@ -522,6 +552,14 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
 
   const walk = (value: unknown, path: string): void => {
     if (value === null || value === undefined || typeof value === "function") {
+      return;
+    }
+
+    const choices = CONFIG_CHOICES.get(path.replaceAll(/\[\d+\]/gu, "[]"));
+
+    if (choices !== undefined) {
+      add(configChoiceProblem(path, value, choices));
+
       return;
     }
 
