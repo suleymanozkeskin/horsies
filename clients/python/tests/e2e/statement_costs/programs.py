@@ -18,8 +18,8 @@ DEADLINE: Final = timedelta(minutes=30)
 BODY_TIMEOUT: Final = timedelta(seconds=30)
 SIGNAL_WINDOW: Final = timedelta(minutes=10)
 SEATS: Final = 8
-SEGMENT_STEPS: Final = 50_000
-"""Above the steps of the longest measured run, so that one segment holds them all."""
+SEGMENT_STEPS: Final = 10_000
+"""The most steps that a segment may hold: above the steps of the longest measured run, so one segment holds them all."""
 
 
 @dataclass(frozen=True)
