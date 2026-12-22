@@ -25,6 +25,7 @@ use crate::catalog::{
     CancelCause, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
     WorkflowRunStateCode,
 };
+use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 use crate::core::history::reads::RunKeyText;
 use crate::core::value_codec::{
     CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
@@ -55,7 +56,11 @@ fn state_of(id: Uuid) -> ReadWorkflowState {
 /// A graph whose end join waits for `after_both`, which skips when `req_fail`
 /// fails.
 async fn failed_graph() -> (GraphTestHarness, Uuid) {
-    let mut h = GraphTestHarness::default_harness().await;
+    failed_graph_on(GraphTestHarness::default_harness().await).await
+}
+
+/// The graph of `failed_graph`, run to its end on the harness `h`.
+async fn failed_graph_on(mut h: GraphTestHarness) -> (GraphTestHarness, Uuid) {
     h.on_task("t.fail", |_| {
         TaskHandlerOutcome::fail("BOOM", "required node failed")
     });
@@ -319,6 +324,47 @@ async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kind
         assert!(
             step.recorded_at <= step.ended_at.unwrap_or(step.recorded_at),
             "a step is recorded before it ends"
+        );
+    }
+    h.teardown().await;
+}
+
+/// The record time of a step is on the clock of the engine, as its other times
+/// are. On a test runtime whose clock was moved, a step that took the time of
+/// the server would read as recorded before its run started.
+#[tokio::test]
+async fn the_record_time_of_a_step_is_on_the_clock_of_the_engine() {
+    let h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    // Below the clock difference that a start accepts.
+    h.advance_clock(MAX_CLIENT_CLOCK_SKEW_SECS - 100).await;
+    let (h, id) = failed_graph_on(h).await;
+    let on = connect_plain(h.db.url()).await;
+    let started_at = run(&on, state_of(id))
+        .await
+        .expect("the failed run")
+        .run
+        .started_at;
+    let steps = run(
+        &on,
+        ReadSteps {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            page: PageAsked {
+                size: PageSize(10),
+                after: None,
+            },
+        },
+    )
+    .await
+    .expect("the steps");
+    assert_eq!(steps.items.len(), 2);
+    for step in &steps.items {
+        assert!(
+            step.recorded_at >= started_at,
+            "step {:?} is recorded at {}, before the start of its run at {started_at}",
+            step.node_id,
+            step.recorded_at
         );
     }
     h.teardown().await;

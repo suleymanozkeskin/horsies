@@ -38,6 +38,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: false,
     setupFiles: ['./src/test/setup.ts'],
+    // Above the bound of one wait (`src/test/setup.ts`), so that a hang names the text that it waited for.
+    testTimeout: 30_000,
     include: [
       'src/**/*.test.ts',
       'src/**/*.test.tsx',

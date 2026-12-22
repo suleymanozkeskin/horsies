@@ -1,11 +1,9 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DurableFunctionsView, stallLine } from '@/components/views/durable-functions-view';
-import { QuarantinesView, reasonCounts } from '@/components/views/quarantines-view';
-import { RunLimitsView } from '@/components/views/run-limits-view';
+import { reasonCounts } from '@/components/views/quarantines-view';
 import { SchedulesView } from '@/components/views/schedules-view';
-import { TasksView, valueText } from '@/components/views/tasks-view';
+import { valueText } from '@/components/views/task-detail';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
 import {
   quarantines,
@@ -19,6 +17,8 @@ import {
   workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { renderPage } from '@/test/render-page';
+import { workerFacts } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({ entries, next_cursor: null, has_more: false });
 
@@ -29,19 +29,19 @@ afterEach(() => {
 describe('the task runs view', () => {
   it('lists the runs and opens the detail of the run that a row selects', async () => {
     stubServer({ '/tasks': page([taskEntry]), [`/tasks/${RUN_ID}`]: taskDetail });
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
 
     fireEvent.click(await screen.findByText('send_invoice'));
 
     expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
     expect(screen.getByText('42 bytes stored')).toBeTruthy();
-    expect(screen.getByRole('img', { name: '2 attempts' })).toBeTruthy();
-    expect(screen.getByText('erased: the key of its run tree was destroyed')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Attempts' })).getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByRole('list', { name: 'Published values' }).textContent).toContain('"pct": 80');
   });
 
   it('asks only for the live runs when the box is checked', async () => {
     const server = stubServer({ '/tasks': page([taskEntry]) });
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
     await screen.findByText('send_invoice');
 
     fireEvent.click(screen.getByLabelText('queued and running only'));
@@ -54,7 +54,7 @@ describe('the task runs view', () => {
       'fetch',
       vi.fn(async () => new Response(JSON.stringify({ code: 'DATABASE_UNAVAILABLE', detail: 'down' }), { status: 503 }))
     );
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('DATABASE_UNAVAILABLE: down')).toBeTruthy();
@@ -70,33 +70,54 @@ describe('the task runs view', () => {
 describe('the durable functions view', () => {
   it('shows the quarantine of a run in words, with its steps and its key', async () => {
     stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
-    renderWithQueries(<DurableFunctionsView />);
+    renderPage('/workflows');
 
-    fireEvent.click(await screen.findByText('onboarding v3'));
+    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
-    expect(screen.getByRole('img', { name: '2 steps' })).toBeTruthy();
+    expect(screen.getByRole('list', { name: '2 steps' })).toBeTruthy();
     expect(screen.getByLabelText('Key')).toBeTruthy();
-    expect(screen.getByText('No wake-up is queued.')).toBeTruthy();
+    expect(screen.getByText('No turn ended yet.')).toBeTruthy();
+  });
+
+  it('opens a child run and a task run of a run in its place, and the trail leads back', async () => {
+    const childId = 'wr_child-run';
+    const step = workflowDetail.steps[1]!;
+    const parent = {
+      ...workflowDetail,
+      steps: [
+        { ...step, step_seq: 1, kind: 'CHILD_WORKFLOW', child_workflow_run_id: childId },
+        { ...step, step_seq: 2, kind: 'QUEUED_TASK', task_run_id: 'tr_task-run' },
+      ],
+    };
+    const child = { ...workflowDetail, run: { ...workflowDetail.run, workflow_run_id: childId, workflow_name: 'ship_order' } };
+    stubServer({
+      '/workflows': page([workflowEntry]),
+      [`/workflows/${RUN_ID}`]: parent,
+      [`/workflows/${childId}`]: child,
+      '/tasks/tr_task-run': taskDetail,
+    });
+    renderPage('/workflows');
+    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
+
+    fireEvent.click(await screen.findByText(/Open child run/));
+    expect(await screen.findByRole('heading', { name: 'ship_order' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: 'onboarding' }));
+    expect(await screen.findByRole('heading', { name: 'onboarding' })).toBeTruthy();
+
+    fireEvent.click(await screen.findByText(/Open task run/));
+    expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
   });
 
   it('filters by form through the query of the route', async () => {
     const server = stubServer({ '/workflows': page([workflowEntry]) });
-    renderWithQueries(<DurableFunctionsView />);
-    await screen.findByText('onboarding v3');
+    renderPage('/workflows');
+    await screen.findByRole('link', { name: 'onboarding' });
 
     fireEvent.change(screen.getByLabelText('form'), { target: { value: 'GRAPH' } });
 
     await waitFor(() => expect(calledUrls(server).some(url => url.includes('form=GRAPH'))).toBe(true));
-  });
-
-  it('names the reason that a run does not move, or nothing when it moves', () => {
-    const run = workflowDetail.run;
-    expect(stallLine(run)).toContain('journal mismatch');
-    expect(stallLine({ ...run, quarantine_reason: null, pause_reason: 'OPERATOR' })).toContain('Paused by operator');
-    expect(stallLine({ ...run, quarantine_reason: null, limit_place: 'WAITS_FOR_PLACE' })).toContain('run limit');
-    expect(stallLine({ ...run, quarantine_reason: null })).toBeNull();
   });
 });
 
@@ -110,7 +131,7 @@ describe('the quarantines view', () => {
 
   it('draws one bar per reason and one row per run', async () => {
     stubServer({ '/quarantines': page(quarantines) });
-    renderWithQueries(<QuarantinesView />);
+    renderPage('/quarantines');
 
     expect(await screen.findByLabelText('Quarantines by reason')).toBeTruthy();
     expect(screen.getAllByRole('row')).toHaveLength(1 + quarantines.length);
@@ -119,7 +140,7 @@ describe('the quarantines view', () => {
 
   it('says that nothing is quarantined', async () => {
     stubServer({ '/quarantines': page([]) });
-    renderWithQueries(<QuarantinesView />);
+    renderPage('/quarantines');
 
     expect(await screen.findByText('No run is quarantined.')).toBeTruthy();
   });
@@ -128,7 +149,7 @@ describe('the quarantines view', () => {
 describe('the run limits view', () => {
   it('draws the places of each limit and the wait line of a full one', async () => {
     stubServer({ '/run-limits': page(runLimits) });
-    renderWithQueries(<RunLimitsView />);
+    renderPage('/run-limits');
 
     expect(await screen.findByText('per_customer')).toBeTruthy();
     expect(screen.getByText('4/4')).toBeTruthy();
@@ -163,12 +184,35 @@ describe('the workers view', () => {
     expect(screen.getByText('9001')).toBeTruthy();
     expect(screen.getByText('This worker wrote no snapshot yet.')).toBeTruthy();
     expect(screen.getByText(/Paused queues: bulk/)).toBeTruthy();
-    expect(screen.getByText(/1 serving, 1 draining, 0 killed/)).toBeTruthy();
+    expect(screen.getByText(/1 serving, 0 closing, 1 draining, 0 killed/)).toBeTruthy();
   });
 
   it('gives each liveness its chip and its words', () => {
-    expect(livenessChip({ kind: 'live' }).state).toBe('ACTIVE');
     expect(livenessChip({ kind: 'draining', requested_at: '2026-12-12T10:00:00Z' }).hint).toContain('drain');
-    expect(livenessChip({ kind: 'dead', dead_at: '2026-12-12T10:00:00Z' }).state).toBe('FAILED');
+    expect(livenessChip({ kind: 'dead', dead_at: '2026-12-12T10:00:00Z' }).hint).toContain('declared the worker dead');
+    expect(livenessChip({ kind: 'stopped', stopped_at: '2026-12-12T10:00:00Z' }).hint).toContain('finished its drain');
+  });
+
+  it('asks for the stopped and dead workers only when the box is checked', async () => {
+    const server = stubServer({ '/workers': workerFacts, '/queues': [] });
+    renderWithQueries(<WorkersView />);
+    await screen.findByLabelText('Worker 7');
+    expect(calledUrls(server).some(url => url.includes('dead=false'))).toBe(true);
+
+    fireEvent.click(screen.getByLabelText('stopped and dead workers too'));
+
+    await waitFor(() => expect(calledUrls(server).some(url => url.includes('dead=true'))).toBe(true));
+  });
+
+  it('draws a worker in each liveness and a child process in each state, with its drain clock', async () => {
+    stubServer({ '/workers': workerFacts, '/queues': [] });
+    renderWithQueries(<WorkersView />);
+
+    for (const worker of workerFacts.workers) {
+      const card = await screen.findByLabelText(`Worker ${worker.worker_id}`);
+      expect(within(card).getByText(worker.liveness.kind)).toBeTruthy();
+    }
+    expect(screen.getByText(/1 serving, 1 closing, 1 draining, 1 killed/)).toBeTruthy();
+    expect(screen.getByText(/, deadline (in )?\d+/)).toBeTruthy();
   });
 });

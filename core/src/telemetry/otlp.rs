@@ -43,6 +43,7 @@ use opentelemetry_sdk::Resource;
 
 use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::logs::{FieldForm, IdField};
 use crate::worker::executor::child_host::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
@@ -162,9 +163,12 @@ impl EndedSpanMaker for OtlpEndedSpanMaker {
         let mut span = tracer.build_with_context(builder, &parent_cx);
         span.set_status(Status::error(attempt.error_code.as_str()));
         let span_cx = span.span_context().clone();
+        let step = LoggedStep::from(attempt.workflow);
         tracing::debug!(
             task_run_id = %attempt.task_id,
             attempt = attempt.attempt.get(),
+            workflow_run_id = step.run_field(),
+            step_seq = step.seq_field(),
             trace_id = %span_cx.trace_id(),
             span_id = %span_cx.span_id(),
             error_code = attempt.error_code.as_str(),

@@ -14,10 +14,8 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_history::{read_history_sources, HistorySourceRows};
-use crate::broker::workflow_reads::{
-    read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
-};
+use crate::broker::workflow_history::{read_run_history, RunHistory};
+use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::catalog::DeployCode;
 use crate::client::Connected;
 use crate::events::notice_of;
@@ -120,37 +118,26 @@ async fn decode_page(
     Ok(items)
 }
 
-/// The run that the call names, found; or the failure of its absence.
-async fn found_run(
+/// The run that the call names and its events after the window, as of one
+/// moment; or the failure of its absence.
+async fn run_history(
     on: &Connected,
     ctx: &ReadContext,
     op: &ReadHistory,
-) -> Result<WorkflowRunDetail, Failure> {
-    let call = CallName::History;
-    let read = read_workflow_run(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
-        .await
-        .map_err(|error| read_failure(call, error))?;
-    match read {
-        WorkflowReadOutcome::Found(detail) => Ok(detail),
-        WorkflowReadOutcome::Absent(reason) => {
-            Err(workflow_absent_failure(reason, &op.run.uuid().to_string()))
-        }
-    }
-}
-
-/// The rows of the history after the window, or the failure of an absence.
-async fn history_rows(
-    ctx: &ReadContext,
-    op: &ReadHistory,
-    location: WorkflowRunLocation,
     window: crate::operations::reads::paging::HistoryWindow,
-) -> Result<HistorySourceRows, Failure> {
-    let call = CallName::History;
-    let read = read_history_sources(ctx.pool(), ctx.log(), location, window.after, window.size)
-        .await
-        .map_err(|error| read_failure(call, error))?;
+) -> Result<RunHistory, Failure> {
+    let read = read_run_history(
+        ctx.pool(),
+        ctx.log(),
+        op.run.uuid(),
+        window.after,
+        window.size,
+        codec_of(on),
+    )
+    .await
+    .map_err(|error| read_failure(CallName::History, error))?;
     match read {
-        WorkflowReadOutcome::Found(rows) => Ok(rows),
+        WorkflowReadOutcome::Found(history) => Ok(history),
         WorkflowReadOutcome::Absent(reason) => {
             Err(workflow_absent_failure(reason, &op.run.uuid().to_string()))
         }
@@ -166,13 +153,8 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
         form: op.form,
     };
     check_workflow_definition(&ctx, call, op.run, expected).await?;
-    let detail = found_run(on, &ctx, &op).await?;
-    let location = WorkflowRunLocation {
-        workflow_run_id: op.run.uuid(),
-        retention_class_id: detail.run.retention_class_id,
-    };
-    let rows = history_rows(&ctx, &op, location, window).await?;
-    let mut placed = place_events(&detail, &rows, window.after, codec_of(on))
+    let read = run_history(on, &ctx, &op, window).await?;
+    let mut placed = place_events(&read.detail, &read.sources, window.after, codec_of(on))
         .map_err(|error| build_failure(&error))?;
     let next = match placed.len() > window.size {
         true => {

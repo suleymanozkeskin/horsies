@@ -44,7 +44,9 @@
 --   client-side stored-value limit checks.
 --
 -- Schema rules:
--- - No database column defaults; every INSERT supplies every column value.
+-- - Two database column defaults, for a row that is inserted by hand: the scope
+--   of a run limit and the recorded_at of a step. Every INSERT of the engine
+--   supplies every column value.
 -- - Closed sets are smallint codes constrained by CHECKs with contiguous codes.
 -- - Every conditional CHECK conjunct guards nullable columns with IS NOT NULL
 --   so SQL NULL propagation never accidentally passes a CHECK.

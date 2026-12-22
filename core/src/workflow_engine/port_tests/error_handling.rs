@@ -609,6 +609,7 @@ mod lost_and_failed_steps {
         StepFailureCode, WorkflowStepOutcomeRead, WorkflowStepState,
     };
     use crate::catalog::{BuiltInCode, WorkflowRunState};
+    use crate::test_support::LogCapture;
     use crate::workflow_engine::graph_runtime::{
         GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
         GraphTaskNodeSpec,
@@ -699,12 +700,23 @@ mod lost_and_failed_steps {
         )
         .await;
 
+        let capture = LogCapture::new();
+        let capturing = capture.set_default();
         let report = graph.lose_by_reaper("lost").await;
+        drop(capturing);
 
         assert_eq!(report.workers.len(), 1, "{report:?}");
         assert_eq!(
             report.workers[0].begun_attempts_handled, 1,
             "the reaper settled the begun attempt of the step: {report:?}"
+        );
+        let ended =
+            capture.lines_starting(tracing::Level::INFO, "stale RUNNING task marked FAILED");
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(
+            ["attempt", "workflow_run_id", "step_seq"].map(|name| ended[0].field(name)),
+            [Some("1"), Some(graph.run.to_string().as_str()), Some("1")],
+            "the record names the attempt and its step: {ended:?}"
         );
         let lost = graph.record("lost").await;
         assert_eq!(lost.state, WorkflowStepState::Failed);

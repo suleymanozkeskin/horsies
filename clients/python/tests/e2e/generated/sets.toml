@@ -9,7 +9,7 @@
 # nightly and gate: fresh seeds; the seed block is the date (`sets.py`, FRESH_SEED_BLOCK).
 # repeat_cases: how many of the first seeds run twice, to check that one seed gives one verdict.
 
-corpus_reserved = 16
+corpus_reserved = 22
 
 [landing]
 first_seed = 1

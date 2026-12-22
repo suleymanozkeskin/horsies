@@ -1,6 +1,13 @@
 import { afterEach } from 'vitest';
 
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
+
+/**
+ * The bound of each wait of a test, in milliseconds. A wait ends as soon as
+ * its text is there, so the number only decides when a hang fails. The default
+ * of one second also fails a page that is slow because the machine is busy.
+ */
+configure({ asyncUtilTimeout: 10_000 });
 
 /**
  * jsdom implements neither of these, and cmdk calls both on mount: it observes

@@ -806,15 +806,26 @@ pub(super) enum NumberKind {
 }
 
 /// The text of one number token split by the JSON grammar.
-struct NumberParts<'text> {
+pub(super) struct NumberParts<'text> {
+    pub(super) is_negative: bool,
     /// The integer digits, without the sign.
-    integer: &'text str,
-    is_float: bool,
+    pub(super) integer: &'text str,
+    /// The digits after the decimal point.
+    pub(super) fraction: Option<&'text str>,
+    /// The digits of the exponent, with their sign when the text writes one.
+    pub(super) exponent: Option<&'text str>,
+}
+
+impl NumberParts<'_> {
+    /// Whether the token has a fraction or an exponent.
+    fn is_float(&self) -> bool {
+        self.fraction.is_some() || self.exponent.is_some()
+    }
 }
 
 /// Split `literal` by `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
 /// `None` for any text that is not a number of that grammar. Pure.
-fn split_number_grammar(literal: &str) -> Option<NumberParts<'_>> {
+pub(super) fn split_number_grammar(literal: &str) -> Option<NumberParts<'_>> {
     let all_digits =
         |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let unsigned = literal.strip_prefix('-').unwrap_or(literal);
@@ -832,8 +843,10 @@ fn split_number_grammar(literal: &str) -> Option<NumberParts<'_>> {
         exponent.is_none_or(|digits| all_digits(digits.strip_prefix(['+', '-']).unwrap_or(digits)));
     match integer_fits && fraction_fits && exponent_fits {
         true => Some(NumberParts {
+            is_negative: literal.starts_with('-'),
             integer,
-            is_float: fraction.is_some() || exponent.is_some(),
+            fraction,
+            exponent,
         }),
         false => None,
     }
@@ -850,7 +863,7 @@ pub(super) fn check_number_token(literal: &str) -> Result<NumberKind, NumberToke
     let Some(parts) = split_number_grammar(literal) else {
         return Err(NumberTokenRefused::NotANumber);
     };
-    match parts.is_float {
+    match parts.is_float() {
         false if parts.integer.len() > MAX_INT_DIGITS => Err(NumberTokenRefused::IntegerTooLong),
         false => Ok(NumberKind::Integer),
         true => match literal.parse::<f64>() {

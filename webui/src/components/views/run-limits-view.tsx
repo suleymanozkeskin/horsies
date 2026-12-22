@@ -5,7 +5,10 @@ import { useState, type ReactNode } from 'react';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Hint } from '@/components/ui/hint';
+import { NoteLine } from '@/components/ui/note-line';
 import { Occupancy, OCCUPANCY_KEY } from '@/components/views/marks';
+import { openable, RunOpener } from '@/components/views/run-detail-view';
+import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { Key, ListStates, ShortId, StateChip, type KeyItem } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatDuration } from '@/lib/format-duration';
@@ -28,7 +31,7 @@ export const STANDING_KEY: KeyItem[] = [
 ];
 
 /** The holders of a limit first, then its waiters in arrival order. */
-export function LimitRunsPanel({ name }: { name: string }): ReactNode {
+export function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToOpen) => void }): ReactNode {
   const pages = usePages<LimitedRun>(
     `limit-runs-${name}`,
     { size: 100 },
@@ -73,11 +76,14 @@ export function LimitRunsPanel({ name }: { name: string }): ReactNode {
                   {item.standing.kind === 'holds_place'
                     ? `place ${item.standing.place}`
                     : `arrival ${item.standing.arrival_seq}`}
+                  {item.line !== null && <NoteLine view={{ tone: 'warning', text: item.line }} />}
                 </TableCell>
                 <TableCell>
                   <ShortId id={item.run.run_id} />
                 </TableCell>
-                <TableCell className="font-mono">{item.run.name}</TableCell>
+                <TableCell>
+                  <RunName run={openable(item.run)} onOpen={onOpen} />
+                </TableCell>
                 <TableCell>
                   <StateChip state={item.run.state} />
                 </TableCell>
@@ -90,7 +96,8 @@ export function LimitRunsPanel({ name }: { name: string }): ReactNode {
   );
 }
 
-export function RunLimitsView(): ReactNode {
+/** The run limits, and the runs of the one that the reader selected. */
+function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [selected, setSelected] = useState<string | null>(null);
   const pages = usePages<RunLimit>('run-limits', { size: 100 }, listRunLimits);
   return (
@@ -142,7 +149,12 @@ export function RunLimitsView(): ReactNode {
           </TableBody>
         </Table>
       </ListStates>
-      {selected !== null && <LimitRunsPanel name={selected} />}
+      {selected !== null && <LimitRuns key={selected} name={selected} onOpen={onOpen} />}
     </div>
   );
+}
+
+/** The run limits, or the run that the reader opened from the runs of one. */
+export function RunLimitsView(): ReactNode {
+  return <RunOpener page="/run-limits" list={open => <RunLimits onOpen={open} />} />;
 }
