@@ -6,18 +6,20 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, Origin, Quarantine, QuarantineId, QuarantineReason, RunEndKind,
-    RunFilter, RunId, RunSummary, StartOutcome, StateChangeCause, UnblockReason, WaitAnswer,
-    WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+    RunFilter, RunId, RunSummary, StartOutcome, StateChangeCause, StepFacts, UnblockReason,
+    WaitAnswer, WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{child_run, wait_for_end};
+use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, child_run, wait_for_end};
 use horsies_e2e::invariants::{
     self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
 use horsies_e2e::programs::catalog_import::{
-    self as program, Catalog, Item, Normalized, Rebuild, Rebuilt, Report, ShardIn, Sharded,
-    normalize_definition,
+    self as program, Catalog, Item, Normalized, Rebuild, Rebuilt, Report, ShardIn, ShardPart,
+    Sharded, normalize_definition,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
@@ -175,6 +177,24 @@ impl Child {
     }
 }
 
+fn task_run_id_of_step(facts: &StepFacts, subject: &str) -> horsies::TaskRunId {
+    let run = match facts {
+        StepFacts::Open(open) => match &open.run {
+            horsies::OpenStepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("{subject}: step run {other:?}"),
+        },
+        StepFacts::Ended(ended) => match &ended.run {
+            horsies::StepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("{subject}: step run {other:?}"),
+        },
+        other => panic!("{subject}: step has no run: {other:?}"),
+    };
+    match run {
+        RunId::Task(id) => id,
+        RunId::Workflow(id) => panic!("{subject}: step run {id} is not a task run"),
+    }
+}
+
 async fn check_parent_open<W>(app: &Client, parent: &W)
 where
     W: WorkflowRef,
@@ -187,13 +207,16 @@ where
         Err(reason) => panic!("state of {}: {reason}", parent.id()),
     };
     match &state.state {
-        WorkflowRunStatus::Open(open) => assert_eq!(
-            open.code,
-            WorkflowRunOpenCode::Active,
-            "parent {}: {}",
-            parent.id(),
-            state.state
-        ),
+        WorkflowRunStatus::Open(open) => {
+            // guarantee: R44p
+            assert_eq!(
+                open.code,
+                WorkflowRunOpenCode::Active,
+                "parent {}: {}",
+                parent.id(),
+                state.state
+            )
+        }
         other => panic!("parent {}: {other}", parent.id()),
     }
     match app.wait(parent, Duration::ZERO).await {
@@ -317,6 +340,7 @@ async fn scenario(mode: Mode) {
             .quarantine(&app)
             .await
             .unwrap_or_else(|| panic!("{name}: no quarantine"));
+        // guarantee: R45p
         assert_eq!(
             quarantine.reason, reason,
             "{name}: quarantine {:?}, expected {reason:?}",
@@ -349,6 +373,7 @@ async fn scenario(mode: Mode) {
         .iter()
         .map(|(name, _)| children[name].id().clone())
         .collect();
+    // guarantee: R49p
     assert_eq!(listed_ids, expected_ids, "{:?}", listed.items);
     check_parent_open(&app, &import_run).await;
     check_parent_open(&app, &rebuild_run).await;
@@ -362,6 +387,7 @@ async fn scenario(mode: Mode) {
             Child::Graph(run) => invariants::steps(&app, run).await,
             Child::Durable(run) => invariants::steps(&app, run).await,
         };
+        // guarantee: W10
         assert!(
             child_steps.is_empty(),
             "{name}: a step ran before the unblock: {child_steps:?}"
@@ -405,11 +431,17 @@ async fn scenario(mode: Mode) {
     let import_end = wait_for_end(&app, &import_run, END_BOUND).await;
     let rebuild_end = wait_for_end(&app, &rebuild_run, END_BOUND).await;
     match import_end {
-        Ok(actual) => assert_eq!(actual, expected_import()),
+        Ok(actual) => {
+            // guarantee: G10p
+            assert_eq!(actual, expected_import())
+        }
         other => panic!("import_catalog end: {other:?}"),
     }
     match rebuild_end {
-        Ok(actual) => assert_eq!(actual, expected_rebuild()),
+        Ok(actual) => {
+            // guarantee: D34p
+            assert_eq!(actual, expected_rebuild())
+        }
         other => panic!("rebuild_index end: {other:?}"),
     }
 
@@ -433,33 +465,259 @@ async fn scenario(mode: Mode) {
             .check_workflow_end(&app, RunEndKind::Completed, &expected_child_text(name))
             .await;
     }
-    let node = match app
-        .step(&import_run, "n_X2".to_owned(), normalize_definition())
+    let mut expected_nodes: Vec<(&str, Normalized)> = Vec::new();
+    for sku in SKUS {
+        expected_nodes.push((
+            match sku {
+                "A1" => "n_A1",
+                "X2" => "n_X2",
+                "X3" => "n_X3",
+                other => panic!("the scenario has no sku {other}"),
+            },
+            Normalized {
+                sku: sku.to_owned(),
+                text: format!("normalized:{sku}"),
+            },
+        ));
+    }
+    for (node_id, expected) in &expected_nodes {
+        let node = app
+            .step(&import_run, (*node_id).to_owned(), normalize_definition())
+            .await
+            .unwrap_or_else(|reason| panic!("the node {node_id} of import_catalog: {reason}"));
+        // guarantee: R41p
+        assert!(
+            matches!(node.outcome, Some(Ok(ref found)) if found == expected),
+            "{node_id}: {node:?}"
+        );
+    }
+    let import_sharded = Sharded {
+        label: "import".to_owned(),
+        parts: (0..SHARDS).collect(),
+    };
+    let shards_node = app
+        .step(
+            &import_run,
+            "shards".to_owned(),
+            program::shard_definition(),
+        )
         .await
-    {
-        Ok(state) => state,
-        Err(reason) => panic!("the node n_X2 of import_catalog: {reason}"),
-    };
-    let expected_x2 = Normalized {
-        sku: "X2".to_owned(),
-        text: "normalized:X2".to_owned(),
-    };
+        .expect("the shards node of import_catalog");
+    // guarantee: R41p
     assert!(
-        matches!(node.outcome, Some(Ok(ref found)) if *found == expected_x2),
-        "{node:?}"
+        matches!(shards_node.outcome, Some(Ok(ref found)) if *found == import_sharded),
+        "shards: {shards_node:?}"
     );
+    let rebuild_shard_step = app
+        .step(&rebuild_run, 1u32, program::shard_definition())
+        .await
+        .expect("the shard step of rebuild_index");
+    let rebuild_sharded = Sharded {
+        label: "rebuild".to_owned(),
+        parts: (0..SHARDS).collect(),
+    };
+    // guarantee: R41p
+    assert!(
+        matches!(rebuild_shard_step.outcome, Some(Ok(ref found)) if *found == rebuild_sharded),
+        "rebuild shard step: {rebuild_shard_step:?}"
+    );
+    let rebuild_item_step = app
+        .step(&rebuild_run, 2u32, normalize_definition())
+        .await
+        .expect("the item step of rebuild_index");
+    let expected_x4 = Normalized {
+        sku: "X4".to_owned(),
+        text: "normalized:X4".to_owned(),
+    };
+    // guarantee: R41p
+    assert!(
+        matches!(rebuild_item_step.outcome, Some(Ok(ref found)) if *found == expected_x4),
+        "rebuild item step: {rebuild_item_step:?}"
+    );
+
+    // history_matches_effects: every task run of the shape has one completed attempt and its origin, and its body
+    // start and effect count.
+    let mut bodies: Vec<AttemptsOfBody> = Vec::new();
+    let mut normalize_tasks: Vec<(program::NormalizeTaskRef, Normalized, RunId, u32)> = Vec::new();
+    for (name, sku) in [
+        ("import/A1", "A1"),
+        ("import/X2", "X2"),
+        ("import/X3", "X3"),
+        ("rebuild/X4", "X4"),
+    ] {
+        let child = match &children[name] {
+            Child::Durable(run) => run,
+            Child::Graph(_) => panic!("{name}: a graph child"),
+        };
+        let step = app
+            .step(child, 1u32, program::normalize_step_definition())
+            .await
+            .unwrap_or_else(|reason| panic!("the normalize step of {name}: {reason}"));
+        let task_id = task_run_id_of_step(&step.facts, name);
+        let task_ref = program::normalize_step_ref(task_id);
+        let expected = Normalized {
+            sku: sku.to_owned(),
+            text: format!("normalized:{sku}"),
+        };
+        normalize_tasks.push((
+            task_ref.clone(),
+            expected,
+            RunId::Workflow(child.id().clone()),
+            1,
+        ));
+        bodies.push(AttemptsOfBody {
+            label: body_key("normalize", sku),
+            attempts: invariants::attempts(&app, &task_ref).await,
+        });
+    }
+    let mut shard_tasks: Vec<(program::ShardTaskRef, ShardPart, RunId, u32)> = Vec::new();
+    let mut collect_tasks: Vec<(program::CollectTaskRef, Sharded, RunId, u32)> = Vec::new();
+    for (graph_name, label) in [("import/shards", "import"), ("rebuild/shards", "rebuild")] {
+        let graph = match &children[graph_name] {
+            Child::Graph(run) => run,
+            Child::Durable(_) => panic!("{graph_name}: a durable-function child"),
+        };
+        for number in 0..SHARDS {
+            let node_id = format!("shard_{number}");
+            let step = app
+                .step(graph, node_id.clone(), program::shard_task_definition())
+                .await
+                .unwrap_or_else(|reason| panic!("the step {number} of {graph_name}: {reason}"));
+            let task_id = task_run_id_of_step(&step.facts, &format!("{graph_name} {node_id}"));
+            let task_ref = program::shard_task_ref(task_id);
+            let key = format!("{label}:{number}");
+            shard_tasks.push((
+                task_ref.clone(),
+                ShardPart {
+                    label: label.to_owned(),
+                    number,
+                },
+                RunId::Workflow(graph.id().clone()),
+                step.facts.number(),
+            ));
+            bodies.push(AttemptsOfBody {
+                label: body_key("shard", &key),
+                attempts: invariants::attempts(&app, &task_ref).await,
+            });
+        }
+        let collect_step = app
+            .step(
+                graph,
+                "collect".to_owned(),
+                program::collect_task_definition(),
+            )
+            .await
+            .unwrap_or_else(|reason| panic!("the collect step of {graph_name}: {reason}"));
+        let task_id = task_run_id_of_step(&collect_step.facts, &format!("{graph_name} collect"));
+        let task_ref = program::collect_task_ref(task_id);
+        let expected = Sharded {
+            label: label.to_owned(),
+            parts: (0..SHARDS).collect(),
+        };
+        collect_tasks.push((
+            task_ref.clone(),
+            expected,
+            RunId::Workflow(graph.id().clone()),
+            collect_step.facts.number(),
+        ));
+        bodies.push(AttemptsOfBody {
+            label: body_key("collect", label),
+            attempts: invariants::attempts(&app, &task_ref).await,
+        });
+    }
+    let report_step = app
+        .step(
+            &import_run,
+            "report".to_owned(),
+            program::report_task_definition(),
+        )
+        .await
+        .expect("the report step of import_catalog");
+    let report_id = task_run_id_of_step(&report_step.facts, "import_catalog report");
+    let report_ref = program::report_task_ref(report_id);
+    bodies.push(AttemptsOfBody {
+        label: body_key("report", program::CATALOG_ID),
+        attempts: invariants::attempts(&app, &report_ref).await,
+    });
+    check_attempts_match_ledger(&url, &bodies, &[]).await;
+    for (task_ref, expected, parent, step_number) in &normalize_tasks {
+        assert_eq!(
+            invariants::read_text(&app, task_ref).await,
+            completed_text(expected),
+            "a task run read another outcome"
+        );
+        invariants::check_task_origin(
+            &app,
+            task_ref,
+            &Origin::SentByRun {
+                run: parent.clone(),
+                step: Some(*step_number),
+            },
+        )
+        .await;
+    }
+    for (task_ref, expected, parent, step_number) in &shard_tasks {
+        assert_eq!(
+            invariants::read_text(&app, task_ref).await,
+            completed_text(expected),
+            "a task run read another outcome"
+        );
+        invariants::check_task_origin(
+            &app,
+            task_ref,
+            &Origin::SentByRun {
+                run: parent.clone(),
+                step: Some(*step_number),
+            },
+        )
+        .await;
+    }
+    for (task_ref, expected, parent, step_number) in &collect_tasks {
+        assert_eq!(
+            invariants::read_text(&app, task_ref).await,
+            completed_text(expected),
+            "a task run read another outcome"
+        );
+        invariants::check_task_origin(
+            &app,
+            task_ref,
+            &Origin::SentByRun {
+                run: parent.clone(),
+                step: Some(*step_number),
+            },
+        )
+        .await;
+    }
+    assert_eq!(
+        invariants::read_text(&app, &report_ref).await,
+        completed_text(&expected_import()),
+        "the report task run read another outcome"
+    );
+    invariants::check_task_origin(
+        &app,
+        &report_ref,
+        &Origin::SentByRun {
+            run: RunId::Workflow(import_run.id().clone()),
+            step: Some(report_step.facts.number()),
+        },
+    )
+    .await;
+
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
+    // guarantee: R47p
     assert_eq!(
         invariants::read_text(&fresh, &import_run).await,
         completed_text(&expected_import()),
         "a fresh app read import_catalog"
     );
+    // guarantee: G11p
     assert_eq!(
         invariants::read_text(&fresh, &rebuild_run).await,
         completed_text(&expected_rebuild()),
         "a fresh app read rebuild_index"
     );
     for (name, child) in &children {
+        // guarantee: G09p
         assert_eq!(
             child.read_text(&fresh).await,
             expected_child_text(name),
@@ -467,6 +725,27 @@ async fn scenario(mode: Mode) {
         );
     }
     fresh.close().await;
+    let normalize_fresh: Vec<(program::NormalizeTaskRef, String)> = normalize_tasks
+        .iter()
+        .map(|(run, expected, _, _)| (run.clone(), completed_text(expected)))
+        .collect();
+    check_fresh_app_reads(program::definitions(mode), &url, &normalize_fresh).await;
+    let shard_fresh: Vec<(program::ShardTaskRef, String)> = shard_tasks
+        .iter()
+        .map(|(run, expected, _, _)| (run.clone(), completed_text(expected)))
+        .collect();
+    check_fresh_app_reads(program::definitions(mode), &url, &shard_fresh).await;
+    let collect_fresh: Vec<(program::CollectTaskRef, String)> = collect_tasks
+        .iter()
+        .map(|(run, expected, _, _)| (run.clone(), completed_text(expected)))
+        .collect();
+    check_fresh_app_reads(program::definitions(mode), &url, &collect_fresh).await;
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[(report_ref.clone(), completed_text(&expected_import()))],
+    )
+    .await;
 
     // history: each quarantined child records its quarantine with the reason, then the operator's unblock, then ends.
     for (name, reason) in QUARANTINED {
@@ -487,12 +766,15 @@ async fn scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: R01p
+        // guarantee: G21
         assert_eq!(
             quarantined,
             vec![(reason, ids[name].clone())],
             "{name}: {quarantined:?}"
         );
         let causes = children[name].state_causes(&app).await;
+        // guarantee: G21
         assert!(
             causes.contains(&StateChangeCause::UnblockedByOperator),
             "{name}: {causes:?}"

@@ -31,7 +31,9 @@ from tests.e2e.scenarios.programs.meter import (
     TOTAL_USAGES,
     Billed,
     GreedyIn,
+    GreedyOut,
     DEFAULT_SEGMENT_STEPS,
+    GREEDY_STEPS,
     PROBE_SLEEP,
     ProbeIn,
     ProbeOut,
@@ -66,6 +68,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.meter_v1, MeterIn(customer=CUSTOMER, billed=0, cents=0)))
+        # guarantee: D45p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
@@ -73,14 +76,18 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         deliveries: list[horsies.SignalDelivery] = []
         for number, cents in CENTS_OF_USAGE.items():
             sent = await app.signal(run, Usage(usage_id=f'u{number}', cents=cents), dedup_key=f'u{number}')
+            # guarantee: D46p
             assert isinstance(sent, horsies.Signaled), sent
             deliveries.append(sent.sent.delivery)
+            # guarantee: D47p
             assert sent.sent.delivery in (horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED), sent
         for number in REPEATED_KEYS:
             again = await app.signal(
                 run, Usage(usage_id=f'u{number}', cents=CENTS_OF_USAGE[number]), dedup_key=f'u{number}'
             )
+            # guarantee: D49p
             assert isinstance(again, horsies.Signaled), again
+            # guarantee: D50p
             assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
 
         # Version 1 bills its usages, then stands in the inline step before the roll: kill the worker there.
@@ -94,12 +101,16 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
                 f'{failure}: {await describe_run(app, run)}; bills {[e.key for e in ledger.effects(scenario.url)]}'
             ) from failure
         first_try = ledger.body_starts(scenario.url, 'checkpoint')
+        # guarantee: D51p
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
+        # guarantee: R33p
         assert billed_before_roll == {f'u{n}' for n in range(1, USAGES_IN_FIRST_SEGMENT + 1)}, billed_before_roll
         run_id_before_roll = run.id
         before_roll = await inv.history(app, run)
+        # guarantee: D03p
         assert before_roll and all(e.run == run_id_before_roll for _, e in before_roll), before_roll
+        # guarantee: D48p
         assert len(inv.events_of(before_roll, horsies.WorkflowRunStartedEvent)) == 1, before_roll
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
@@ -107,6 +118,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         ledger.open_gate(scenario.url, ROLL_GATE)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        # guarantee: D53p
         assert end == horsies.Completed(MeterOut(customer=CUSTOMER, usages=TOTAL_USAGES, cents=EXPECTED_TOTAL_CENTS)), (
             f'{end}: {await describe_run(app, run)}'
         )
@@ -115,6 +127,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
         state = await app.state(run)
+        # guarantee: X02p
         assert isinstance(state, horsies.Found) and state.value.workflow_version == 2, state
         assert state.value.workflow_name == prog.meter_v2.name
 
@@ -230,3 +243,72 @@ async def test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_re
         assert end == horsies.Completed(ProbeOut(left_at_start=DEFAULT_SEGMENT_STEPS)), (
             f'{end}: {await describe_run(app, started.run)}'
         )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and_completes_on_a_build_with_a_larger_limit(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    low_locator = f'tests.e2e.scenarios.programs.meter:app_{mode.value}'
+    high_locator = f'tests.e2e.scenarios.programs.meter:app_large_{mode.value}'
+    url = scenario.url
+    w1 = scenario.workers.start(low_locator, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, w1.pid)
+        started = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name='greedy')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def state_of() -> horsies.WorkflowRunStatus:
+            read = await app.state(run)
+            assert isinstance(read, horsies.Found), read
+            return read.value.state
+
+        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
+            status = await state_of()
+            if (
+                isinstance(status, horsies.WorkflowRunQuarantined)
+                and status.code is horsies.WorkflowRunStateCode.QUARANTINED
+                and status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL
+            ):
+                return status
+            return None
+
+        first = await wait_until(quarantined, bound=STEP_BOUND, what='the greedy run quarantined SEGMENT_FULL')
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+        same_build = await app.unblock(run, quarantine=first.quarantine.id, reason='x04p: unblock on the same build')
+        assert isinstance(same_build, horsies.Applied), same_build
+
+        async def quarantined_again() -> horsies.WorkflowRunQuarantined | None:
+            status = await state_of()
+            if (
+                isinstance(status, horsies.WorkflowRunQuarantined)
+                and status.code is horsies.WorkflowRunStateCode.QUARANTINED
+                and status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL
+                and status.quarantine.id != first.quarantine.id
+            ):
+                return status
+            return None
+
+        again = await wait_until(
+            quarantined_again, bound=STEP_BOUND, what='the greedy run quarantined again on the same build'
+        )
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+
+        w1.kill_tree()
+        w2 = scenario.workers.start(high_locator, name='w2')
+        await live_worker_id(app, w2.pid)
+        raised = await app.unblock(run, quarantine=again.quarantine.id, reason='x04p: unblock on the build with the raised limit')
+        assert isinstance(raised, horsies.Applied), raised
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        # guarantee: X04p
+        assert end == horsies.Completed(GreedyOut(steps=GREEDY_STEPS)), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_STEPS and len({s.number for s in recorded}) == GREEDY_STEPS, recorded
+        await inv.check_no_stuck_run(app)

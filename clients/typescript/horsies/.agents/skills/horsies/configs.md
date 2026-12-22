@@ -13,6 +13,7 @@ It lists implementations: the result of `implement(definition, body)`. A definit
 
 ```ts
 import { Definitions, Duration, Retention, defineTask, h, implement, ok } from "horsies";
+import type { TaskResult } from "horsies";
 
 const Ping = h.object({ host: h.string() });
 type Ping = h.infer<typeof Ping>;
@@ -25,7 +26,7 @@ const ping = defineTask({
   timeout: Duration.seconds(10),
 });
 
-const pingBody = implement(ping, async (_attempt, input) => ok(`pong ${input.host}`));
+const pingBody = implement(ping, async (_attempt, input): Promise<TaskResult<string>> => ok(`pong ${input.host}`));
 
 const DEFINITIONS = Definitions({ tasks: [pingBody], defaultRetention: Retention.days(7) });
 ```
@@ -65,7 +66,8 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 - `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl }`. Only `url` is required.
+- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
+  `logStatements: true` logs each SQL statement of the client as one INFO record on the `horsies.sql` logger.
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
 - `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
@@ -77,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 
 | Group | Runs | Settings |
 |---|---|---|
-| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime` |
+| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (default 0: a durable function on this group runs no database step; at most `database.poolSize`) |
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
 | `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
@@ -97,6 +99,7 @@ const FULL_WORKER: Worker = {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
+  A worker that runs a `runDatabaseStep` needs `databaseStepConnections` of 1 or more. The test runtime needs no setting, and a default worker refuses the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wakeUpTimeLimit` 60 s,
@@ -129,8 +132,9 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING]
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`.
 - Run schedules by giving the app `scheduler: {}` (or `{ checkInterval }`). Several schedulers never fire one slot twice.
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`.
+  A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, { fireTime, reason })`, `state(name)` and `fires(name, { pageSize })` work on both.
-- `SchedulePattern.fireTimes({ timezone, start, end, limit })` lists fire times with no database:
+- `pattern.fireTimes({ timezone, start, end, limit })` gives the fire times in `[start, end)`, at most `limit` (1 to 10,000), with no database. It is a method of a pattern value:
 
 <!-- check: run runFireTimesExample -->
 ```ts
@@ -160,24 +164,50 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 |---|---|
 | `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
-| `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
+| `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
 | `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
 
 ## The CLI
 
 ```bash
-horsies check  ./setup.ts    # static checks, no database; the module exports `definitions` (or a default export)
-horsies worker ./setup.ts    # runs `app.serve()` of the exported `app` (or a default export); the module also exports `definitions`
+horsies check  ./setup.ts          # static checks, no database; the module exports `definitions` (or a default export)
+horsies check  ./setup.ts --live   # the static checks, then the live checks; the module also exports `app`
+horsies worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export); the module also exports `definitions`
+horsies get-docs [--output DIR]    # fetches the docs pages of this release
+horsies skills install --target DIR [--force]   # copies the skill files to DIR/horsies/
+horsies --version
 ```
 
 The argument is a path to a module (resolved from the current directory), not a `module:attr` locator.
-`check` exits 0 when it passed, 1 with problems (each is printed with its code), 2 when the argument or the export is missing.
-`worker` exits 0 when the worker stopped, 1 when `serve` refused (the code and detail are printed), 2 when the argument or the export is missing.
-The CLI has no live check and no installation reset. Call `app.ops.checkLive()` for the live checks.
+The CLI has no installation reset.
 
-Do not start `horsies worker` before the child process start is fixed in this client: the child processes that the worker starts
-do not enter child mode (the check of `--horsies-child` does not match the arguments that the worker gives), so each one starts a worker of its own.
-On Bun 1.4 this grows the number of processes without a bound. Use `check` in CI. `app.serve()` is the call that a worker program makes; no public name serves the child side yet.
+`horsies check` exit codes. A CI gate must fail on every code except 0:
+
+| Code | Meaning |
+|---|---|
+| 0 | Nothing was listed. |
+| 1 | Findings only. |
+| 2 | A problem, or a live check that the deployment refused. |
+| 3 | A live check that a transient fault stopped. Run it again. |
+| 5 | The module raised on import, or exports no `definitions`. |
+| 64 | The command line is wrong. |
+
+`horsies worker` exit codes:
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `STOPPED` | The worker stopped. |
+| 1 | `CONFIG_INVALID` | `serve` refused the settings. |
+| 2 | `WORKER_CONFIG_MISSING` | The module exports no `app`, or the app has no `worker`. |
+| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
+| 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
+| 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
+| 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |
+| 64 | `USAGE_INVALID` | The command line is wrong. |
+
+`horsies worker ./setup.ts` and `app.serve()` in a program both start child processes that run the same command again.
+`serve()` refuses an entry that no child can run again (`WORKER_ENTRY_NOT_RERUNNABLE`).
+Call `app.ops.checkLive()` for the live checks from code.
 
 ## Checks
 
@@ -212,7 +242,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 }
 ```
 
-- `OK` holds `{ definitions, buildersRun }`: the counts that the check covered.
+- `OK` holds `{ definitions, buildersRun, findings, defaults }`: the counts that the check covered, the findings, and the options that took their default. The CLI prints each default as a `[DEFAULT]` line.
 - `ERR` holds `InvalidConfig` with `problems`, all at once. A `ConfigProblem` has `severity` (`"PROBLEM"` or `"FINDING"`), `code`, `subject.text` and `detail`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
@@ -237,9 +267,8 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.loseNextReply(callName)` | Commit the next call of that name and lose one reply. The library repairs it inside the call. |
+| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. |
 | `runtime.withBody(task, standIn)` | Replace a task body in this runtime with a stand-in function. |
-
-`runtime.loseReplyUntilGiveUp(callName)` is in the type, and the core has no operation for it: a call is a defect. The test runtime cannot make a `MAYBE_...` outcome.
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),
 before or after the end commit, in the commits of a wake-up, after a quarantine, and others. See `CrashPoint`.
@@ -247,7 +276,7 @@ Test the failures that production will cause: a retry after a crash, a reply los
 
 <!-- check: run runCrashAndLostReplyExample -->
 ```ts
-import { PROCESS_LOSS_CODES, Retry, TestRuntime } from "horsies";
+import { PROCESS_LOSS_CODES, Retry, TestRuntime, ignore } from "horsies";
 
 const square = defineTask({
   name: "square",
@@ -262,7 +291,7 @@ const square = defineTask({
   }),
 });
 
-const squareBody = implement(square, async (_attempt, input) => ok(input.host.length ** 2));
+const squareBody = implement(square, async (_attempt, input): Promise<TaskResult<number>> => ok(input.host.length ** 2));
 
 export async function runCrashAndLostReplyExample(url: string): Promise<void> {
   const created = await TestRuntime.create(Definitions({ tasks: [squareBody] }), { url });
@@ -280,12 +309,12 @@ export async function runCrashAndLostReplyExample(url: string): Promise<void> {
     const sent = await app.send(square, { host: "abc" });
 
     assert.ok(sent.kind === "SENT");
-    await runtime.runUntilIdle({ maxSteps: 50 });
+    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
     // The attempt died, and the run waits for its retry.
     assert.equal((await app.wait(sent.run, { maxWait: readOnce })).kind, "STILL_OPEN");
-    await runtime.loseWorker();
-    await runtime.clock.advance(Duration.seconds(2));
-    await runtime.runUntilIdle({ maxSteps: 50 });
+    ignore(await runtime.loseWorker());
+    ignore(await runtime.clock.advance(Duration.seconds(2)));
+    ignore(await runtime.runUntilIdle({ maxSteps: 50 }));
 
     const done = await app.wait(sent.run, { maxWait: readOnce });
 

@@ -25,6 +25,7 @@ import {
 
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
+import { captureHistory } from "./history_capture.ts";
 import * as ledger from "./ledger.ts";
 import { DEATH_SPAN_MS } from "./programs/common.ts";
 
@@ -537,6 +538,8 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
         if (problems.length > 0) {
           throw new Error(problems.join("; "));
         }
+
+        await captureHistory(url, label);
 
         return ended.value;
     }

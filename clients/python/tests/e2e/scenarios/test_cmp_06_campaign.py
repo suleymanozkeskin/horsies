@@ -53,6 +53,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.launch_campaign, Campaign(campaign_id=CAMPAIGN_ID)))
+        # guarantee: D16p
         assert isinstance(started, horsies.Started), started
         root = started.run
         children = {
@@ -64,9 +65,11 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         await wait_body_keys(scenario.url, 'wave', set(WAVE_LABELS))
         await wait_body_keys(scenario.url, 'announce', {CAMPAIGN_ID})
         for label in KEPT:
+            # guarantee: D18p
             assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), horsies.StillOpen)
         ledger.open_gate(scenario.url, gate_name('announce', CAMPAIGN_ID))
         end = await app.wait(root, max_wait=STEP_BOUND)
+        # guarantee: R32p
         assert end == horsies.Completed(Launched(campaign_id=CAMPAIGN_ID)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
@@ -81,7 +84,9 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
                 return None if isinstance(waited, horsies.StillOpen) else waited
 
             waited = await wait_until(ended, bound=STEP_BOUND, what=f'{label} cancelled by its parent')
+            # guarantee: R18p
             assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+            # guarantee: R28p
             assert waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT, waited
             cancelled_outcomes[label] = waited
             all_outcomes.append((children[label], waited))
@@ -90,6 +95,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
                 lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled), subject=label,
             )
             step = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
+            # guarantee: X05p
             assert isinstance(step, horsies.Found), step
             assert isinstance(step.value.facts, horsies.StepEnded) and step.value.facts.end is horsies.RunEndKind.CANCELLED
         for label in KEPT:

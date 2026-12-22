@@ -24,6 +24,7 @@ async def test_a_call_of_the_client_in_the_start_hook_and_in_a_body_is_refused_a
 ) -> None:
     calls_file = tmp_path / 'calls.log'
     producer = horsies.AsyncHorsies.create(apps.DEFINITIONS, database=horsies.Database(url=db_url))
+    # guarantee: S17
     assert isinstance(producer, horsies.Ok), producer
     async with _running_worker(
         'tests.e2e.pt_apps:calling_app', db_url, extra_env={'HORSIES_CALLS_FILE': str(calls_file)}
@@ -31,6 +32,7 @@ async def test_a_call_of_the_client_in_the_start_hook_and_in_a_body_is_refused_a
         async with producer.value as app:
             await _wait_for_live_worker(app)
             sent = await app.send(apps.calls_the_client, Num(n=5))
+            # guarantee: C23
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=timedelta(seconds=30))
     assert ended == horsies.Completed(5)

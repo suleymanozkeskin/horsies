@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason, GraphChildStepEndReason,
-    GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
-    StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
-    WorkflowRunStatus,
+    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason,
+    GraphChildStepEndReason, GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId,
+    SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError,
+    WorkflowRef, WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -134,8 +134,24 @@ impl Child {
 
     async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) -> usize {
         match self {
-            Child::Graph(run) => invariants::check_lost_wake_ups(app, run, worker).await,
-            Child::Durable(run) => invariants::check_lost_wake_ups(app, run, worker).await,
+            Child::Graph(run) => {
+                invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await
+            }
+            Child::Durable(run) => {
+                invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await
+            }
         }
     }
 
@@ -440,6 +456,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
+    // guarantee: W6
     assert!(
         !scenario
             .workers
@@ -479,7 +496,10 @@ async fn scenario(mode: Mode) {
         ],
     };
     match end {
-        Ok(actual) => assert_eq!(actual, expected_end),
+        Ok(actual) => {
+            // guarantee: W7
+            assert_eq!(actual, expected_end)
+        }
         Err(failure) => panic!("release_train end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -492,11 +512,13 @@ async fn scenario(mode: Mode) {
 
     // The nodes that never ran: the skip chain made no run and no body; the child that is skipped reads SKIPPED.
     for node in ["docs", "announce_docs"] {
+        // guarantee: W9
         assert_eq!(
             node_outcome_text(&app, &root, node).await,
             "SKIPPED",
             "{node}: not skipped"
         );
+        // guarantee: G1
         assert!(
             invariants::step_run_id(&app, &root, StepAddress::Node(node))
                 .await
@@ -511,6 +533,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("docs: {reason}"),
     };
+    // guarantee: G2
     assert!(
         matches!(docs_state.facts, StepFacts::Skipped(_)),
         "docs: {:?}",
@@ -527,6 +550,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("announce_docs: {reason}"),
     };
+    // guarantee: G3
     assert!(
         matches!(announce_state.facts, StepFacts::Skipped(_)),
         "announce_docs: {:?}",
@@ -543,6 +567,7 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("publish_docs: {reason}"),
     };
+    // guarantee: G11
     assert!(
         matches!(publish.facts, StepFacts::Skipped(_)),
         "publish_docs: {:?}",
@@ -553,12 +578,14 @@ async fn scenario(mode: Mode) {
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
     for spec in &CHILD_SPEC {
         let child = &children[spec.name];
+        // guarantee: B12
         assert_eq!(
             child.wait_text(&app).await,
             spec.text,
             "{}: wait text",
             spec.name
         );
+        // guarantee: W8
         assert_eq!(
             child.state_end(&app).await,
             spec.end,
@@ -711,9 +738,6 @@ async fn scenario(mode: Mode) {
         let _previous = starts.insert(body_key(body, key), count);
     }
     invariants::check_body_starts(&url, &starts).await;
-    for body in ["break", "test"] {
-        invariants::check_tokens_grow(&url, body, &[]).await;
-    }
 
     // crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
     let build_c_ref = match &children["build_c"] {
@@ -729,7 +753,10 @@ async fn scenario(mode: Mode) {
     .await;
     let broken = program::break_task_ref(task_id(broken, "broken"));
     let facts = invariants::attempts(&app, &broken).await;
-    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "build_c broken");
+    let mut break_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+    let _previous = break_attempts.insert("c".to_owned(), facts.clone());
+    invariants::check_tokens_grow_with_keys(&url, "break", &[], &break_attempts).await;
+    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "build_c broken", false);
     assert_eq!(lost, 1, "build_c broken lost {lost} attempts");
     let test_x = match &children["test_x"] {
         Child::Durable(run) => run.clone(),
@@ -738,15 +765,32 @@ async fn scenario(mode: Mode) {
     let x_step = child_run(&app, &test_x, StepAddress::Number(1), "the step of test_x").await;
     let x_step = program::test_gated_task_ref(task_id(x_step, "test_x step"));
     let facts = invariants::attempts(&app, &x_step).await;
-    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step");
+    let mut test_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+    let _previous = test_attempts.insert("x".to_owned(), facts.clone());
+    invariants::check_tokens_grow_with_keys(&url, "test", &[], &test_attempts).await;
+    let lost = invariants::check_lost_then_retried(&facts, &killed_worker, "test_x step", true);
     assert_eq!(lost, 1, "test_x step lost {lost} attempts");
-    let _ = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     for child in children.values() {
         let _ = child.check_lost_wake_ups(&app, &killed_worker).await;
     }
 
     // signals_once, lineage, no_stuck_run.
-    invariants::check_signals_once(&app, &build_b, &[SignalDelivery::Delivered]).await;
+    invariants::check_signals_once(
+        &app,
+        &build_b,
+        &[(
+            SignalDelivery::Delivered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (node, child) in &children {
         let number = node_step_number(&app, &root, node).await;

@@ -1,13 +1,16 @@
-//! The forwarder thread: the one thread that hands core records to Python
-//! `logging`.
+//! The forwarder thread: the one thread that hands core records to the
+//! output of the process ([`RecordOutput`]): Python `logging`, or JSON lines
+//! on stderr.
 //!
-//! It takes the GIL once per batch, never while it holds a core lock. It
-//! ends when the channel closes or when the interpreter can no longer be
-//! attached (shutdown); records it then holds go to stderr. A panic in the
-//! forwarder is a panic in a core background task: the process panic rule
-//! applies (the core stops in this process, or a worker process aborts).
-//! The forwarder counts every record it handles, so that an abort can wait
-//! for the channel to empty.
+//! For Python `logging` it takes the GIL once per batch, never while it
+//! holds a core lock. It ends when the channel closes or when the
+//! interpreter can no longer be attached (shutdown); records it then holds
+//! go to stderr. JSON lines need no GIL: the forwarder takes it only to read
+//! Python's levels, and a gone interpreter keeps the levels read last. A
+//! panic in the forwarder is a panic in a core background task: the process
+//! panic rule applies (the core stops in this process, or a worker process
+//! aborts). The forwarder counts every record it handles, so that an abort
+//! can wait for the channel to empty.
 //!
 //! Each field of a record goes on its `LogRecord` as an attribute, as
 //! `Logger.makeRecord` sets the keys of `extra`: a bool, an integer or a
@@ -26,8 +29,10 @@ use pyo3::types::PyTuple;
 use pyo3::IntoPyObjectExt;
 
 use super::names::LoggerName;
+use super::output::stderr_line;
 use super::{
-    CoreLogRecord, DropCounts, FieldValue, LogSink, RecordField, RecordLevel, RecordSource,
+    json_line, record_output, CoreLogRecord, DropCounts, FieldValue, LogSink, RecordField,
+    RecordLevel, RecordOutput, RecordSource,
 };
 use crate::process_core::{background_task_panicked, take_panic_cause, PanicReport};
 
@@ -78,6 +83,15 @@ enum Received {
     Closed,
 }
 
+/// How the hand-over of one batch ended.
+enum Handed {
+    /// Every record of the batch reached the output of the process.
+    All,
+    /// The interpreter can no longer be attached: no record of the batch
+    /// reached Python `logging`.
+    InterpreterGone,
+}
+
 /// The service loop. It ends only when the channel closes, the interpreter
 /// is gone, or the forwarder panics.
 fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
@@ -91,17 +105,17 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
             Received::Closed => return,
         };
         let refresh_due = Instant::now() >= refresh_at;
-        let attached = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            Python::try_attach(|py| forward_batch(py, &mut loggers, sink, &batch, refresh_due))
+        let handed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            hand_batch(&mut loggers, sink, &batch, refresh_due)
         }));
-        match attached {
-            Ok(Some(())) => {
+        match handed {
+            Ok(Handed::All) => {
                 sink.records_handled(batch.len());
                 if refresh_due {
                     refresh_at = Instant::now() + LEVEL_REFRESH_INTERVAL;
                 }
             }
-            Ok(None) => {
+            Ok(Handed::InterpreterGone) => {
                 sink.records_handled(spill_all(&batch, records));
                 return;
             }
@@ -140,6 +154,38 @@ fn receive(records: &Receiver<CoreLogRecord>, wait: Duration) -> Received {
     Received::Records(batch)
 }
 
+/// Hand one batch to the output of the process ([`record_output`]), with
+/// the report of the drop counts, and read Python's levels again when
+/// `refresh_due`.
+fn hand_batch(
+    loggers: &mut LoggerCache,
+    sink: &LogSink,
+    batch: &[CoreLogRecord],
+    refresh_due: bool,
+) -> Handed {
+    match record_output() {
+        RecordOutput::PythonLogging => {
+            match Python::try_attach(|py| forward_batch(py, loggers, sink, batch, refresh_due)) {
+                Some(()) => Handed::All,
+                None => Handed::InterpreterGone,
+            }
+        }
+        RecordOutput::JsonLines => {
+            write_json_lines(sink, batch);
+            if refresh_due {
+                // A gone interpreter keeps the levels read last; the lines
+                // still go to stderr.
+                let _attached = Python::try_attach(|py| {
+                    if let Err(error) = refresh_levels(py, loggers, sink) {
+                        error.write_unraisable(py, None);
+                    }
+                });
+            }
+            Handed::All
+        }
+    }
+}
+
 /// Hand one batch to Python, then report the drop counts. A failure of one
 /// record goes to `sys.unraisablehook` and the batch goes on.
 fn forward_batch(
@@ -159,22 +205,43 @@ fn forward_batch(
             error.write_unraisable(py, None);
         }
     }
+    if let Some(report) = drop_report(sink) {
+        if let Err(error) = forward_record(py, loggers, &report) {
+            error.write_unraisable(py, None);
+        }
+    }
+}
+
+/// Write each record of `batch` as one JSON line to stderr, then the line of
+/// the drop counts when records were lost. A line that stderr refuses is
+/// lost: stderr is the last output of the process.
+fn write_json_lines(sink: &LogSink, batch: &[CoreLogRecord]) {
+    let process = std::process::id();
+    let mut stderr = std::io::stderr().lock();
+    for record in batch {
+        let _write_failure_ignored = writeln!(stderr, "{}", json_line(record, process));
+    }
+    if let Some(report) = drop_report(sink) {
+        let _write_failure_ignored = writeln!(stderr, "{}", json_line(&report, process));
+    }
+}
+
+/// The WARNING record of the records lost to a full channel since the last
+/// report, which it takes; `None` when none was lost.
+fn drop_report(sink: &LogSink) -> Option<CoreLogRecord> {
     let DropCounts {
         dropped_low,
         spilled_high,
     } = sink.take_drop_counts();
-    if dropped_low == 0 && spilled_high == 0 {
-        return;
-    }
-    let report = CoreLogRecord::bridge(
-        RecordLevel::Warning,
-        format!(
-            "the core log channel was full: {dropped_low} DEBUG/INFO records were \
-             dropped and {spilled_high} WARNING/ERROR records were written to stderr"
-        ),
-    );
-    if let Err(error) = forward_record(py, loggers, &report) {
-        error.write_unraisable(py, None);
+    match (dropped_low, spilled_high) {
+        (0, 0) => None,
+        _lost => Some(CoreLogRecord::bridge(
+            RecordLevel::Warning,
+            format!(
+                "the core log channel was full: {dropped_low} DEBUG/INFO records were \
+                 dropped and {spilled_high} WARNING/ERROR records were written to stderr"
+            ),
+        )),
     }
 }
 
@@ -305,21 +372,16 @@ fn field_object<'py>(py: Python<'py>, value: &FieldValue) -> PyResult<Bound<'py,
     }
 }
 
-/// Write the batch and everything left in the channel to stderr, and return
-/// how many records were written. Bounded by the channel capacity.
+/// Write the batch and everything left in the channel to stderr, in the
+/// form of the output of the process, and return how many records were
+/// written. Bounded by the channel capacity.
 fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usize {
+    let output = record_output();
     let mut stderr = std::io::stderr();
     let left = std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY);
     let mut written = 0;
     for record in batch.iter().cloned().chain(left) {
-        let _write_failure_ignored = writeln!(
-            stderr,
-            "{} {:?} {}{}",
-            record.logger.python_name(),
-            record.level,
-            record.message,
-            record.fields_text()
-        );
+        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
         written += 1;
     }
     written

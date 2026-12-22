@@ -2,22 +2,22 @@
 
 `collector.yaml` scrapes the Prometheus endpoints of horsies with the `prometheus` receiver, and exports the series through OTLP over gRPC (`otlp_grpc`).
 
-The file is made for `otel/opentelemetry-collector-contrib` 0.165.0. The container test pins this image (`clients/python/tests/fixtures/observability/compose.yaml`).
+The file is made for `otel/opentelemetry-collector-contrib` 0.165.0. The `deploy-files` job of `.github/workflows/tests-full.yml` validates the file with this image, pinned by digest.
 
 ## Targets
 
 | Job | Process | Address in the file |
 |---|---|---|
-| `horsies-worker` | each worker: `horsies worker <app> --profile <name> --metrics-listen HOST:PORT` | `127.0.0.1:9464` |
+| `horsies-worker` | each worker: the metrics port of the `Telemetry` setting of its `Worker`, on `localhost` | `127.0.0.1:9464` |
 | `horsies-fleet` | the `/metrics` route of the web handler, which serves the fleet gauges | `127.0.0.1:9465` |
 
-The worker endpoint has no default address. Replace the addresses with the addresses of your processes.
+The worker endpoint has no default port: a `Worker` with no metrics port serves no endpoint. A worker binds its endpoint on `localhost`, so the Collector that scrapes it runs in the host or network namespace of the worker. A worker in a Kubernetes pod is reached by a Collector in that pod (a sidecar or a collector container) with the static receiver and the target `localhost:<metrics port>`. Replace the addresses with the addresses of your processes.
 
 - Static targets: receiver `prometheus`. Edit its `targets` lists.
 - Kubernetes pods: receiver `prometheus/kubernetes`. Put it in place of `prometheus` in `service.pipelines.metrics.receivers`.
-  - Give each worker pod the label `app.kubernetes.io/component: horsies-worker`.
   - Give the fleet collector pod the label `app.kubernetes.io/component: horsies-metrics`.
-  - Give the container port of the endpoint the name `metrics`.
+  - Give the container port of the `/metrics` route the name `metrics`.
+  - This receiver scrapes no worker pod: the worker endpoint binds `localhost`. Use the static receiver in a Collector in the worker pod for each worker.
   - Give the service account of the Collector `get`, `list` and `watch` on pods.
 
 Run one fleet collector for each database. Each additional fleet collector sends each fleet series again.
@@ -41,4 +41,4 @@ docker run --rm --network host \
 
 ## Test
 
-`clients/python/tests/e2e/test_observability_stack.py` runs this file with a file exporter in place of `otlp_grpc`, and checks the OTLP names and data types of the worker and fleet series. CI runs it in the `observability-stack` job of `.github/workflows/tests-full.yml`.
+The `deploy-files` job of `.github/workflows/tests-full.yml` validates this file with the pinned Collector image (`validate --config`), with `OTLP_ENDPOINT` set. No test runs the Collector against a worker.

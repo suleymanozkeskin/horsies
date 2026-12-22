@@ -80,6 +80,7 @@ import type {
   NativeCoreClient,
   NativeNoticeAnswer,
   NativeNoticeInvocation,
+  NativeSegmentLimit,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -836,8 +837,11 @@ export function createSchedules(
         ) as never;
       }
 
-      const ret =
-        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
+      const explicit =
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as RetentionInternal | undefined;
+
+      // Absent: the target's explicit retention. An unset target retention stays for the core to resolve.
+      const ret = explicit ?? target._retention;
 
       const wireTarget: CreateScheduleReqTarget =
         target.kind === "TASK"
@@ -934,8 +938,11 @@ export function createSchedules(
         ) as never;
       }
 
-      const ret =
-        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined;
+      const explicit =
+        /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as RetentionInternal | undefined;
+
+      // Absent: the target's explicit retention. An unset target retention stays for the core to resolve.
+      const ret = explicit ?? target._retention;
 
       const wireTarget: ChangeScheduleReqTarget =
         target.kind === "TASK"
@@ -1653,12 +1660,29 @@ function findHeaderCaseInsensitive(
   return null;
 }
 
+/** The declared step limit of each durable function version of `definitions`. */
+function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[] {
+  // SAFETY: a `Definitions` value is built by this package with its internal fields.
+  const internal = definitions as DefinitionsInternal;
+  const limits: NativeSegmentLimit[] = [];
+
+  for (const workflow of internal._workflows) {
+    if (workflow._kind === "DURABLE_FUNCTION") {
+      const durable = workflow._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
+
+      limits.push({ name: durable.name, version: durable.version, stepLimit: durable._maxStepsPerSegment });
+    }
+  }
+
+  return limits;
+}
+
 export function createWebUi(
   client: NativeCoreClient,
-  options: { readonly allowCommands: boolean },
+  options: { readonly allowCommands: boolean; readonly definitions: Definitions },
 ): WebUi {
   const handler = unwrapSync("createWebHandler", () =>
-    getAddon().createWebHandler(client, options.allowCommands),
+    getAddon().createWebHandler(client, options.allowCommands, segmentLimitsOf(options.definitions)),
   );
 
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
@@ -1986,6 +2010,10 @@ export function createOps(
         code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
         subject: checkSubject(p.subject),
         detail: p.detail,
+        location:
+          p.location.kind === "AT_SOURCE"
+            ? { file: p.location.file, line: p.location.line, column: p.location.column }
+            : { cause: p.location.cause },
       }));
 
       const first = problems[0];
@@ -2106,7 +2134,10 @@ export function createOps(
     },
 
     webUi(webOptions) {
-      return createWebUi(client, { allowCommands: webOptions.allowCommands });
+      return createWebUi(client, {
+        allowCommands: webOptions.allowCommands,
+        definitions: _definitions,
+      });
     },
   };
 }

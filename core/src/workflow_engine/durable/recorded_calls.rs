@@ -1277,14 +1277,15 @@ impl DurableContext {
         (step_seq, window, reason): (i32, Duration, &str),
         deadline: WorkDeadline,
     ) -> Result<(DateTime<Utc>, RecordedEndRequest), DurableBodyError> {
-        let target_id = target.workflow_run_id();
-        self.lock_target_id_order(tx, target_id, deadline).await?;
+        let located = locate_workflow_target_in(tx, self.log, target, deadline).await?;
+        self.lock_for_recorded_command(tx, located, deadline)
+            .await?;
         let (db_now, _) =
             crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in(
                 tx, self.log, deadline,
             )
             .await?;
-        let recorded = match locate_workflow_target_in(tx, self.log, target, deadline).await? {
+        let recorded = match located {
             LocatedWorkflowTarget::NotFoundAnywhere(reason) => RecordedEndRequest::Absent(reason),
             LocatedWorkflowTarget::Located(loc) => {
                 let command = EndRequestCommand {
@@ -1312,27 +1313,6 @@ impl DurableContext {
             }
         };
         Ok((db_now, recorded))
-    }
-
-    async fn lock_target_id_order(
-        &self,
-        tx: &mut Transaction<'_>,
-        target_id: Uuid,
-        deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
-        let own = self.own_location();
-        if target_id == own.workflow_run_id {
-            self.fence_resolving_with_run_locks(tx, &[], deadline)
-                .await?;
-        } else {
-            self.fence_resolving_with_run_locks(
-                tx,
-                &[(target_id, RunLockMode::Exclusive)],
-                deadline,
-            )
-            .await?;
-        }
-        Ok(())
     }
 
     fn recorded_command_id(&self, step_seq: i32) -> Uuid {

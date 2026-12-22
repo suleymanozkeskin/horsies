@@ -160,7 +160,7 @@ pub async fn check_fresh_app_reads<W>(
     url: &str,
     outcomes: &[(W, String)],
 ) where
-    W: WorkflowRef,
+    W: horsies::RunRef,
     W::Output: Serialize,
     W::StateCode: Debug,
     W::Error: HorsiesError,

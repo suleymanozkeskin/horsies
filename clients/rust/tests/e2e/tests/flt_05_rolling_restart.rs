@@ -70,6 +70,7 @@ async fn step_refs(
     let mut tasks = invariants::steps(app, run).await;
     tasks.retain(|step| step.kind() == StepKind::Task);
     tasks.sort_by_key(|step| step.number());
+    // guarantee: L12
     assert_eq!(tasks.len(), STEP_ORDER.len(), "task steps: {tasks:?}");
     let mut refs = BTreeMap::new();
     for (key, step) in STEP_ORDER.iter().zip(tasks) {
@@ -149,6 +150,7 @@ async fn scenario(mode: Mode) {
     };
     wait_until(beat_seen, STEP_BOUND, "a beat of A after its drain request").await;
     let effects_now = ledger::effects(&url).await.expect("effects read");
+    // guarantee: D54p
     assert!(
         !effects_now.iter().any(|effect| effect.effect == "held"),
         "the step of A ended before its gate opened"
@@ -158,7 +160,10 @@ async fn scenario(mode: Mode) {
         .expect("the drain gate opens");
     let a_exit = wait_exit(&mut scenario, worker_a, WORKER_STOP_BOUND).await;
     match a_exit {
-        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "worker A exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: D55p
+            assert_eq!(code, CLEAN_EXIT, "worker A exit code {code}")
+        }
         other => panic!("worker A exit {other:?}"),
     }
     wait_worker_state_pid(&app, pid_a, WorkerStateCode::Stopped, "A in STOPPED").await;
@@ -176,7 +181,10 @@ async fn scenario(mode: Mode) {
         .terminate()
         .expect("the exit status of worker B");
     match b_exit {
-        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "worker B exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: R10
+            assert_eq!(code, CLEAN_EXIT, "worker B exit code {code}")
+        }
         other => panic!("worker B exit {other:?}"),
     }
     let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 2).await;
@@ -191,6 +199,7 @@ async fn scenario(mode: Mode) {
         batch_id: BATCH.to_owned(),
         keys: STEP_ORDER.iter().map(|key| (*key).to_owned()).collect(),
     };
+    // guarantee: P4
     assert_eq!(end, expected, "the batch value");
     let expected_text = completed_text(&expected);
     invariants::check_workflow_end(&app, &run, RunEndKind::Completed, &expected_text).await;

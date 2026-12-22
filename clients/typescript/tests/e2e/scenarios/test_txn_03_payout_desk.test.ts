@@ -75,7 +75,9 @@ async function inAppTransaction(
       return "done";
     });
 
+    // guarantee: O16p
     assert.equal(outcome.kind, "COMMITTED", JSON.stringify(outcome));
+    // guarantee: O17p
     assert.equal(held.length, 1);
 
     return held[0] as Held;
@@ -114,6 +116,7 @@ describe("TXN-03 the payout desk", () => {
           appDatabases: [{ name: PAYOUTS_DATABASE, url: appUrl, relayWake: { kind: "POLL", every: POLL_EVERY } }],
         });
 
+        // guarantee: O18p
         assert.equal(created.kind, "OK", JSON.stringify(created));
 
         if (created.kind !== "OK") {
@@ -135,6 +138,7 @@ describe("TXN-03 the payout desk", () => {
 
           const installed = await app.ops.installOutbox(PAYOUTS_DATABASE);
 
+          // guarantee: S4
           assert.equal(installed.kind, "OUTBOX_INSTALLED", JSON.stringify(installed));
 
           const relay = workers.start("rerun_desk:shared_async", {

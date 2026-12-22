@@ -77,7 +77,9 @@ async function killAndReplace(
 function ended(facts: readonly H.AttemptFacts[], index: number, subject: string): H.AttemptEnded {
   const attempt = facts[index];
 
+  // guarantee: D06p
   assert.ok(attempt !== undefined, `${subject}: no attempt at ${String(index)}`);
+  // guarantee: D07p
   assert.equal(attempt.kind, "ENDED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.kind !== "ENDED") {
@@ -90,14 +92,17 @@ function ended(facts: readonly H.AttemptFacts[], index: number, subject: string)
 function checkAttemptEnd(attempt: H.AttemptEnded, expectedCode: string | null, subject: string): void {
   /** One attempt that the body ended with a declared error (`expectedCode` is its code) or completed (None). */
   if (expectedCode === null) {
+    // guarantee: D08p
     assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${subject}: ${JSON.stringify(attempt)}`);
 
     return;
   }
 
+  // guarantee: D11p
   assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.end.kind === "ATTEMPT_FAILED") {
+    // guarantee: O05p
     assert.equal(attempt.end.error.code, expectedCode, `${subject}: ${JSON.stringify(attempt)}`);
   }
 }
@@ -107,16 +112,20 @@ function assertWorkerId(worker: unknown, subject: string): void {
     && typeof worker === "object"
     && typeof (worker as { readonly toText?: unknown }).toText === "function";
 
+  // guarantee: O06p
   assert.ok(hasToText, `${subject}: worker is not a WorkerId: ${JSON.stringify(worker)}`);
 }
 
 function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
   assertWorkerId(attempt.worker, subject);
+  // guarantee: O07p
   assert.ok(attempt.beganAt !== undefined, `${subject}: attempt ${String(attempt.number)} has no beganAt`);
+  // guarantee: O08p
   assert.ok(
     attempt.beganAt !== undefined && attempt.claimedAt.getTime() <= attempt.beganAt.getTime(),
     `${subject}: attempt ${String(attempt.number)} began before its claim: ${JSON.stringify(attempt)}`,
   );
+  // guarantee: O11p
   assert.ok(
     attempt.beganAt !== undefined && attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
     `${subject}: attempt ${String(attempt.number)} ended before it began: ${JSON.stringify(attempt)}`,
@@ -140,6 +149,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             app.start(prog.postLedger, { entryId: ENTRY })
           );
 
+          // guarantee: B49
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -150,6 +160,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const signStarts = await waitForBody(app, run, url, "sign", 1, "sign standing at its gate");
           const firstKill = await killAndReplace(workers, app, w1, locator, "w2");
 
+          // guarantee: RR4
           assert.ok(
             signStarts[0] !== undefined && firstKill.pids.has(signStarts[0].pid),
             JSON.stringify(signStarts),
@@ -178,6 +189,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           const lostWakeUpsW1 = await invariants.checkLostWakeUps(app, run, idW1, { requireLoss: true });
 
+          // guarantee: E16p
           assert.equal(lostWakeUpsW1, 1, `kill 1 lost ${String(lostWakeUpsW1)} wake-ups of the run, expected 1`);
 
           const stampStarts = await waitForBody(app, run, url, "stamp", 1, "stamp standing at its gate");
@@ -389,24 +401,11 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           assert.equal(lostStamps, 1, JSON.stringify(factsOf("stamp")));
 
-          const inlineEffects: Readonly<Record<string, ReadonlySet<string>>> = {
+          await invariants.checkEffectsOnce(url, {
             fee: new Set([ENTRY]),
             fx: new Set([ENTRY]),
             stamp: new Set([ENTRY]),
-          };
-
-          const applied: Record<string, Set<string>> = {};
-
-          for (const effect of await ledger.effects(url)) {
-            if (effect.effect in inlineEffects) {
-              const keys = applied[effect.effect] ?? new Set<string>();
-
-              keys.add(effect.key);
-              applied[effect.effect] = keys;
-            }
-          }
-
-          assert.deepEqual(applied, inlineEffects, JSON.stringify(applied));
+          });
 
           const expectedInlineStarts: readonly (readonly [string, number])[] = [
             ["compute_fee", 3],
@@ -424,6 +423,13 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           for (const body of ["compute_fee", "quote_fx", "check_limits", "stamp"]) {
             await invariants.checkTokensGrow(url, body);
+          }
+
+          for (const body of ["compute_fee", "quote_fx", "check_limits", "stamp"]) {
+            const operationKey = await invariants.checkOperationKeyStable(url, body, ENTRY);
+
+            // guarantee: D10p
+            assert.ok(operationKey.length > 0, body);
           }
 
           // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
@@ -538,6 +544,25 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           assert.equal(value.entry, "COMPLETED EntryPosted", JSON.stringify(end));
           assert.equal(value.reject, "ENTRY_REJECTED", JSON.stringify(end));
           assert.equal(value.bad, "UNHANDLED_EXCEPTION", JSON.stringify(end));
+          assert.deepEqual(
+            end,
+            {
+              kind: "COMPLETED",
+              value: {
+                entryId: ENTRY,
+                fee: "COMPLETED Fee",
+                fx: "COMPLETED FxQuote",
+                limits: "FEE_SERVICE_BUSY",
+                sign: "COMPLETED Signed",
+                stamp: "COMPLETED Stamped",
+                entry: "COMPLETED EntryPosted",
+                reject: "ENTRY_REJECTED",
+                flaky: "COMPLETED EntryFlaked",
+                bad: "UNHANDLED_EXCEPTION",
+              },
+            },
+            JSON.stringify(end),
+          );
           await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
 
           const dbNumbers = await helpers.stepNumbersOfKind(app, run, "DATABASE_STEP");
@@ -592,6 +617,12 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           assert.equal(reject.length, 1, JSON.stringify(reject));
           checkAttemptEnd(ended(reject, 0, "reject_entry"), "ENTRY_REJECTED", "reject_entry");
+
+          const flaky = factsOf("flaky_entry");
+
+          assert.equal(flaky.length, 2, JSON.stringify(flaky));
+          checkAttemptEnd(ended(flaky, 0, "flaky_entry 1"), "FLAKY_ENTRY", "flaky_entry 1");
+          checkAttemptEnd(ended(flaky, 1, "flaky_entry 2"), null, "flaky_entry 2");
 
           const bad = factsOf("bad_entry");
           const badAttempt = ended(bad, 0, "bad_entry");
@@ -650,21 +681,39 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           const rows = await lp.ledgerRows(url);
 
-          assert.ok(
-            rows.some((row) => row[0] === ENTRY && row[1] === "post" && row[2] === 2),
+          assert.deepEqual(
+            rows,
+            [
+              [ENTRY, "flaky", 2],
+              [ENTRY, "post", 2],
+            ],
             JSON.stringify(rows),
           );
-          assert.ok(
-            rows.every(
-              (row) =>
-                row[1] !== "reject"
-                && row[1] !== "bad"
-                && !(row[1] === "post" && row[2] === 1),
-            ),
-            JSON.stringify(rows),
+          const stepStarts = await lp.dbStepStarts(url);
+
+          assert.deepEqual(
+            stepStarts,
+            { post_entry: 2, reject_entry: 1, flaky_entry: 2, bad_entry: 1 },
+            JSON.stringify(stepStarts),
           );
-          assert.equal((await ledger.bodyStarts(url, lp.POST_ENTRY_OPEN)).length, 2);
-          assert.equal((await ledger.bodyStarts(url, "notify")).length, 1);
+          await invariants.checkEffectsOnce(url, {
+            fee: new Set([ENTRY]),
+            fx: new Set([ENTRY]),
+            sign: new Set([ENTRY]),
+            stamp: new Set([ENTRY]),
+            notify: new Set([ENTRY]),
+            reconcile: new Set([ENTRY]),
+          });
+          await invariants.checkBodyStarts(url, [
+            { body: "compute_fee", key: ENTRY, count: 3 },
+            { body: "quote_fx", key: ENTRY, count: 2 },
+            { body: "check_limits", key: ENTRY, count: 2 },
+            { body: "sign", key: ENTRY, count: 1 },
+            { body: "stamp", key: ENTRY, count: 1 },
+            { body: "notify", key: ENTRY, count: 1 },
+            { body: "reconcile", key: ENTRY, count: 1 },
+            { body: lp.POST_ENTRY_OPEN, key: ENTRY, count: 2 },
+          ]);
 
           const reconcileRuns = await app.ops.listRuns(
             H.RunFilter.workflowRuns({ workflow: prog.reconcile }),
@@ -705,47 +754,142 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
     }, 420_000);
   }
 
-  test("dur_02_repro_inline_and_database_step_retries_follow_the_task_policy", async () => {
-    // Smallest reproduction of BUG_RETRY: no kill. compute_fee fails twice with its declared error under a policy of
-    // three attempts and must complete on the third; flaky_entry must complete on its second attempt.
-    await harness.withScenario("dur02_repro_retry", async ({ url, workers }) => {
-      const prog = lp.program("shared_async");
+  for (const mode of MODES) {
+    test(`dur_02_repro_inline_and_database_step_retries_follow_the_task_policy [${mode}]`, async () => {
+      // Smallest reproduction of BUG_RETRY: no kill. compute_fee fails twice with its declared error under a policy of
+      // three attempts and must complete on the third; flaky_entry must complete on its second attempt.
+      await harness.withScenario(`dur02_repro_retry_${mode}`, async ({ url, workers }) => {
+        const prog = lp.program(mode);
 
-      await lp.installRows(url);
+        await lp.installRows(url);
 
-      for (const gate of [lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY]) {
-        await ledger.openGate(url, gate);
-      }
-
-      const worker = workers.start("ledger_posting:shared_async", { name: "w1" });
-
-      await harness.openApp(prog.definitions, url, async (app) => {
-        await harness.liveWorkerId(app, worker.pid);
-
-        const started = await harness.whenRangeOpen(() =>
-          app.start(prog.postLedger, { entryId: ENTRY })
-        );
-
-        assert.equal(started.kind, "STARTED", JSON.stringify(started));
-
-        if (started.kind !== "STARTED") {
-          throw new Error(JSON.stringify(started));
+        for (const gate of [lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY]) {
+          await ledger.openGate(url, gate);
         }
 
-        const end = await helpers.waitForEnd(app, started.run, { bound: harness.RECOVERY_BOUND });
+        const worker = workers.start(`ledger_posting:${mode}`, { name: "w1" });
 
-        const read = end as {
-          readonly kind: string;
-          readonly value?: { readonly fee: string; readonly flaky: string };
-        };
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
 
-        assert.equal(read.kind, "COMPLETED", JSON.stringify(end));
-        assert.ok(read.value !== undefined, JSON.stringify(end));
-        assert.equal(read.value.fee, "COMPLETED Fee", JSON.stringify(end));
-        assert.equal(read.value.flaky, "COMPLETED EntryFlaked", JSON.stringify(end));
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.postLedger, { entryId: ENTRY })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const end = await helpers.waitForEnd(app, started.run, { bound: harness.RECOVERY_BOUND });
+
+          const read = end as {
+            readonly kind: string;
+            readonly value?: { readonly fee: string; readonly flaky: string };
+          };
+
+          assert.equal(read.kind, "COMPLETED", JSON.stringify(end));
+          assert.ok(read.value !== undefined, JSON.stringify(end));
+          assert.equal(read.value.fee, "COMPLETED Fee", JSON.stringify(end));
+          assert.equal(read.value.flaky, "COMPLETED EntryFlaked", JSON.stringify(end));
+        });
       });
-    });
-  }, 300_000);
+    }, 300_000);
+
+    test(`dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in [${mode}]`, async () => {
+      await harness.withScenario(`dur02_state_${mode}`, async ({ url, workers }) => {
+        const prog = lp.program(mode);
+
+        await lp.installRows(url);
+
+        for (const gate of [lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY]) {
+          await ledger.openGate(url, gate);
+        }
+
+        const worker = workers.start(`ledger_posting:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.postLedger, { entryId: ENTRY })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const run = started.run;
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+
+          const inlineNumbers = await helpers.stepNumbersOfKind(app, run, "INLINE_TASK");
+          const dbNumbers = await helpers.stepNumbersOfKind(app, run, "DATABASE_STEP");
+
+          const inlineDefinitions = [
+            prog.computeFee,
+            prog.quoteFx,
+            prog.checkLimits,
+            prog.sign,
+            prog.stamp,
+          ];
+
+          const dbDefinitions = [prog.postEntry, prog.rejectEntry, prog.flakyEntry, prog.badEntry];
+
+          assert.equal(inlineNumbers.length, inlineDefinitions.length, JSON.stringify(inlineNumbers));
+          assert.equal(dbNumbers.length, dbDefinitions.length, JSON.stringify(dbNumbers));
+
+          for (let index = 0; index < inlineDefinitions.length; index += 1) {
+            const number = inlineNumbers[index];
+
+            assert.ok(number !== undefined, `missing inline step number at ${String(index)}`);
+            const made = await invariants.stepRunId(app, run, number, inlineDefinitions[index]);
+
+            assert.ok(made !== undefined, `inline step ${String(number)} made no run`);
+            const state = await app.state(H.TaskRunRef.ofId(made as H.TaskRunId));
+
+            assert.equal(state.kind, "FOUND", `inline step ${String(number)}: ${JSON.stringify(state)}`);
+
+            if (state.kind === "FOUND") {
+              // guarantee: D02p
+              assert.equal(
+                state.value.queue.kind,
+                "INLINE_STEP_RUN",
+                `inline step ${String(number)}: ${JSON.stringify(state.value)}`,
+              );
+              assert.equal(state.value.state.kind, "ENDED", JSON.stringify(state.value));
+            }
+          }
+
+          for (let index = 0; index < dbDefinitions.length; index += 1) {
+            const number = dbNumbers[index];
+
+            assert.ok(number !== undefined, `missing database step number at ${String(index)}`);
+            const made = await invariants.stepRunId(app, run, number, dbDefinitions[index]);
+
+            assert.ok(made !== undefined, `database step ${String(number)} made no run`);
+            const state = await app.state(H.TaskRunRef.ofId(made as H.TaskRunId));
+
+            assert.equal(state.kind, "FOUND", `database step ${String(number)}: ${JSON.stringify(state)}`);
+
+            if (state.kind === "FOUND") {
+              // guarantee: D02p
+              assert.equal(
+                state.value.queue.kind,
+                "DATABASE_STEP_RUN",
+                `database step ${String(number)}: ${JSON.stringify(state.value)}`,
+              );
+              assert.equal(state.value.state.kind, "ENDED", JSON.stringify(state.value));
+            }
+          }
+        });
+      });
+    }, 300_000);
+  }
 
   test("dur_02_repro_database_step_starts_a_workflow_in_its_transaction", async () => {
     // Smallest reproduction of BUG_TX_START: no kill. post_entry sends a task and starts reconcile in its step

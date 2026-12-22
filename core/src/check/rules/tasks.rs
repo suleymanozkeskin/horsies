@@ -15,7 +15,9 @@
 use super::found::{repeated, Found};
 use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
 use crate::check::declared::{DeclaredDefinitions, DeclaredTask, DeclaredTaskRetry};
-use crate::check::{CheckProblemCode, RetryCodeDeclaration, CHECK_INPUT_LIST_MAXIMUM};
+use crate::check::{
+    CheckProblemCode, DefinitionSite, RetryCodeDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+};
 
 /// The text of a retry code, for a message. Pure.
 fn retry_code_text(code: &RetryCodeDeclaration) -> &str {
@@ -26,7 +28,12 @@ fn retry_code_text(code: &RetryCodeDeclaration) -> &str {
 }
 
 /// `DEFINITION_LIST_ABOVE_MAXIMUM` for a list of retry codes above its bound.
-fn list_size_problem(found: &mut Found, owner: &str, codes: &[RetryCodeDeclaration]) {
+fn list_size_problem(
+    found: &mut Found,
+    owner: &str,
+    codes: &[RetryCodeDeclaration],
+    site: &DefinitionSite,
+) {
     if codes.len() > CHECK_INPUT_LIST_MAXIMUM {
         found.add(
             CheckProblemCode::DefinitionListAboveMaximum,
@@ -35,6 +42,7 @@ fn list_size_problem(found: &mut Found, owner: &str, codes: &[RetryCodeDeclarati
                 "`retry codes` has {} entries; the maximum is {CHECK_INPUT_LIST_MAXIMUM}",
                 codes.len()
             ),
+            site.location(),
         );
     }
 }
@@ -55,12 +63,13 @@ pub(crate) fn retry_code_problems(defs: &DeclaredDefinitions, found: &mut Found)
             continue;
         };
         let owner = format!("task {}", task.name);
-        list_size_problem(found, &owner, codes);
+        list_size_problem(found, &owner, codes, &defs.site);
         if codes.is_empty() {
             found.add(
                 CheckProblemCode::RetryPolicyHasNoCodes,
                 &owner,
                 "the retry policy retries and names no code; use no retry for none",
+                task.site.location(),
             );
         }
         for code in repeated(codes.iter()) {
@@ -68,20 +77,26 @@ pub(crate) fn retry_code_problems(defs: &DeclaredDefinitions, found: &mut Found)
                 CheckProblemCode::RetryCodeNamedTwice,
                 &owner,
                 &format!("`{}` is in the retry codes twice", retry_code_text(code)),
+                task.site.location(),
             );
         }
         for code in codes {
             not_declared_problem(found, &owner, task, code);
         }
-        crash_without_loss_codes_problem(found, &owner, codes);
-        maybe_outcome_problem(found, &owner, codes);
+        crash_without_loss_codes_problem(found, &owner, task, codes);
+        maybe_outcome_problem(found, &owner, task, codes);
     }
 }
 
 /// `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy that names
 /// `UNHANDLED_MAYBE_OUTCOME`. The forgotten Maybe may be the Maybe of an
 /// unkeyed call, and a retry could write twice.
-fn maybe_outcome_problem(found: &mut Found, owner: &str, codes: &[RetryCodeDeclaration]) {
+fn maybe_outcome_problem(
+    found: &mut Found,
+    owner: &str,
+    task: &DeclaredTask,
+    codes: &[RetryCodeDeclaration],
+) {
     let named = RetryCodeDeclaration::BuiltIn(BuiltInCode::UnhandledMaybeOutcome);
     if codes.contains(&named) {
         found.add(
@@ -89,6 +104,7 @@ fn maybe_outcome_problem(found: &mut Found, owner: &str, codes: &[RetryCodeDecla
             owner,
             "`UNHANDLED_MAYBE_OUTCOME` is in the retry codes; a forgotten Maybe outcome may \
              be the Maybe of an unkeyed call, and a retry could write twice",
+            task.site.location(),
         );
     }
 }
@@ -106,17 +122,23 @@ fn not_declared_problem(
                 built_in.as_str()
             )
         }
-        RetryCodeDeclaration::Declared(text) if !task.declared_error_codes.contains(text) => {
+        RetryCodeDeclaration::Declared(text) if !task.declares_error_code(text) => {
             format!("`{text}` is not an error code that the task declares")
         }
         RetryCodeDeclaration::BuiltIn(_) | RetryCodeDeclaration::Declared(_) => return,
     };
-    found.add(CheckProblemCode::RetryCodeNotDeclaredByTask, owner, &detail);
+    found.add(
+        CheckProblemCode::RetryCodeNotDeclaredByTask,
+        owner,
+        &detail,
+        task.site.location(),
+    );
 }
 
 fn crash_without_loss_codes_problem(
     found: &mut Found,
     owner: &str,
+    task: &DeclaredTask,
     codes: &[RetryCodeDeclaration],
 ) {
     let names = |wanted: BuiltInCode| codes.contains(&RetryCodeDeclaration::BuiltIn(wanted));
@@ -133,6 +155,7 @@ fn crash_without_loss_codes_problem(
                 "the policy retries a crash of the child process and does not name {}",
                 missing.join(", ")
             ),
+            task.site.location(),
         );
     }
 }

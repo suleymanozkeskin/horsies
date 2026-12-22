@@ -71,7 +71,7 @@ run_negative() {
 
 run_accepted fixture fixture.ts "the control"
 run_accepted n3 "$(printf '%s\n' n3-*.ts)" "tsc has no unused-value check; the lint rule refuses it"
-for name in n1 n2 n4 n5 n6 n7 n8; do
+for name in n1 n2 n4 n5 n6 n7; do
   run_negative "$name"
 done
 exit "$overall"

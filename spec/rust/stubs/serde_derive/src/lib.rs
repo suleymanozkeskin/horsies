@@ -57,10 +57,14 @@ fn parse_item(input: TokenStream) -> Result<ParsedItem, String> {
     index += 1;
     match tokens.get(index) {
         Some(TokenTree::Punct(punct)) if punct.as_char() == '<' => {
-            return Err("serde stub derive: generic items are not handled by this stub".to_string());
+            return Err(
+                "serde stub derive: generic items are not handled by this stub".to_string(),
+            );
         }
         Some(TokenTree::Ident(ident)) if ident.to_string() == "where" => {
-            return Err("serde stub derive: where clauses are not handled by this stub".to_string());
+            return Err(
+                "serde stub derive: where clauses are not handled by this stub".to_string(),
+            );
         }
         _ => {}
     }
@@ -69,14 +73,20 @@ fn parse_item(input: TokenStream) -> Result<ParsedItem, String> {
         ("struct", Some(TokenTree::Group(group))) if group.delimiter() == Delimiter::Brace => {
             named_field_types(group.stream())?
         }
-        ("struct", Some(TokenTree::Group(group))) if group.delimiter() == Delimiter::Parenthesis => {
+        ("struct", Some(TokenTree::Group(group)))
+            if group.delimiter() == Delimiter::Parenthesis =>
+        {
             tuple_field_types(group.stream())
         }
         ("struct", _) => Vec::new(),
         ("enum", Some(TokenTree::Group(group))) if group.delimiter() == Delimiter::Brace => {
             variant_field_types(group.stream())?
         }
-        _ => return Err(format!("serde stub derive: `{keyword}` is not handled by this stub")),
+        _ => {
+            return Err(format!(
+                "serde stub derive: `{keyword}` is not handled by this stub"
+            ));
+        }
     };
     Ok(ParsedItem { name, field_types })
 }
@@ -139,7 +149,9 @@ fn named_field_types(stream: TokenStream) -> Result<Vec<TokenStream>, String> {
     for segment in split_top_level_commas(stream) {
         let start = skip_attributes_and_visibility(&segment, 0);
         match (segment.get(start), segment.get(start + 1)) {
-            (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon))) if colon.as_char() == ':' => {
+            (Some(TokenTree::Ident(_)), Some(TokenTree::Punct(colon)))
+                if colon.as_char() == ':' =>
+            {
                 types.push(segment[start + 2..].iter().cloned().collect());
             }
             _ => return Err("serde stub derive: expected `name: Type` in a field list".to_string()),
@@ -197,7 +209,9 @@ fn render(item: &ParsedItem, derived: Derived) -> TokenStream {
         checks.extend(field_type.clone());
         checks.extend(parse_text(">();"));
     }
-    let mut block = parse_text(&format!("fn assert_field_type<T: {bound}>() {{}} fn check_field_types()"));
+    let mut block = parse_text(&format!(
+        "fn assert_field_type<T: {bound}>() {{}} fn check_field_types()"
+    ));
     block.extend([TokenTree::Group(Group::new(Delimiter::Brace, checks))]);
     let mut output = parse_text(&impl_text);
     output.extend(parse_text("#[allow(dead_code)] const _: () ="));

@@ -40,7 +40,7 @@ use horsies_core::process_runtime::{
 use pyo3::prelude::*;
 use tokio::sync::watch;
 
-use crate::logging::{self, DrainOutcome, LogBridge, RecordLevel};
+use crate::logging::{self, DrainOutcome, LogBridge, LogStartFailure, RecordLevel};
 
 /// Worker threads of the runtime of a producer process. In the bridge
 /// measurement, two workers gave the same single-call latency as eight, and an
@@ -132,7 +132,8 @@ pub struct Core {
     runtime: &'static ProcessRuntime,
     first_panic: OnceLock<PanicReport>,
     stop_signal: watch::Sender<bool>,
-    log: LogBridge,
+    /// The log bridge of the process ([`logging::started_log`]).
+    log: &'static LogBridge,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -155,8 +156,8 @@ impl Core {
     }
 
     /// The log bridge of this process.
-    pub fn log(&self) -> &LogBridge {
-        &self.log
+    pub fn log(&self) -> &'static LogBridge {
+        self.log
     }
 
     /// Stop the core in this process: keep the first report, wake every call
@@ -369,13 +370,10 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
     // Fix the panic rule: a rule set after this point could miss a panic of a
     // task that this start runs.
     let _rule_in_force = PANIC_RULE.get_or_init(|| PanicRule::StopCore);
-    let (log, records) = LogBridge::new();
-    let runtime = start_runtime(log.dispatch().clone())?;
-    logging::start_forwarder(records, &log.sink()).map_err(|error| {
-        CallRefusal::StartFailed(StartFailure::LogForwarderStartFailed {
-            cause: error.to_string(),
-        })
+    let log = logging::started_log().map_err(|LogStartFailure { cause }| {
+        CallRefusal::StartFailed(StartFailure::LogForwarderStartFailed { cause })
     })?;
+    let runtime = start_runtime(log.dispatch().clone())?;
     let (stop_signal, _first_receiver) = watch::channel(false);
     let core = Core {
         pid: std::process::id(),
@@ -389,8 +387,8 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
 }
 
 /// Shape the core's runtime of the process for a Python process and start
-/// it. A runtime that runs already (an earlier start that failed after it,
-/// at the log forwarder) is used as it is: it has this shape.
+/// it. A runtime that runs already is used as it is: the child host of a
+/// worker child starts it with the shape of its child kind.
 ///
 /// Errors: `ForkedAfterStart` when the runtime runs in another process (a
 /// task child starts it through the child host, and this process is a fork

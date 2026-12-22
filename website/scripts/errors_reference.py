@@ -37,6 +37,14 @@ from horsies import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
 
+# The reasons whose code comes from an end catalog, not from a call catalog.
+CODE_SOURCE: Final[dict[str, str]] = {
+    'SystemFailure': 'a `BuiltInCode` or a `WorkflowFailureCause`',
+    'Cancelled': 'a `CancelCause`',
+    'DeadlinePassed': 'a `DeadlineCause`',
+    'FailedOutcomeReturned': '`FAILED_OUTCOME_RETURNED` (fixed)',
+}
+
 # A meaning in reasons.toml can end with a design note after a marker word; the page shows the meaning only.
 DESIGN_NOTE: Final[re.Pattern[str]] = re.compile(r'\s+v\d+ decision:.*', re.DOTALL)
 
@@ -68,9 +76,9 @@ BUILT_IN = {
     "CHILD_DEPTH_LIMIT_REACHED": "A child workflow was not started: its nesting depth would pass 32.",
     "SIGNAL_WAIT_TIMED_OUT": "The `until` of a signal wait node of a graph passed before the signal came.",
     "UNHANDLED_FAILED_OUTCOME": "The body returned while a failed outcome of one of its calls was never looked at.",
-    "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `detail` names the call.",
+    "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `cause` holds the returned outcome.",
     "UNHANDLED_MAYBE_OUTCOME": "The body returned while a `Maybe...` outcome of one of its calls was never looked at.",
-    "TASK_EXCEPTION": "A task body raised an exception declared by its error type.",
+    "TASK_EXCEPTION": "The worker caught an exception outside the task wrapper, or a validator raised on a default.",
     "WORKER_CRASHED": "The worker process that ran the attempt crashed.",
     "DATABASE_ERROR": "A database statement of a task or step failed.",
     "WORKER_RESOLUTION_ERROR": "The worker could not resolve a definition for the run.",
@@ -92,9 +100,9 @@ BUILT_IN = {
     "NODE_NOT_FOUND": "The graph node was not found.",
     "RESULT_NOT_AVAILABLE": "The result of the run is not available.",
     "RESULT_NOT_READY": "The result of the run is not ready.",
-    "ASYNC_CONTEXT": "An async context call was made where no async context exists.",
+    "ASYNC_CONTEXT": "A sync get was called on a thread that runs an event loop, so this call site cannot wait for the value.",
     "INVALID_INPUT": "The input of a call or body was invalid.",
-    "WAIT_INSIDE_TASK": "A task body used a workflow wait.",
+    "WAIT_INSIDE_TASK": "A result wait was called in a process that runs task bodies, so it returns at once and waits for nothing.",
     "UNKNOWN_CUSTOM_CODE": "A custom error code is not declared by the error type.",
     "TASK_CANCELLED": "The task run was cancelled.",
     "TASK_EXPIRED": "The task run expired.",
@@ -143,7 +151,6 @@ QUARANTINE = {
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read names a run whose definition the worker does not have.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
     "RECORD_UNREADABLE": "The stored record of the run cannot be read.",
-    "GRAPH_BUILDER_NOT_ON_WORKER": "The worker does not have the builder of the graph.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
@@ -172,7 +179,7 @@ def table(meanings: dict[str, str], enum: type) -> str:
 def reason_table(reasons: dict[str, dict[str, object]]) -> str:
     rows = ["| Reason | Code | `retry` | Meaning |", "|--------|------|---------|---------|"]
     for name, body in reasons.items():
-        code = body.get("code", "from a call catalog")
+        code = body.get("code", CODE_SOURCE.get(name, "from a call catalog"))
         retry = body["retry"]
         if retry == "BY_CALL":
             retry = "`SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without"
@@ -207,11 +214,11 @@ tags: [errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code never equals a code of this page: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code may not equal a built-in code or `WORKFLOW_STOPPED`: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
-A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The three that carry no value are `SystemFailure(code=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
+A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLINE_PASSED`. The four that carry no value are `SystemFailure(code=...)`, `FailedOutcomeReturned(cause=...)`, `Cancelled(code=...)` and `DeadlinePassed(code=...)`. `NotCompleted(reason)` holds one of them. A graph adds `EndJoinNotMet` and `NodeSkipped`. A child workflow step adds `ChildStepReleased`.
 
 ### Failure Codes (`BuiltInCode`)
 
@@ -252,10 +259,34 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 | `AFTER_DEPLOYMENT_CHANGE` | The same call can work after a deployment change (registration, grant, schema, setting, build). |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | Nothing was written. The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe. |
-| `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a batch send, a start, a batch start, a signal or a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe`. A command, a schedule write and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied (see [The Same Call Again](#the-same-call-again)). A `signal_or_start` with no dedup key cannot be repaired. |
+| `SAME_CALL_AGAIN` | The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
+
+### The Same Call Again
+
+A command, a schedule write and a schedule fire have no key. When the reply of such a call is lost, the call gives a `Maybe` outcome with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each of these calls sets a state, so the same call again is safe. Its answer shows whether the first call was applied:
+
+| Call | The same call again, after an applied first call | After a first call that wrote nothing |
+|---|---|---|
+| cancel of a task run | `NotApplied(RunAlreadyEnded)` with end `CANCELLED` after the end; `AlreadyInTargetState` while the stop of a running task run is under way | `Applied` |
+| cancel of a workflow run | `AlreadyInTargetState` while the run is ending; `NotApplied(RunAlreadyEnded)` with end `CANCELLED` after its end | `Applied` |
+| pause, resume of a workflow run | `AlreadyInTargetState`. A resume moves a `QUARANTINED_WHILE_PAUSED` run to `QUARANTINED`, so the second resume answers `NotApplied(CommandNotAllowedInState)` | `Applied` |
+| unblock | `NotApplied(NotQuarantined)`; `NotApplied(QuarantineNotCurrent)` with the id of the new quarantine when the run was quarantined again. The call never lifts a later quarantine | `Applied` |
+| fail | `NotApplied(CommandNotAllowedInState)` with state `ENDING` while the run is ending; `NotApplied(RunAlreadyEnded)` with end `FAILED` after its end | `Applied` |
+| request_end | `EarlierEndRequestKept` with the window of the first request while the run is `ACTIVE`; after the run left `ACTIVE`, the refusal of its state | `EndRequestRecorded` |
+| move_to_version | `VersionMoveRecorded` with the same version | `VersionMoveRecorded` |
+| pause, resume of a queue | `AlreadyInTargetState` | `Applied` |
+| set_max_open | `MaxOpenChanged` with the same `max_open` | `MaxOpenChanged` |
+| drain_worker | `AlreadyInTargetState`; `NotApplied(WorkerAlreadyDeclaredDead)` once the worker is declared dead | `Applied` |
+| schedule create | `ScheduleNameTaken`. A create of the same name by another caller answers the same: read the schedule with `schedules.state` | `Created` |
+| schedule change | `Applied` (the call writes the same values again) | `Applied` |
+| schedule remove | `NotApplied(ScheduleWasRemoved)` | `Applied` |
+| pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
+| schedule fire | `AlreadyFired` with the run of the first fire; `NotFired(FireTimeTakenByAnotherRun)` with that run when the input or the target of the schedule changed since | `Fired` |
+
+A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not take `MaybeSignaledOrStarted`, and after an applied first call the same call again signals the open run of the key once more: the run holds the signal twice. Give a dedup key. Then the `Maybe` outcome has `retry` `SAME_CALL_AGAIN`, and after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
 
 ### The Coded Reasons
 
@@ -271,6 +302,16 @@ Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `re
 `AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):
 
 {code_list(_app.CheckProblemCode)}.
+
+### Codes of the Rust Client Only
+
+The Rust client gives three more codes of a configuration problem:
+
+| Code | Meaning |
+|------|---------|
+| `SCHEDULE_OPTION_NOT_FOR_TARGET` | A schedule names an option that its target does not take: an option of the target call, or `priority` or `deadline_after` on a workflow target. |
+| `PANIC_STRATEGY_IS_ABORT` | The program is built with a panic strategy that does not unwind (`panic = "abort"`). A test build always unwinds, so a check in a `#[test]` does not report it. |
+| `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` | The definitions hold a blocking durable function, and the program is built with a panic strategy that does not unwind (`panic = "abort"`). |
 """
 
 

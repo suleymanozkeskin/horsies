@@ -11,6 +11,7 @@ mod strict_read;
 pub mod user_value;
 pub(crate) use any_format_text::optional_json_text_of_any_format;
 pub use json_text::{JsonText, JsonTextRefused};
+pub(crate) use object_members::array_items;
 pub use object_members::object_members;
 pub use strict::{
     to_json_bytes_strict, to_json_value_strict, to_json_writer_strict, to_json_writer_user_value,

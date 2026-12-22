@@ -8,11 +8,12 @@ import itertools
 import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, TypeIs, cast
 
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._class_markers import signal_name_of
+from horsies._sites import SourceSite, caller_site
 from horsies.core.deadline_scope import deadline_first_attempt_only
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
 from horsies._outcomes import Err
@@ -176,6 +177,21 @@ def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
     return None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class NodeTarget:
+    """What one node of a graph blueprint targets, for the host checks that read the blueprint."""
+
+    node_id: str
+    kind: Literal['TASK', 'WORKFLOW']
+    target_name: str
+    target_version: int | None
+    has_waits: bool
+    has_bindings: bool
+    static_json: str | None
+    input_value: object
+    input_type: object
+
+
 class GraphBuildState:
     """Mutable state behind one `GraphBuilder` invocation."""
 
@@ -186,6 +202,7 @@ class GraphBuildState:
         'nodes',
         'step_by_node_id',
         'node_targets',
+        'node_sites',
         'final_end',
     )
     builder_id: int
@@ -193,7 +210,8 @@ class GraphBuildState:
     root_origin: Origin
     nodes: list[BridgeDict]
     step_by_node_id: dict[str, int]
-    node_targets: list[tuple[str, str, int | None, bool, bool, object]]
+    node_targets: list[NodeTarget]
+    node_sites: dict[int, SourceSite | None]
     final_end: BridgeDict | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
@@ -203,6 +221,7 @@ class GraphBuildState:
         self.nodes = []
         self.step_by_node_id = {}
         self.node_targets = []
+        self.node_sites = {}
         self.final_end = None
 
     def _next_step_seq(self) -> int:
@@ -334,6 +353,7 @@ class GraphBuildState:
             input_val, task._run_limit
         )
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -357,7 +377,19 @@ class GraphBuildState:
                 },
             }
         )
-        self.node_targets.append(('TASK', task.name, None, join_tree is not None, bool(bindings), input_val))
+        self.node_targets.append(
+            NodeTarget(
+                node_id=node_id,
+                kind='TASK',
+                target_name=task.name,
+                target_version=None,
+                has_waits=join_tree is not None,
+                has_bindings=bool(bindings),
+                static_json=static_json,
+                input_value=input_val,
+                input_type=task._input_type,
+            )
+        )
         return seq
 
     def add_child(
@@ -376,6 +408,7 @@ class GraphBuildState:
             input_val, workflow._run_limit
         )
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -401,7 +434,17 @@ class GraphBuildState:
             }
         )
         self.node_targets.append(
-            ('WORKFLOW', workflow.name, workflow.version, join_tree is not None, bool(bindings), input_val)
+            NodeTarget(
+                node_id=node_id,
+                kind='WORKFLOW',
+                target_name=workflow.name,
+                target_version=workflow.version,
+                has_waits=join_tree is not None,
+                has_bindings=bool(bindings),
+                static_json=static_json,
+                input_value=input_val,
+                input_type=workflow._input_type,
+            )
         )
         return seq
 
@@ -419,6 +462,7 @@ class GraphBuildState:
             raise HorsiesDefect('GraphBuilder', f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -447,6 +491,7 @@ class GraphBuildState:
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(
@@ -462,6 +507,7 @@ class GraphBuildState:
     def add_join(self, node_id: str, join: Join) -> int:
         join_tree = self._compile_join_tree(join)
         seq = self._next_step_seq()
+        self.node_sites[seq] = caller_site()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
         self.nodes.append(

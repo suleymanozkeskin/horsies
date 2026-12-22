@@ -1,0 +1,221 @@
+//! Scenario OBS-01 JSON logs: JSON log lines of a live worker name the task run and the worker in the API text form.
+
+use horsies::{CommandOutcome, RunId, StartOutcome, StepFacts, StepKind, StepRun, TaskRunId};
+use horsies_core::text_forms::TaskRunIdText;
+use horsies_e2e::harness::{
+    Scenario, WORKER_STOP_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
+    when_range_open,
+};
+use horsies_e2e::helpers::wait_for_end;
+use horsies_e2e::invariants;
+use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::programs::observed_logs::{self as program, LogIn, LogOut};
+use horsies_e2e::selection::{Build, Mode, Program, Selection};
+
+const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+const LABEL: &str = "e13p";
+const CLEAN_EXIT: i32 = 0;
+
+fn json_lines(text: &str) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    text.lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .unwrap_or_else(|cause| panic!("log line {line:?}: {cause}"))
+                .as_object()
+                .unwrap_or_else(|| panic!("the JSON log line is not an object: {line:?}"))
+                .clone()
+        })
+        .collect()
+}
+
+fn lines_with<'a>(
+    lines: &'a [serde_json::Map<String, serde_json::Value>],
+    field: &str,
+    value: &str,
+) -> Vec<&'a serde_json::Map<String, serde_json::Value>> {
+    lines
+        .iter()
+        .filter(|line| line.get(field).and_then(|item| item.as_str()) == Some(value))
+        .collect()
+}
+
+fn message_of(line: &serde_json::Map<String, serde_json::Value>) -> String {
+    line.get("message")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_form() {
+    let mut scenario = Scenario::start(WORKER, "obs01_logs")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection {
+        program: Program::ObservedLogs,
+        mode: Mode::SharedAsync,
+        build: Build::Standard,
+    };
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let log_path = scenario.workers.get(worker).log_path().to_path_buf();
+    let app = producer(program::definitions(), &url).expect("the app");
+    let worker_id = live_worker_id(&app, worker_pid).await;
+    let started = when_range_open(async || {
+        app.start(program::duty_call(LogIn {
+            label: LABEL.to_owned(),
+        }))
+        .await
+    })
+    .await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start duty: {other:?}"),
+    };
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    // guarantee: E13p
+    assert_eq!(
+        end,
+        Ok(LogOut {
+            label: LABEL.to_owned(),
+            timed_out: true
+        }),
+        "duty end"
+    );
+
+    let steps = invariants::steps(&app, &run).await;
+    let task_steps: Vec<_> = steps
+        .iter()
+        .filter(|step| step.kind() == StepKind::Task)
+        .collect();
+    assert_eq!(task_steps.len(), 1, "{steps:?}");
+    let task_id: TaskRunId = match task_steps[0] {
+        StepFacts::Ended(ended) => match &ended.run {
+            StepRun::StepHasRun(made) => match &made.run {
+                RunId::Task(id) => id.clone(),
+                RunId::Workflow(id) => panic!("the task step made the workflow run {id}"),
+            },
+            StepRun::StepHasNoRun => panic!("the task step made no run"),
+        },
+        other => panic!("task step facts: {other:?}"),
+    };
+    let task_text = task_id.to_string();
+    let worker_text = worker_id.to_string();
+    let raw_task = TaskRunIdText::parse(&task_text)
+        .unwrap_or_else(|cause| panic!("task run text {task_text:?}: {cause}"))
+        .0;
+
+    let drained = app.ops().drain_worker(&worker_id, "log fields").await;
+    assert!(
+        matches!(&drained, CommandOutcome::Applied { .. }),
+        "{drained:?}"
+    );
+    let stopped = try_wait_until(
+        async || {
+            let alive = scenario
+                .workers
+                .get(worker)
+                .alive()
+                .expect("poll the worker");
+            (!alive).then_some(())
+        },
+        WORKER_STOP_BOUND,
+    )
+    .await;
+    assert!(
+        stopped.is_some(),
+        "the drained worker did not stop: {}",
+        scenario.workers.get(worker).log_tail()
+    );
+    let exit = scenario
+        .workers
+        .get(worker)
+        .terminate()
+        .expect("the worker exits");
+    assert!(
+        matches!(exit, WorkerExit::Code(CLEAN_EXIT)),
+        "{exit:?}: {}",
+        scenario.workers.get(worker).log_tail()
+    );
+
+    let text = std::fs::read_to_string(&log_path)
+        .unwrap_or_else(|cause| panic!("read the log {}: {cause}", log_path.display()));
+    let lines = json_lines(&text);
+    let task_lines = lines_with(&lines, "task_run_id", &task_text);
+    let worker_lines = lines_with(&lines, "worker_id", &worker_text);
+    // guarantee: E13p
+    assert!(
+        task_text.starts_with("tr_") && task_text != raw_task.to_string(),
+        "{task_text}"
+    );
+    // guarantee: E13p
+    assert!(worker_text.starts_with("wk_"), "{worker_text}");
+    // guarantee: E13p
+    assert!(
+        !task_lines.is_empty(),
+        "{:?}",
+        lines
+            .iter()
+            .filter_map(|line| line.get("task_run_id").map(|value| value.to_string()))
+            .collect::<Vec<_>>()
+    );
+    let timeout_lines: Vec<_> = task_lines
+        .iter()
+        .copied()
+        .filter(|line| message_of(line).to_lowercase().contains("timeout"))
+        .collect();
+    assert!(!timeout_lines.is_empty(), "{task_lines:?}");
+    // guarantee: E13p
+    assert!(
+        timeout_lines[0]
+            .get("task_run_id")
+            .and_then(|item| item.as_str())
+            == Some(task_text.as_str())
+            && timeout_lines[0]
+                .get("attempt")
+                .and_then(|item| item.as_i64())
+                == Some(1),
+        "{:?}",
+        timeout_lines[0]
+    );
+    // guarantee: E13p
+    assert!(
+        !worker_lines.is_empty(),
+        "{:?}",
+        lines
+            .iter()
+            .filter_map(|line| line.get("worker_id").map(|value| value.to_string()))
+            .collect::<Vec<_>>()
+    );
+    let drain_lines: Vec<_> = worker_lines
+        .iter()
+        .copied()
+        .filter(|line| message_of(line).to_lowercase().contains("drain"))
+        .collect();
+    assert!(!drain_lines.is_empty(), "{worker_lines:?}");
+    // guarantee: E13p
+    assert!(
+        drain_lines[0]
+            .get("worker_id")
+            .and_then(|item| item.as_str())
+            == Some(worker_text.as_str()),
+        "{:?}",
+        drain_lines[0]
+    );
+    assert_eq!(
+        scenario
+            .workers
+            .get(worker)
+            .leaked_children()
+            .expect("check leaked children"),
+        Vec::<u32>::new(),
+        "w1 left child processes"
+    );
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

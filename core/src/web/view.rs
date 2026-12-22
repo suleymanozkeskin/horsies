@@ -11,6 +11,8 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
@@ -19,6 +21,7 @@ use crate::broker::published_values::{PublishedValueData, TaskPublishedValue};
 use crate::broker::registries::{RunLimitWhenFull, WorkflowForm};
 use crate::broker::run_limits::RunLimitFacts;
 use crate::broker::schedules::{ScheduleFiringState, ScheduleOwner, ScheduleRecord};
+use crate::broker::workflow_history::WakeUpRow;
 use crate::broker::workflow_reads::{
     LiveWakeUpFacts, WorkflowListEntry, WorkflowListPage, WorkflowRunDetail,
     WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepRecord, WorkflowStepState,
@@ -28,6 +31,8 @@ use crate::catalog::{
     PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode, WakeUpQueueState, WorkflowCommand,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, PAGE_MAXIMUM};
+use crate::core::history::reads::detail::RunKeyText;
 use crate::core::history::reads::{
     DecodedValue, LiveAttemptFacts, TaskAttemptEntryStatus, TaskListEntry, TaskListPage,
     TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState,
@@ -38,7 +43,9 @@ use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
-use super::time_text::{optional_utc, utc};
+use super::time_text::{
+    optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
+};
 
 /// A stored value as a view shows it: its size, or its erasure. The value
 /// itself is never in a view.
@@ -116,6 +123,7 @@ fn firing_text(state: ScheduleFiringState) -> &'static str {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskEntryView {
+    #[serde(serialize_with = "task_run")]
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
@@ -132,6 +140,7 @@ pub(crate) struct TaskEntryView {
     pub end_outcome: Option<RunEndKind>,
     #[serde(serialize_with = "optional_utc")]
     pub ended_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
 }
 
@@ -266,6 +275,7 @@ pub(crate) enum LifecycleView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskRunView {
+    #[serde(serialize_with = "task_run")]
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
@@ -274,10 +284,14 @@ pub(crate) struct TaskRunView {
     pub priority: i16,
     pub max_attempts: i16,
     pub origin: TaskRunOrigin,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub workflow_run_id: Option<Uuid>,
     pub step_seq: Option<i32>,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub sent_by_workflow_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_root_task_run_id: Option<Uuid>,
     pub trace_id: Option<Uuid>,
     #[serde(serialize_with = "utc")]
@@ -413,6 +427,7 @@ pub(crate) struct TaskDetailView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowEntryView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub workflow_name: String,
@@ -524,10 +539,94 @@ impl From<&WorkflowRunFailureRead> for FailureView {
     }
 }
 
+/// The warn line of a durable function segment that has reached its fill
+/// threshold: the active segment, its recorded steps, and its declared limit.
+#[derive(Debug, Serialize)]
+pub(crate) struct SegmentFillWarningView {
+    pub segment: i32,
+    pub steps_used: i32,
+    pub step_limit: i32,
+}
+
+/// Engine tuning: the fill level of a durable function segment at which the
+/// run view warns. Raising it warns later; lowering it warns earlier. It
+/// changes no engine decision and no record.
+const SEGMENT_FILL_WARNING_NUMERATOR: u32 = 4;
+const SEGMENT_FILL_WARNING_DENOMINATOR: u32 = 5;
+
+/// The fill warning of `detail`'s active segment, when its recorded steps
+/// reach the threshold of the declared limit of its version.
+pub(crate) fn segment_fill_warning(
+    detail: &WorkflowRunDetail,
+    steps: &[WorkflowStepRecord],
+    limits: &BTreeMap<(String, i16), u32>,
+) -> Option<SegmentFillWarningView> {
+    let segment = detail.run.segment?;
+    let first_seq = detail.run.segment_first_seq?;
+    let steps_used = steps
+        .iter()
+        .filter(|step| step.step_seq > first_seq)
+        .map(|step| step.step_seq.saturating_sub(first_seq))
+        .max()
+        .unwrap_or(0);
+    let limit = limits
+        .get(&(detail.run.workflow_name.clone(), detail.run.version))
+        .copied()
+        .unwrap_or(DEFAULT_MAX_STEPS_PER_SEGMENT);
+    let used_scaled =
+        u64::from(steps_used.unsigned_abs()) * u64::from(SEGMENT_FILL_WARNING_DENOMINATOR);
+    let limit_scaled = u64::from(limit) * u64::from(SEGMENT_FILL_WARNING_NUMERATOR);
+    if used_scaled < limit_scaled {
+        return None;
+    }
+    Some(SegmentFillWarningView {
+        segment,
+        steps_used,
+        step_limit: i32::try_from(limit).unwrap_or(i32::MAX),
+    })
+}
+
+/// One wake-up that ended of a workflow run.
+#[derive(Debug, Serialize)]
+pub(crate) struct WakeUpTurnView {
+    pub generation: i64,
+    #[serde(serialize_with = "utc")]
+    pub began_at: DateTime<Utc>,
+    #[serde(serialize_with = "utc")]
+    pub ended_at: DateTime<Utc>,
+    pub worker_id: i32,
+    pub steps_recorded: i32,
+    pub ended_how: &'static str,
+    pub exit_kind: Option<&'static str>,
+    pub exit_value: Option<i32>,
+}
+
+impl From<&WakeUpRow> for WakeUpTurnView {
+    fn from(row: &WakeUpRow) -> Self {
+        Self {
+            generation: row.generation,
+            began_at: row.began_at,
+            ended_at: row.ended_at,
+            worker_id: row.worker_id,
+            steps_recorded: row.steps_recorded,
+            ended_how: row.ended_how.as_str(),
+            exit_kind: row.exit_kind.map(|kind| kind.as_str()),
+            exit_value: row.exit_value,
+        }
+    }
+}
+
+/// The page size of the wake-up turns of a detail view: the same bound as a
+/// list page, so a view holds at most one page of turns and says when it cut.
+pub(crate) const WAKE_UP_TURNS_MAXIMUM: usize = PAGE_MAXIMUM;
+
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowRunView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
+    #[serde(serialize_with = "workflow_run")]
     pub root_workflow_run_id: Uuid,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub parent_workflow_run_id: Option<Uuid>,
     pub parent_step_seq: Option<i32>,
     pub retention_class_id: i16,
@@ -535,6 +634,8 @@ pub(crate) struct WorkflowRunView {
     pub version: i16,
     pub form: &'static str,
     pub origin: WorkflowOrigin,
+    pub idempotency_key: Option<String>,
+    pub idempotency_key_erased: bool,
     pub depth: i16,
     pub state: WorkflowRunState,
     pub state_code: WorkflowRunStateCode,
@@ -547,8 +648,12 @@ pub(crate) struct WorkflowRunView {
     pub failed_steps: i32,
     pub pause_reason: Option<PauseReason>,
     pub quarantine_reason: Option<QuarantineReason>,
+    pub quarantine_detail: Option<String>,
     #[serde(serialize_with = "optional_utc")]
     pub quarantined_at: Option<DateTime<Utc>>,
+    pub wait_summary: Option<String>,
+    pub limit_place_warning: Option<String>,
+    pub segment_fill_warning: Option<SegmentFillWarningView>,
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,
     pub pending_version_id: Option<i32>,
@@ -573,6 +678,16 @@ pub(crate) struct WorkflowRunView {
 impl From<&WorkflowRunDetail> for WorkflowRunView {
     fn from(detail: &WorkflowRunDetail) -> Self {
         let run = &detail.run;
+        let (idempotency_key, idempotency_key_erased) = match &run.idempotency_key {
+            None => (None, false),
+            Some(RunKeyText::Decoded(text)) => (Some(text.clone()), false),
+            Some(RunKeyText::Erased(_)) => (None, true),
+        };
+        let limit_place_warning =
+            match run.state.is_quarantined() && run.limit_place == LimitPlace::HoldsPlace {
+                true => Some("limit place held by a quarantined run".to_owned()),
+                false => None,
+            };
         Self {
             workflow_run_id: run.workflow_run_id,
             root_workflow_run_id: run.root_workflow_run_id,
@@ -583,6 +698,8 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             version: run.version,
             form: form_text(run.form),
             origin: run.origin,
+            idempotency_key,
+            idempotency_key_erased,
             depth: run.depth,
             state: run.state,
             state_code: run.state_code,
@@ -595,7 +712,14 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
             failed_steps: run.failed_steps,
             pause_reason: run.pause_reason,
             quarantine_reason: run.quarantine_reason,
+            quarantine_detail: run
+                .quarantine
+                .as_ref()
+                .map(|quarantine| render_quarantine_detail(&quarantine.detail)),
             quarantined_at: run.quarantined_at,
+            wait_summary: None,
+            limit_place_warning,
+            segment_fill_warning: None,
             intended_end: run.intended_end,
             ending_task_policy: run.ending_task_policy,
             pending_version_id: run.pending_version_id,
@@ -626,7 +750,9 @@ pub(crate) struct StepView {
     pub node_id: Option<String>,
     pub kind: String,
     pub state: String,
+    #[serde(serialize_with = "optional_task_run")]
     pub task_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub child_workflow_run_id: Option<Uuid>,
     #[serde(serialize_with = "optional_utc")]
     pub due_at: Option<DateTime<Utc>>,
@@ -634,6 +760,8 @@ pub(crate) struct StepView {
     pub started_at: Option<DateTime<Utc>>,
     #[serde(serialize_with = "optional_utc")]
     pub ended_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "utc")]
+    pub recorded_at: DateTime<Utc>,
     pub remaining_dependencies: Option<i16>,
 }
 
@@ -649,6 +777,7 @@ impl From<&WorkflowStepRecord> for StepView {
             due_at: step.due_at,
             started_at: step.started_at,
             ended_at: step.ended_at,
+            recorded_at: step.recorded_at,
             remaining_dependencies: step.remaining_dependencies,
         }
     }
@@ -725,12 +854,15 @@ pub(crate) struct WorkflowDetailView {
     pub run: WorkflowRunView,
     pub steps: Vec<StepView>,
     pub graph: Option<Vec<GraphNodeView>>,
+    pub wake_ups: Vec<WakeUpTurnView>,
+    pub wake_ups_truncated: bool,
 }
 
 // ---- quarantines ----
 
 #[derive(Debug, Serialize)]
 pub(crate) struct QuarantineEntryView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub workflow_name: String,

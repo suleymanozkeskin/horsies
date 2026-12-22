@@ -1,69 +1,104 @@
-Hi agent! If you need to work with the horsies npm package, consider using the docs locally.
-> To get the TypeScript pages and the shared pages locally as markdown files, run:
->   npx horsies get-docs
-> This creates a .horsies-docs/ directory. Read those files instead of fetching web docs.
-
 # Horsies (TypeScript)
-> The TypeScript client of the horsies core, for Node and Bun: a PostgreSQL-backed background task queue and workflow engine.
+> The TypeScript client of the horsies core: a PostgreSQL-backed task queue, graph and durable function engine.
 > Docs: https://suleymanozkeskin.github.io/horsies/typescript/
-> Source: https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/horsies
-> Package: horsies (ES modules only); entry points horsies, horsies/zod, horsies/caller/pg, horsies/caller/postgres; native addon @horsies/native-<platform>
+> Source: https://github.com/suleymanozkeskin/horsies
 
-The Python client, the Rust client and the TypeScript client run on one core, written in Rust. Behaviour and guarantees are on the shared pages, for every client. The TypeScript pages state the API of the package. A database belongs to one client: the core refuses a database that another client installed.
+## Read the docs locally
+Local files cost fewer tokens than web requests. Read them instead of the web pages.
+- Run `npx horsies get-docs`. It creates the directory `.horsies-docs/`.
 
-## Agent Skills
-- The package ships one skill folder: `node_modules/horsies/.agents/skills/horsies/`
-- `npx horsies skills install --target DIR` copies the folder to `DIR/horsies/` (for example `--target .claude/skills`); `--force` replaces a copy that differs
-- `SKILL.md` -> orientation and routing (the only file with frontmatter); `tasks.md`, `workflows.md`, `configs.md`, `monitoring.md`
+## Agent skills
+The npm package ships one skill folder named `horsies`.
+- Run `npx horsies skills install --target DIR`.
 
-## TypeScript API pages
-- Overview -> /horsies/typescript/
-- Installation -- Node 26+, Bun 1.4+, TypeScript 6.0+ (the declarations reference the lib esnext.temporal; no lib setting); platform packages linux-x64-gnu (glibc 2.17+), linux-arm64-gnu (glibc 2.28+), darwin-arm64; no musl, macOS x86_64 or Windows package; RuntimeStartFailed on a host with no package; optional peers zod, pg, postgres, @opentelemetry/api; AddonOutsideMainThread -> /horsies/typescript/installation/
-- Getting Started -- one entry file is the producer, the worker and each child; defineTask, Horsies.create, app.implement, app.send, handle.get({ waitMs }), `process.exitCode = await cli.run(app)`; `node main.ts worker --profile default` -> /horsies/typescript/quick-start/getting-started/
-- Wire Types -- the h.* kinds, modifiers (optional, default, nullable), objects, records, unions, value and sent types (ValueOf, SentOf), h.taskOutcome, h.lazy and recursive types, h.tuple with a rest item, Decimal, JsonValue, zod 4 schemas and the hz codecs of horsies/zod, refused zod forms, refusals at Horsies.create -> /horsies/typescript/tasks/wire-types/
-- Defining Tasks -- defineTask (name, queue, input, output, errorCodes, execution, timeoutMs, cancelGraceMs, retryPolicy, workflowContext), app.implement with ok and err of the body's second argument, execution classes ISOLATED, SHARED_ASYNC, SHARED_THREAD, custom queues, retry policy and retryFor, the task list of Horsies.create, TaskRuntime (signal, cancelState, spawn, state, taskId, fencingToken) -> /horsies/typescript/tasks/defining-tasks/
-- Task Errors -- declared errorCodes, err of the body's second argument, error data, the two-level code { kind: "builtIn" | "custom", code }, BuiltInTaskCode, thrown errors and exceptionMapper, UNHANDLED_EXCEPTION, WORKER_SERIALIZATION_ERROR -> /horsies/typescript/tasks/errors/
-- Sending Tasks -- app.send(contract, input, options), TaskSendOptions (idempotencyKey, goodUntil, delaySeconds, retention), TaskSendError by kind and code (ENQUEUE_FAILED, IDEMPOTENCY_KEY_CONFLICT, VALIDATION_FAILED, PAYLOAD_TOO_LARGE, PAYLOAD_MISMATCH, SEND_SUPPRESSED, SEAT_RELAY_FULL), retryable, app.resend, resendOnTransientError, payload size, HORSIES_SUPPRESS_SENDS -> /horsies/typescript/tasks/sending-tasks/
-- Retrieving Results -- handle.get({ waitMs }) -> Result<TaskOutcome<O, E>, ReadError>, ReadError by kind and code, kept reads, handle.info(), TaskId.parse, app.taskHandle(contract, taskId) -> /horsies/typescript/tasks/retrieving-results/
-- Cancellation -- runtime.signal (an operator cancel and the deadline), runtime.cancelState(), pass the signal to each library call; a SHARED_ASYNC body stops at its deadline only where it passes the signal (a body whose libraries take no signal belongs in ISOLATED); a body that does not stop; cancelGraceMs; runtime.spawn tracked work -> /horsies/typescript/tasks/cancellation/
-- Workflow API -- defineWorkflow(definition, build) with parameters and an optional outputType, the builder w (w.task with a value or an upstream node per parameter, nodeId, node options), a workflow with no output (NoWorkflowOutput), node checks, joins, the success policy, check cases, the workflows list of Horsies.create, app.start, WorkflowStartError, app.resendStart, WorkflowHandle, get({ waitMs }), nodes() with WorkflowNodeInfo and WorkflowNodeStatus, app.workflowHandle(workflow, workflowId), resultFor by node id, WorkflowReadError, HandleCoreError, statuses -> /horsies/typescript/concepts/workflows/workflow-api/
-- Subworkflows -- w.subWorkflow, SubWorkflowNodeOptions, child parameters as values or upstream nodes, SubWorkflowSummary, a child built from a dependency's result, the bounded wait for the build (5,000 ms), the read of a child's result, the nesting limit -> /horsies/typescript/concepts/workflows/subworkflows/
-- App Config -- Horsies.create(config) -> Result<Horsies, CreateRefused>, refusals, HorsiesConfig (database, queueMode, customQueues, claim, workerProfiles, payload, recovery, retention and its bounds, resilience, schedule with taskSchedule, schemaMode, logFormat textLogs or jsonLogs, tasks, workflows), Secret ({ kind: "fromEnv" } | { kind: "value" }), PgBouncer and the session URL check, refusal codes -> /horsies/typescript/configuration/app-config/
-- Worker Setup -- WorkerProfileInput (children with a kind, recycling, task and memory limits, pools, claim limits, drain), bounds, execution classes on Node and Bun, child mode (every line before cli.run runs in each child), app.provide and runtime.state, app.onChildStart, `<entry> worker --profile NAME` -> /horsies/typescript/workers/worker-setup/
-- Thread Seats -- SHARED_THREAD children on Node (the sharedThread field of WorkerProfileInput: SharedThreadChildren count 1 to 1,024, seats 1 to 256), one worker_threads isolate per seat with no addon, a provider per seat, onChildStart on the main thread, Bun refuses the profile with sharedThreadUnavailable, ThreadTaskRuntime and cancelState(), the seat relay (taskSendPool calls at the database per seat, 10,000 waiting, SEAT_RELAY_FULL), the heap cap of a seat (the heap limit of the child's main isolate, --max-old-space-size), recycle.above for the whole child and exit code 81 -> /horsies/typescript/workers/thread-seats/
-- Schedule Config -- the schedule section of Horsies.create (schedules, enabled default true, checkIntervalSeconds 1 to 60 default 1), taskSchedule (name, task, input, pattern, timezone default UTC, catchUpMissed, maxCatchUpRuns 1 to 10,000 default 100, queue, enabled), SchedulePattern (interval, hourly, daily, weekly, monthly, cron), CronSchedule, CronNumericTerm, CronEnumTerm, DaySelector and the cron bounds, the checks (HRS-205, HRS-300), the scheduler command -> /horsies/typescript/scheduling/schedule-config/
-- Health Reads -- app.pingDatabase, app.pingWorkers({ waitMs }), listWorkerStates, getWorkerState, getWorkerStateHistory, getStaleTasks, getExpiredTasks, getExecutionClassCoverage and getExecutionClassReport on app.monitoring, their errors by kind and code -> /horsies/typescript/monitoring/health-reads/
-- Monitoring Queries -- the reads of app.monitoring (taskStatusCounts, task lists, getTaskDetail, workflows, nodes by nodeIndex, schedules), the query fields and their bounds, the window, the phase timing of attempts, nodes and runs, MonitoringReadError, app.monitoring.cancelTask -> /horsies/typescript/monitoring/monitoring-queries/
-- Web UI Mount -- createMonitoringHandler(app, options) -> a Fetch-API handler with close(), MonitoringHandlerOptions (authorizationPolicy, actions, ui, basePath), TraceLinkTemplate, MonitoringAuthorizationPolicy, allowAll, viewOnly, trustedHeader; mounts in Bun.serve, node:http, Hono and a Next.js route -> /horsies/typescript/monitoring/web-ui-mount/
-- Event Handlers -- app.onEvent(eventType, { name }, handler) with EventHandler<T> and EventOf<T>, the 11 event types (AnyEvent, EventTypeName), AttemptEnded and AttemptEnd, the refusals HRS-222 to HRS-226, delivery (10,000 events per handler, one at a time, at most once), all handlers of a handler child share one event loop, app.onHandlerChildStart (10 s per hook, exit code 173, HRS-214) -> /horsies/typescript/monitoring/event-handlers/
-- Tracing Setup -- tracing: { kind: "otelTracing", parentage, workerEndedSpans } or { kind: "noTracing" }, AttemptParentage (childOfSend, linkedToSend), WorkerEndedSpans (makeSpans, noSpans), @opentelemetry/api and HRS-220, the global context manager, propagator and tracer provider of each process and seat isolate, the send, start and attempt spans and their status, the spans of attempts that the worker ended, currentTask() for logs, the flush at the exit of a child, the producer metrics -> /horsies/typescript/observability/tracing-setup/
-- Send in Your Transaction -- app.sendIn({ transaction, database }, contract, input, options) in the caller's transaction through horsies/caller/pg or horsies/caller/postgres, appDatabases (AppDatabases.parse, AppDatabase.sameAsHorsiesDatabase), Queued, app.commandResult(commandId), app.parseCommandId(contract, text), CommandResult, TaskSendInError, CommandReadError -> /horsies/typescript/operations/send-in-your-transaction/
-- Rerun -- app.rerunTask(command, policy) in a transaction of the app, app.rerunTaskIn({ transaction, database }, command, policy) as a command in the caller's transaction through horsies/caller/pg or horsies/caller/postgres, app.commandResult of a RerunCommandId, RerunCommand, RerunEnqueuePolicy, RerunOutcome, RerunApplied, RerunRefused, RerunError and RerunInError -> /horsies/typescript/operations/rerun/
-- Frameworks -- an HTTP server on Bun or Node imports the contracts and the app, never the implementations; send from a handler; read a result by its id -> /horsies/typescript/guides/frameworks/
-- Testing -- implementation.run(input, runtime), TaskRuntime.forTest, app state in a test, Horsies.create and the check command with no database, HORSIES_SUPPRESS_SENDS -> /horsies/typescript/operations/testing/
-- CLI Reference -- cli.run(app) at the end of the app's entry: `<entry> worker --profile NAME [--metrics-listen HOST:PORT]`, `check [--live]`, `scheduler`, `web`, `metrics --metrics-listen HOST:PORT`, `--log-level`; child mode; exit codes; the package's bin: `horsies skills install --target DIR [--force]`, `horsies get-docs [--output DIR] [--ref main]`, `horsies --version` -> /horsies/typescript/cli/
+## Shared: Behaviour
+### Concepts
+- Architecture -- The processes of a horsies deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them. -> /horsies/concepts/architecture/
+- Task Lifecycle -- The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back. -> /horsies/concepts/task-lifecycle/
+- Queues -- Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules. -> /horsies/concepts/queue-modes/
+- Guarantees -- The guarantees of horsies 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /horsies/concepts/guarantees/
+### Tasks
+- Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/tasks/errors/
+- Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /horsies/concepts/fencing-token/
+### Workflows
+- Workflow Semantics -- The states of a workflow run and of its steps, the commands that move a run between states, deadlines, quarantine, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
+### Workers
+- Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /horsies/workers/worker-architecture/
+- Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /horsies/workers/execution-modes/
+- Concurrency -- The four limits on how much work runs at once in horsies 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them. -> /horsies/workers/concurrency/
+- Heartbeats & Recovery -- How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease and the death span - which Worker settings set them, and what a lost run does with a retry policy. -> /horsies/workers/heartbeats-recovery/
+### Configuration
+- Remote PostgreSQL -- Run workers against a remote or managed PostgreSQL - the server settings that horsies check --live reads, dead connections, transaction poolers and the latency of a claim. -> /horsies/configuration/remote-postgres/
+- Retention Config -- How long horsies keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records. -> /horsies/configuration/retention-config/
+### Scheduling
+- Scheduler Overview -- How a schedule makes one run for each fire time, which process fires it, and what happens after downtime, a pause, a change and a refusal. -> /horsies/scheduling/scheduler-overview/
+### Monitoring
+- Worker & Database Health -- Read the facts of each worker (state, seats, child processes, queues), ask a worker to drain, and read the health checks of the database. -> /horsies/monitoring/worker-health/
+- Web UI Overview -- What the monitoring web UI shows, how it stays current, which commands it offers, and the states in which it refuses to start. -> /horsies/monitoring/web-ui-overview/
+- Web UI Deployment & Auth -- Where to run the web UI, what it exposes, how to guard it, and the limits and refusals of its routes. -> /horsies/monitoring/web-ui-deployment/
+- Action Semantics -- The operator commands of the web UI and its API, with their bodies, the outcomes, the closed refusal codes and the rules for a repeated command. -> /horsies/monitoring/action-semantics/
+### Observability
+- Observability Overview -- What horsies gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit. -> /horsies/observability/overview/
+- Metrics -- The metrics endpoint of a worker (the metrics port of Telemetry, /metrics, /livez, /readyz), where it binds, the probe answers, the groups of metrics, the label rules, and the series count. -> /horsies/observability/metrics/
+- Metric Reference -- Every metric of horsies, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values. -> /horsies/observability/metric-reference/
+- Fleet Collector -- The fleet metrics of one database, served by GET /metrics of the web UI - the read cadence, the bounded queue depth, the oldest waiting age, the failed queries, and the label values. -> /horsies/observability/fleet-collector/
+- OpenTelemetry Collector -- Send the worker and fleet metrics to an OpenTelemetry backend - the Collector config in deploy/otel-collector/ scrapes the Prometheus endpoints of horsies and exports OTLP. -> /horsies/observability/opentelemetry-collector/
+- Tracing -- The OpenTelemetry spans of a workflow run, its wake-ups, steps, waits and task attempts, their parent links, signal events and export rules. -> /horsies/observability/tracing/
+- Logs -- How the log records of the core reach you - as text or JSON lines, and in Python as Python logging records - the loggers, the level rule, the record fields, the bounds of the log channel, and the context of a task body. -> /horsies/observability/logs/
+- Lifecycle Events -- The events of the feed - the event types and their fields - and the two ways to read them - the durable feed reader and the best-effort on_notice handler, with the handler child, its bounds and its drops. -> /horsies/observability/events/
+- Dashboards and Alerts -- The Grafana dashboard and the Prometheus alert rules in deploy/ of the repository - where they are, how to install them, and what each alert means. -> /horsies/observability/dashboards-and-alerts/
+- Observability Deployment -- Which processes serve metrics, where each one binds, how a scraper and a probe reach them, and how to load the alert rules. -> /horsies/observability/deployment/
+### Operations
+- Deployment Topology -- Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /horsies/operations/deployment-topology/
+- Upgrading the Release Line -- How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /horsies/operations/upgrading-the-release-line/
+- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers - and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
+- Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
+- PgBouncer Troubleshooting -- Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /horsies/troubleshooting/pgbouncer/
+### Internals
+- Database Schema -- The PostgreSQL schema of horsies 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /horsies/internals/database-schema/
+- Performance -- The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed. -> /horsies/internals/performance/
+- Serialization -- The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored. -> /horsies/internals/serialization/
+- Operational Indexes -- Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own. -> /horsies/internals/operational-indexes/
+- Questions & Answers -- Short answers about design choices, the database requirement, failure behavior and the two workflow forms. -> /horsies/questions-and-answers/
 
-## Shared pages (behaviour, every client)
-- Architecture -> /horsies/concepts/architecture/
-- Task Lifecycle -> /horsies/concepts/task-lifecycle/
-- Fencing Token (conditional writes to other systems, limits) -> /horsies/concepts/fencing-token/
-- Queue Modes -> /horsies/concepts/queue-modes/
-- Errors Reference (library codes, HRS config codes) -> /horsies/tasks/errors/
-- Retry Policy -> /horsies/tasks/retry-policy/
-- Workflow Semantics -> /horsies/concepts/workflows/workflow-semantics/
-- Worker Architecture -> /horsies/workers/worker-architecture/
-- Choosing an Execution Mode -> /horsies/workers/execution-modes/
-- Shared Async Tasks (timeout, cancel grace, an operator cancel) -> /horsies/workers/shared-async-tasks/
-- Shared Thread Tasks -> /horsies/workers/shared-thread-tasks/
-- Concurrency -> /horsies/workers/concurrency/
-- Heartbeats & Recovery -> /horsies/workers/heartbeats-recovery/
-- Broker Config (field meanings and ranges) -> /horsies/configuration/broker-config/
-- Remote PostgreSQL -> /horsies/configuration/remote-postgres/
-- Recovery Config -> /horsies/configuration/recovery-config/
-- Retention Config -> /horsies/configuration/retention-config/
-- Serialization (the stored form of each value) -> /horsies/internals/serialization/
-- Worker & Database Health -> /horsies/monitoring/worker-health/
-- Web UI Overview -> /horsies/monitoring/web-ui-overview/
-- Action Semantics -> /horsies/monitoring/action-semantics/
-- Observability Overview -> /horsies/observability/overview/
-- Metrics -> /horsies/observability/metrics/
+## TypeScript API
+- Overview -- The horsies npm package is the TypeScript client of the core that the Python client and the Rust client also run on. This section states its API. -> /horsies/typescript/
+### Quick Start
+- Installation -- Install the horsies npm package on Node or Bun. The package manager selects one prebuilt native addon for the platform, so no Rust toolchain and no build step are necessary. -> /horsies/typescript/installation/
+- Getting Started -- Install horsies, define one task, run a worker, and send the task from a producer. -> /horsies/typescript/quick-start/getting-started/
+- First Graph -- Define a graph of two tasks and one task that waits for both, run it on a worker, and read its output. -> /horsies/typescript/quick-start/first-graph/
+- First Durable Function -- Define a durable function that runs a task, waits for a signal or a time limit, and runs a second task, then run it on a worker and signal it. -> /horsies/typescript/quick-start/first-durable-function/
+- Running a Worker -- Describe the child processes of a worker, match them to the execution kind of each task, run the worker with the horsies command, and stop it. -> /horsies/typescript/quick-start/running-a-worker/
+### Tasks
+- Wire Types -- The h schemas that give a task its input and output types, how each type is stored, and what a refused value looks like. -> /horsies/typescript/tasks/wire-types/
+- Defining Tasks -- Define a task with defineTask, give it a body with implement, choose its execution kind, queue and retention, list it in Definitions, and read the facts of an attempt. -> /horsies/typescript/tasks/defining-tasks/
+- Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/typescript/tasks/errors/
+- Sending Tasks -- Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, deadline, priority and a key; read each outcome; repair a lost reply. -> /horsies/typescript/tasks/sending-tasks/
+- Retrieving Results -- Wait for the end of a task run, read its state, input and attempts, follow its published values and live output, and handle each answer. -> /horsies/typescript/tasks/retrieving-results/
+- Retry Policy -- Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe. -> /horsies/typescript/tasks/retry-policy/
+- Cancellation -- Cancel a task run with app.cancel, choose its scope, and write a body that sees a stop request. Covers the three ways a running body stops and the outcomes of the call. -> /horsies/typescript/tasks/cancellation/
+### Workflows
+- Workflow API -- A graph is a workflow whose nodes a builder function declares. Nodes wait for joins, pass values and outcomes to later nodes, and the run ends by one rule. -> /horsies/typescript/concepts/workflows/workflow-api/
+- Subworkflows -- Run a workflow as a child of another workflow. A graph has a child node. A durable function calls runChild or startChild. Both forms nest in both directions, and a child that ends badly is an answer that the parent reads. -> /horsies/typescript/concepts/workflows/subworkflows/
+- Durable Functions -- A workflow that you write as an async function. The body runs tasks, waits for signals and time, and branches with ordinary code. The run survives crashes and deployments because every call is recorded and replayed. -> /horsies/typescript/concepts/workflows/durable-functions/
+- Signals -- Send typed messages to a running workflow, buffer them, match them by key, deduplicate them, answer them with a reply, and end a durable function with an end request. -> /horsies/typescript/concepts/workflows/signals/
+### Configuration
+- App Config -- Build the app with Horsies.create from definitions and settings, read its problems, and set the database, the worker, the scheduler, queues, run limits, retention, the cluster settings, telemetry and the value codec. -> /horsies/typescript/configuration/app-config/
+### Workers
+- Worker Setup -- Describe a worker with Worker, give it shared and isolated child process groups, a workflow policy and timing settings, run it with the horsies command, and read how it stops. -> /horsies/typescript/workers/worker-setup/
+- Execution Modes -- Choose the execution mode of a task or workflow (SHARED_ASYNC, SHARED_THREAD, ISOLATED), see how a worker places a mode, and what a crash or a timeout does in each mode. -> /horsies/typescript/workers/thread-seats/
+### Scheduling
+- Schedule Config -- Declare a code schedule with Schedule and a scheduler, read its state and fires, and create, change, pause, fire and remove a data schedule. -> /horsies/typescript/scheduling/schedule-config/
+### Monitoring
+- Health Reads -- Read the state of a run, a page of runs, a queue, the workers and the health checks of the cluster, the database time and the live check, and handle the Found and NOT_READ outcome of each read. -> /horsies/typescript/monitoring/health-reads/
+- Monitoring Queries -- Read runs, workflow state, published values, queues, run limits and the event feed with the reads of the app, and change a run or a queue with the operator commands cancel, pause, resume, unblock, fail, requestEnd and moveToVersion. -> /horsies/typescript/monitoring/monitoring-queries/
+- Web UI Mount -- Serve the monitoring web UI of an app from your own HTTP server with app.ops.webUi, decide in the host who may view and who may act, and call a command route. -> /horsies/typescript/monitoring/web-ui-mount/
+- Event Handlers -- React to the lifecycle events of runs, workflows, child processes and schedules with a feed reader - register a durable reader, read events in order, save the position, and match each event kind. -> /horsies/typescript/monitoring/event-handlers/
+### Observability
+- Telemetry Setup -- Turn on the Prometheus metrics endpoint, JSON logs and OTLP trace export of a TypeScript worker with the telemetry field of Horsies.create, scrape the endpoint, and read the refusal of a port that is not a TCP port. -> /horsies/typescript/observability/tracing-setup/
+### Operations
+- Send in Your Transaction -- Write a send, a start or a signal in a PostgreSQL transaction of your own with app.inTransaction, so a written call makes its runs if and only if the transaction commits. Read the three kinds of outcome, the held calls and the outbox of a separate application database. -> /horsies/typescript/operations/send-in-your-transaction/
+- Rerun -- Make a new run from the input of a failed, cancelled or expired run with app.rerun, rerun with a key, rerun in your own transaction, and read why a rerun is refused. -> /horsies/typescript/operations/rerun/
+- Frameworks -- Use the app in an HTTP server, such as Bun.serve, Express or Fastify. Build one app per process, send with a key, repair a lost reply, answer from the outcome, and close the app at shutdown. -> /horsies/typescript/guides/frameworks/
+- Testing -- Test tasks, graphs and durable functions against a real PostgreSQL test database with TestRuntime, move its clock, replace a body, and inject a crash, a lost reply or a lost worker. -> /horsies/typescript/operations/testing/
+- CLI Reference -- The horsies bin of the TypeScript package has two commands for a module and two tool commands. horsies check validates the definitions of a module, with an optional live check of the database. horsies worker runs the worker of the app that the module exports. -> /horsies/typescript/cli/

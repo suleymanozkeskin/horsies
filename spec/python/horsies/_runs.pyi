@@ -949,7 +949,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 5)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -964,8 +964,6 @@ class WorkerExitCode(Enum):
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = "MODULE_IMPORT_FAILED"
     """Exit code 6: importing the module of the app raised."""
-    SELF_STOPPED_BY_SCHEMA = "SELF_STOPPED_BY_SCHEMA"
-    """Exit code 7: worker stopped itself because the database schema is newer than this build."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
 
@@ -1215,7 +1213,9 @@ class DroppedByRetention:
 @final
 @dataclass(frozen=True)
 class ChildProcessIncidentEvent:
-    """A shared child process died without a known culprit; each suspect runs alone in an isolated child process to identify the culprit. `suspects` is `DroppedByRetention` after the incident record window."""
+    """A shared child process died without a known culprit. Each suspect attempt ended
+    `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
+    policy lists that code. `suspects` is `DroppedByRetention` after the incident record window."""
     incident_id: int
     worker: WorkerId
     execution_mode: ExecutionKind

@@ -1,0 +1,5 @@
+# Seed corpora are generated from the test fixtures by seed_corpora.py before each run.
+corpus/
+target/
+artifacts/
+coverage/

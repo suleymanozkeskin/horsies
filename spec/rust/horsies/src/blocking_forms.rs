@@ -15,7 +15,11 @@ pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and answers rows of column text values (`None` for SQL NULL).
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
@@ -29,7 +33,11 @@ impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
         unimplemented!("API design crate")
     }
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         unimplemented!("API design crate")
     }
 }
@@ -125,7 +133,10 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
+    ) -> Result<
+        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        TransactionKeyedSendReason,
+    > {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
@@ -139,10 +150,16 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
+    ) -> Result<
+        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        TransactionKeyedBatchSendReason,
+    > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
         unimplemented!("API design crate")
     }
     pub fn start_keyed<S: StartCall>(
@@ -161,7 +178,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    {
         unimplemented!("API design crate")
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -182,7 +200,11 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         unimplemented!("API design crate")
     }
     /// An unkeyed rerun, written in the transaction.
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
         unimplemented!("API design crate")
     }
     /// A keyed rerun, held.
@@ -211,7 +233,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
+    ) -> Result<
+        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        OutboxCallReason,
+    > {
         unimplemented!("API design crate")
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -223,7 +248,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
+    ) -> Result<
+        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        OutboxBatchReason,
+    > {
         unimplemented!("API design crate")
     }
     pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
@@ -263,7 +291,11 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunHeld<R>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -283,11 +315,7 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
-    pub fn change(
-        &self,
-        schedule: Schedule,
-        reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
     pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
@@ -335,12 +363,7 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(
-        &self,
-        name: &str,
-        max_open: u32,
-        reason: &str,
-    ) -> SetMaxOpenOutcome {
+    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
         unimplemented!("API design crate")
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -381,7 +404,11 @@ impl Feed {
 }
 
 impl Ops {
-    pub fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
+    pub fn list_runs(
+        &self,
+        filter: RunFilter,
+        page: PageRequest,
+    ) -> Result<RunPage, ListRunsReason> {
         unimplemented!("API design crate")
     }
     /// The health checks of the cluster and the live worker snapshots.
@@ -418,9 +445,10 @@ impl Ops {
     pub fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
         unimplemented!("API design crate")
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         unimplemented!("API design crate")
     }
@@ -440,7 +468,7 @@ impl Client {
     pub fn close(self) {
         unimplemented!("API design crate")
     }
-    /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
+    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         unimplemented!("API design crate")
@@ -486,7 +514,8 @@ impl Client {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    {
         unimplemented!("API design crate")
     }
     /// Starts one workflow run (a durable function or a graph).
@@ -494,11 +523,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Starts one workflow run guarded by an idempotency key.
-    pub fn start_keyed<S: StartCall>(
-        &self,
-        call: S,
-        key: Once,
-    ) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
@@ -547,7 +572,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
-    pub fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
+    pub fn workflow_run(
+        &self,
+        id: &WorkflowRunId,
+    ) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
         unimplemented!("API design crate")
     }
     /// The run that an idempotency key of `definition` names now.
@@ -559,7 +587,10 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
-    pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
+    pub fn transaction<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+    ) -> CallerTransaction<'c, C> {
         unimplemented!("API design crate")
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
@@ -657,10 +688,17 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The attempts of a task run, in attempt order.
-    pub fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
+    pub fn attempts<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+    ) -> Result<Vec<AttemptFacts>, ReadReason> {
         unimplemented!("API design crate")
     }
-    pub fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
+    pub fn steps<W: WorkflowRef>(
+        &self,
+        run: &W,
+        page: PageRequest,
+    ) -> Result<Page<StepFacts>, W::StepsReadReason> {
         unimplemented!("API design crate")
     }
     /// One step read with the definition that it ran.
@@ -685,7 +723,11 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
-    pub fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
+    pub fn history<W: WorkflowRef>(
+        &self,
+        run: &W,
+        page: PageRequest,
+    ) -> Result<Page<HistoryRow>, PageReadReason> {
         unimplemented!("API design crate")
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
@@ -698,10 +740,18 @@ impl Client {
     ) -> CommandOutcome<R::CancelReason> {
         unimplemented!("API design crate")
     }
-    pub fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+    pub fn pause<W: WorkflowRef>(
+        &self,
+        run: &W,
+        reason: &str,
+    ) -> CommandOutcome<WorkflowCommandReason> {
         unimplemented!("API design crate")
     }
-    pub fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+    pub fn resume<W: WorkflowRef>(
+        &self,
+        run: &W,
+        reason: &str,
+    ) -> CommandOutcome<WorkflowCommandReason> {
         unimplemented!("API design crate")
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
@@ -781,24 +831,18 @@ impl NoWaitApp {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    {
         unimplemented!("API design crate")
     }
     pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
-    pub fn start_keyed<S: StartCall>(
-        &self,
-        call: S,
-        key: Once,
-    ) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub fn start_batch<S: StartCall>(
-        &self,
-        calls: Vec<S>,
-    ) -> BatchStartOutcome<S::Run> {
+    pub fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
@@ -935,7 +979,7 @@ impl Attempt {
     pub fn origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
@@ -959,7 +1003,10 @@ impl Attempt {
 
 impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
-    pub fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> StepOutcome<T, E> {
+    pub fn run_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
@@ -1035,7 +1082,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run> {
         unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
@@ -1044,7 +1091,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run> {
         unimplemented!("API design crate")
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
@@ -1127,7 +1174,11 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
+    pub fn wait_all_until<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> FirstOf1<M::AllAnswers> {
         unimplemented!("API design crate")
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
@@ -1140,21 +1191,25 @@ impl WorkflowContext {
     ) -> FirstOf2<M::AllAnswers, S> {
         unimplemented!("API design crate")
     }
-    /// Waits for every pending member of one type (1 to 10,000).
-    pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+    /// Waits for every pending step or child member of one type (1 to 10,000).
+    pub fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> {
+    pub fn wait_all_list_until<P: WaitAllMember>(
+        &self,
+        pending: Vec<P>,
+        until: impl TimeBound,
+    ) -> FirstOf1<Vec<P::Answer>> {
         unimplemented!("API design crate")
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<A, S>(
+    pub fn wait_all_list_or_signal<P: WaitAllMember, S>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         early: WaitMember<S>,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<A>, S> {
+    ) -> FirstOf2<Vec<P::Answer>, S> {
         unimplemented!("API design crate")
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
@@ -1163,7 +1218,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `stop_steps`, for a list (1 to 1,000).
-    pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
+    pub fn stop_steps_list<P: WaitAllMember>(&self, items: Vec<P>) {
         unimplemented!("API design crate")
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
@@ -1173,7 +1228,10 @@ impl WorkflowContext {
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
-    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
+    pub fn record<V: Value>(
+        &self,
+        compute: impl FnOnce() -> V + Send,
+    ) -> Result<V, InvalidCall<RecordedValueInvalid>> {
         unimplemented!("API design crate")
     }
     /// The recorded current UTC time (the same in every replay).
@@ -1196,14 +1254,17 @@ impl WorkflowContext {
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
-    pub fn new_segment<D: BlockingDurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    pub fn new_segment<D: BlockingDurableFunction>(
+        &self,
+        input: D::Input,
+    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
         unimplemented!("API design crate")
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The top-level origin of this run's lineage.
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }

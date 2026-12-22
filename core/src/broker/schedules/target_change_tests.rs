@@ -1,7 +1,7 @@
 //! Live PostgreSQL tests of one fire time across a change of a schedule's
 //! target between a task and a workflow: the fire time's fixed id is held by
 //! the run of the old target's family, so the scheduler's fire and the
-//! manual fire of that fire time refuse it with `FireTimeHeldByAnotherRun`
+//! manual fire of that fire time refuse it with `FireTimeTakenByAnotherRun`
 //! and write no run of the new target's family.
 
 #![deny(
@@ -214,7 +214,7 @@ async fn a_fire_time_fired_before_the_change_is_held(before: Target, after: Targ
         operator_reason: "fire the held fire time".to_owned(),
     };
     match fire_schedule_now(&h.pool, StatementLog::Off, None, &manual).await {
-        Err(ScheduleError::FireTimeHeldByAnotherRun { existing_run, .. }) => {
+        Err(ScheduleError::FireTimeTakenByAnotherRun { existing_run, .. }) => {
             assert_eq!(existing_run, before.run(fire_id), "the holder's family");
         }
         Err(other) => panic!("{before:?} -> {after:?}: expected the refusal, got {other:?}"),
@@ -224,7 +224,7 @@ async fn a_fire_time_fired_before_the_change_is_held(before: Target, after: Targ
     assert!(matches!(
         scheduler_fire(&h, schedule).await,
         FireSlotOutcome::Refused {
-            cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+            cause: ScheduleRefusalCause::FireTimeTakenByAnotherRun,
             ..
         }
     ));

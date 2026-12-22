@@ -48,10 +48,12 @@ pub use worker_settings::{
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
+pub use self::config::{ConfigSites, NamedSite};
 pub use crate::broker::client_family::ClientFamily;
 pub use crate::broker::PoolProfile;
 pub use crate::core::config::socket::input::SocketValueRefused;
 pub use crate::core::PostgresConfigError;
+
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
 pub use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,

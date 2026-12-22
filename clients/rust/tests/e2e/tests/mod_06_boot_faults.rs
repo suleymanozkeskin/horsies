@@ -152,8 +152,10 @@ async fn wait_for_exit(scenario: &mut Scenario, worker: WorkerRef) -> (i32, f64)
 
 async fn check_nothing_claimed(app: &Client, url: &str, pair: &Pair) {
     let state = app.state(&pair.task).await.expect("the task state");
+    // guarantee: X13
     assert!(task_waiting(&state), "{}: {state:?}", pair.tag);
     let attempts = invariants::attempts(app, &pair.task).await;
+    // guarantee: L13
     assert!(
         attempts.is_empty(),
         "{}: the task run was claimed",

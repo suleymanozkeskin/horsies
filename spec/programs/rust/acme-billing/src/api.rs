@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, Deadline, DurableFunction, DurableRunRef, EndRequestOutcome, Graph,
-    InvalidCall, KeyedSendOutcome, ParseInvalid, Once, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
-    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome,
-    SignalOutcome, Signaled, StartHeld, StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer,
-    WaitError, WorkflowRunId, WorkflowRunStatus,
+    Client, Deadline, DurableFunction, DurableRunRef, EndRequestOutcome, Graph, InvalidCall,
+    KeyedSendOutcome, Once, ParseInvalid, PublishedAnswer, Reason, ReasonCode, ReplyWaitAnswer,
+    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartHeld,
+    StartOutcome, StartReason, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
+    WorkflowRunStatus,
 };
 use tokio_postgres::types::ToSql;
 
@@ -333,7 +333,9 @@ pub async fn reconcile_now(app: &Client, tenant_id: &str, account_ids: Vec<Strin
         account_ids,
     };
     match app.start(NightlyReconcile::call(input)).await {
-        StartOutcome::Started(started) => Reply::new(202, [("run_id", started.run.id().to_string())]),
+        StartOutcome::Started(started) => {
+            Reply::new(202, [("run_id", started.run.id().to_string())])
+        }
         StartOutcome::NotStarted(StartReason::RunLimitFull(_)) => {
             let error = format!("a reconciliation of tenant {tenant_id} is open; try later");
             Reply::new(429, [("error", error)])

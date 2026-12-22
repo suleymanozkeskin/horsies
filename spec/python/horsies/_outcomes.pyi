@@ -64,7 +64,7 @@ from ._reasons import (
     CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
-    LostReplyCallAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
+    LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
     QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason,
     RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode,
@@ -77,8 +77,8 @@ from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
     FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
-    RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunId, TaskRunStateCode,
-    WorkflowRunEvent, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
+    RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
+    WorkflowRunEvent, WorkflowRunState, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
 
 # --- A call that can only work or fail
@@ -251,7 +251,11 @@ class NotSignaledOrStarted[R: Reason = Reason]:
 
 @final
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason]:
-    """The call may have committed. The key makes the same call again safe. `run` is the run a start would make."""
+    """The call may have committed. `run` is the run a start would make. With a dedup key (`retry` is
+    `SAME_CALL_AGAIN`) the same call again is safe: a signal that was written answers `SignalDelivery.DUPLICATE`. With
+    no dedup key (`retry` is `ONLY_AS_REPEAT`) no call can repair it: `app.repeat` does not take it, and the same call
+    again signals the open run of the key once more, so the run can get the signal twice. Give a dedup key to make
+    the call repairable."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> M: ...
@@ -490,10 +494,16 @@ class NotApplied[R: Reason = Reason]:
 
 @final
 class MaybeApplied:
-    """The command may have been applied. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
+    """The command may have been applied (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. A command sets
+    a state, so the same command again is safe: after an applied first command it finds the state set and answers so
+    (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
+    `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
+    remove; `EarlierEndRequestKept` for `request_end`; the same `VersionMoveRecorded` or `MaxOpenChanged`; `Applied`
+    again for a schedule change, which writes the same values); after a first command that wrote nothing it applies
+    now."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 @final
 class EndRequestRecorded:
@@ -537,7 +547,7 @@ class Created:
 
 @final
 class ScheduleNameTaken:
-    """A schedule with this name exists (owned by code or by data). The name acts as the key of the call."""
+    """A schedule with this name exists (owned by code or by data); nothing was written. A name names one schedule."""
 
 @final
 class NotCreated[R: Reason = Reason]:
@@ -548,10 +558,12 @@ class NotCreated[R: Reason = Reason]:
 
 @final
 class MaybeCreated:
-    """The create may have committed. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
+    """The create may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again
+    is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers the
+    same), and `Created` when it did not."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 @final
 class Fired:
@@ -584,10 +596,13 @@ class NotFired[R: Reason = Reason]:
 
 @final
 class MaybeFired:
-    """The fire may have committed. Only `app.repeat` is safe (`retry` is `ONLY_AS_REPEAT`)."""
+    """The fire may have committed (`retry` is `ONLY_AS_REPEAT`). `app.repeat` does not take it. The same call again is
+    safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
+    the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule,
+    a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyOnlyAsRepeat: ...
+    def reason(self) -> LostReplyCallingAgain: ...
 
 # --- The event feed
 

@@ -4,18 +4,23 @@ duplicate signals, a buffer that is full, and a signal that no node consumes."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+import time
+import uuid
+from datetime import datetime, timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_for_workers
-from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_for_workers, wait_until
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import start_workflow, wait_body_started, wait_end
+from tests.e2e.scenarios.helpers_g import database_time
 from tests.e2e.scenarios.programs.approvals import (
     COOL_OFF,
     Audited,
@@ -24,6 +29,9 @@ from tests.e2e.scenarios.programs.approvals import (
     FinanceApproval,
     ManagerApproval,
     Payment,
+    RaceDone,
+    RaceIn,
+    RaceSignal,
     program,
 )
 from tests.e2e.scenarios.programs.common import Mode
@@ -32,10 +40,31 @@ MODE_PARAMS: Final = [pytest.param(Mode.ISOLATED, id='isolated'), pytest.param(M
 E1: Final = 'E1'
 E2: Final = 'E2'
 EB: Final = 'EB'
+RACE_RUNS: Final = 16
+RACE_TIMEOUT_MS: Final = 400
+RACE_OFFSETS: Final = (-0.060, -0.020, -0.005, 0.0, 0.005, 0.020, 0.060)
+EQUAL_TIMEOUT_MS: Final = 1500
+EQUAL_LABEL: Final = 'equal-time'
+
+
+def _run_uuid(run: horsies.AnyWorkflowRunRef) -> uuid.UUID:
+    return horsies._core.parse_workflow_run_id(run.id.to_text())
+
+
+def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str, datetime]:
+    ids = [_run_uuid(run) for run in runs]
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT workflow_run_id, due_at FROM horsies.horsies_workflow_run_steps '
+            'WHERE workflow_run_id = ANY(%s::uuid[]) AND kind = 6',
+            (ids,),
+        ).fetchall()
+    return {str(row[0]): row[1] for row in rows}
 
 
 async def node_facts(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str) -> horsies.StepFacts:
     facts = [s for s in await inv.steps(app, run) if getattr(s, 'node', None) == node]
+    # guarantee: G03p
     assert len(facts) == 1, f'{node}: {facts}'
     return facts[0]
 
@@ -57,23 +86,29 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         # another match key stays in the buffer.
         approval = ManagerApproval(approver='manager-a')
         sent = await app.signal(run, approval, match_key=E1, dedup_key='m1')
+        # guarantee: G05p
         assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
         again = await app.signal(run, approval, match_key=E1, dedup_key='m1')
+        # guarantee: G01p
         assert isinstance(again, horsies.Signaled) and again.sent.delivery is duplicate, again
         other = await app.signal(run, ManagerApproval(approver='manager-b'), match_key=E2)
+        # guarantee: G02p
         assert isinstance(other, horsies.Signaled) and other.sent.delivery is buffered, other
 
         # 2. A second run: the finance buffer of one holds one signal; the second is refused.
         second = await start_workflow(app, prog.expense_approval, Expense(expense_id=EB))
         await wait_body_started(url, 'submit', {EB}, what='the second submit standing at its gate')
         first_finance = await app.signal(second, FinanceApproval(approver='finance-a'))
+        # guarantee: R14p
         assert isinstance(first_finance, horsies.Signaled) and first_finance.sent.delivery is buffered, first_finance
         full = await app.signal(second, FinanceApproval(approver='finance-b'))
+        # guarantee: R15p
         assert isinstance(full, horsies.NotSignaled) and isinstance(full.reason, horsies.SignalBufferFull), full
 
         # 3. Open the first run; it ends. The second run is cancelled (its submit never ran).
         ledger.open_gate(url, f'submit:{E1}')
         end = await wait_end(app, run)
+        # guarantee: E06p
         assert end == horsies.Completed(Payment(expense_id=E1, approver='manager-a')), end
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         cancelled = await app.cancel(second, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='buffer test done')
@@ -172,3 +207,127 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         inv.check_body_starts(url, {('submit', E1): 1, ('submit', EB): 1, ('pay', E1): 1, ('audit', E1): 1})
         await inv.check_no_stuck_run(app)
 
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_outcome(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    locator = f'tests.e2e.scenarios.programs.approvals:app_{mode.value}'
+    url = scenario.url
+    worker = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        runs: list[horsies.AnyWorkflowRunRef] = []
+        labels: list[str] = []
+        offsets: list[float] = []
+        for index in range(RACE_RUNS):
+            label = f'race-{index}'
+            offset = RACE_OFFSETS[index % len(RACE_OFFSETS)]
+            run = await start_workflow(app, prog.signal_race, RaceIn(label=label, timeout_ms=RACE_TIMEOUT_MS))
+            runs.append(run)
+            labels.append(label)
+            offsets.append(offset)
+
+        async def all_due() -> dict[str, datetime] | None:
+            due = signal_wait_due(url, runs)
+            return due if len(due) == len(runs) else None
+
+        due_by_run = await wait_until(all_due, bound=STEP_BOUND, what='the signal-wait nodes of the race runs open')
+        now_db = await database_time(app)
+        now_mono = time.monotonic()
+
+        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.SignalOutcome:
+            target = now_mono + (due - now_db).total_seconds() + offset
+            delay = target - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            return await app.signal(run, RaceSignal(label=label), match_key=label)
+
+        answers = await asyncio.gather(
+            *(
+                send_at(run, label, due_by_run[str(_run_uuid(run))], offset)
+                for run, label, offset in zip(runs, labels, offsets, strict=True)
+            )
+        )
+        for run, label, answer in zip(runs, labels, answers, strict=True):
+            end = await wait_end(app, run, bound=STEP_BOUND)
+            assert end == horsies.Completed(RaceDone(label=label)), (label, end)
+            facts = await node_facts(app, run, 'wait')
+            assert isinstance(facts, horsies.StepEnded), (label, facts)
+            events = await inv.history(app, run)
+            consumed = inv.events_of(events, horsies.SignalConsumedEvent)
+            accepted = inv.events_of(events, horsies.SignalAcceptedEvent)
+            wait_states = [
+                e.state for _, e in events
+                if isinstance(e, horsies.StepRecordedEvent) and e.step == facts.number
+                and e.state in (horsies.StepStateCode.SUCCEEDED, horsies.StepStateCode.FAILED)
+            ]
+            # guarantee: G04p
+            assert len(wait_states) == 1, (label, wait_states)
+            if facts.end is horsies.RunEndKind.COMPLETED:
+                # guarantee: G04p
+                assert len(consumed) == 1 and consumed[0].step == facts.number, (label, events)
+                assert isinstance(answer, horsies.Signaled), (label, answer)
+                assert len(accepted) == 1, (label, accepted)
+                await inv.check_signals_once(app, run, [(accepted[0].delivery, inv.SignalResolution.CONSUMED)])
+            else:
+                assert facts.end is horsies.RunEndKind.FAILED, (label, facts)
+                # guarantee: G04p
+                assert consumed == [], (label, events)
+                read = await app.step(run, 'wait', prog.signal_race)
+                assert isinstance(read, horsies.Found), (label, read)
+                outcome = read.value.outcome
+                assert isinstance(outcome, horsies.NotCompleted), (label, outcome)
+                assert isinstance(outcome.reason, horsies.SystemFailure), (label, outcome)
+                # guarantee: G04p
+                assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, (label, outcome)
+                if isinstance(answer, horsies.Signaled):
+                    assert len(accepted) == 1, (label, accepted)
+                    assert accepted[0].delivery is horsies.SignalDelivery.BUFFERED, (label, accepted)
+                    await inv.check_signals_once(app, run, [(accepted[0].delivery, inv.SignalResolution.NOT_CONSUMED_AT_END)])
+                else:
+                    assert accepted == [], (label, accepted)
+
+        equal = await start_workflow(
+            app, prog.signal_race, RaceIn(label=EQUAL_LABEL, timeout_ms=EQUAL_TIMEOUT_MS)
+        )
+
+        async def equal_due() -> datetime | None:
+            due = signal_wait_due(url, [equal])
+            return due.get(str(_run_uuid(equal)))
+
+        due = await wait_until(equal_due, bound=STEP_BOUND, what='the equal-time signal-wait node open')
+        worker.kill_tree()
+
+        async def due_passed() -> bool | None:
+            now = await database_time(app)
+            return True if now >= due + timedelta(milliseconds=50) else None
+
+        await wait_until(
+            due_passed, bound=timedelta(milliseconds=EQUAL_TIMEOUT_MS) + STEP_BOUND,
+            what='the signal-wait deadline passed with no live worker',
+        )
+        first = await app.signal(equal, RaceSignal(label=EQUAL_LABEL), match_key=EQUAL_LABEL)
+        assert isinstance(first, horsies.Signaled), first
+        assert first.sent.delivery is horsies.SignalDelivery.BUFFERED, first
+        second = await app.signal(equal, RaceSignal(label=EQUAL_LABEL), match_key=EQUAL_LABEL)
+        assert isinstance(second, horsies.NotSignaled) and isinstance(second.reason, horsies.SignalBufferFull), second
+        worker2 = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, worker2.pid)
+        end = await wait_end(app, equal, bound=STEP_BOUND)
+        assert end == horsies.Completed(RaceDone(label=EQUAL_LABEL)), end
+        facts = await node_facts(app, equal, 'wait')
+        assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.FAILED, facts
+        read = await app.step(equal, 'wait', prog.signal_race)
+        assert isinstance(read, horsies.Found), read
+        outcome = read.value.outcome
+        assert isinstance(outcome, horsies.NotCompleted), outcome
+        assert isinstance(outcome.reason, horsies.SystemFailure), outcome
+        assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, outcome
+        await inv.check_signals_once(app, equal, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)])
+        inv.check_effects_once(url, {'race_observe': {label for label in [*labels, EQUAL_LABEL]}})
+        await inv.check_no_stuck_run(app)

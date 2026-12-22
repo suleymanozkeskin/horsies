@@ -30,15 +30,15 @@ tags: [task, retry, configuration]
 ---
 ```
 
-`section` is required on every site page outside `rust/`:
+`section` is required on every site page outside `rust/` and `typescript/`:
 
 | Value | The page holds |
 |-------|----------------|
-| `shared` | Behaviour and guarantees of the core. They hold for the Python client and the Rust client |
+| `shared` | Behaviour and guarantees of the core. They hold for every client |
 | `python` | The API of the Python client |
 | `site` | The landing page, the changelog or a migration guide |
 
-A page under `rust/` is a Rust API page by its path and has no `section`. The build refuses a page that breaks this rule.
+A page under `rust/` is a Rust API page by its path, and a page under `typescript/` is a TypeScript API page by its path. Neither has a `section`. The build refuses a page that breaks this rule.
 
 ### Shared Pages and Client Pages
 
@@ -145,13 +145,21 @@ Omit if the page is purely conceptual (e.g., architecture overview).
 # 3. Use realistic names
 # 4. Show the minimal code needed
 
-from horsies import Horsies, Ok, Result, TaskError
+from dataclasses import dataclass
+from datetime import timedelta
 
-app = Horsies(config)
+import horsies
+from horsies import AsyncAttempt, Execution, Ok, TaskResult
 
-@app.task("send_email")
-def send_email(*, to: str, subject: str) -> Result[None, TaskError]:
-    # Implementation
+
+@dataclass(frozen=True)
+class Email:
+    to: str
+    subject: str
+
+
+@horsies.task('send_email', execution=Execution.SHARED, timeout=timedelta(seconds=30))
+async def send_email(attempt: AsyncAttempt, input: Email) -> TaskResult[None]:
     return Ok(None)
 ```
 
@@ -195,37 +203,38 @@ Document behavior and contracts, not internal mechanics (unless it's in `/intern
 ## Directory Structure
 
 ```text
-docs/
-├── index.md              # Entry point
-├── getting-started.md    # Quickstart (welcoming, not documentation)
-├── concepts/             # Mental models, architecture
-├── tasks/                # Task-related docs
-├── workers/              # Worker-related docs
-├── configuration/        # Config options
-├── scheduling/           # Scheduler docs
-├── internals/            # Implementation details (for contributors)
-└── DOCUMENTATION_STANDARD.md  # This file
+website/src/content/docs/   # The site pages
+├── concepts/               # Mental models, architecture
+├── tasks/                  # Task-related docs
+├── workers/                # Worker-related docs
+├── configuration/          # Config options
+├── scheduling/             # Scheduler docs
+├── internals/              # Implementation details (for contributors)
+├── rust/                   # The Rust API pages
+└── typescript/             # The TypeScript API pages
+DOCUMENTATION_STANDARD.md   # This file, for contributors
 ```
 
 ---
 
 ## Python Code Blocks Are Type-Checked
 
-CI type-checks every `python` block of the docs and the skill files.
+A checker type-checks every `python` block of the site pages (`website/src/content/docs`) and of the agent skill files (`clients/python/horsies/.agents/skills`).
 
 - The blocks of one page share names: a block can use the names that the blocks above it define.
-- `from prelude import *` is added to each page. It gives `app`, `my_task`, `broker`, `handle`, `spec`, `ctx` and common standard-library names. The stand-ins are in `clients/python/tests/docs_examples/stubs/`.
-- A block that must not be checked has a marker on the line directly above the fence, with a reason:
+- A fence with `title="name.py"` appends the block to the file `name.py` of the page. Blocks with no title go to one file in page order.
+- A marker is a comment on the line directly above the opening fence:
   - `.md`: `<!-- check: skip KIND -- reason -->`
   - `.mdx`: `{/* check: skip KIND -- reason */}`
-- `KIND` is required:
-  - `elided`: the block shortens on purpose (pseudo-code, a signature, a deliberate wrong form, a library definition).
+- `check: alone` (same form, no reason) checks a block on its own, with no names from other blocks.
+- `check: run NAME` is for skill files. The block is chained as with no marker. The test `clients/python/tests/integration/test_skill_examples.py` runs the async function `NAME` of the block on the test runtime.
+- `check: skip KIND -- reason` leaves the block unchecked. `KIND` and the reason are required:
+  - `elided`: the block shortens on purpose (pseudo-code, a signature, a deliberate wrong form).
   - `partial`: the block is correct but needs context that the page does not show.
   - `defect`: the block is wrong for the current API. Fix it. A `defect` skip is a known error, not a final state.
-- `check: alone` (same form, no reason) checks a block on its own, with no names from other blocks.
 - A block that does not parse needs `skip`. Never use `elided` or `partial` for a block that is wrong for the current API.
-- Pass `SecretStr(...)` to `PostgresConfig(database_url=...)`.
-- Run the check from the repository root: `uv run --project clients/python python clients/python/tests/docs_examples/extract.py clients/python/build/doc_examples && uv run --project clients/python pyright -p clients/python/pyrightconfig.docs.json`
+- Run the check of the pages from `clients/python`: `.venv/bin/python -m tests.docs_examples.check`. Add `--repository ROOT` to read another checkout.
+- Run the check of the skill files from `clients/python`: `pytest tests/integration/test_skill_examples.py`. It type-checks each block with pyright in strict mode and runs the `run` blocks.
 
 ---
 

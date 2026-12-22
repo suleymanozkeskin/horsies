@@ -17,7 +17,7 @@ use horsies_core::host::{
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    RecordBegun, RecordComputed,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -34,7 +34,9 @@ use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
 use crate::code_sets::*;
-use crate::context::{ChildAtParentEnd, NewSegment, Pending, StepEndHookInput, WaitMemberKind};
+use crate::context::{
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
+};
 use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
 };
@@ -164,33 +166,21 @@ impl DurableInner {
         }
     }
 
-    /// Maps the error of a call on the handle. Every error that ends the wake-up suspends the body; a refused call
-    /// is an `InvalidCall`.
+    /// Maps the error of a call on the handle to the end of the body. A refused call is an `InvalidCall`. A core
+    /// error that already sealed the context suspends the body, and the wake-up host ends it by the seal. A guard
+    /// quarantine or workflow failure that no seal holds raises a defect, so the body ends and the core decides
+    /// the quarantine; it never leaves the body pending with no end.
     pub(crate) async fn handle_body_error<T>(
         &self,
         call: CallName,
         error: DurableBodyError,
     ) -> Result<T, InvalidCall> {
-        match error {
-            DurableBodyError::InvalidCall(invalid) => Err(invalid_from_durable(call, &invalid)),
-            DurableBodyError::Suspend(_)
-            | DurableBodyError::WakeUpTimeLimit { .. }
-            | DurableBodyError::LostClaim
-            | DurableBodyError::RunNotActive { .. }
-            | DurableBodyError::RunAbsent
-            | DurableBodyError::CallDeferred { .. }
-            | DurableBodyError::Quarantine(_)
-            | DurableBodyError::VersionMoveRefused(_)
-            | DurableBodyError::VersionMoveSuperseded
-            | DurableBodyError::Broker(_)
-            | DurableBodyError::DatabaseFailureOfCall { .. }
-            | DurableBodyError::WorkflowFailed { .. } => self.suspend_now().await,
-            DurableBodyError::NewSegment(refused) => crate::link::defect(
-                format!("{call:?}"),
-                format!(
-                    "the core gave a new_segment error to a call that is no new_segment: {refused}"
-                ),
-            ),
+        match body_call_action(call, error) {
+            BodyCallAction::Invalid(invalid) => Err(invalid),
+            BodyCallAction::Suspend => self.suspend_now().await,
+            BodyCallAction::Defect { subject, cause } => {
+                std::panic::resume_unwind(Box::new(crate::HorsiesDefect { subject, cause }))
+            }
         }
     }
 
@@ -203,6 +193,71 @@ impl DurableInner {
                 Err(invalid) => defect_on_invalid(call, invalid),
             },
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Body-call endings
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What a body call error does to the body future.
+#[derive(Debug)]
+enum BodyCallAction {
+    /// The call was refused: the caller turns it into a failure or a defect.
+    Invalid(InvalidCall),
+    /// The core sealed the context (a suspend, a stop, or a kept failure): the wake-up host ends the body by it.
+    Suspend,
+    /// Raise this defect in the body, so the body ends and the core settles the wake-up.
+    Defect { subject: String, cause: String },
+}
+
+/// The action of a body call error. Pure.
+///
+/// A `Suspend`, a `WakeUpTimeLimit`, a kept wake-up failure (including `DatabaseFailureOfCall`, whose seal already
+/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. A latch
+/// quarantine and a client-closed quarantine have no seal: they raise the durable-context defect as the wire
+/// clients do. A `WorkflowFailed` error has no seal either: it raises the defect of the call, as Python does.
+fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
+    let rendered = error.to_string();
+    match error {
+        DurableBodyError::InvalidCall(invalid) => {
+            BodyCallAction::Invalid(invalid_from_durable(call, &invalid))
+        }
+        DurableBodyError::Suspend(_)
+        | DurableBodyError::WakeUpTimeLimit { .. }
+        | DurableBodyError::LostClaim
+        | DurableBodyError::RunNotActive { .. }
+        | DurableBodyError::RunAbsent
+        | DurableBodyError::CallDeferred { .. }
+        | DurableBodyError::VersionMoveRefused(_)
+        | DurableBodyError::VersionMoveSuperseded
+        | DurableBodyError::Broker(_)
+        | DurableBodyError::DatabaseFailureOfCall { .. } => BodyCallAction::Suspend,
+        DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed { .. }) => {
+            BodyCallAction::Suspend
+        }
+        DurableBodyError::Quarantine(detail) => BodyCallAction::Defect {
+            subject: "durable context".to_owned(),
+            cause: quarantine_defect_cause(&detail),
+        },
+        DurableBodyError::NewSegment(refused) => BodyCallAction::Defect {
+            subject: format!("{call:?}"),
+            cause: format!(
+                "the core gave a new_segment error to a call that is no new_segment: {refused}"
+            ),
+        },
+        DurableBodyError::WorkflowFailed { error_code, .. } => BodyCallAction::Defect {
+            subject: format!("ctx.{}", call.wire_text()),
+            cause: format!("the workflow failed ({error_code}): {rendered}"),
+        },
+    }
+}
+
+/// The defect cause of a guard quarantine: the wire defect text of the durable context. Pure.
+fn quarantine_defect_cause(detail: &QuarantineDetail) -> String {
+    match detail {
+        QuarantineDetail::WorkflowCodeRaised { message, .. } => message.as_str().to_owned(),
+        other => format!("{other:?}"),
     }
 }
 
@@ -358,9 +413,10 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
     match outcome {
         DurableStepOutcome::Succeeded(bytes) => match serde_json::from_slice::<T>(&bytes) {
             Ok(value) => Ok(value),
-            Err(cause) => crate::link::defect(
-                SUBJECT.to_owned(),
-                format!("the output of a step does not read as its type: {cause}"),
+            Err(cause) => crate::link::unreadable_record(
+                UnreadableRecord::StepOutcome,
+                std::any::type_name::<T>(),
+                format!("the stored output of a step does not decode: {cause}"),
             ),
         },
         DurableStepOutcome::Failed {
@@ -377,16 +433,18 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                 .transpose();
             let data = match data {
                 Ok(data) => data,
-                Err(cause) => crate::link::defect(
-                    SUBJECT.to_owned(),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::StepOutcome,
+                    std::any::type_name::<E>(),
                     format!("the data of the error `{error_code}` is no JSON: {cause}"),
                 ),
             };
             match crate::error_codec::decode_any_error_raw::<E>(&error_code, data.as_deref()) {
                 Ok(Some(declared)) => return Err(StepError::Failed(declared)),
                 Ok(None) => {}
-                Err(cause) => crate::link::defect(
-                    SUBJECT.to_owned(),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::StepOutcome,
+                    std::any::type_name::<E>(),
                     format!("the declared error `{error_code}` does not read: {cause}"),
                 ),
             }
@@ -710,7 +768,7 @@ pub(crate) async fn start_child<S: crate::definitions::StartCall>(
     call: S,
     when_parent_ends: ChildAtParentEnd,
     hooks: impl IntoIterator<Item = EndHook<crate::context::ChildStepEndHookInput<S>>>,
-) -> Pending<crate::runs::ChildOutcome<S::Run>>
+) -> ChildPending<crate::runs::ChildOutcome<S::Run>, S::Run>
 where
     S::Run: StartCallRunTypes,
 {
@@ -719,7 +777,20 @@ where
     let handle = inner
         .answer(CallName::Start, inner.handle.start_child(request).await)
         .await;
-    Pending::of_core(handle, <S::Run as StartCallRunTypes>::decode_child)
+    let child_id = handle.child_workflow_run_id.unwrap_or_else(|| {
+        crate::link::defect(
+            "ctx.start_child".to_owned(),
+            "core fact missing: the child handle names no child workflow run id".to_owned(),
+        )
+    });
+    let run = crate::sealed::StartCallData::run_of(
+        &call,
+        crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(child_id)),
+    );
+    ChildPending::of_core(
+        Pending::of_core(handle, <S::Run as StartCallRunTypes>::decode_child),
+        run,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1316,6 +1387,52 @@ mod tests {
                 assert_eq!(found.total, 2);
             }
             other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_guard_quarantine_raises_the_durable_context_defect_not_a_pending_body() {
+        let error = horsies_core::host::CallWhileAnotherRuns.body_error();
+        match body_call_action(CallName::DatabaseTime, error) {
+            BodyCallAction::Defect { subject, cause } => {
+                assert_eq!(subject, "durable context");
+                assert_eq!(
+                    cause,
+                    "a durable context call was made while another context call runs"
+                );
+            }
+            other => panic!("a guard quarantine is not a suspend: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_workflow_failed_body_call_raises_the_call_defect() {
+        let error = DurableBodyError::WorkflowFailed {
+            error_code: "CARD_DECLINED".to_owned(),
+            error_message: Some("no funds".to_owned()),
+            error_data: None,
+        };
+        match body_call_action(CallName::Wait, error) {
+            BodyCallAction::Defect { subject, cause } => {
+                assert_eq!(subject, "ctx.WAIT");
+                assert_eq!(
+                    cause,
+                    "the workflow failed (CARD_DECLINED): durable workflow failed with CARD_DECLINED"
+                );
+            }
+            other => panic!("a workflow failure is not a suspend: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_swallowed_suspend_quarantine_keeps_the_suspend_action() {
+        let error = DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed {
+            suspended_step: 1,
+            next_call: horsies_core::host::NextCall::BodyReturned,
+        });
+        match body_call_action(CallName::Wait, error) {
+            BodyCallAction::Suspend => {}
+            other => panic!("a swallowed suspend stays a suspend: {other:?}"),
         }
     }
 }

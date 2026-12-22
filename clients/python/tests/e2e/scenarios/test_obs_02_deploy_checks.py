@@ -66,6 +66,7 @@ async def run_check(url: str, build: int) -> subprocess.CompletedProcess[str]:
 
 
 def problems_of(checked: Any) -> dict[horsies.CheckProblemCode, list[Any]]:  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
+    # guarantee: K9
     assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
     found: dict[horsies.CheckProblemCode, list[Any]] = {}  # SAFETY: the problems are collected by code from the result of a check: problem objects of any code, in lists by code
     for problem in checked.problems:
@@ -82,6 +83,7 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
     permit_review = permit.permit_review
     file_permit = permit.file_permit
     lookup = permit.lookup
+    # guarantee: C18p
     assert permit_review is not None and file_permit is not None and lookup is not None, 'build 1 has the review workflow and its tasks'
     url = scenario.url
     worker = scenario.workers.start(LOCATOR, name='w3', env={URL_VARIABLE: url, BUILD_VARIABLE: str(SHARED_WORKER_BUILD)})
@@ -95,12 +97,15 @@ async def test_obs_02_check_live_names_what_a_deploy_would_break_and_the_command
             horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
             horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT,
         )
+        # guarantee: C20p
         assert not [problem for problem in baseline if problem[0] in idle_codes], baseline
         worker_check = await run_check(url, SHARED_WORKER_BUILD)
+        # guarantee: C21p
         assert not [code for code in idle_codes if code.value in worker_check.stderr], worker_check.stderr
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for label in (P1, P2):
             started = await when_range_open(lambda label=label: app.start(permit_review, Permit(permit_id=label)))
+            # guarantee: K10
             assert isinstance(started, horsies.Started), started
             runs[label] = started.run
             await wait_suspended_in(app, started.run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{label} waiting for its verdict')

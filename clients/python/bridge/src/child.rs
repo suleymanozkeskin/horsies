@@ -1,5 +1,8 @@
 //! Child process entry (`serve_child_blocking`) and `CoreHostLoop` wrapping
 //! `horsies_core::host::{run_child_host, HostLoop}`.
+//!
+//! A worker child writes the log of `Telemetry.logs` of its app
+//! ([`start_child_log`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -11,6 +14,7 @@
 )]
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::sync::Arc;
 
 use horsies_core::host::{
@@ -27,6 +31,7 @@ use uuid::Uuid;
 use crate::app_code::{
     add_py_notice_handler, parse_app_code, parse_child_start_hooks, EventLoopSlot,
 };
+use crate::logging::{self, set_record_output, RecordOutput};
 use crate::parse_config::req_list;
 use crate::process_core::{pure_call_refusal, CallRefusal};
 
@@ -130,19 +135,65 @@ fn read_host_core_state() -> HostCoreState {
     }
 }
 
+/// The record output of the `Telemetry.logs` text of an app, as
+/// `CoreClient.log_format` gives it.
+///
+/// Errors: `ValueError` for a text other than `"TEXT"` or `"JSON"`.
+fn parse_record_output(log_format: &str) -> PyResult<RecordOutput> {
+    match log_format {
+        "TEXT" => Ok(RecordOutput::PythonLogging),
+        "JSON" => Ok(RecordOutput::JsonLines),
+        other => Err(PyValueError::new_err(format!(
+            "unknown log format {other:?}: expected \"TEXT\" or \"JSON\""
+        ))),
+    }
+}
+
+/// The log of a worker child, set before the child host starts.
+///
+/// The log bridge of the process starts, and its subscriber becomes the
+/// process-global default of this extension, so the records of every thread
+/// of the child host reach the output of the child: Python `logging` for
+/// `TEXT`, or JSON lines on stderr for `JSON`. A global default set earlier
+/// stays. A forwarder that cannot start gives one stderr line, and the child
+/// runs with no log: the setup never stops the child.
+fn start_child_log(output: RecordOutput) {
+    set_record_output(output);
+    match logging::started_log() {
+        Ok(log) => {
+            let _earlier_default_kept =
+                tracing::dispatcher::set_global_default(log.dispatch().clone());
+        }
+        Err(failure) => {
+            let _write_failure_ignored = writeln!(
+                std::io::stderr(),
+                "horsies: the log forwarder of this child could not start: {}",
+                failure.cause
+            );
+        }
+    }
+}
+
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
-/// Releases the GIL while the core child host runs.
+/// Releases the GIL while the core child host runs. `log_format` is the
+/// `Telemetry.logs` of the app (`"TEXT"` or `"JSON"`): the output of the
+/// core records of the child ([`start_child_log`]).
+///
+/// Errors: `ValueError` for a `log_format` other than `"TEXT"` or `"JSON"`,
+/// and for arguments that do not name a child.
 #[pyfunction]
-#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, hostname=None))]
+#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, log_format, hostname=None))]
 pub fn serve_child_blocking(
-    py: Python<'_>,
     socket_fd: i32,
     worker_pid: u32,
     code: &Bound<'_, PyDict>,
     notice_handlers: &Bound<'_, PyList>,
     host_loop: &Bound<'_, CoreHostLoop>,
+    log_format: &str,
     hostname: Option<String>,
 ) -> PyResult<i32> {
+    let py = code.py();
+    let output = parse_record_output(log_format)?;
     let child_args = build_child_args(socket_fd, worker_pid)?;
     let loop_slot = EventLoopSlot::watched(host_loop.get().inner());
     let code_parts = parse_app_code(py, code, &loop_slot)?;
@@ -166,6 +217,144 @@ pub fn serve_child_blocking(
             host_core: HostCoreWatch::Host(Arc::new(read_host_core_state)),
         },
     };
+    start_child_log(output);
     let exit = py.detach(move || run_child_host(child_app, child_args));
     Ok(exit.exit_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use horsies_core::text_forms::TaskRunIdText;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::logging::DrainOutcome;
+
+    /// The environment variable that marks the run of the test in its own
+    /// process.
+    const CHILD_ENV: &str = "HORSIES_TEST_JSON_CHILD_LOG";
+
+    /// A worker child with JSON lines writes the record of a thread that has
+    /// no dispatcher of its own (a thread of the child host) as one JSON line
+    /// on stderr. The test runs again in a process of its own: the
+    /// process-global default stays out of the test process.
+    #[test]
+    fn a_json_child_writes_the_record_of_a_thread_with_no_dispatcher_as_a_json_line() {
+        const TEST_NAME: &str = "child::tests::a_json_child_writes_the_record_of_a_thread_with_no_dispatcher_as_a_json_line";
+        let task_run = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+        if std::env::var_os(CHILD_ENV).is_some() {
+            start_child_log(RecordOutput::JsonLines);
+            std::thread::spawn(move || {
+                tracing::warn!(
+                    target: "horsies.worker",
+                    task_run_id = %task_run,
+                    "a thread of the child host logs"
+                );
+            })
+            .join()
+            .expect("the logging thread ends");
+            let log = logging::running_log().expect("the log of the child started");
+            assert_eq!(
+                log.wait_for_drain(Duration::from_secs(5)),
+                DrainOutcome::Drained
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .env(CHILD_ENV, "1")
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .output()
+            .expect("the test binary runs again");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the run in its own process failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("a thread of the child host logs"))
+            .unwrap_or_else(|| panic!("no line of the record: {stderr}"));
+        let value: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+        assert_eq!(value["level"], "WARNING");
+        assert_eq!(value["logger"], "horsies.worker");
+        let pid = value["process"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the process of the line is a number: {value}"));
+        assert_ne!(pid, u64::from(std::process::id()), "{value}");
+        assert_eq!(
+            value["task_run_id"],
+            TaskRunIdText(task_run)
+                .to_text()
+                .expect("a task run id has a text form")
+        );
+    }
+
+    #[test]
+    fn the_log_format_of_a_child_is_text_or_json() {
+        assert_eq!(
+            parse_record_output("TEXT").ok(),
+            Some(RecordOutput::PythonLogging)
+        );
+        assert_eq!(
+            parse_record_output("JSON").ok(),
+            Some(RecordOutput::JsonLines)
+        );
+        assert!(parse_record_output("json").is_err());
+    }
+
+    /// The environment variable that marks the TEXT child log test in its
+    /// own process.
+    const TEXT_CHILD_ENV: &str = "HORSIES_TEST_TEXT_CHILD_LOG";
+
+    /// A worker child with TEXT logging writes the record of a thread of the
+    /// child host through its bridge (here to stderr when no Python
+    /// interpreter owns the forwarder), as a Python logging line and not as
+    /// JSON.
+    #[test]
+    fn a_text_child_writes_the_record_of_a_thread_with_no_dispatcher_through_its_log_bridge() {
+        const TEST_NAME: &str = "child::tests::a_text_child_writes_the_record_of_a_thread_with_no_dispatcher_through_its_log_bridge";
+        if std::env::var_os(TEXT_CHILD_ENV).is_some() {
+            start_child_log(RecordOutput::PythonLogging);
+            std::thread::spawn(move || {
+                tracing::warn!(
+                    target: "horsies.worker",
+                    "a thread of the TEXT child host logs"
+                );
+            })
+            .join()
+            .expect("the logging thread ends");
+            let log = logging::running_log().expect("the log of the child started");
+            assert_eq!(
+                log.wait_for_drain(Duration::from_secs(5)),
+                DrainOutcome::Drained
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .env(TEXT_CHILD_ENV, "1")
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .output()
+            .expect("the test binary runs again");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the run in its own process failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("a thread of the TEXT child host logs"),
+            "the record of the child-host thread reached no stderr output: {stderr}"
+        );
+        assert!(
+            !stderr.contains("{\"level\":"),
+            "the TEXT child wrote a JSON line: {stderr}"
+        );
+    }
 }

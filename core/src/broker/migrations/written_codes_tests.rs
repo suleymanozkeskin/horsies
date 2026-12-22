@@ -58,7 +58,7 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
         // their texts are still written, as `horsies_error_codes` stores the text) and the 36 codes that the core
         // writes since the open items (the first chain version is unreleased, so no migration).
         ("BuiltInCode", 61),
-        ("QuarantineReason", 16),
+        ("QuarantineReason", 15),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 8),
         ("SeatEndCode", 25),

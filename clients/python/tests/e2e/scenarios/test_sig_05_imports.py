@@ -18,12 +18,14 @@ from tests.e2e.scenarios.harness import open_app, wait_for_workers
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_f import child_ref, start_workflow, wait_body_started, wait_end
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.gated import Done, gate_name
+from tests.e2e.scenarios.programs.gated import Done, Label, gate_name
 from tests.e2e.scenarios.programs.imports import (
     CHILD_STEP_NUMBER,
     ROLES,
     ChildForm,
+    ChildSignalOut,
     ImportIn,
+    Nudge,
     Program,
     child_label,
     program,
@@ -67,9 +69,11 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
         windows: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for job, root in roots.items():
             requested = await app.request_end(root, window=WINDOW, reason=f'{job}: shut down')
+            # guarantee: P8-7
             assert isinstance(requested, horsies.EndRequestRecorded), requested
             windows[job] = requested.window_ends_at
         again = await app.request_end(roots['JD'], window=timedelta(minutes=5), reason='JD: a later request')
+        # guarantee: D36p
         assert isinstance(again, horsies.EarlierEndRequestKept) and again.window_ends_at == windows['JD'], again
 
         for job, root in roots.items():
@@ -94,15 +98,19 @@ async def test_sig_05_end_requests_reach_durable_parents_with_every_kind_of_open
             )
             fresh_reads.append((root, await app.wait(root, max_wait=timedelta(0))))
             events = await inv.history(app, root)
+            # guarantee: R32p
             assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1, f'{job}: end requests recorded'
+            # guarantee: D18p
             assert (await inv.state_causes(app, root)).count(ending_cause) == 1, job
             if job == 'JA':
                 flush_steps = [
                     s for s in await inv.steps(app, root)
                     if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK
                 ]
+                # guarantee: D16p
                 assert len(flush_steps) == 1, f'{job}: flush steps {flush_steps}'
                 flush_step = await app.step(root, flush_steps[0].number, prog.flush)
+                # guarantee: X07p
                 assert isinstance(flush_step, horsies.Found) and isinstance(flush_step.value.outcome, horsies.Completed), flush_step
                 ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
                 assert flush_steps[0].recorded_at <= ended_at, (flush_steps[0].recorded_at, ended_at)
@@ -193,3 +201,35 @@ async def test_sig_05_bug_the_history_of_a_run_that_received_an_end_request_is_r
         assert len(inv.events_of(events, horsies.EndRequestedEvent)) == 1
         causes = await inv.state_causes(app, root)
         assert causes.count(END_OF['JD'][1]) == 1, causes
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_sig_05_a_parent_signals_its_own_child_through_its_run_ref_and_never_routes_its_signal_to_it(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    scenario.workers.start(f'tests.e2e.scenarios.programs.imports:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        root = await start_workflow(app, prog.signal_parent, Label(label='SP'))
+        child = await child_ref(app, root, 1, prog.signal_child)
+        sent = await app.signal(root, Nudge(note='for-parent'))
+        assert isinstance(sent, horsies.Signaled), sent
+        await wait_end(app, root)
+        await wait_end(app, child)
+        expected = horsies.Completed(ChildSignalOut(note='forwarded:for-parent'))
+        # guarantee: R16p
+        assert await app.wait(root, max_wait=timedelta(0)) == expected
+        # guarantee: R16b
+        assert await app.wait(child, max_wait=timedelta(0)) == expected
+        parent_events = await inv.history(app, root)
+        child_events = await inv.history(app, child)
+        # guarantee: R16p
+        assert len(inv.events_of(parent_events, horsies.SignalAcceptedEvent)) == 1
+        # guarantee: R16p
+        assert len(inv.events_of(child_events, horsies.SignalAcceptedEvent)) == 1
+        # guarantee: R16p
+        assert len(inv.events_of(child_events, horsies.SignalConsumedEvent)) == 1
+        await inv.check_no_stuck_run(app)

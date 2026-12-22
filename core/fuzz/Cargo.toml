@@ -1,0 +1,96 @@
+[package]
+name = "horsies-core-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# This crate is outside the core workspace: it builds its own target folder
+# and depends on horsies-core by path.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+horsies-core = { path = ".." }
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = { version = "1", features = ["raw_value", "unbounded_depth", "preserve_order"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+
+[[bin]]
+name = "connection_url"
+path = "fuzz_targets/connection_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "password_file"
+path = "fuzz_targets/password_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "child_frame"
+path = "fuzz_targets/child_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parent_frame"
+path = "fuzz_targets/parent_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "preload_frame"
+path = "fuzz_targets/preload_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame_stream"
+path = "fuzz_targets/frame_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "value_codec"
+path = "fuzz_targets/value_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cron"
+path = "fuzz_targets/cron.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_blueprint"
+path = "fuzz_targets/graph_blueprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifests"
+path = "fuzz_targets/manifests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_form"
+path = "fuzz_targets/stored_form.rs"
+test = false
+doc = false
+bench = false

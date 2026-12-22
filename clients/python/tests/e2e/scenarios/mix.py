@@ -156,9 +156,4 @@ async def wait_not_ended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
 
 def lost_wake_up_codes(events: inv.HistoryEvents) -> list[horsies.WakeUpEndCode]:
     """The codes of the wake-ups of a run that ended in a loss (not SUSPENDED, RE_ARMED, YIELDED or ended runs)."""
-    kept = {
-        horsies.WakeUpEndCode.WORKER_LOST, horsies.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS,
-        horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP, horsies.WakeUpEndCode.BLOCKED_SHARED_EVENT_LOOP,
-        horsies.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS, horsies.WakeUpEndCode.STUCK_CHILD_KILLED,
-    }
-    return [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent) if e.ended_how in kept]
+    return [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent) if e.ended_how in inv.WAKE_UP_LOSS_CODES]

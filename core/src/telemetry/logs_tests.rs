@@ -8,9 +8,10 @@ use tracing::Level;
 use uuid::Uuid;
 
 use super::logs::{
-    install_global_stderr, render_json, render_text, Correlated, Correlation, LogFormat, LogLevel,
-    LogRecord, LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
+    install_global_stderr, render_json, render_text, Correlated, Correlation, FieldForm, IdField,
+    LogFormat, LogLevel, LogRecord, LogSubscriber, CORRELATION_FIELDS, JSON_KEYS,
 };
+use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// A writer that keeps its bytes where the test can read them.
 #[derive(Clone, Default)]
@@ -58,6 +59,27 @@ fn task_id() -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002)
 }
 
+/// The text form of the API of the workflow run [`run_id`].
+fn run_id_text() -> String {
+    WorkflowRunIdText(run_id())
+        .to_text()
+        .expect("a workflow run id has a text form")
+}
+
+/// The text form of the API of the task run [`task_id`].
+fn task_id_text() -> String {
+    TaskRunIdText(task_id())
+        .to_text()
+        .expect("a task run id has a text form")
+}
+
+/// The text form of the API of the worker id 3.
+fn worker_text() -> String {
+    WorkerIdText(3)
+        .to_text()
+        .expect("a worker id has a text form")
+}
+
 fn full_record() -> LogRecord {
     LogRecord {
         at: Utc.with_ymd_and_hms(2026, 12, 12, 9, 30, 0).unwrap(),
@@ -65,12 +87,12 @@ fn full_record() -> LogRecord {
         logger: "horsies_core::worker".to_owned(),
         message: "the end was not written".to_owned(),
         correlation: Correlation {
-            workflow_run_id: Correlated::Present(run_id()),
+            workflow_run_id: Correlated::Present(WorkflowRunIdText(run_id())),
             step_seq: Correlated::Present(4),
             wake_up_generation: Correlated::Present(7),
-            task_run_id: Correlated::Present(task_id()),
+            task_run_id: Correlated::Present(TaskRunIdText(task_id())),
             attempt: Correlated::Present(2),
-            worker_id: Correlated::Present(3),
+            worker_id: Correlated::Present(WorkerIdText(3)),
             trace_id: Correlated::Absent,
             span_id: Correlated::Absent,
         },
@@ -120,12 +142,12 @@ fn a_json_line_has_the_same_keys_in_the_same_order_with_or_without_correlation()
 #[test]
 fn a_json_line_holds_each_correlation_field_with_its_value() {
     let value = json_of(&render_json(&full_record(), 4242));
-    assert_eq!(value["workflow_run_id"], run_id().to_string());
+    assert_eq!(value["workflow_run_id"], run_id_text());
     assert_eq!(value["step_seq"], 4);
     assert_eq!(value["wake_up_generation"], 7);
-    assert_eq!(value["task_run_id"], task_id().to_string());
+    assert_eq!(value["task_run_id"], task_id_text());
     assert_eq!(value["attempt"], 2);
-    assert_eq!(value["worker_id"], 3);
+    assert_eq!(value["worker_id"], worker_text());
     assert_eq!(value["trace_id"], serde_json::Value::Null);
     assert_eq!(value["level"], "WARNING");
     assert_eq!(value["process"], 4242);
@@ -173,9 +195,11 @@ fn a_text_line_shows_each_present_field_and_no_absent_one() {
         line,
         format!(
             "2026-12-12T09:30:00.000000+00:00 WARNING horsies_core::worker the end was not \
-             written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2 worker_id=3",
-            run_id(),
-            task_id()
+             written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2 \
+             worker_id={}",
+            run_id_text(),
+            task_id_text(),
+            worker_text()
         )
     );
     let bare = render_text(&LogRecord {
@@ -225,12 +249,12 @@ fn a_core_log_call_with_the_correlation_fields_gives_them_in_json_and_text() {
     let json = lines_of(LogFormat::Json, Level::INFO, emit);
     assert_eq!(json.len(), 1);
     let value = json_of(&json[0]);
-    assert_eq!(value["workflow_run_id"], run_id().to_string());
+    assert_eq!(value["workflow_run_id"], run_id_text());
     assert_eq!(value["step_seq"], 4);
     assert_eq!(value["wake_up_generation"], 7);
-    assert_eq!(value["task_run_id"], task_id().to_string());
+    assert_eq!(value["task_run_id"], task_id_text());
     assert_eq!(value["attempt"], 2);
-    assert_eq!(value["worker_id"], 3);
+    assert_eq!(value["worker_id"], worker_text());
     assert_eq!(value["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736");
     assert_eq!(value["span_id"], "00f067aa0ba902b7");
     assert_eq!(
@@ -265,6 +289,139 @@ fn a_correlation_field_with_a_value_of_the_wrong_form_is_unreadable_not_dropped(
     let value = json_of(&lines[0]);
     assert_eq!(value["task_run_id"], "not-an-id");
     assert_eq!(value["attempt"], "two");
+}
+
+/// A log query by the id that a call result gives (`run.id.to_text()` in
+/// each client) finds the lines of the run: a line shows each id field in
+/// the text form of the API, in both formats, and the text reads back as the
+/// id that the log call gave.
+#[test]
+fn a_line_shows_each_run_id_and_the_worker_id_in_the_text_form_of_the_api() {
+    let emit = || {
+        tracing::warn!(
+            workflow_run_id = %run_id(),
+            task_run_id = %task_id(),
+            attempt = 1_i64,
+            worker_id = 3_i32,
+            "a write failed"
+        );
+    };
+    let json = lines_of(LogFormat::Json, Level::INFO, emit);
+    let value = json_of(&json[0]);
+    let task_run = value["task_run_id"].as_str().expect("a task run id text");
+    assert!(task_run.starts_with("tr_"), "{task_run}");
+    assert_eq!(
+        TaskRunIdText::parse(task_run).expect("the API text of a task run id"),
+        TaskRunIdText(task_id())
+    );
+    let workflow_run = value["workflow_run_id"]
+        .as_str()
+        .expect("a workflow run id text");
+    assert!(workflow_run.starts_with("wr_"), "{workflow_run}");
+    assert_eq!(
+        WorkflowRunIdText::parse(workflow_run).expect("the API text of a workflow run id"),
+        WorkflowRunIdText(run_id())
+    );
+    let worker = value["worker_id"].as_str().expect("a worker id text");
+    assert!(worker.starts_with("wk_"), "{worker}");
+    assert_eq!(
+        WorkerIdText::parse(worker).expect("the API text of a worker id"),
+        WorkerIdText(3)
+    );
+    let text = lines_of(LogFormat::Text, Level::INFO, emit);
+    assert!(
+        text[0].ends_with(&format!(
+            " workflow_run_id={} task_run_id={} attempt=1 worker_id={}",
+            run_id_text(),
+            task_id_text(),
+            worker_text()
+        )),
+        "{}",
+        text[0]
+    );
+    assert!(!text[0].contains(&task_id().to_string()), "{}", text[0]);
+}
+
+/// A log call that gives the id in its text form of the API names the same
+/// id: the line shows the same text.
+#[test]
+fn an_id_given_in_its_text_form_of_the_api_reads_as_the_id() {
+    let task_run = task_id_text();
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::info!(task_run_id = %task_run, worker_id = %worker_text(), "a line");
+    });
+    let value = json_of(&lines[0]);
+    assert_eq!(value["task_run_id"], task_run);
+    assert_eq!(value["worker_id"], worker_text());
+    let task_form = FieldForm::Text(task_run.clone());
+    let worker_form = FieldForm::Text(worker_text());
+    let correlation =
+        Correlation::of_fields([("task_run_id", &task_form), ("worker_id", &worker_form)]);
+    assert_eq!(
+        correlation.task_run_id,
+        Correlated::Present(TaskRunIdText(task_id()))
+    );
+    assert_eq!(correlation.worker_id, Correlated::Present(WorkerIdText(3)));
+}
+
+/// An id field whose value names no id of its kind stays visible with the
+/// text that the log call gave: a worker id outside the range of a worker id,
+/// a workflow run id given to `task_run_id`, a run id given as a number.
+#[test]
+fn an_id_field_that_names_no_id_of_its_kind_is_unreadable_with_its_text() {
+    let workflow_run = run_id_text();
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::info!(
+            task_run_id = %workflow_run,
+            workflow_run_id = 7_i64,
+            worker_id = 4_294_967_296_i64,
+            "a line"
+        );
+    });
+    let value = json_of(&lines[0]);
+    assert_eq!(value["task_run_id"], workflow_run);
+    assert_eq!(value["workflow_run_id"], "7");
+    assert_eq!(value["worker_id"], "4294967296");
+}
+
+#[test]
+fn the_api_text_of_an_id_field_reads_each_form_that_a_log_call_gives() {
+    let uuid_text = FieldForm::Text(task_id().to_string());
+    assert_eq!(IdField::TaskRun.api_text(&uuid_text), Some(task_id_text()));
+    assert_eq!(
+        IdField::WorkflowRun.api_text(&FieldForm::Text(run_id().to_string())),
+        Some(run_id_text())
+    );
+    assert_eq!(
+        IdField::Worker.api_text(&FieldForm::Signed(3)),
+        Some(worker_text())
+    );
+    assert_eq!(
+        IdField::Worker.api_text(&FieldForm::Unsigned(3)),
+        Some(worker_text())
+    );
+    assert_eq!(
+        IdField::Worker.api_text(&FieldForm::Text("3".to_owned())),
+        Some(worker_text())
+    );
+    assert_eq!(
+        IdField::TaskRun.api_text(&FieldForm::Text(task_id_text())),
+        Some(task_id_text())
+    );
+    assert_eq!(
+        IdField::TaskRun.api_text(&FieldForm::Text(run_id_text())),
+        None
+    );
+    assert_eq!(IdField::TaskRun.api_text(&FieldForm::Signed(3)), None);
+    assert_eq!(
+        IdField::Worker.api_text(&FieldForm::Unsigned(u64::MAX)),
+        None
+    );
+    assert_eq!(IdField::of_name("task_run_id"), Some(IdField::TaskRun));
+    assert_eq!(IdField::of_name("attempt"), None);
+    for field in IdField::ALL {
+        assert!(CORRELATION_FIELDS.contains(&field.name()), "{field:?}");
+    }
 }
 
 #[test]
@@ -339,4 +496,37 @@ fn the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format() {
     );
     assert!(stderr.contains("\"message\":\"visible line\""), "{stderr}");
     assert!(!stderr.contains("hidden line"), "{stderr}");
+}
+
+/// The Rust subscriber names each record with the `horsies.*` logger of the
+/// Python and TypeScript clients: a module path goes to its component and a
+/// named target keeps its name.
+#[test]
+fn a_rust_record_carries_the_horsies_logger_name_of_its_target() {
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
+        tracing::warn!(target: "horsies_core::broker::postgres", "a broker line");
+        tracing::warn!(target: "horsies.monitoring", "a named line");
+    });
+    assert_eq!(lines.len(), 3);
+    assert_eq!(json_of(&lines[0])["logger"], "horsies.worker");
+    assert_eq!(json_of(&lines[1])["logger"], "horsies.broker");
+    assert_eq!(json_of(&lines[2])["logger"], "horsies.monitoring");
+    let text = lines_of(LogFormat::Text, Level::INFO, || {
+        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
+    });
+    assert!(
+        text[0].contains(" horsies.worker a worker line"),
+        "{}",
+        text[0]
+    );
+}
+
+/// A target of another crate is not a log record of horsies.
+#[test]
+fn a_target_of_another_crate_writes_no_line() {
+    let lines = lines_of(LogFormat::Text, Level::INFO, || {
+        tracing::warn!(target: "sqlx::query", "not a horsies line");
+    });
+    assert!(lines.is_empty(), "{lines:?}");
 }

@@ -12,8 +12,9 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
+from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_attempts_match_ledger, check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.programs import publish_node as pn
 from tests.e2e.scenarios.programs.common import RETRY_DELAY, Mode
 from tests.e2e.scenarios.programs.invoices import (
     INVOICE_GATE,
@@ -112,6 +113,7 @@ async def read_node(
         'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
+    # guarantee: G1
     assert isinstance(found, horsies.Found), f'node {node}: {found}'
     return found.value
 
@@ -120,15 +122,21 @@ async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: horsie
     """While `fetch` stands at its gate: the graph reads open, only `fetch` has started, and every other node is
     pending without a run (a join does not begin before its parents ended)."""
     waited = await app.wait(run, max_wait=OPEN_PROBE)
+    # guarantee: G2
     assert isinstance(waited, horsies.StillOpen), f'a wait on an open graph read {waited}'
+    # guarantee: G3
     assert waited.state is horsies.WorkflowRunStateCode.ACTIVE, waited
     state = await app.state(run)
+    # guarantee: G4
     assert isinstance(state, horsies.Found) and state.value.state == horsies.WorkflowRunOpen(code=waited.state), state
     steps = await inv.steps(app, run)
+    # guarantee: G11
     assert sorted(s.node for s in steps) == sorted(ALL_DAG_NODES), [s.node for s in steps]
     for step in steps:
+        # guarantee: E7
         assert isinstance(step, horsies.StepOpen), f'node {step.node} is not open while fetch holds the graph: {step}'
         if step.node == 'fetch':
+            # guarantee: G17
             assert step.state is horsies.StepStateCode.STARTED, step
         else:
             assert step.run == horsies.StepRunNotMadeYet(), f'node {step.node} has a run before its parents ended: {step}'
@@ -304,4 +312,57 @@ async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_i
             prog.definitions, scenario.url,
             [(dag, end), (solo_started.run, solo_end), (chain_started.run, chain_end)],
         )
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_grf_01_publish_as_writes_the_node_value_with_the_node_completion(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = pn.program(mode)
+    locator = f'tests.e2e.scenarios.programs.publish_node:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, first.pid)
+        started = await when_range_open(lambda: app.start(prog.publish_graph, pn.NodeIn(label='P1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def produce_at_gate() -> bool | None:
+            return True if any(s.key == 'P1' for s in ledger.body_starts(scenario.url, 'publish_produce')) else None
+
+        await wait_until(produce_at_gate, bound=STEP_BOUND, what='the publish node body at its gate')
+        # guarantee: G12p
+        assert await app.published(run, pn.NODE_VALUE) == horsies.NotPublishedYet()
+        ledger.open_gate(scenario.url, pn.PUBLISH_GATE)
+
+        async def publish_ended() -> bool | None:
+            found = await app.step(run, 'publish', prog.produce)
+            assert isinstance(found, horsies.Found), found
+            return True if isinstance(found.value.facts, horsies.StepEnded) else None
+
+        await wait_until(publish_ended, bound=STEP_BOUND, what='the publish node ended')
+        # guarantee: G12p
+        assert await app.published(run, pn.NODE_VALUE) == horsies.Published(pn.PUBLISHED_VALUE)
+
+        async def after_at_gate() -> bool | None:
+            return True if any(s.key == 'P1' for s in ledger.body_starts(scenario.url, 'publish_after')) else None
+
+        await wait_until(after_at_gate, bound=STEP_BOUND, what='the next node body at its gate')
+        first.kill_tree()
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        # guarantee: G12p
+        assert await app.published(run, pn.NODE_VALUE) == horsies.Published(pn.PUBLISHED_VALUE)
+        ledger.open_gate(scenario.url, pn.AFTER_GATE)
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(0), end
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        # guarantee: G12p
+        assert await app.published(run, pn.NODE_VALUE) == horsies.Published(pn.PUBLISHED_VALUE)
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
+        inv.check_effects_once(scenario.url, {'publish_produce': {'P1'}, 'publish_after': {'P1'}})
+        inv.check_body_starts(scenario.url, {('publish_produce', 'P1'): 1, ('publish_after', 'P1'): 2})
         await inv.check_no_stuck_run(app)

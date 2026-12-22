@@ -1,9 +1,10 @@
 //! Tests of the declared label sets, the registry and the exposition.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::catalog::BuiltInCode;
-use crate::telemetry::catalog::{MetricId, Recorder, COMPACT_BUCKET_BOUNDS};
+use crate::telemetry::catalog::{MetricId, MetricKind, Recorder, COMPACT_BUCKET_BOUNDS};
 use crate::telemetry::declared::{
     warn_folded_names, CauseCodeValue, DeclaredLookup, DeclaredNames, DeclaredValue,
     ErrorCodeValue, ErrorCodeValues, FoldReason, Folded, FoldedName, FoldedNames, QueueName,
@@ -11,7 +12,8 @@ use crate::telemetry::declared::{
 };
 use crate::telemetry::exposition::{escape_help, escape_label_value, gauge_text, render};
 use crate::telemetry::labels::{
-    group_texts, ClaimPassResult, DeclaredSource, LabelName, LabelValue, ERROR_CODE_FIXED,
+    group_texts, ClaimPassResult, DeclaredSource, LabelName, LabelValue, LabelValues,
+    ERROR_CODE_FIXED,
 };
 use crate::telemetry::registry::{
     FamilySnapshot, HandleRefused, ProcessFacts, Recorded, Registry, RegistryLabels,
@@ -298,8 +300,161 @@ fn every_metric_of_the_catalog_fits_a_series_key() {
     }
 }
 
+/// A counter with a label whose values the app declares has no series at
+/// the build: its first sample makes the series, and the next one adds.
 #[test]
 fn a_new_series_is_made_and_an_existing_series_adds() {
+    let registry = Registry::new(
+        &[MetricId::TaskAttemptsEndNotKnown],
+        labels_of(&["a"], &DeclaredErrorCodes::NONE),
+    )
+    .expect("the registry builds");
+    let ended = registry
+        .counter::<EndNotKnownLabels>(MetricId::TaskAttemptsEndNotKnown)
+        .expect("the handle of the metric");
+    let labels = registry.labels();
+    let series_labels = (
+        labels.tasks.value_of("a"),
+        labels.queues.value_of("default"),
+        ExecutionMode::Isolated,
+    );
+    assert!(family(&registry, MetricId::TaskAttemptsEndNotKnown)
+        .series
+        .is_empty());
+    assert_eq!(ended.add(series_labels, 2), Recorded::Added);
+    assert_eq!(ended.add(series_labels, 1), Recorded::Added);
+    let series = family(&registry, MetricId::TaskAttemptsEndNotKnown).series;
+    assert_eq!(series.len(), 1);
+    assert_eq!(
+        series[0].label_texts,
+        vec!["a".to_owned(), "default".to_owned(), "ISOLATED".to_owned()]
+    );
+    assert_eq!(series[0].value, SampleValue::Counter(3));
+}
+
+/// The size of a label set that the core owns: its fixed values, or the one
+/// value of the process. `None` for a set of names that the app declares.
+fn set_size_of_the_core(values: LabelValues) -> Option<usize> {
+    match values {
+        LabelValues::Fixed(groups) => Some(group_texts(groups).len()),
+        LabelValues::OneProcessValue(_) => Some(1),
+        LabelValues::Declared(_) | LabelValues::FixedThenDeclared(_, _) => None,
+    }
+}
+
+/// Each counter of `recorder` whose every label takes a set that the core
+/// owns, with the product of the sizes of its sets: its closed-label
+/// series. `horsies.telemetry.series.dropped` is not in the list: the
+/// registry counts it itself.
+fn closed_label_counters(recorder: Recorder) -> Vec<(MetricId, usize)> {
+    MetricId::ALL
+        .into_iter()
+        .filter(|metric| metric.spec().recorder == recorder)
+        .filter(|metric| metric.spec().kind == MetricKind::Counter)
+        .filter(|metric| *metric != MetricId::SeriesDropped)
+        .filter_map(|metric| {
+            metric
+                .spec()
+                .labels
+                .iter()
+                .try_fold(1_usize, |product, label| {
+                    product.checked_mul(set_size_of_the_core(label.values)?)
+                })
+                .map(|product| (metric, product))
+        })
+        .collect()
+}
+
+/// A worker registry holds every closed-label series of each counter from
+/// its build, at 0: one series per combination of the label values, and
+/// one series for a counter with no label.
+#[test]
+fn a_fresh_worker_registry_holds_every_closed_label_counter_series_at_zero() {
+    let registry = Registry::for_worker(labels_of(&["a"], &DeclaredErrorCodes::NONE))
+        .expect("the registry builds");
+
+    for (metric, product) in closed_label_counters(Recorder::Worker) {
+        let series = family(&registry, metric).series;
+        let combinations: HashSet<&Vec<String>> =
+            series.iter().map(|one| &one.label_texts).collect();
+        assert_eq!(series.len(), product, "{}", metric.spec().name);
+        assert_eq!(combinations.len(), product, "{}", metric.spec().name);
+        assert!(
+            series
+                .iter()
+                .all(|one| one.value == SampleValue::Counter(0)),
+            "{}",
+            metric.spec().name
+        );
+    }
+    let text = render(&registry);
+    for line in [
+        "horsies_worker_beats_failed_total 0\n",
+        "horsies_telemetry_events_dropped_total{cause=\"queue_full\"} 0\n",
+        "horsies_worker_listener_events_total{event=\"stopped\"} 0\n",
+        "horsies_workflow_quarantines_total{reason=\"JOURNAL_MISMATCH\"} 0\n",
+        "horsies_recovery_pass_failures_total{step=\"lease_expiry\"} 0\n",
+        "horsies_end_path_held_ends_refused_total{bound=\"bytes\"} 0\n",
+        "horsies_worker_children_replaced_total{execution=\"SHARED_THREAD\",reason=\"wake_up_stuck\"} 0\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}
+
+/// A counter with a label whose values the app declares, a gauge and a
+/// histogram have no series before their first sample. The info gauge is 1
+/// and the series drop counter has one series per metric of the registry.
+#[test]
+fn every_other_worker_series_waits_for_its_first_sample() {
+    let registry = Registry::for_worker(labels_of(&["a"], &DeclaredErrorCodes::NONE))
+        .expect("the registry builds");
+    let closed: Vec<MetricId> = closed_label_counters(Recorder::Worker)
+        .into_iter()
+        .map(|(metric, _)| metric)
+        .collect();
+    let held = registry.snapshot();
+
+    for one in &held {
+        let expected = match (one.metric, closed.contains(&one.metric)) {
+            (MetricId::WorkerInfo, _) => 1,
+            (MetricId::SeriesDropped, _) => held.len() - 1,
+            (_, true) => continue,
+            (_, false) => 0,
+        };
+        assert_eq!(one.series.len(), expected, "{}", one.metric.spec().name);
+    }
+    assert!(!render(&registry).contains("horsies_task_attempts_total{"));
+    assert!(!render(&registry).contains("horsies_schedule_fires_refused_total{"));
+}
+
+/// The closed-label series of the worker counters are the bound that the
+/// documentation of the registry states, and no counter has more than
+/// `MAX_SERIES_PER_METRIC` of them, so a zero series never takes the place
+/// of a sampled series.
+#[test]
+fn the_closed_label_counter_series_are_the_stated_bound() {
+    let worker = closed_label_counters(Recorder::Worker);
+    let fleet = closed_label_counters(Recorder::FleetCollector);
+
+    assert_eq!(worker.len(), 23);
+    assert_eq!(
+        worker.iter().map(|(_, product)| *product).sum::<usize>(),
+        177
+    );
+    assert_eq!(
+        worker.iter().max_by_key(|(_, product)| *product),
+        Some(&(MetricId::ChildrenReplaced, 54))
+    );
+    assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 7)]);
+    for (metric, product) in worker.iter().chain(&fleet) {
+        assert!(*product <= MAX_SERIES_PER_METRIC, "{}", metric.spec().name);
+    }
+}
+
+/// A sample of a closed-label series adds to the series that the build
+/// made, and makes no new series.
+#[test]
+fn a_sample_adds_to_its_closed_label_series_of_the_build() {
     let registry = Registry::new(
         &[MetricId::ClaimPasses],
         labels_of(&["a"], &DeclaredErrorCodes::NONE),
@@ -308,12 +463,24 @@ fn a_new_series_is_made_and_an_existing_series_adds() {
     let passes = registry
         .counter::<(ClaimPassResult,)>(MetricId::ClaimPasses)
         .expect("the handle of the metric");
+
     assert_eq!(passes.add((ClaimPassResult::Claimed,), 2), Recorded::Added);
     assert_eq!(passes.add((ClaimPassResult::Claimed,), 1), Recorded::Added);
-    let series = family(&registry, MetricId::ClaimPasses).series;
-    assert_eq!(series.len(), 1);
-    assert_eq!(series[0].label_texts, vec!["claimed".to_owned()]);
-    assert_eq!(series[0].value, SampleValue::Counter(3));
+
+    let mut series: Vec<(Vec<String>, SampleValue)> = family(&registry, MetricId::ClaimPasses)
+        .series
+        .into_iter()
+        .map(|one| (one.label_texts, one.value))
+        .collect();
+    series.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        series,
+        vec![
+            (vec!["claimed".to_owned()], SampleValue::Counter(3)),
+            (vec!["empty".to_owned()], SampleValue::Counter(0)),
+            (vec!["failed".to_owned()], SampleValue::Counter(0)),
+        ]
+    );
 }
 
 #[test]
@@ -647,7 +814,7 @@ horsies_telemetry_series_dropped_total{metric="horsies.task.retries"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.task.slot_wait.duration"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.worker.info"} 0
 horsies_telemetry_series_dropped_total{metric="horsies.worker.seats"} 0
-# HELP horsies_worker_info Always 1. The labels hold the version and the profile of the worker.
+# HELP horsies_worker_info Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.
 # TYPE horsies_worker_info gauge
 horsies_worker_info{version="0.8.0",profile="default"} 1
 # HELP horsies_worker_seats Seats that the worker runs, by execution class.

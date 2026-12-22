@@ -76,10 +76,12 @@ async def _wait_for_id_ranges_ahead(app: horsies.AsyncHorsies, *, timeout_s: flo
 
 
 async def _pause(app: horsies.AsyncHorsies) -> None:
+    # guarantee: S2
     assert isinstance(await app.queues.pause(apps.HOLD_QUEUE.name, reason='hold'), horsies.Applied)
 
 
 async def _resume(app: horsies.AsyncHorsies) -> None:
+    # guarantee: S15
     assert isinstance(await app.queues.resume(apps.HOLD_QUEUE.name, reason='go'), horsies.Applied)
 
 
@@ -101,9 +103,12 @@ async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
             sent = await _send_ready(app, task, apps.order_of(3))
+            # guarantee: H10
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: X4
     assert isinstance(ended, horsies.Completed), ended
+    # guarantee: K5
     assert ended.value.startswith('order:2:')
 
 
@@ -201,20 +206,34 @@ async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_
 
 
 RETURNS_THAT_DO_NOT_FIT = [
-    pytest.param(apps.wrong_type_async, id='wrong-type-shared-async'),
-    pytest.param(apps.wrong_type_thread, id='wrong-type-shared-thread'),
-    pytest.param(apps.wrong_type_isolated, id='wrong-type-isolated'),
-    pytest.param(apps.nan_async, id='nan-shared-async'),
-    pytest.param(apps.nan_thread, id='nan-shared-thread'),
-    pytest.param(apps.nan_isolated, id='nan-isolated'),
+    pytest.param(
+        apps.wrong_type_async,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-shared-async',
+    ),
+    pytest.param(
+        apps.wrong_type_thread,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-shared-thread',
+    ),
+    pytest.param(
+        apps.wrong_type_isolated,
+        'the return value does not fit the declared type: expected int, got str',
+        id='wrong-type-isolated',
+    ),
+    pytest.param(apps.nan_async, None, id='nan-shared-async'),
+    pytest.param(apps.nan_thread, None, id='nan-shared-thread'),
+    pytest.param(apps.nan_isolated, None, id='nan-isolated'),
 ]
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('task', RETURNS_THAT_DO_NOT_FIT)
+@pytest.mark.parametrize(('task', 'detail'), RETURNS_THAT_DO_NOT_FIT)
 async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
-    db_url: str, task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never]
+    db_url: str,
+    task: horsies.Task[apps.Echo, int, Never] | horsies.Task[apps.Echo, float, Never],
+    detail: str | None,
 ) -> None:
     async with _running_worker(LOCATOR, db_url):
         async with _producer(apps.DEFINITIONS, db_url) as app:
@@ -227,6 +246,9 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
             neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    if detail is not None:
+        # guarantee: K14
+        assert ended.reason.detail == detail, ended.reason.detail
     assert neighbour_end == horsies.Completed('next')
 
 
@@ -290,6 +312,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
             sent = await _send_ready(app, task, apps.ticket_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'note' in refused.reason.detail, refused.reason.detail
@@ -313,6 +336,7 @@ async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refuse
             sent = await _send_ready(app, task, apps.order_of(4))
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
+    # guarantee: K4
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'line.note' in refused.reason.detail, refused.reason.detail

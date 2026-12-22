@@ -57,23 +57,28 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
 
         # Two schedulers: every fire time of `tick` has one run.
         ticks = await wait_fires(app, 'tick', FIRES_SEEN)
+        # guarantee: SC2
         assert len({f.fire_time for f in ticks}) == len(ticks), 'a fire time listed twice'
+        # guarantee: SC10
         assert len({f.run for f in ticks}) == len(ticks), f'one run for two fire times: {ticks}'
 
         # Pause and resume of the graph schedule: no fire while paused; after the resume, the newest catch_up fire
         # times that were missed fire once each, oldest first, and the older ones are skipped and counted.
         await wait_fires(app, 'nightly', 2)
         paused = await app.schedules.pause('nightly', reason='scenario')
+        # guarantee: SC11
         assert isinstance(paused, horsies.Applied), paused
         paused_at = await pass_database_time(app, SETTLE, 'the pause settled')
         before = await fires_of(app, 'nightly')
         last_before = before[-1].fire_time
         await pass_database_time(app, PAUSE_FOR, 'the pause window passed')
         during = await fires_of(app, 'nightly')
+        # guarantee: SC12
         assert [f.fire_time for f in during] == [f.fire_time for f in before], 'a fire while the schedule was paused'
         state = await app.schedules.state('nightly')
         assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
         resumed = await app.schedules.resume('nightly', reason='scenario')
+        # guarantee: SC3
         assert isinstance(resumed, horsies.Applied), resumed
 
         async def caught_up() -> list[horsies.FiredRun] | None:
@@ -82,6 +87,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
 
         after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of nightly after the resume')
         await check_catch_up(app, prog.nightly_graph, after, last_before, NIGHTLY_EVERY, NIGHTLY_CATCH_UP, subject='nightly')
+        # guarantee: SC4
         assert paused_at >= last_before
 
         # A fire by hand: Fired once, then AlreadyFired with the same run.
@@ -174,6 +180,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
                     assert isinstance(fire.run, horsies.TaskRunId), fire
                     task_ref = target.ref(fire.run)
                     await inv.check_origin(app, task_ref, origin)
+                    # guarantee: T05p
                     assert await app.wait(task_ref, max_wait=timedelta(0)) == expected_end, (fire, expected_end)
                     state = await app.state(task_ref)
                     assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(

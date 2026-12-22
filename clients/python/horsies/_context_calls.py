@@ -21,7 +21,7 @@ from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime
+from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId
 from horsies.core.codec import decode_bytes, encode_value
 from horsies.core.durable import (
     DurableContextEngine,
@@ -203,6 +203,7 @@ if TYPE_CHECKING:
     )
     from horsies._context import (
         ChildAtParentEnd,
+        ChildPending,
         NewSegment,
         Pending,
         SignalArrival,
@@ -386,7 +387,7 @@ class AsyncAttempt:
 
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
             raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
@@ -540,10 +541,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
+    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
+    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     async def start_child(
         self,
@@ -554,17 +555,21 @@ class AsyncWorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
-        from horsies._context import Pending
+        from horsies._context import ChildPending
 
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
+        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
+            child_id = ans.child_workflow_run_id
+            if child_id is None:
+                raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+            return ChildPending(
+                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
+                child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
             )
@@ -984,7 +989,7 @@ class AsyncWorkflowContext:
         return self._eng._origin
 
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         return self._eng._root_origin
 
     @overload
@@ -1074,7 +1079,7 @@ class AsyncWorkflowContext:
             meta,
             values,
             lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN
+                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
             ),
             call=CallName.UNBLOCK_WORKFLOW_RUN,
             invalid_as=NotApplied,
@@ -1234,7 +1239,7 @@ class Attempt:
 
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
             raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
@@ -1388,10 +1393,10 @@ class WorkflowContext:
         )
 
     @overload
-    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
+    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
+    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     def start_child(
         self,
@@ -1402,17 +1407,21 @@ class WorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
-        from horsies._context import Pending
+        from horsies._context import ChildPending
 
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
+        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
+            child_id = ans.child_workflow_run_id
+            if child_id is None:
+                raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+            return ChildPending(
+                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
+                child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
             )
@@ -1816,7 +1825,7 @@ class WorkflowContext:
         return self._eng._origin
 
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         return self._eng._root_origin
 
     @overload
@@ -1906,7 +1915,7 @@ class WorkflowContext:
             meta,
             values,
             lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN
+                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.UNBLOCK_WORKFLOW_RUN, target_run=run.id
             ),
             call=CallName.UNBLOCK_WORKFLOW_RUN,
             invalid_as=NotApplied,

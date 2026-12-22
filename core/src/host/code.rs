@@ -97,6 +97,13 @@ pub enum StoredValueOwner {
         name: RegisteredName,
         version: WorkflowVersionNumber,
     },
+    /// The outcome of a durable function step that runs a task: the step's
+    /// target task and the function version that declares it.
+    DurableStepOutcome {
+        function: RegisteredName,
+        version: WorkflowVersionNumber,
+        step: RegisteredName,
+    },
 }
 
 /// Why a stored value does not fit the type of this build.

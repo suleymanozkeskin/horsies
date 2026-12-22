@@ -33,6 +33,8 @@ from horsies import (
     LiveCheckFoundProblems,
     LiveCheckPassed,
     CheckSubject,
+    NoSourceCause,
+    NoSourceLocation,
     NotChecked,
     Started,
     DurableRunRef,
@@ -158,12 +160,12 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     [
         pytest.param(LiveCheckPassed(installation='id'), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),), installation='id'),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id'),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),), installation='id'),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing', location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED)),), installation='id'),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),
@@ -237,6 +239,7 @@ def test_cli_worker_exit_codes(
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
     assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
     assert len(set(WORKER_EXIT_CODE_NUMBERS.values())) == len(WorkerExitCode)
+    assert 7 not in WORKER_EXIT_CODE_NUMBERS.values()
 
 
 @pytest.mark.parametrize(
@@ -558,7 +561,7 @@ def test_child_main_and_preload_main_arg_parsing(
 
 
 def test_child_main_signal_handlers_and_extract_app_parts() -> None:
-    """`install_child_signal_handlers` sets `SIGINT=SIG_IGN` and `SIGTERM=no-op`; `_extract_app_parts` validates app."""
+    """`install_child_signal_handlers` sets `SIGINT=SIG_IGN` and `SIGTERM=no-op`; `extract_app_parts` validates app."""
     prev_int = signal.getsignal(signal.SIGINT)
     prev_term = signal.getsignal(signal.SIGTERM)
     try:
@@ -572,13 +575,18 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
-    # SAFETY: the test pins the private `_extract_app_parts`; no public name reaches it
-    defs, worker, codec, handlers = child_main._extract_app_parts(created.value)  # pyright: ignore[reportPrivateUsage]
-    assert defs is not None and worker is None and codec is None and handlers == []
+    defs, worker, codec, handlers, log_format = child_main.extract_app_parts(created.value)
+    assert defs is not None and worker is None and codec is None and handlers == [] and log_format == 'TEXT'
+
+    json_logs = horsies.Telemetry(logs=horsies.LogFormat.JSON)
+    json_async = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
+    json_blocking = horsies.Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
+    assert isinstance(json_async, Ok) and isinstance(json_blocking, Ok)
+    for app in (json_async.value, json_blocking.value):
+        assert child_main.extract_app_parts(app)[4] == 'JSON'
 
     with pytest.raises(HorsiesDefect, match='AsyncHorsies or Horsies'):
-        # SAFETY: the test pins the private `_extract_app_parts`; no public name reaches it
-        child_main._extract_app_parts(object())  # pyright: ignore[reportPrivateUsage]
+        child_main.extract_app_parts(object())
 
 
 def test_preload_main_scm_rights_recv_spawn_request() -> None:

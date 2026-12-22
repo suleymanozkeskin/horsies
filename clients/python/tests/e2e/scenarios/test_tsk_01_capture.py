@@ -54,24 +54,32 @@ async def check_attempts(
 ) -> inv.AttemptTuple:
     """Each superseded attempt carries its declared code, and each retry waited its backoff."""
     facts = await inv.attempts(app, run)
+    # guarantee: R1
     assert len(facts) == ATTEMPTS[case], f'{case}: {len(facts)} attempts: {facts}'
+    # guarantee: R3
     assert all(isinstance(a, horsies.AttemptEnded) for a in facts), facts
     # The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
     # with the UNHANDLED_EXCEPTION that such a mismatch would cause.
+    # guarantee: R4
     assert not any(
         isinstance(a.end, horsies.AttemptEndedByHorsies) and a.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
         for a in facts
     ), f'{case}: an attempt ended with an unhandled exception: {facts}'
     for number, attempt in enumerate(facts[:busy_attempts], start=1):
+        # guarantee: C11
         assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == BUSY_CODE, (case, number, attempt)
     for number in range(2, len(facts) + 1):
         previous, current = facts[number - 2], facts[number - 1]
         waited = current.claimed_at - previous.end.ended_at
+        # guarantee: C12
         assert waited >= delay_before(number), f'{case}: attempt {number} began {waited} after attempt {number - 1}'
     last = facts[-1]
+    # guarantee: C13
     assert isinstance(last, horsies.AttemptEnded), (case, last)
     if case == 'not_listed':
+        # guarantee: C19
         assert isinstance(last.end, horsies.AttemptFailed), (case, last)
+        # guarantee: T01p
         assert last.end.error.code == 'TSK01_CARD_DECLINED', (case, last)
     return facts
 
@@ -81,11 +89,14 @@ async def check_output(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, la
     expected = tuple(chunk_text(last_attempt, step) for step in (1, 2))
     for after in (None, horsies.OutputPosition(attempt=1, number=2)) if last_attempt > 1 else (None,):
         read = await app.wait_output(run, after=after, max_wait=STEP_BOUND)
+        # guarantee: T02p
         assert isinstance(read, horsies.OutputRead) and read.attempt == last_attempt, (after, read)
+        # guarantee: E19p
         assert [c.number for c in read.chunks] == [1, 2] and tuple(c.data for c in read.chunks) == expected, read
     done = await app.wait_output(
         run, after=horsies.OutputPosition(attempt=last_attempt, number=2), max_wait=STEP_BOUND
     )
+    # guarantee: E7
     assert done == horsies.OutputDone(end=end), done
 
 
@@ -104,6 +115,7 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
 
         async def send_capture(case: str, **options: Any) -> horsies.AnyTaskRunRef:
             sent = await when_range_open(lambda: app.send(prog.capture, CaptureIn(ref=case, case=case), **options))
+            # guarantee: C3
             assert isinstance(sent, horsies.Sent), sent
             return sent.run
 

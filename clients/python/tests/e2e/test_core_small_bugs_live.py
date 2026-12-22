@@ -26,6 +26,7 @@ async def test_a_rerun_of_a_rerun_runs_on_a_live_worker_and_its_body_sees_the_re
             first = await _sent(app, apps.fail_reporting_origin, apps.Token(path=str(path), token='first', seconds=0))
             first_end = await _end(app, first)
             second = await app.rerun(first, reason='again')
+            # guarantee: C22
             assert isinstance(second, horsies.Rerun), second
             second_end = await _end(app, second.run)
             third = await app.rerun(second.run, reason='and again')

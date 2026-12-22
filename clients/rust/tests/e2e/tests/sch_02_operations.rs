@@ -82,13 +82,17 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .iter()
         .map(|fire| fire.fire_time.to_string())
         .collect();
+    // guarantee: SC2
     assert_eq!(tick_times.len(), ticks.len(), "a fire time listed twice");
     let tick_runs: BTreeSet<String> = ticks.iter().map(|fire| fire.run.to_string()).collect();
+    // guarantee: SC10
+    // guarantee: T05p
     assert_eq!(tick_runs.len(), ticks.len(), "one run for two fire times");
 
     // Pause and resume of the graph schedule.
     let _nightly = wait_fires(&app, "nightly", 2, &base_allowed()).await;
     let paused = app.schedules().pause("nightly", "scenario").await;
+    // guarantee: SC11
     assert!(
         matches!(paused, CommandOutcome::Applied { .. }),
         "pause nightly: {paused:?}"
@@ -101,6 +105,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     let during = fires_of(&app, "nightly", &base_allowed()).await;
     let during_times: Vec<_> = during.iter().map(|fire| fire.fire_time).collect();
     let before_times: Vec<_> = before.iter().map(|fire| fire.fire_time).collect();
+    // guarantee: SC12
     assert_eq!(
         during_times, before_times,
         "a fire while the schedule was paused"
@@ -112,6 +117,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .expect("nightly state");
     assert_eq!(state.state, ScheduleStateCode::Paused, "{state:?}");
     let resumed = app.schedules().resume("nightly", "scenario").await;
+    // guarantee: SC3
     assert!(
         matches!(resumed, CommandOutcome::Applied { .. }),
         "resume nightly: {resumed:?}"
@@ -139,6 +145,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         "nightly",
     )
     .await;
+    // guarantee: SC4
     assert!(paused_at >= last_before);
 
     // A fire by hand: Fired once, then AlreadyFired with the same run.

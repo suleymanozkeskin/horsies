@@ -258,14 +258,17 @@ def _encoded(
     """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why the value cannot cross the wire.
 
     `declared` is the type that the definition declares for the value: a `TypedDict` key that it does not name is refused
-    as a member of a dataclass or a pydantic model is.
-    """
+    as a member of a dataclass or a pydantic model is. The encoded bytes must also decode back into `declared`: a value
+    that encodes as JSON but does not read back as the declared type is refused before any write."""
     undeclared = undeclared_member(value, declared)
     if undeclared is not None:
         return _input_invalid(call, field, undeclared.message, code)
     encoded = encode_value(value)
     if isinstance(encoded, Err):
         return _input_invalid(call, field, encoded.error.message, code)
+    decoded = decode_bytes(encoded.value, declared)
+    if isinstance(decoded, Err):
+        return _input_invalid(call, field, decoded.error.message, code)
     return encoded.value
 
 
@@ -652,7 +655,7 @@ def build_signal_call(
     refused_dedup_key = text_refusal(CallName.SIGNAL, 'dedup_key', dedup_key)
     if refused_dedup_key is not None:
         return refused_dedup_key
-    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED, declared=type(payload))
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
     req = wo.SignalWorkflowReq(
@@ -780,7 +783,7 @@ def build_signal_or_start_call(
     refused_dedup_key = text_refusal(CallName.SIGNAL_OR_START, 'dedup_key', dedup_key)
     if refused_dedup_key is not None:
         return refused_dedup_key
-    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED, declared=type(payload))
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
     rl = encode_run_limit(
@@ -1219,7 +1222,7 @@ def build_signal_in_caller_call(
     refused_dedup_key = text_refusal(CallName.SIGNAL, 'dedup_key', dedup_key)
     if refused_dedup_key is not None:
         return refused_dedup_key
-    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED, declared=type(payload))
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
     req = wo.SignalWorkflowInCallerReq(
@@ -1261,7 +1264,7 @@ def build_signal_or_start_in_caller_call(
     refused_dedup_key = text_refusal(CallName.SIGNAL_OR_START, 'dedup_key', dedup_key)
     if refused_dedup_key is not None:
         return refused_dedup_key
-    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED, declared=type(payload))
     if isinstance(raw_payload, InvalidCall):
         return raw_payload
     rl = encode_run_limit(
@@ -1510,7 +1513,7 @@ def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> Wir
 def build_attempt_publish_call(
     task_run_uuid: uuid.UUID, retention_class: int, published: PublishedValue[Any], value: object
 ) -> tuple[bytes, bytes] | InvalidCall:
-    raw_val = _encoded(value, CallName.PUBLISH, 'value')
+    raw_val = _encoded(value, CallName.PUBLISH, 'value', declared=published._value_type)
     if isinstance(raw_val, InvalidCall):
         return raw_val
     req = wo.PublishFromAttemptReq(

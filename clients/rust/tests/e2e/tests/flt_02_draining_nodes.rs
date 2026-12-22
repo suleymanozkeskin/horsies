@@ -147,6 +147,7 @@ async fn scenario(mode: Mode) {
         ("drain_retried", &retried, &ends[0]),
         ("drain_default", &default, &ends[1]),
     ] {
+        // guarantee: G9
         assert!(is_cancelled_by_operator(end), "{subject}: {end:?}");
         let _waited = invariants::check_end_reads(
             &app,
@@ -163,15 +164,22 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_retried");
     match &retried_read.outcome {
-        Some(outcome) => assert!(
-            is_cancelled_by_ending(outcome),
-            "{}: {retried_read:?}",
-            retried.id()
-        ),
+        Some(outcome) => {
+            // guarantee: G4
+            // guarantee: R32p
+            assert!(
+                is_cancelled_by_ending(outcome),
+                "{}: {retried_read:?}",
+                retried.id()
+            )
+        }
         None => panic!("the retried node has no outcome"),
     }
     match &retried_read.facts {
-        StepFacts::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}"),
+        StepFacts::Ended(ended) => {
+            // guarantee: R10
+            assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}")
+        }
         other => panic!("{other}"),
     }
     let default_read = app
@@ -179,10 +187,13 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_default");
     match &default_read.outcome {
-        Some(outcome) => assert!(
-            is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
-            "{default_read:?}"
-        ),
+        Some(outcome) => {
+            // guarantee: R31p
+            assert!(
+                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                "{default_read:?}"
+            )
+        }
         None => panic!("the default node has no outcome"),
     }
     match &default_read.facts {
@@ -228,7 +239,13 @@ async fn scenario(mode: Mode) {
     ];
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
     for run in [&retried, &default] {
-        let _lost = invariants::check_lost_wake_ups(&app, run, &killed).await;
+        let _lost = invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
     }
     invariants::check_no_stuck_run(&app).await;
     let retried_text = invariants::read_text(&app, &retried).await;

@@ -32,6 +32,7 @@ fn check_first_attempt_lost(
         AttemptFacts::Ended(ended) => ended,
         other => panic!("{subject}: {other}"),
     };
+    // guarantee: L2
     assert_eq!(
         &ended.worker, worker,
         "{subject}: lost on {}, the worker is {worker}",
@@ -42,11 +43,14 @@ fn check_first_attempt_lost(
             code: found,
             ended_by: _,
             ..
-        } => assert_eq!(
-            *found,
-            horsies::AttemptEndCode::BuiltIn(code),
-            "{subject}: {ended:?}"
-        ),
+        } => {
+            // guarantee: L11
+            assert_eq!(
+                *found,
+                horsies::AttemptEndCode::BuiltIn(code),
+                "{subject}: {ended:?}"
+            )
+        }
         other => panic!("{subject}: {other:?}"),
     }
 }
@@ -94,6 +98,7 @@ async fn scenario(mode: Mode) {
                 .get(first)
                 .leaked_children()
                 .expect("the leaked children of the first worker");
+            // guarantee: L12
             assert!(
                 leaked.is_empty(),
                 "{key}: a child survived the kill: {leaked:?}"
@@ -107,12 +112,14 @@ async fn scenario(mode: Mode) {
                 .expect("the stop of the first worker");
             let worker_log = scenario.workers.get(first).log_tail();
             // The serving client installs the core's log subscriber: a worker writes its boot lines to stderr.
+            // guarantee: RR4
             assert!(
                 worker_log.contains("worker boot:"),
                 "{key}: the worker wrote no core log line: {worker_log}"
             );
             match exit {
                 WorkerExit::Code(code) => {
+                    // guarantee: RR5
                     assert_eq!(code, 0, "{key}: worker exit code {code}: {worker_log}")
                 }
                 other => panic!("{key}: worker exit {other:?}"),

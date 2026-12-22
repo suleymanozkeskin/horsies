@@ -1,21 +1,27 @@
 ---
 title: CLI Reference
-summary: The three commands of the horsies command line, their arguments, output, exit codes and signals.
+section: python
+summary: The commands of the horsies command line, their arguments, output, exit codes and signals.
 related: [quick-start/running-a-worker, scheduling/scheduler-overview, workers/heartbeats-recovery]
 tags: [cli, worker, check, installation, exit codes]
 ---
 
 ## Commands
 
-The package installs one command, `horsies`. It has three commands.
+The package installs one command, `horsies`. It has five commands and the flag `--version`.
+The docs site is at https://suleymanozkeskin.github.io/horsies/. Run `horsies get-docs` to download the docs of the installed version.
 
 | Command | Does |
 |---------|------|
 | `horsies worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
 | `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
+| `horsies skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/horsies/`. `--force` replaces a copy that differs. |
+| `horsies get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.horsies-docs`). `--ref main` downloads the main branch. |
 
-The commands `scheduler`, `web`, `metrics`, `upgrade`, `get-docs` and `skills`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](monitoring/web-ui-mount)). Metrics come from `Telemetry(metrics_port=...)`.
+`skills install` and `get-docs` exit with 0, or with 1 for every failure.
+
+The commands `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see the Web UI Mount page of the docs). Metrics come from `Telemetry(metrics_port=...)`.
 
 ## The App Locator
 
@@ -23,7 +29,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, gives the exit code 5 and the line `APP_IMPORT_RAISED: <cause>` on stderr.
+- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
 
 ## `horsies worker`
 
@@ -45,21 +51,24 @@ worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 
 The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
-| Exit code | Meaning | Output |
-|-----------|---------|--------|
-| 0 | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
-| 2 | The worker refused to start or serve. The cause is a closed code. | `worker refused (<CODE>): <detail>` on stderr. |
-| 3 | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
-| 4 | The object of the locator is not an app, or the arguments are wrong. | The reason on stderr. |
-| 5 | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
+| Exit code | Name | Meaning |
+|-----------|------|---------|
+| 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
+| 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. `worker refused (<CODE>): <detail>` or the reason is on stderr. |
+| 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
+| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, or a stored schema that serves only newer builds at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
+| 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
+| 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
+| 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
+| 64 | `USAGE_INVALID` | The command line is wrong. |
 
-An example of exit 2:
+An example of exit 3:
 
 ```text
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. See [Deployment Topology](operations/deployment-topology).
+Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. Read the exit code: 1, 2, 3 and 6 need a change of the program or the deployment first. See the Deployment Topology page of the docs.
 
 ### Exit Codes of a Child Process
 
@@ -70,11 +79,15 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
+| 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
 | 75 | The child start failed, after a report that names the cause. |
 | 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
+| 81 | The resident memory of a shared thread child went above its `recycle_above_memory_bytes` limit. The child ended itself. |
 | 83 | The run lease of the child ended while it held a run. |
+| 84 | The workflow engine of a wake-up panicked outside the body of the wake-up. The child ended itself. |
+| 85 | A seat of a thread child was lost while the child held runs. The child ended itself. |
 | 173 | A child start hook failed or ran past its bound. |
 
 ## `horsies check`
@@ -93,7 +106,7 @@ The static check validates the definitions with no database connection. It runs 
 | `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
 | `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
 
-A definition uses a default when the value of the option is the default value. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s). A definition that uses no default has no line.
+A definition uses a default when the option is not set. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s). A definition that uses no default has no line.
 
 ```text
 check passed: 2 definitions, 0 builders
@@ -119,8 +132,8 @@ check passed: 2 definitions, 0 builders
 | 1 | Findings only. |
 | 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
 | 3 | A transient cause stopped the live check. |
-| 4 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
 | 5 | The import of the app failed. |
+| 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 
 The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
 
@@ -148,7 +161,7 @@ SELECT installation_id FROM horsies.horsies_installation;
 | The database belongs to another client family or its schema is refused | `installation reset refused (<code>): <cause>` on stderr (for example `DATABASE_OF_OTHER_CLIENT_FAMILY`) | 2 |
 | The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
 | Any other failure | `installation reset failed: <cause>` on stderr | 3 |
-| `--current` is not a UUID | `invalid installation UUID` on stderr | 4 |
+| `--current` is not a UUID | `invalid installation UUID` on stderr | 64 |
 
 After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
 
@@ -163,4 +176,4 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 
 ## Module Entry
 
-`python -m horsies.core.cli` runs the same commands. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 4 through `horsies`.
+`python -m horsies.core.cli` runs the same commands. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 64.

@@ -497,7 +497,8 @@ def load_profile_timing(profile_name: str | None = None) -> ProfileTiming:
 
 WORKER_ISOLATED_COUNT: Final = 4
 WORKER_SHARED_ASYNC_COUNT: Final = 1
-WORKER_SHARED_ASYNC_SEATS: Final = 64
+# FUSED_BATCH_MAX_ROWS rows plus one single SHARED_ASYNC task (L1-lock).
+WORKER_SHARED_ASYNC_SEATS: Final = FUSED_BATCH_MAX_ROWS + 1
 WORKER_SHARED_THREAD_COUNT: Final = 1
 WORKER_SHARED_THREAD_SEATS: Final = 4
 WORKER_TOTAL_SEATS: Final = (

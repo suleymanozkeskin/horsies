@@ -102,6 +102,7 @@ async function signalOrder(
 ): Promise<void> {
   const sent = await app.signal(run, Approved, { approver: "ops:approver" }, { matchKey: orderId });
 
+  // guarantee: O1
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
 
@@ -124,6 +125,7 @@ async function packTaskRuns(
     const orderRun = helpersH.must(orders.get(order.orderId), `missing order run ${order.orderId}`);
     const graphId = await invariants.stepRunId(app, orderRun, 2, prog.packOrder);
 
+    // guarantee: O2
     assert.ok(graphId !== undefined, `${order.orderId} made no child graph`);
 
     if (graphId === undefined) {
@@ -135,6 +137,7 @@ async function packTaskRuns(
     for (const item of order.items) {
       const taskId = await invariants.stepRunId(app, graph, `pack_${item}`, prog.packItem);
 
+      // guarantee: O3
       assert.ok(taskId !== undefined, `pack_${item} of ${order.orderId} made no run`);
 
       if (taskId === undefined) {
@@ -159,6 +162,7 @@ async function readAll(app: H.Horsies, name: string, after: H.FeedPosition): Pro
       return events;
     }
 
+    // guarantee: E11p
     assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
 
     if (window.kind !== "FEED_WINDOW") {
@@ -182,6 +186,7 @@ async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition):
       return events;
     }
 
+    // guarantee: E13
     assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
 
     if (window.kind !== "FEED_WINDOW") {
@@ -190,6 +195,7 @@ async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition):
 
     const page = [...window.events].slice(0, PAGE);
 
+    // guarantee: E01p
     assert.ok(page.length > 0, "a feed window had no events");
     events.push(...page);
     position = helpersH.must(page[page.length - 1], "missing last event of a feed page").position;
@@ -199,6 +205,7 @@ async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition):
       const saved = position.toText();
       const parsed = H.FeedPosition.parse(saved);
 
+      // guarantee: E10
       assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
 
       if (parsed.kind !== "OK") {

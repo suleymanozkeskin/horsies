@@ -343,7 +343,8 @@ async fn wait_for_trace_ready(collector: &Collector, root_run_text: &str) -> Vec
 
 fn root_run_text(root: &fulfilment::FulfilBatchRef) -> String {
     let text = root.id().to_string();
-    let parsed = WorkflowRunIdText::parse(&text).expect("the root run id is a workflow run id text");
+    let parsed =
+        WorkflowRunIdText::parse(&text).expect("the root run id is a workflow run id text");
     parsed.0.to_string()
 }
 
@@ -400,6 +401,7 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
         .await
         .unwrap_or_else(|failure| panic!("the batch did not complete: {failure:?}"));
     let expected = expected_report(&batch());
+    // guarantee: E09p
     assert_eq!(end, expected, "the batch report");
     let end_text = completed_text(&end);
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &end_text).await;
@@ -414,7 +416,10 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     let _ = wait_for_trace_ready(&collector, &root_run_text).await;
     let exit = scenario.workers.get(worker).terminate().expect("w1 stops");
     match exit {
-        WorkerExit::Code(code) => assert_eq!(code, 0, "worker exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: O16
+            assert_eq!(code, 0, "worker exit code {code}")
+        }
         other => panic!("worker exit {other:?}"),
     }
     let leaked = scenario
@@ -422,6 +427,7 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
         .get(worker)
         .leaked_children()
         .expect("the leaked children");
+    // guarantee: O5
     assert!(leaked.is_empty(), "w1 left child processes: {leaked:?}");
     let spans = wait_for_trace_ready(&collector, &root_run_text).await;
     drop(collector);
@@ -438,6 +444,7 @@ fn check_no_payload_attributes(spans: &[CollectedSpan], sentinels: &[String]) {
     for span in spans {
         for (key, value) in &span.attributes {
             let lower = key.to_lowercase();
+            // guarantee: E15
             assert!(
                 !PAYLOAD_LIKE_KEYS.iter().any(|word| lower.contains(*word)),
                 "{} {key} {}",
@@ -446,6 +453,7 @@ fn check_no_payload_attributes(spans: &[CollectedSpan], sentinels: &[String]) {
             );
             let text = value.text();
             for sentinel in sentinels {
+                // guarantee: E14p
                 assert!(
                     !text.contains(sentinel.as_str()),
                     "{} {key} {text}",
@@ -598,9 +606,14 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         .filter(|span| span.name.starts_with("horsies.wait."))
         .collect();
     assert!(
-        !run_spans.is_empty() && !wake_spans.is_empty() && !step_spans.is_empty() && !wait_spans.is_empty(),
+        !run_spans.is_empty()
+            && !wake_spans.is_empty()
+            && !step_spans.is_empty()
+            && !wait_spans.is_empty(),
         "the tree lacks a run, wake-up, step or wait span: {:?}",
-        tree.iter().map(|span| span.name.as_str()).collect::<BTreeSet<_>>()
+        tree.iter()
+            .map(|span| span.name.as_str())
+            .collect::<BTreeSet<_>>()
     );
     let roots: Vec<&CollectedSpan> = run_spans
         .iter()
@@ -711,11 +724,7 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
             )
         })
         .collect();
-    assert_eq!(
-        attempt_keys.len(),
-        attempts.len(),
-        "duplicate attempt span"
-    );
+    assert_eq!(attempt_keys.len(), attempts.len(), "duplicate attempt span");
     let wake_keys: HashSet<(String, String)> = wake_spans
         .iter()
         .map(|span| {

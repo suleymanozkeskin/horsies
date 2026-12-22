@@ -987,7 +987,7 @@ static WORKER_INFO: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Always 1. The labels hold the version and the profile of the worker.",
+    help: "Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.",
     labels: &[
         LabelSpec {
             name: LabelName::Version,
@@ -1005,7 +1005,7 @@ static TASK_SENT: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Producer,
-    help: "Sends of tasks from this producer, by result.",
+    help: "Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.",
     labels: &[
         TASK,
         QUEUE,
@@ -1030,7 +1030,7 @@ static WORKFLOW_STARTED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Producer,
-    help: "Starts of workflow runs from this producer, by workflow and result.",
+    help: "Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.",
     labels: &[
         WORKFLOW,
         LabelSpec {
@@ -1106,7 +1106,7 @@ static FLEET_WORKERS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workers that are alive (the reaper declared no death), by state.",
+    help: "Live workers at the last read, by state; a stopped worker and a worker that the reaper declared dead are not counted. serving: no slot is down, or the worker sent no snapshot yet; degraded: one or more slots are down; draining: a drain was requested. A state with no worker is 0.",
     labels: &[LabelSpec {
         name: LabelName::State,
         values: <FleetWorkerState as LabelValue>::VALUES,
@@ -1175,7 +1175,7 @@ static FLEET_QUERY_DURATION: MetricSpec = MetricSpec {
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
-    help: "Time of one query of the fleet collector, by query.",
+    help: "Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.",
     labels: &[QUERY],
 };
 
@@ -1184,7 +1184,7 @@ static FLEET_QUERY_ERRORS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Queries of the fleet collector that failed or passed their time limit, by query.",
+    help: "Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.",
     labels: &[QUERY],
 };
 
@@ -1193,7 +1193,7 @@ static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query.",
+    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.",
     labels: &[QUERY],
 };
 
@@ -1281,6 +1281,17 @@ mod tests {
         assert!(
             text == CATALOG_SNAPSHOT,
             "the catalog differs from catalog_snapshot.txt; the catalog text is:\n{text}",
+        );
+    }
+
+    #[test]
+    fn the_workflow_started_help_names_the_batch_fact() {
+        assert!(
+            WORKFLOW_STARTED
+                .help
+                .contains("A call counts once, so a batch of starts adds 1."),
+            "{}",
+            WORKFLOW_STARTED.help
         );
     }
 

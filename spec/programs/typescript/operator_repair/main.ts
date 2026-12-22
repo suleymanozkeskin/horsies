@@ -124,7 +124,6 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
       case "OBSERVED_RUN_NOT_IN_DEFINITIONS":
       case "SEGMENT_FULL":
       case "RECORD_UNREADABLE":
-      case "GRAPH_BUILDER_NOT_ON_WORKER":
       case "GRAPH_BUILD_REFUSED":
       case "WAKE_UP_END_NOT_RECORDED":
       case "END_HOOK_TARGET_NOT_IN_DEFINITIONS":

@@ -6,8 +6,6 @@
 //! - At most [`MAX_VALUE_JSON_DEPTH`] levels of arrays and objects. A stored text may have
 //!   [`MAX_JSON_DEPTH`] levels, so the engine has room for the envelopes that it puts around a value.
 
-use serde_json::value::RawValue;
-
 use super::json_text::JsonText;
 use super::object_members::object_members;
 use super::strict_read::{text_shape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
@@ -210,7 +208,7 @@ pub fn check_task_input(
 /// strict read rule. No member is read into a `serde_json::Value`, so an integer of any width is checked as it is
 /// stored. Pure.
 pub(crate) fn check_input_members(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
     engine_kwargs: &std::collections::HashSet<String>,
 ) -> Result<(), InputRefused> {
     for (name, value) in members {
@@ -220,11 +218,9 @@ pub(crate) fn check_input_members(
         if engine_kwargs.contains(name) {
             continue;
         }
-        check_checked_text(value.get(), MAX_VALUE_JSON_DEPTH).map_err(|refusal| {
-            InputRefused::Kwarg {
-                name: name.clone(),
-                refusal,
-            }
+        check_checked_text(value, MAX_VALUE_JSON_DEPTH).map_err(|refusal| InputRefused::Kwarg {
+            name: name.clone(),
+            refusal,
         })?;
     }
     Ok(())
@@ -235,7 +231,7 @@ pub(crate) enum InputText<'a> {
     /// `null`: no input.
     Null,
     /// An object: Python's keyword input, as its members in text order.
-    Object(Vec<(String, &'a RawValue)>),
+    Object(Vec<(String, &'a str)>),
     /// Any other value: one positional value.
     OneValue,
 }
@@ -252,7 +248,8 @@ pub(crate) fn input_text_kind(text: &str) -> InputText<'_> {
     {
         Some(b'n') => InputText::Null,
         Some(b'{') => InputText::Object(
-            object_members(text).expect("a strict JSON object text reads as its members"),
+            object_members(text)
+                .expect("the strict reader returned an object, so its members are its text"),
         ),
         Some(_) | None => InputText::OneValue,
     }

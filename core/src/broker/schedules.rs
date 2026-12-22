@@ -24,7 +24,7 @@
 //! - Manual slot firing ([`fire_schedule_now`], kind `16`, answer `3`) with
 //!   pattern fire-time validation (`NotAFireTimeOfPattern`), idempotent replay
 //!   (`AlreadyApplied` / `AlreadyFired`), and content mismatch refusal
-//!   (`FireTimeHeldByAnotherRun`).
+//!   (`FireTimeTakenByAnotherRun`).
 //! - Bounded keyset-paginated listing ([`list_schedules`], [`list_fires`]) capped
 //!   at [`PAGE_MAXIMUM`] (`1,000`) with opaque `pc_...` cursors; the fire list
 //!   reads the fired task runs and root workflow runs of both run families
@@ -271,7 +271,7 @@ pub enum ScheduleRefusalCause {
     /// `4`: The stored input exceeds the cluster's registered `stored_value_limit`.
     ValueOverRegisteredLimit,
     /// `5`: The fixed fire UUID is already held by a run with a different request digest.
-    FireTimeHeldByAnotherRun,
+    FireTimeTakenByAnotherRun,
     /// `6`: The stored schedule input lacks the target's `InputField` run limit key field or holds a non-canonical key text.
     LimitKeyInvalid,
     /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
@@ -285,7 +285,7 @@ impl ScheduleRefusalCause {
         Self::RunLimitFull,
         Self::QueueNotServedForTaskMode,
         Self::ValueOverRegisteredLimit,
-        Self::FireTimeHeldByAnotherRun,
+        Self::FireTimeTakenByAnotherRun,
         Self::LimitKeyInvalid,
         Self::StoredInputUnreadable,
     ];
@@ -296,7 +296,7 @@ impl ScheduleRefusalCause {
             Self::RunLimitFull => "RUN_LIMIT_FULL",
             Self::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
             Self::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
-            Self::FireTimeHeldByAnotherRun => "FIRE_TIME_HELD_BY_ANOTHER_RUN",
+            Self::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
             Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
         }
@@ -308,7 +308,7 @@ impl ScheduleRefusalCause {
             Self::RunLimitFull => 2,
             Self::QueueNotServedForTaskMode => 3,
             Self::ValueOverRegisteredLimit => 4,
-            Self::FireTimeHeldByAnotherRun => 5,
+            Self::FireTimeTakenByAnotherRun => 5,
             Self::LimitKeyInvalid => 6,
             Self::StoredInputUnreadable => 7,
         }
@@ -320,7 +320,7 @@ impl ScheduleRefusalCause {
             2 => Some(Self::RunLimitFull),
             3 => Some(Self::QueueNotServedForTaskMode),
             4 => Some(Self::ValueOverRegisteredLimit),
-            5 => Some(Self::FireTimeHeldByAnotherRun),
+            5 => Some(Self::FireTimeTakenByAnotherRun),
             6 => Some(Self::LimitKeyInvalid),
             7 => Some(Self::StoredInputUnreadable),
             _ => None,
@@ -997,10 +997,10 @@ pub enum ScheduleError {
     },
 
     #[error(
-        "fire time {fire_time} of schedule {name:?} is already held by run {existing_run:?} \
+        "fire time {fire_time} of schedule {name:?} is already taken by run {existing_run:?} \
          with a different request digest"
     )]
-    FireTimeHeldByAnotherRun {
+    FireTimeTakenByAnotherRun {
         name: String,
         fire_time: DateTime<Utc>,
         existing_run: FiredRun,
@@ -1008,6 +1008,12 @@ pub enum ScheduleError {
 
     #[error("partition id range for fire time {fire_time} of schedule {name:?} is not open")]
     IdRangeClosed {
+        name: String,
+        fire_time: DateTime<Utc>,
+    },
+
+    #[error("no partition id range covers fire time {fire_time} of schedule {name:?} yet")]
+    IdRangeNotOpen {
         name: String,
         fire_time: DateTime<Utc>,
     },

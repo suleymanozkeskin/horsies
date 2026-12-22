@@ -15,8 +15,8 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
-from tests.e2e.scenarios.programs import claims_desk as claims, pipeline
+from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.programs import claims_desk as claims, parked_step as ps, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
 
@@ -255,12 +255,16 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         end = await wait_end(app, p1.root)
 
         # outcome_everywhere: the five ends.
+        # guarantee: W3
+        # guarantee: X01p
         assert end == horsies.Completed(pipeline.Published(label='P1')), end
         await inv.check_workflow_end(app, p1.root, horsies.RunEndKind.COMPLETED, end)
         p1_children: list[tuple[Any, object]] = [(p1.root, end)]
         for tree in (p1,):
             for child, value in ((tree.transform, 'clean'), (tree.normalize, 'normalize'), (tree.load, 'load')):
                 done = await app.wait(child, max_wait=timedelta(0))
+                # guarantee: W4
+                # guarantee: X06p
                 assert done == horsies.Completed(pipeline.Done(stage=value, label='P1')), (child, done)
                 await inv.check_workflow_end(app, child, horsies.RunEndKind.COMPLETED, done)
                 p1_children.append((child, done))
@@ -287,7 +291,9 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
                 (tree.load, 1, prog.load_step),
             ):
                 found_step = await app.step(run, step, definition)
+                # guarantee: G6
                 assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                # guarantee: G7
                 assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (tree.label, run, step, found_step.value.facts)
         for run, step, definition in (
             (p3.root, 'extract', prog.extract),
@@ -296,7 +302,9 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
             (p3.load, 1, prog.load_step),
         ):
             found_step = await app.step(run, step, definition)
+            # guarantee: G9
             assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+            # guarantee: G20
             assert found_step.value.facts.end is horsies.RunEndKind.COMPLETED, (run, step, found_step.value.facts)
 
         # P1: the pause and the resume, once each, on the root and on every child (the history of each run).
@@ -304,21 +312,26 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
             horsies.StateChangeCause.PAUSED_BY_OPERATOR, horsies.StateChangeCause.RESUMED_BY_OPERATOR,
         ]
         causes = await inv.state_causes(app, p1.root)
+        # guarantee: G21
         assert [c for c in causes if c in pause_cycle] == pause_cycle, f'P1 root state changes: {causes}'
         for child in (p1.transform, p1.normalize, p1.load):
             child_causes = await inv.state_causes(app, child)
             wanted = [horsies.StateChangeCause.PAUSED_BY_PARENT, horsies.StateChangeCause.RESUMED_BY_PARENT]
             kept = [c for c in child_causes if c in wanted or c in pause_cycle]
+            # guarantee: R31p
             assert kept == wanted, f'P1 child {child.id} state changes: {child_causes}'
         for tree in (p2, p3, p4, p5):
             causes = await inv.state_causes(app, tree.root)
+            # guarantee: R42p
             assert not any(c in pause_cycle for c in causes), f'{tree.label}: paused without a command: {causes}'
 
         # Pause and resume change state: no CommandAppliedEvent is written for a state-changing command.
+        # guarantee: R36p
         assert inv.events_of(await inv.history(app, p1.root), horsies.CommandAppliedEvent) == [], 'P1 command events'
 
         # The publish node of P1 recorded no start before the resume.
         publish_step = await app.step(p1.root, 'publish', prog.publish)
+        # guarantee: G4
         assert isinstance(publish_step, horsies.Found), publish_step
         number = publish_step.value.facts.number
         events = await inv.history(app, p1.root)
@@ -326,10 +339,12 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
                           and e.cause is horsies.StateChangeCause.RESUMED_BY_OPERATOR)
         for index, (_, event) in enumerate(events):
             if isinstance(event, horsies.StepRecordedEvent) and event.step == number and event.state is horsies.StepStateCode.STARTED:
+                # guarantee: G8
                 assert index > resumed_at, f'P1: publish started at event {index}, before the resume at {resumed_at}'
 
         # cancel_after_end: a cancel of the ended P1.
         late = await app.cancel(p1.root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='after the end')
+        # guarantee: R38p
         assert isinstance(late, horsies.NotApplied) and isinstance(late.reason, horsies.RunAlreadyEnded), late
 
         # effects_once, bodies_bounded, history_matches_effects.
@@ -525,6 +540,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         ledger.open_gate(url, gate_name('verify', 'C3'))
 
         # outcome_everywhere.
+        # guarantee: R36p
         assert end_c1 == horsies.Completed(claims.Settled(label='C1', evidence='c1-evidence')), end_c1
         await inv.check_workflow_end(app, c1, horsies.RunEndKind.COMPLETED, end_c1)
         await inv.check_workflow_not_completed(
@@ -544,13 +560,16 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.SLEEP
             and e.state is horsies.StepStateCode.SUCCEEDED
         ]
+        # guarantee: R37p
         assert ended and paused_at < ended[0] < resumed_at, f'C1: sleep succeeded at {ended}, paused {paused_at}..{resumed_at}'
         first_record: dict[horsies.StepKind, int] = {}
         for i, (_, e) in enumerate(events):
             if isinstance(e, horsies.StepRecordedEvent):
                 first_record.setdefault(e.kind, i)
         order = (horsies.StepKind.CHILD, horsies.StepKind.SLEEP, horsies.StepKind.WAIT_FOR_FIRST)
+        # guarantee: G20
         assert all(kind in first_record for kind in order), first_record
+        # guarantee: G6
         assert [first_record[kind] for kind in order] == sorted(first_record[kind] for kind in order), first_record
         assert first_record[horsies.StepKind.CHILD] < paused_at, first_record
         assert first_record[horsies.StepKind.SLEEP] < paused_at, first_record
@@ -669,3 +688,203 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             return True if await inv.draining_children(app) == [] else None
 
         await wait_until(retired, bound=STEP_BOUND, what='no child stays DRAINING with occupants after the run ends')
+
+
+async def wait_step_task_ref[E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef,
+    definition: horsies.Task[ps.ClaimIn, ps.StepDone, E], *, what: str
+) -> horsies.TaskRunRef[ps.ClaimIn, ps.StepDone, E]:
+    async def read() -> horsies.TaskRunRef[ps.ClaimIn, ps.StepDone, E] | None:
+        for step in await inv.steps(app, run):
+            if step.kind is horsies.StepKind.TASK:
+                made = await inv.step_run_id(app, run, step.number, definition)
+                if made is not None:
+                    return definition.ref(made)
+        return None
+
+    return await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def wait_task_code(
+    app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, code: horsies.TaskRunStateCode, *, what: str
+) -> None:
+    last: list[object] = []
+
+    async def read() -> bool | None:
+        found = await app.state(run)
+        assert isinstance(found, horsies.Found), found
+        last.append(found.value.state)
+        state = found.value.state
+        return True if isinstance(state, horsies.TaskRunOpen) and state.code is code else None
+
+    try:
+        await wait_until(read, bound=STEP_BOUND, what=what)
+    except AssertionError as failure:
+        raise AssertionError(f'{failure}; last state {last[-1] if last else None!r}') from failure
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_05_a_claimed_step_is_parked_during_a_pause_and_the_same_task_run_starts_after_resume(
+    scenario: Scenario,
+) -> None:
+    prog = ps.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.parked_step:app_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        blocker = await when_range_open(lambda: app.send(prog.blocker, ps.ClaimIn(key='b')))
+        assert isinstance(blocker, horsies.Sent), blocker
+
+        async def blocker_standing() -> bool | None:
+            return True if any(s.key == 'b' for s in ledger.body_starts(scenario.url, 'blocker')) else None
+
+        await wait_until(blocker_standing, bound=STEP_BOUND, what='the blocker holding the only isolated child')
+        started = await when_range_open(lambda: app.start(prog.parked, ps.ClaimIn(key='P1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        step_ref = await wait_step_task_ref(app, run, prog.step, what='the parked step task run exists')
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.CLAIMED, what='the step task run claimed ahead behind the blocker'
+        )
+        paused = await app.pause(run, reason='park the claimed step')
+        # guarantee: R35p
+        assert isinstance(paused, horsies.Applied), paused
+        await wait_state(
+            app, run, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), 'the parked run paused'
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.CLAIMED, what='the claimed step stays claimed during the pause'
+        )
+        assert not any(s.body == 'step' and s.key == 'P1' for s in ledger.body_starts(scenario.url))
+        ledger.open_gate(scenario.url, ps.BLOCKER_GATE)
+        blocker_end = await app.wait(blocker.run, max_wait=STEP_BOUND)
+        assert blocker_end == horsies.Completed(ps.StepDone(key='b')), blocker_end
+        await asyncio.sleep(0.5)
+        # guarantee: G6
+        # guarantee: R35p
+        assert not any(s.body == 'step' and s.key == 'P1' for s in ledger.body_starts(scenario.url)), (
+            'the claimed step started while its run stayed paused'
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+            what='the released claimed step parked by the pause',
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+            what='the step still parked after the seat freed',
+        )
+        resumed = await app.resume(run, reason='unpark the claimed step')
+        assert isinstance(resumed, horsies.Applied), resumed
+        end = await app.wait(run, max_wait=STEP_BOUND)
+        assert end == horsies.Completed(ps.StepDone(key='P1')), end
+        state = await app.state(step_ref)
+        # guarantee: R35p
+        assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), state
+        inv.check_effects_once(scenario.url, {'blocker': {'b'}, 'step': {'P1'}})
+        inv.check_body_starts(scenario.url, {('blocker', 'b'): 1, ('step', 'P1'): 1})
+        worker.terminate()
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_05_a_waiting_step_is_parked_during_a_pause_and_the_same_task_run_begins_after_resume(
+    scenario: Scenario,
+) -> None:
+    prog = ps.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.parked_step:app_no_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        blocker = await when_range_open(lambda: app.send(prog.blocker, ps.ClaimIn(key='b')))
+        assert isinstance(blocker, horsies.Sent), blocker
+
+        async def blocker_standing() -> bool | None:
+            return True if any(s.key == 'b' for s in ledger.body_starts(scenario.url, 'blocker')) else None
+
+        await wait_until(blocker_standing, bound=STEP_BOUND, what='the blocker holding the only isolated child')
+        started = await when_range_open(lambda: app.start(prog.parked, ps.ClaimIn(key='P2')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        step_ref = await wait_step_task_ref(app, run, prog.step, what='the waiting step task run exists')
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITING, what='the step task run waits for the only seat'
+        )
+        paused = await app.pause(run, reason='park the waiting step')
+        # guarantee: G6
+        assert isinstance(paused, horsies.Applied), paused
+        await wait_state(
+            app, run, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), 'the parked run paused'
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN, what='the waiting step parked by the pause'
+        )
+        assert not any(s.body == 'step' and s.key == 'P2' for s in ledger.body_starts(scenario.url))
+        ledger.open_gate(scenario.url, ps.BLOCKER_GATE)
+        blocker_end = await app.wait(blocker.run, max_wait=STEP_BOUND)
+        assert blocker_end == horsies.Completed(ps.StepDone(key='b')), blocker_end
+        await asyncio.sleep(0.5)
+        # guarantee: R35p
+        assert not any(s.body == 'step' and s.key == 'P2' for s in ledger.body_starts(scenario.url)), (
+            'the parked step began while its run stayed paused'
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN, what='the step still parked after the seat freed'
+        )
+        resumed = await app.resume(run, reason='unpark the waiting step')
+        assert isinstance(resumed, horsies.Applied), resumed
+        end = await app.wait(run, max_wait=STEP_BOUND)
+        assert end == horsies.Completed(ps.StepDone(key='P2')), end
+        state = await app.state(step_ref)
+        assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
+            end=horsies.RunEndKind.COMPLETED
+        ), state
+        inv.check_effects_once(scenario.url, {'blocker': {'b'}, 'step': {'P2'}})
+        inv.check_body_starts(scenario.url, {('blocker', 'b'): 1, ('step', 'P2'): 1})
+        worker.terminate()
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_05_a_retry_due_during_a_pause_starts_after_resume(scenario: Scenario) -> None:
+    prog = ps.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.parked_step:app_prefetch', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.due_retry, ps.ClaimIn(key='R1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        step_ref = await wait_step_task_ref(app, run, prog.retry_step, what='the retry step task run exists')
+
+        async def first_attempt_failed() -> bool | None:
+            facts = await inv.attempts(app, step_ref)
+            if len(facts) != 1 or not isinstance(facts[0], horsies.AttemptEnded):
+                return None
+            end = facts[0].end
+            return True if isinstance(end, horsies.AttemptFailed) and end.error.code == 'PARKED_BUSY' else None
+
+        await wait_until(first_attempt_failed, bound=STEP_BOUND, what='the first attempt failed and its retry is due later')
+        paused = await app.pause(run, reason='pause before the retry is due')
+        # guarantee: R35p
+        assert isinstance(paused, horsies.Applied), paused
+        await wait_state(
+            app, run, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), 'the retry run paused'
+        )
+        await wait_task_code(
+            app, step_ref, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN, what='the retry-due task run parked'
+        )
+        await asyncio.sleep(ps.RETRY_DELAY.total_seconds() + 1.0)
+        starts = [s for s in ledger.body_starts(scenario.url, 'retry_step') if s.key == 'R1']
+        assert len(starts) == 1, f'the due retry started while the run was paused: {starts}'
+        resumed = await app.resume(run, reason='let the due retry start')
+        assert isinstance(resumed, horsies.Applied), resumed
+        end = await app.wait(run, max_wait=ps.RETRY_DELAY + STEP_BOUND)
+        assert end == horsies.Completed(ps.StepDone(key='R1')), end
+        starts = [s for s in ledger.body_starts(scenario.url, 'retry_step') if s.key == 'R1']
+        assert len(starts) == 2, starts
+        facts = await inv.attempts(app, step_ref)
+        assert len(facts) == 2 and isinstance(facts[-1], horsies.AttemptEnded), facts
+        assert isinstance(facts[-1].end, horsies.AttemptCompleted), facts
+        inv.check_effects_once(scenario.url, {'retry_step': {'R1'}})
+        inv.check_body_starts(scenario.url, {('retry_step', 'R1'): 2})
+        worker.terminate()

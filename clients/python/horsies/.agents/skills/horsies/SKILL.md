@@ -31,7 +31,8 @@ All names import from the top level: `from horsies import ...`. Importing starts
    or it may have happened (`MaybeSent`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.
 3. A task and a durable body return `Ok(value)`, `Err(declared_error)`, or a failed outcome of a call. A declared error is a class that extends `horsies.Error` with a `code=`.
 4. A reason says what to do next. `reason.code` is a closed enum. `reason.retry` says what must change before a second try works.
-5. A body that never looks at a failed outcome ends as failed. `horsies.ignore(outcome)` is the one deliberate discard.
+5. A body that never looks at a failed outcome ends as failed. A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
+   `case _:` and `case other:` do not count. `horsies.ignore(outcome)` is the one deliberate discard.
 6. The same `Definitions` object builds the sender and the worker. `horsies check` validates it with no database.
 
 ## A first program
@@ -75,9 +76,18 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
             shared_async=SharedAsyncProcesses(count=1, seats_per_process=16, max_drain_time=timedelta(seconds=30)),
         ),
     )
+
+
+match build_app():
+    case Ok(app):
+        pass
+    case Err(error):
+        raise SystemExit(f'invalid config: {error.problems}')
 ```
 
-Start the worker with the CLI: `horsies worker myapp.setup:app`. Send and wait from any process that has the app:
+The locator names the app object, not the function: start the worker with `horsies worker myapp.setup:app`.
+A locator that names a function or an `Ok(...)` value makes the worker exit with code 1.
+In a process that sends from outside a worker child, send and wait with the app:
 
 ```python
 from horsies import Completed, MaybeSent, NotCompleted, NotRead, NotSent, Sent, StillOpen
@@ -130,10 +140,10 @@ async def run_first_program(url: str) -> None:
 |---|---|
 | `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Found` | The call worked. |
 | `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotRead` | The call did not work. `reason` says why. |
-| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. Repair it. |
+| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `Completed(value)` | A run or step ended with a value. |
 | a declared error (`CardDeclined(...)`) | A run or step ended with that error. It comes as itself. |
-| `NotCompleted(reason)` | A run or step ended with no value and no declared error: `SystemFailure`, `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet`. |
+| `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepReleased`. |
 | `StillOpen(state)` | `max_wait` passed, the run is open. |
 | `KeyConflict(run)` | A keyed call named a run of another request. |
 
@@ -145,15 +155,21 @@ Reasons are `InvalidCall` (change the call), `DeployError` (change the deploymen
 - Write a declared error for every failure that the caller must branch on. Do not raise it.
 - Use `send_keyed(..., key=Once(...))` when a caller can repeat a request. The key makes the second call return the first run.
 - Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
+- In a task or durable body, call only `attempt.app` or `ctx`. A call on the module-level app in a worker child raises `HorsiesDefect`. The test runtime does not show this.
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
 - Use a graph for a shape that the input decides. Make every node id unique. Give `check_inputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock.advance`.
 - Run `horsies check myapp.setup:DEFINITIONS` in CI, and `horsies check myapp.setup:app --live` before a deploy.
+- A worker child runs the program again up to `serve()`. Put no side effect before `serve()`.
 
 ## Deployment facts
 
+- Use PostgreSQL 16 or later (tested 16 to 18). A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
 - Use a dedicated PostgreSQL instance for the horsies database. Ownership, ends and workflow transitions are transactional state changes in it.
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
+- Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem and `horsies check --live` exits 2.
+- Start a worker with the same `Definitions` before any sender. The worker installs the schema and registers the definitions. A send before that gives `NotSent(DeployError)` with `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`.
+- One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - A transaction pooler is not usable for listeners. Give `Database(pooler_session_url=...)` a direct session URL.
-- The docs site has the full reference and `llms.txt`.
+- The full reference is at https://suleymanozkeskin.github.io/horsies/. Run `horsies get-docs` to download the docs of the installed version. Run `horsies skills install --target DIR` to copy these skill files to the skills folder of your agent tool.

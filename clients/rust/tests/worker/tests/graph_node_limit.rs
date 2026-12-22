@@ -17,8 +17,7 @@ impl Task for LimitStep {
     type Output = i64;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
-            .retention(Retention::days(1))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).retention(Retention::days(1))
     }
     async fn run(_attempt: Attempt, input: i64) -> Result<i64, AttemptStop<NoError>> {
         Ok(input)
@@ -39,7 +38,7 @@ impl Graph for TooManyNodesGraph {
     fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<i64> {
         let first = g.task("n0", LimitStep::call(input));
         for i in 1..=GRAPH_NODE_LIMIT {
-            let _ = g.task(&format!("n{i}"), LimitStep::call(i as i64));
+            let _ = g.task(format!("n{i}"), LimitStep::call(i as i64));
         }
         g.end(&first, AllOf::new().completed(&first))
     }

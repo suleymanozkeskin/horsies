@@ -61,6 +61,7 @@ const QUARANTINED: Record<string, H.QuarantineReason> = {
 async function quarantineOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.Quarantine | undefined> {
   const state = await app.state(run);
 
+  // guarantee: R44p
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
   if (state.kind !== "FOUND") {
@@ -78,6 +79,7 @@ function childOf(
 ): invariants.AnyWorkflowRunRef {
   const child = children.get(name);
 
+  // guarantee: R45p
   assert.ok(child !== undefined, `missing child ${name}`);
 
   return child;
@@ -104,6 +106,7 @@ function stepRunOf(read: unknown, subject: string): { readonly run: H.TaskRunId;
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
+  // guarantee: R49p
   assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
 
   if (value.kind !== "FOUND" || value.value?.facts === undefined) {
@@ -112,12 +115,14 @@ function stepRunOf(read: unknown, subject: string): { readonly run: H.TaskRunId;
 
   const facts = value.value.facts;
 
+  // guarantee: W10
   assert.ok("run" in facts, `${subject}: ${JSON.stringify(facts)}`);
 
   if (!("run" in facts)) {
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
+  // guarantee: G10p
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
 
   if (facts.run.kind !== "RUN") {
@@ -150,7 +155,9 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             app.start(prog.rebuildIndex, { rebuildId: REBUILD_ID, sku: "X4", shards: SHARDS })
           );
 
+          // guarantee: D34p
           assert.equal(imported.kind, "STARTED", JSON.stringify(imported));
+          // guarantee: R41p
           assert.equal(rebuilt.kind, "STARTED", JSON.stringify(rebuilt));
 
           if (imported.kind !== "STARTED" || rebuilt.kind !== "STARTED") {
@@ -186,7 +193,9 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           for (const [name, reason] of Object.entries(QUARANTINED)) {
             const held = await quarantineOf(app, childOf(children, name));
 
+            // guarantee: R47p
             assert.ok(held !== undefined, `${name}: no quarantine`);
+            // guarantee: G11p
             assert.equal(held.reason, reason, `${name}: quarantine ${JSON.stringify(held)}, expected ${reason}`);
             ids.set(name, held.id);
           }
@@ -195,6 +204,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           // ran.
           const listed = await app.ops.listRuns(H.RunFilter.quarantined(), { pageSize: invariants.PAGE_SIZE });
 
+          // guarantee: G09p
           assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
 
           if (listed.kind === "FOUND") {
@@ -208,6 +218,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           for (const parent of [importRun, rebuildRun]) {
             const state = await app.state(parent);
 
+            // guarantee: R01p
             assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
             if (state.kind === "FOUND") {
@@ -457,6 +468,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             const id = ids.get(name);
 
             assert.ok(id !== undefined, `${name}: no quarantine id`);
+            // guarantee: G21
             assert.equal(quarantined.length, 1, `${name}: ${JSON.stringify(quarantined)}`);
             assert.equal(quarantined[0]?.reason, reason, `${name}: ${JSON.stringify(quarantined)}`);
             assert.ok(
@@ -465,6 +477,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             );
             const causes = await invariants.stateCauses(app, child);
 
+            // guarantee: G21
             assert.ok(causes.includes("UNBLOCKED_BY_OPERATOR"), `${name}: ${JSON.stringify(causes)}`);
             assert.equal(
               causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length,

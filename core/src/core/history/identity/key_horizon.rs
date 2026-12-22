@@ -298,13 +298,15 @@ impl<'a> SendKey<'a> {
 }
 
 /// The longest horizon that a send of `retention` may hold: the smaller of the
-/// retention class period and [`KEY_HORIZON_MAX_DAYS`] days (30 days for the
-/// default class and for records kept forever). Pure.
+/// retention class period and [`KEY_HORIZON_MAX_DAYS`] days (the default period
+/// for `Default`, [`KEY_HORIZON_MAX_DAYS`] for records kept forever). Pure.
 pub fn retention_cap(retention: EnqueueRetention) -> KeyHorizon {
     let days = match retention {
-        EnqueueRetention::Default => crate::core::history::periods::RetentionDays::DEFAULT
-            .get()
-            .min(KEY_HORIZON_MAX_DAYS),
+        EnqueueRetention::Default => {
+            let default_days = u16::try_from(crate::check::DEFAULT_DEFINITION_RETENTION_DAYS)
+                .expect("DEFAULT_DEFINITION_RETENTION_DAYS fits in u16");
+            default_days.min(KEY_HORIZON_MAX_DAYS)
+        }
         EnqueueRetention::Period(days) => days.get().min(KEY_HORIZON_MAX_DAYS),
         EnqueueRetention::Forever => KEY_HORIZON_MAX_DAYS,
     };
@@ -651,7 +653,7 @@ mod tests {
 
     #[test]
     fn the_cap_is_the_period_clamped_to_key_horizon_max() {
-        assert_eq!(retention_cap(EnqueueRetention::Default), days(30));
+        assert_eq!(retention_cap(EnqueueRetention::Default), days(7));
         assert_eq!(retention_cap(period(7)), days(7));
         assert_eq!(retention_cap(period(365)), days(30));
         assert_eq!(retention_cap(period(18_250)), days(30));
@@ -679,7 +681,7 @@ mod tests {
         assert_eq!(error.notes, ["the horizon is declared at the task level"]);
         assert!(refused.to_string().contains("standard_7d (7 d)"));
         assert!(check_key_horizon("receipt", days(8), period(7)).is_err());
-        assert!(check_key_horizon("receipt", days(30), EnqueueRetention::Default).is_ok());
+        assert!(check_key_horizon("receipt", days(7), EnqueueRetention::Default).is_ok());
     }
 
     #[test]

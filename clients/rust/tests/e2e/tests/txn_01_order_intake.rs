@@ -6,14 +6,17 @@ use std::time::Duration;
 
 use horsies::{
     CallAnswer, Client, DeferredSendKeyed, DurableRunRef, GraphRunRef, KeyedSendOutcome, NoError,
-    Once, RunEndKind, SendHeld, SentOnCommit, SignalHeld, SignalOutcome, StartHeld, StartOutcome,
-    TaskRunRef, WorkflowRunEvent,
+    Once, RunEndKind, RunEnded, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome,
+    StartHeld, StartOutcome, TaskRunRef, TaskRunStatus, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text};
+use horsies_e2e::invariants::{
+    self, BodyKey, EffectSet, SignalResolution, body_key, completed_text,
+};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
 use horsies_e2e::programs::intake::{self as program, Done, OrderRef};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -163,11 +166,9 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(StartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
-    assert_eq!(
-        started.run.id(),
-        committed.started.run.id(),
-        "{what}: {started:?}"
-    );
+    // guarantee: R07p
+    assert_eq!(started.run, committed.started.run, "{what}: {started:?}");
+    // guarantee: O15p
     assert!(!started.already_started, "{what}: {started:?}");
 
     let what = "o1: the held signal applied";
@@ -195,11 +196,9 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(StartOutcome::Started(invoiced)) => invoiced,
         other => panic!("{what}: {other:?}"),
     };
-    assert_eq!(
-        invoiced.run.id(),
-        committed.invoiced.run.id(),
-        "{what}: {invoiced:?}"
-    );
+    // guarantee: O16p
+    assert_eq!(invoiced.run, committed.invoiced.run, "{what}: {invoiced:?}");
+    // guarantee: O22p
     assert!(!invoiced.already_started, "{what}: {invoiced:?}");
 
     let what = "o1: the keyed send applied";
@@ -214,11 +213,9 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(KeyedSendOutcome::Sent(keyed)) => keyed,
         other => panic!("{what}: {other:?}"),
     };
-    assert_eq!(
-        keyed.run.id(),
-        committed.keyed.run.id(),
-        "{what}: {keyed:?}"
-    );
+    // guarantee: P8-3
+    assert_eq!(keyed.run, committed.keyed.run, "{what}: {keyed:?}");
+    // guarantee: S21
     assert!(!keyed.already_sent, "{what}: {keyed:?}");
 
     // Outcomes of the four runs, and the probe run that opened the id range.
@@ -302,6 +299,49 @@ async fn scenario(mode: Mode) {
         "send_receipt"
     );
 
+    for (task_run, subject) in [
+        (&committed.sent.run, "confirm_email"),
+        (&keyed.run, "send_receipt"),
+    ] {
+        match app.state(task_run).await {
+            Ok(state) => assert!(
+                matches!(
+                    state.state,
+                    TaskRunStatus::Ended(RunEnded {
+                        end: RunEndKind::Completed,
+                        ..
+                    })
+                ),
+                "{subject}: {state:?}"
+            ),
+            Err(reason) => panic!("{subject}: {reason}"),
+        }
+    }
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[
+            (probe.clone(), completed_text(&probe_end)),
+            (invoiced.run.clone(), completed_text(&invoice_end)),
+        ],
+    )
+    .await;
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[(fulfil.clone(), completed_text(&end))],
+    )
+    .await;
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[
+            (committed.sent.run.clone(), completed_text(&confirm_end)),
+            (keyed.run.clone(), completed_text(&receipt_end)),
+        ],
+    )
+    .await;
+
     // The signal was applied after the start, and taken once.
     let events = invariants::history(&app, &fulfil).await;
     let started_at: Vec<usize> = events
@@ -336,6 +376,12 @@ async fn scenario(mode: Mode) {
         .filter(|row| matches!(&row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
         .count();
     assert_eq!(unconsumed, 0, "signals not consumed at the end");
+    invariants::check_signals_once(
+        &app,
+        &fulfil,
+        &[(SignalDelivery::Buffered, SignalResolution::Consumed)],
+    )
+    .await;
 
     // The rollback: the held calls read CallNotCommitted at once because the caller transaction is aborted.
     // No run, no effect, no row of the rollback exists.

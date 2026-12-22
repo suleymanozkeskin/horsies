@@ -665,11 +665,11 @@ impl Config {
 /// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
-// `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
+// `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
 // model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
 // `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`,
-// nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
+// `NodeInputTypeMismatch`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -893,7 +893,46 @@ pub enum CheckSeverity {
     Finding,
 }
 
-/// One problem or finding: its code, its severity, its subject (a definition or a setting) and what to fix.
+/// Why a problem has no place in the user's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoSourceCause {
+    /// A setting of the database server.
+    ServerSetting,
+    /// A fact of live workers or runs.
+    RuntimeState,
+    /// A definition that this build no longer declares.
+    RemovedFromThisBuild,
+    /// A setting of the build (the Cargo panic strategy).
+    BuildSetting,
+    /// The client could not read the site.
+    NotCaptured,
+}
+
+/// A place in a source file of the user's program; `line` and `column` count from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// A problem with no place in the user's source; `cause` says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoSourceLocation {
+    pub cause: NoSourceCause,
+}
+
+/// Where a problem is in the user's source, or why it has no source location.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProblemLocation {
+    /// The place in a source file where the user changes the code.
+    AtSource(SourceLocation),
+    /// No place in the source; the cause says why.
+    NoSource(NoSourceCause),
+}
+
+/// One problem or finding: its code, its severity, its subject (a definition or a setting), what happened and where.
+/// `remedy` is derived from `code`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ConfigProblem {
@@ -901,6 +940,7 @@ pub struct ConfigProblem {
     pub severity: CheckSeverity,
     pub subject: CheckSubject,
     pub detail: String,
+    pub location: ProblemLocation,
 }
 
 /// What a problem or a finding of `create`, `check` or the live check is about (a task, a workflow version, a
@@ -1015,9 +1055,14 @@ impl std::fmt::Display for CheckPassed {
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
-/// as a test of the app (`definitions_pass_the_check`).
+/// as a test of the app (`definitions_pass_the_check`). A test build unwinds whatever the profile sets, so a test
+/// never reports `PANIC_STRATEGY_IS_ABORT` or `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`: `Client::create` and the
+/// `check` command of the program's own binary read the panic strategy of that binary.
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
-    crate::checks::check_definitions_only(definitions.registry())
+    crate::checks::check_definitions_only(
+        definitions.registry(),
+        crate::compile::PanicStrategy::of_this_build(),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1995,9 +2040,10 @@ impl Ops {
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
         crate::surfaces::replay_test(&self.shared, max_runs).await
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         crate::surfaces::on_notice(&self.shared, handler);
     }
@@ -2100,7 +2146,12 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        Client::create_in_form(definitions, &config, horsies_core::client::CallForm::Async)
+        Client::create_in_form(
+            definitions,
+            &config,
+            horsies_core::client::CallForm::Async,
+            crate::compile::PanicStrategy::of_this_build(),
+        )
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
@@ -2541,14 +2592,16 @@ impl Client {
             app_database: app_database.to_owned(),
         }
     }
-    /// The client of `definitions` and `config`, whose calls have the form `form`.
+    /// The client of `definitions` and `config`, whose calls have the form `form`, in a build with the panic strategy
+    /// `panic_strategy`.
     pub(crate) fn create_in_form(
         definitions: Definitions,
         config: &Config,
         form: horsies_core::client::CallForm,
+        panic_strategy: crate::compile::PanicStrategy,
     ) -> Result<Client, InvalidConfig> {
         let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
-        let checked = crate::checks::check_config(definitions.registry(), config)?;
+        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));

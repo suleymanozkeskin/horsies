@@ -1,6 +1,6 @@
 ---
 title: Fleet Collector
-section: python
+section: shared
 summary: The fleet metrics of one database, served by GET /metrics of the web UI - the read cadence, the bounded queue depth, the oldest waiting age, the failed queries, and the label values.
 related: [metrics, metric-reference, dashboards-and-alerts, opentelemetry-collector, ../monitoring/web-ui-mount, ../monitoring/worker-health]
 tags: [observability, metrics, prometheus, fleet, queue depth]
@@ -20,9 +20,15 @@ Alert on a backlog and on a queue that no worker serves. Chart the size of the f
 
 Mount the web UI in a site, as in [Web UI Mount](/horsies/monitoring/web-ui-mount/). The route is `<mount>/metrics`. A site that mounts the UI at `/ops` serves the fleet metrics at `/ops/metrics`.
 
-The route is a read route. A guard in front of the UI guards the route too. `allow_commands=False` serves it.
+The route is a read route. A guard in front of the UI guards the route too. A UI with commands off serves it:
 
-`fleet_metrics.py` reads the route of an app with no worker, through an in-process ASGI transport. It uses `tasks.py` of the [Overview](/horsies/observability/overview/):
+| Client | Form |
+|--------|------|
+| Python | `app.ops.web_ui(allow_commands=False)` |
+| TypeScript | `app.ops.webUi({ allowCommands: false })` |
+| Rust | `app.ops().web_ui(false)` |
+
+The program below is Python. `fleet_metrics.py` reads the route of an app with no worker, through an in-process ASGI transport. It uses `tasks.py` of the [Overview](/horsies/observability/overview/):
 
 <!-- check: skip partial -- uses tasks.py of the Overview -->
 ```python title="fleet_metrics.py"
@@ -115,7 +121,7 @@ The metrics, their labels and their values are on the [Metric Reference](/horsie
 | `horsies.queue.oldest_waiting.age{queue, execution}` | The age of the oldest due `WAITING` task, in seconds |
 | `horsies.workflow.wake_ups.waiting{queue, execution}` | The workflow wake-ups that wait to be claimed. The count stops at 100,000 |
 | `horsies.workflow.wake_ups.oldest_waiting.age{queue, execution}` | The age of the oldest due wake-up that waits |
-| `horsies.fleet.workers{state}` | The live workers, by state: `serving`, `degraded`, `draining` |
+| `horsies.fleet.workers{state}` | The live workers, by state: `serving`, `degraded`, `draining`. A STOPPED worker is not live. A worker that has no snapshot yet counts as `serving`. `degraded` is a live worker with a slot down. Each state has a series: a state with no worker has the value 0 |
 | `horsies.fleet.workers.telemetry_down` | The live workers whose metrics endpoint is down |
 | `horsies.fleet.seats{execution}` | The seats of the live workers |
 | `horsies.fleet.seats.in_use{execution}` | The seats that hold a task or a workflow wake-up |
@@ -132,7 +138,7 @@ Use the age of the oldest waiting task to measure a backlog. It has no bound.
 
 ### A Query That Fails
 
-The route runs seven queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows` and `schedules`. A query that fails or passes its time limit fails alone. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200.
+The route runs six queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `workflows` and `schedules`. It derives a seventh result, `class_coverage`, from three of them: `queue_tasks`, `wake_up_backlog` and `workers`. `class_coverage` fails when one of the three fails. A query that fails or passes its time limit fails alone. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200.
 
 | Metric | Value |
 |--------|-------|

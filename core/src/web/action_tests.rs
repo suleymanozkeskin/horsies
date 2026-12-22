@@ -64,6 +64,7 @@ fn state_on(url: &str) -> WebState {
         client_version: "test".to_owned(),
         stream_windows: Arc::new(tokio::sync::Semaphore::new(1)),
         stream_limits: super::feed_stream::StreamLimits::DESIGN,
+        segment_limits: Arc::default(),
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
     }

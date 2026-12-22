@@ -118,6 +118,7 @@ async fn send_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R14p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -149,6 +150,7 @@ async fn send_dedup_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R15p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -272,6 +274,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
+    // guarantee: D24p
     assert!(
         !scenario
             .workers
@@ -280,6 +283,7 @@ async fn scenario(mode: Mode) {
             .expect("poll the killed worker"),
         "the killed worker process is still alive"
     );
+    // guarantee: D25p
     assert_eq!(
         scenario
             .workers
@@ -378,6 +382,7 @@ async fn scenario(mode: Mode) {
     }
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
     for ticket_id in [T1, T2] {
+        // guarantee: D01p
         assert_eq!(
             invariants::read_text(&fresh, &runs[ticket_id]).await,
             completed_text(&transcripts[ticket_id]),
@@ -390,32 +395,83 @@ async fn scenario(mode: Mode) {
     // key of the other ticket and the two extra replies end unconsumed.
     let buffered = SignalDelivery::Buffered;
     let delivered = SignalDelivery::Delivered;
+    let consumed = invariants::SignalResolution::Consumed;
+    let left = invariants::SignalResolution::NotConsumedAtEnd;
     invariants::check_signals_once(
         &app,
         &runs[T1],
-        &[buffered, buffered, buffered, delivered, delivered],
+        &[
+            (buffered, consumed),
+            (buffered, consumed),
+            (buffered, left),
+            (delivered, consumed),
+            (delivered, consumed),
+        ],
     )
     .await;
     invariants::check_signals_once(
         &app,
         &runs[T2],
         &[
-            delivered, delivered, delivered, delivered, buffered, buffered,
+            (delivered, consumed),
+            (delivered, consumed),
+            (delivered, consumed),
+            (delivered, consumed),
+            (buffered, left),
+            (buffered, left),
         ],
     )
     .await;
     for (ticket_id, left) in [(T1, 1usize), (T2, 2usize)] {
         let events = invariants::history(&app, &runs[ticket_id]).await;
-        let consumed = events
+        let consumed_events: Vec<&horsies::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
-            .count();
-        assert_eq!(consumed, REPLIES_PER_TICKET as usize, "{ticket_id}");
-        let unconsumed = events
+            .collect();
+        assert_eq!(
+            consumed_events.len(),
+            REPLIES_PER_TICKET as usize,
+            "{ticket_id}"
+        );
+        let left_events: Vec<&horsies::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
-            .count();
-        assert_eq!(unconsumed, left, "{ticket_id}");
+            .collect();
+        assert_eq!(left_events.len(), left, "{ticket_id}");
+        let accepted_names: std::collections::BTreeSet<String> = events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalAccepted { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            accepted_names,
+            std::collections::BTreeSet::from([CUSTOMER_REPLY.name().to_owned()]),
+            "{ticket_id}: accepted signal names"
+        );
+        let consumed_names: std::collections::BTreeSet<String> = consumed_events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalConsumed { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            consumed_names, accepted_names,
+            "{ticket_id}: consumed signal names"
+        );
+        let left_names: std::collections::BTreeSet<String> = left_events
+            .iter()
+            .filter_map(|row| match &row.event {
+                WorkflowRunEvent::SignalNotConsumedAtEnd { signal, .. } => Some(signal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            left_names, accepted_names,
+            "{ticket_id}: unconsumed signal names"
+        );
     }
 
     // effects_once, bodies_bounded, history_matches_effects, no_overlap.
@@ -451,6 +507,15 @@ async fn scenario(mode: Mode) {
                 attempts: attempts.clone(),
             });
         }
+        let expected_starts = expected_body_starts()
+            .get(&body_key(body, key))
+            .copied()
+            .unwrap_or_else(|| panic!("{body} {key}: no expected starts"));
+        assert_eq!(
+            attempts.len(),
+            expected_starts,
+            "{body} {key}: attempts {attempts:?}"
+        );
         for attempt in &attempts {
             match attempt {
                 AttemptFacts::Ended(ended) => assert!(
@@ -466,7 +531,13 @@ async fn scenario(mode: Mode) {
 
     // crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
     for run in runs.values() {
-        let _lost = invariants::check_lost_wake_ups(&app, run, &killed_worker).await;
+        let _lost = invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed_worker,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
         for row in invariants::history(&app, run).await {
             if let WorkflowRunEvent::WakeUpEnded { ended_how, .. } = row.event {
                 assert_ne!(

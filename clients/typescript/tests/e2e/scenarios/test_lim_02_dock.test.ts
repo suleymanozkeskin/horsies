@@ -12,6 +12,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import type { Mode } from "./programs/common.ts";
 import {
@@ -78,6 +79,7 @@ async function holders(
     ...(key === undefined ? {} : { key }),
   });
 
+  // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   if (found.kind !== "FOUND") {
@@ -135,6 +137,7 @@ function deadlineCode(outcome: unknown): string {
       }
     | undefined;
 
+  // guarantee: R09p
   assert.equal(value?.kind, "NOT_COMPLETED", JSON.stringify(outcome));
 
   return String(value?.reason?.code);
@@ -147,7 +150,9 @@ async function placeOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef | invar
 
   const state = await readState.call(app, run);
 
+  // guarantee: R10p
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
+  // guarantee: R12p
   assert.notEqual(state.value, undefined, JSON.stringify(state));
 
   if (state.value === undefined) {
@@ -166,6 +171,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
       app.send(prog.unload, { ref: `u${String(number)}` })
     );
 
+    // guarantee: C11
     assert.equal(sent.kind, "SENT", JSON.stringify(sent));
 
     if (sent.kind !== "SENT") {
@@ -177,6 +183,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 
   const [u1, u2, u3, u4, u5] = unloads;
 
+  // guarantee: R33p
   assert.ok(u1 !== undefined && u2 !== undefined && u3 !== undefined && u4 !== undefined && u5 !== undefined, "missing unloads");
   await waitPlaces(app, DOCK_NAME, {
     holding: [u1, u2],
@@ -328,6 +335,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     const run = waiting[index];
     const wanted: H.TaskRunId = index === 0 ? u4.id : u5.id;
 
+    // guarantee: G08p
     assert.ok(run !== undefined && invariants.isSameId(run, wanted), `the waiting unloads are first, in arrival order: ${JSON.stringify(waiting)}`);
   }
 
@@ -351,6 +359,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     bound: STEP_BOUND,
     what: "u5 begins when u2 ends",
   });
+  // guarantee: G08p
   assert.equal(await began("session", "pd"), false);
   assert.equal(await began("session", "pg"), false);
   await waitStarts(url, "unload", 5, "u2 released and u5 holds");
@@ -392,7 +401,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const pgStart = sessionStarts.get("pg")?.[0];
 
   assert.ok(pdStart !== undefined && pgStart !== undefined, JSON.stringify(sessionStarts));
-  assert.ok(pdStart.getTime() < pgStart.getTime(), JSON.stringify(sessionStarts));
+  assert.ok(pdStart < pgStart, JSON.stringify(sessionStarts));
   assert.deepEqual(await holders(app, DOCK_NAME, "HOLDS_PLACE"), []);
 
   // limit_where per_key|caller_start: door A twice and door B: B and the first A run, the second A waits.
@@ -536,7 +545,8 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   const c2Start = coolStarts.get("c2")?.[0];
 
   assert.ok(c2Start !== undefined, JSON.stringify(coolStarts));
-  const gapMs = c2Start.getTime() - (firstState.kind === "FOUND" ? firstState.value.sentAt.getTime() : 0);
+  const gapMicros = c2Start - (firstState.kind === "FOUND" ? microsOf(firstState.value.sentAt) : 0);
+  const gapMs = gapMicros / 1000;
 
   assert.ok(
     gapMs >= harness.durationMs(COOL_REUSE_DELAY),

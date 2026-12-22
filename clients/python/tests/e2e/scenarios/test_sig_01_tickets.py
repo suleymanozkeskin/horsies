@@ -81,7 +81,9 @@ async def send_reply(
     dedup_key: str | None = None,
 ) -> None:
     sent = await app.signal(run, CustomerReply(text=text), match_key=match_key, dedup_key=dedup_key)
+    # guarantee: R14p
     assert isinstance(sent, horsies.Signaled), f'reply {text}: {sent}'
+    # guarantee: R15p
     assert sent.sent.delivery is delivery, f'reply {text}: delivery {sent.sent.delivery}, expected {delivery}'
 
 
@@ -107,6 +109,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for ticket_id in (T1, T2):
             started = await when_range_open(lambda t=ticket_id: app.start(prog.ticket, TicketIn(ticket_id=t)))
+            # guarantee: D24p
             assert isinstance(started, horsies.Started), started
             runs[ticket_id] = started.run
         for ticket_id in (T1, T2):
@@ -133,6 +136,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         await wait_parked(app, runs[T2], 1, what='T2 waiting for its second reply')
         killed_children = {p.pid for p in first.descendants()}
         first.kill_tree()
+        # guarantee: D25p
         assert not first.alive(), 'the killed worker process is still alive'
         assert first.leaked_children() == [], f'children of the killed worker still run: {sorted(killed_children)}'
         await send_reply(app, runs[T1], TEXTS[T1][3], match_key=T1, delivery=delivered)
@@ -155,6 +159,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         ends = {t: await wait_for_end(app, run, bound=RECOVERY_BOUND) for t, run in runs.items()}
         for ticket_id in (T1, T2):
             expected = horsies.Completed(Transcript(ticket_id=ticket_id, texts=TEXTS[ticket_id]))
+            # guarantee: D01p
             assert ends[ticket_id] == expected, f'{ticket_id}: {ends[ticket_id]}'
             await inv.check_workflow_end(app, runs[ticket_id], horsies.RunEndKind.COMPLETED, ends[ticket_id])
         await check_fresh_app_reads(prog.definitions, scenario.url, [(runs[t], ends[t]) for t in runs])

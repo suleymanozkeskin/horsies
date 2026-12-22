@@ -20,7 +20,7 @@ Horsies has two forms of workflow:
 Both impls take the required attribute `#[horsies::workflow]`. It denies `unused_must_use` on the builder or body.
 Without it rustc fails with E0046 naming the hidden item `BODY_FACTS`; that error means the attribute is missing.
 
-`#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function it owns (`run` of a durable function, `build` of a graph), so a workflow body that drops an outcome does not compile regardless of the crate's lint settings. There is no run-time check for dropped outcomes. Because `impl Task` has no attribute macro, task bodies enforce the same rule when the crate sets `unused_must_use = "deny"`.
+`#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function it owns (`run` of a durable function, `build` of a graph), so a workflow body that drops an outcome does not compile regardless of the crate's lint settings. There is no run-time check for dropped outcomes. `#[horsies::task]` does the same for task bodies (`run` of a task).
 
 ## Define and Start a Workflow
 
@@ -129,10 +129,11 @@ impl DurableFunction for OrderFlow {
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
 - `.waits_on(Definition::definition())` declares a possible step or child target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`. `horsies::check` and `Client::create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
-- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
+- The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `.waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
-- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`). A build with `panic = "abort"` is a check problem (`PANIC_STRATEGY_IS_ABORT`).
+- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
 
 <!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
 ```rust
@@ -158,8 +159,8 @@ impl DurableFunction for SettleOrder {
 
     async fn run(ctx: WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
         let picked = pick_card_task(&order);
-        let _outcome = ctx.run_step(picked).await?;
-        Ok(Receipt { order_id: order.order_id })
+        let _outcome = ctx.run_step(picked).await;
+        Ok(Receipt { receipt_id: order.order_id })
     }
 }
 ```
@@ -173,15 +174,17 @@ impl DurableFunction for SettleOrder {
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction, exactly once. |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
-| `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. |
+| `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
+| `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { member, answer }` (`member` is the 0-based index) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in runs that started after the patch was declared. |
+| `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. |
 
 Wait members are `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`,
@@ -192,9 +195,10 @@ recorded call has no `Maybe`.
 ### Signals and Published Values
 
 - Declare a signal as a constant: `const APPROVAL: Signal<String, String> = Signal::new("approval", 5)`. The first type is the payload, the second is the reply type (`Infallible`: no reply). The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
-- Send it with `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes; `.dedup_key("d")` makes a repeat write nothing (`SignalDelivery::Duplicate`). A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
+- Send it with `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes; `.dedup_key("d")` makes a repeat with the same payload write nothing (`SignalDelivery::Duplicate`); the same key with another payload gives `NotSignaled` with `SignalDedupKeyConflict`. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
 - `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
+  A lost reply gives `MaybeSignaledOrStarted`, and `app.repeat` does not take it. With a dedup key on the signal, the same call again is safe: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. Without a dedup key the lost reply cannot be repaired: the same call again can deliver the signal twice. Give the signal a dedup key.
 - A reply: the body calls `ctx.reply(&received, value).await` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)` and gets `ReplyWaitAnswer::Replied(value)`, `ReplyNotComing(..)` or `StillOpen(..)`.
 - `const STAGE: PublishedValue<String> = PublishedValue::new("stage")` declares a published value. A workflow lists it with `.publish(STAGE)`; the body calls `ctx.publish(STAGE, "packing".to_owned()).await`. A reader calls `app.published(&run, STAGE)` or `app.wait_published(&run, STAGE, max_wait)`.
 
@@ -219,7 +223,7 @@ with `app.end_hooks(&run)`.
 ## Register and Start
 
 List every definition in `Definitions` with `.graph::<D>()`, `.durable_function::<D>()`, `.task::<T>()` and
-`.blocking_task::<T>()`. A definition that another definition uses must be listed (`DEFINITION_NOT_LISTED`).
+`.blocking_task::<T>()`. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
 
 ```rust
 use horsies::{Client, Reason, StartOutcome, WaitAnswer};
@@ -240,10 +244,10 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 ```
 
 - `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)` and `start_batch_keyed(items)` give the same outcomes as `send`: `Started`, `NotStarted`, `MaybeStarted` and, for a keyed start, `KeyConflict`. Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)` and `.retention(..)`. No `.retention(..)` carries none; the core uses the class of the registered workflow version.
-- A lost `MaybeStarted` of a keyed start is repaired by the same call again; an unkeyed `MaybeStarted` is repaired with `app.repeat(maybe)`.
+- A lost `MaybeStarted` of a keyed start is repaired by the same call again; an unkeyed `MaybeStarted` is repaired with `app.repeat(maybe)`. `maybe.to_text()` stores a `MaybeStarted`, and `Definition::parse_lost_start(text)` reads it back, typed for `repeat`, on a graph and on a durable function.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`. `Duration::ZERO` reads the current answer once.
 
-## WorkflowHandle
+## Reads and Commands of a Run
 
 <a id="workflowhandle"></a>
 
@@ -261,7 +265,7 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 - Reads: `app.state(&run)` gives `Ok(TaskRunState)` for a task or a workflow run state for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
 - Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen` or `NoNewValueYet`), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
 - Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`.
-- A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command has a fixed effect: the same command again repairs `MaybeApplied`.
+- A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
 
 ## Check Cases of a Dynamic Builder
@@ -269,7 +273,7 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 `GraphSpec::new(execution, deadline, check_input)` takes one check input, and `.check_input(input)` adds more (1 to
 100 in all). `horsies::check(&definitions)` runs the builder on each check input and validates the nodes, joins and
 end with no database. A builder that fails on a check input gives the check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
-An unreadable body gives `BODY_SCAN_BOUND_REACHED` as a finding; `create` goes on.
+A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. For a durable function with an unnameable call and no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
 
 The nodes, field tokens and data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).
 A node whose run is a child workflow is on [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).

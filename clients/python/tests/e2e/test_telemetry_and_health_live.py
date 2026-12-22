@@ -84,6 +84,7 @@ def _http_get(port: int, path: str) -> HttpAnswered | HttpNotReached:
 
 async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
     health = await app.ops.health()
+    # guarantee: L16
     assert isinstance(health, horsies.Found), health
     return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
 
@@ -122,7 +123,9 @@ async def test_the_database_time_that_a_live_app_reads_is_the_time_of_the_databa
             before = datetime.now(timezone.utc)
             found = await app.ops.database_time()
             after = datetime.now(timezone.utc)
+    # guarantee: O3
     assert isinstance(found, horsies.Found), found
+    # guarantee: O6
     assert before - timedelta(seconds=5) <= found.value <= after + timedelta(seconds=5), found
 
 
@@ -135,6 +138,7 @@ async def test_the_worker_that_ran_a_task_is_listed_in_the_health_report_with_it
             run = await _sent(app, apps.isolated_quick, 1)
             out = await _end(app, run)
             attempts = await app.attempts(run)
+            # guarantee: O14
             assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1, attempts
             ran_on = attempts.value[0].worker
             facts = await _facts_until(app, lambda f: f.id == ran_on and f.pid > 0)

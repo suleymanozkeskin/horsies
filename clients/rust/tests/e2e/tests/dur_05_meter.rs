@@ -4,7 +4,7 @@
 use horsies::{
     CommandOutcome, DurableRunEndReason, QuarantineReason, RunEndKind, RunningSteps,
     SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitError,
-    WakeUpEndCode, WorkflowRunEvent, WorkflowRunStatus,
+    WakeUpEndCode, WorkflowRunEvent, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -12,8 +12,9 @@ use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_se
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::meter::{
-    self as program, DEFAULT_SEGMENT_STEPS, GREEDY_SEGMENT_STEPS, GreedyIn, MeterIn, MeterOut,
-    PROBE_SLEEP, ProbeIn, ProbeOut, ROLL_GATE, TOTAL_USAGES, USAGE, Usage,
+    self as program, DEFAULT_SEGMENT_STEPS, GREEDY_SEGMENT_STEPS, GREEDY_STEPS, GreedyIn,
+    GreedyOut, MeterIn, MeterOut, PROBE_SLEEP, ProbeIn, ProbeOut, ROLL_GATE, TOTAL_USAGES, USAGE,
+    Usage,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -79,6 +80,7 @@ async fn scenario(mode: Mode) {
         match sent {
             SignalOutcome::Signaled(signaled) => {
                 let delivery = signaled.delivery;
+                // guarantee: D45p
                 assert!(
                     matches!(
                         delivery,
@@ -104,11 +106,14 @@ async fn scenario(mode: Mode) {
             )
             .await;
         match again {
-            SignalOutcome::Signaled(signaled) => assert_eq!(
-                signaled.delivery,
-                SignalDelivery::Duplicate,
-                "usage {number} repeat"
-            ),
+            SignalOutcome::Signaled(signaled) => {
+                // guarantee: D46p
+                assert_eq!(
+                    signaled.delivery,
+                    SignalDelivery::Duplicate,
+                    "usage {number} repeat"
+                )
+            }
             other => panic!("usage {number} repeat: {other:?}"),
         }
     }
@@ -130,7 +135,9 @@ async fn scenario(mode: Mode) {
         .descendants()
         .expect("the children of the first worker");
     let _inserted = pids.insert(first_pid);
+    // guarantee: D47p
     assert_eq!(first_try.len(), 1, "{first_try:?}");
+    // guarantee: D49p
     assert!(
         pids.contains(&first_try[0].pid),
         "checkpoint pid {} not in {pids:?}",
@@ -147,6 +154,7 @@ async fn scenario(mode: Mode) {
     let expected_billed: BTreeSet<String> = (1..=USAGES_IN_FIRST_SEGMENT)
         .map(|number| format!("u{number}"))
         .collect();
+    // guarantee: D50p
     assert_eq!(billed_before_roll, expected_billed);
     let _exit = scenario
         .workers
@@ -169,7 +177,10 @@ async fn scenario(mode: Mode) {
         cents: expected_total_cents(),
     };
     match end {
-        Ok(actual) => assert_eq!(actual, expected, "meter end"),
+        Ok(actual) => {
+            // guarantee: D51p
+            assert_eq!(actual, expected, "meter end")
+        }
         Err(failure) => panic!("meter end: {failure}"),
     }
 
@@ -182,6 +193,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    // guarantee: R33p
     assert_eq!(
         invariants::read_text(&fresh, &run).await,
         invariants::read_text(&app, &run).await,
@@ -192,7 +204,9 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("state of meter: {reason}"),
     };
+    // guarantee: D03p
     assert_eq!(state.workflow_version, 2, "workflow version");
+    // guarantee: D48p
     assert_eq!(state.workflow_name, "dur05_meter");
 
     // history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
@@ -209,8 +223,10 @@ async fn scenario(mode: Mode) {
             )
         })
         .count();
+    // guarantee: D53p
     assert_eq!(new_segments, 1, "new_segment wake-ups");
     let causes = invariants::state_causes(&app, &run).await;
+    // guarantee: X02p
     assert!(
         !causes.iter().any(|cause| matches!(
             cause,
@@ -245,7 +261,15 @@ async fn scenario(mode: Mode) {
     assert_eq!(operation_keys.len(), TOTAL_USAGES as usize);
 
     // signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-    invariants::check_signals_once(&app, &run, &deliveries).await;
+    invariants::check_signals_once(
+        &app,
+        &run,
+        &deliveries
+            .iter()
+            .map(|delivery| (*delivery, invariants::SignalResolution::Consumed))
+            .collect::<Vec<_>>(),
+    )
+    .await;
     invariants::check_origin(&app, &run, &horsies::Origin::SentByCaller).await;
 
     // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.
@@ -375,6 +399,156 @@ async fn dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay_s
 async fn dur_05_repro_segment_steps_left_gives_the_same_number_on_every_replay_shared_thread() {
     probe_spec(Mode::SharedThread).await;
 }
+
+async fn segment_full_flow(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "dur05segfull")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let low_selection = Selection::standard(Program::Meter, mode);
+    let high_selection = Selection::standard(Program::MeterLarge, mode);
+    let w1 = scenario
+        .workers
+        .start(low_selection, "w1", &[])
+        .expect("the first worker starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let _w1_id = live_worker_id(&app, w1_pid).await;
+    let started = when_range_open(async || {
+        app.start(program::greedy_call(
+            mode,
+            GreedyIn {
+                name: "greedy".to_owned(),
+            },
+        ))
+        .await
+    })
+    .await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of greedy: {other:?}"),
+    };
+
+    let first = wait_until(
+        async || match app.state(&run).await {
+            Ok(state) => match state.state {
+                WorkflowRunStatus::Quarantined(quarantined)
+                    if quarantined.code == WorkflowRunQuarantinedCode::Quarantined
+                        && quarantined.quarantine.reason == QuarantineReason::SegmentFull =>
+                {
+                    Some(quarantined.quarantine)
+                }
+                _ => None,
+            },
+            Err(reason) => panic!("state of greedy: {reason}"),
+        },
+        STEP_BOUND,
+        "the greedy run quarantined SEGMENT_FULL",
+    )
+    .await;
+    let recorded = invariants::steps(&app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::RecordedValue)
+        .count();
+    assert_eq!(recorded, GREEDY_SEGMENT_STEPS as usize, "{recorded}");
+    let same_build = app
+        .unblock(&run, &first.id, "unblock on the same build")
+        .await;
+    assert!(
+        matches!(&same_build, CommandOutcome::Applied { .. }),
+        "{same_build:?}"
+    );
+
+    let again = wait_until(
+        async || match app.state(&run).await {
+            Ok(state) => match state.state {
+                WorkflowRunStatus::Quarantined(quarantined)
+                    if quarantined.code == WorkflowRunQuarantinedCode::Quarantined
+                        && quarantined.quarantine.reason == QuarantineReason::SegmentFull
+                        && quarantined.quarantine.id != first.id =>
+                {
+                    Some(quarantined.quarantine)
+                }
+                _ => None,
+            },
+            Err(reason) => panic!("state of greedy again: {reason}"),
+        },
+        STEP_BOUND,
+        "the greedy run quarantined again on the same build",
+    )
+    .await;
+    let recorded = invariants::steps(&app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::RecordedValue)
+        .count();
+    assert_eq!(recorded, GREEDY_SEGMENT_STEPS as usize, "{recorded}");
+
+    let _exit = scenario
+        .workers
+        .get(w1)
+        .kill_tree()
+        .expect("the first worker is killed");
+    let w2 = scenario
+        .workers
+        .start(high_selection, "w2", &[])
+        .expect("the second worker starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let _w2_id = live_worker_id(&app, w2_pid).await;
+    let raised = app
+        .unblock(
+            &run,
+            &again.id,
+            "unblock on the build with the raised limit",
+        )
+        .await;
+    assert!(
+        matches!(&raised, CommandOutcome::Applied { .. }),
+        "{raised:?}"
+    );
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    let expected = GreedyOut {
+        steps: GREEDY_STEPS,
+    };
+    match &end {
+        Ok(actual) => {
+            // guarantee: X04p
+            assert_eq!(actual, &expected, "greedy end")
+        }
+        Err(failure) => panic!("greedy end: {failure}"),
+    }
+    invariants::check_workflow_end(
+        &app,
+        &run,
+        RunEndKind::Completed,
+        &completed_text(&expected),
+    )
+    .await;
+    let recorded_steps: Vec<_> = invariants::steps(&app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::RecordedValue)
+        .collect();
+    let numbers: BTreeSet<u32> = recorded_steps.iter().map(|step| step.number()).collect();
+    assert_eq!(
+        recorded_steps.len(),
+        GREEDY_STEPS as usize,
+        "{recorded_steps:?}"
+    );
+    assert_eq!(numbers.len(), GREEDY_STEPS as usize, "{numbers:?}");
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+scenario_per_mode!(
+    segment_full_flow,
+    [
+        SharedAsync => dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and_completes_on_a_build_with_a_larger_limit_shared_async,
+        SharedThread => dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and_completes_on_a_build_with_a_larger_limit_shared_thread,
+    ]
+);
 
 scenario_per_mode!(
     scenario,

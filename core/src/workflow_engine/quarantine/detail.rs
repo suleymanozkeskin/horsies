@@ -159,6 +159,35 @@ pub enum UnreadableRecord {
     ValueToStore,
 }
 
+impl UnreadableRecord {
+    /// The name of the record in the wire form of a wake-up end.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RunInput => "RUN_INPUT",
+            Self::StepInput => "STEP_INPUT",
+            Self::StepOutcome => "STEP_OUTCOME",
+            Self::RecordedValue => "RECORDED_VALUE",
+            Self::RecordedCall => "RECORDED_CALL",
+            Self::WaitAnswer => "WAIT_ANSWER",
+            Self::ValueToStore => "VALUE_TO_STORE",
+        }
+    }
+
+    /// The record that `name` names, when it is one of the closed set. Pure.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "RUN_INPUT" => Some(Self::RunInput),
+            "STEP_INPUT" => Some(Self::StepInput),
+            "STEP_OUTCOME" => Some(Self::StepOutcome),
+            "RECORDED_VALUE" => Some(Self::RecordedValue),
+            "RECORDED_CALL" => Some(Self::RecordedCall),
+            "WAIT_ANSWER" => Some(Self::WaitAnswer),
+            "VALUE_TO_STORE" => Some(Self::ValueToStore),
+            _ => None,
+        }
+    }
+}
+
 /// The definition that a step, an end hook, a ref or a sent call names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -285,8 +314,6 @@ pub enum QuarantineDetail {
         record: UnreadableRecord,
         cause: DetailText,
     },
-    /// 8: the graph builder of the run's version is not on the worker.
-    GraphBuilderNotOnWorker { workflow: DetailText, version: i16 },
     /// 9: a wake-up ended with no recorded end.
     WakeUpEndNotRecorded { wake_up_generation: i64 },
     /// 10: a new segment names a version that is not registered.
@@ -339,7 +366,6 @@ impl QuarantineDetail {
             Self::StepNotInDefinitions { .. } => QuarantineReason::StepNotInDefinitions,
             Self::SegmentFull { .. } => QuarantineReason::SegmentFull,
             Self::RecordUnreadable { .. } => QuarantineReason::RecordUnreadable,
-            Self::GraphBuilderNotOnWorker { .. } => QuarantineReason::GraphBuilderNotOnWorker,
             Self::WakeUpEndNotRecorded { .. } => QuarantineReason::WakeUpEndNotRecorded,
             Self::NewSegmentVersionNotRegistered { .. } => {
                 QuarantineReason::NewSegmentVersionNotRegistered
@@ -462,7 +488,6 @@ impl QuarantineDetail {
                 step_limit,
             } => data.step(*step_seq).step(*segment).step(*step_limit),
             Self::RecordUnreadable { record, .. } => data.code(record_code(*record)),
-            Self::GraphBuilderNotOnWorker { version, .. } => data.small(*version),
             Self::WakeUpEndNotRecorded { wake_up_generation } => data.large(*wake_up_generation),
             Self::NewSegmentVersionNotRegistered { requested_version } => {
                 data.small(*requested_version)
@@ -629,10 +654,6 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::RecordUnreadable { record, cause } => {
             format!("{} did not read: {}", record_words(*record), cause.as_str())
         }
-        D::GraphBuilderNotOnWorker { workflow, version } => format!(
-            "the graph builder of the workflow {:?} version {version} is not on the worker",
-            workflow.as_str()
-        ),
         D::WakeUpEndNotRecorded { wake_up_generation } => {
             format!("the wake-up of generation {wake_up_generation} ended with no recorded end")
         }

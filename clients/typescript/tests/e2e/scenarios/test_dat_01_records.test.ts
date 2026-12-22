@@ -330,10 +330,12 @@ function formatValue(value: unknown): string {
 }
 
 function assertValuesEqual(read: unknown, expected: unknown, subject: string): void {
+  // guarantee: K4
   assert.ok(valuesEqual(read, expected), `${subject}: read ${formatValue(read)}, expected ${formatValue(expected)}`);
 }
 
 function assertTypesEqual(read: unknown, expected: unknown, subject: string): void {
+  // guarantee: T03p
   assert.ok(
     typesEqual(read, expected),
     `${subject}: read ${formatValue(read)} (${runtimeKind(read)}), expected ${formatValue(expected)} (${runtimeKind(expected)})`,
@@ -379,6 +381,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
   // Records through the caller, a graph, two child durable functions, eleven steps and a report task.
   const started = await harness.whenRangeOpen(() => app.start(prog.customerImport, IMPORT_IN));
 
+  // guarantee: W2
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
   if (started.kind !== "STARTED") {
@@ -388,6 +391,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
   const end = await app.wait(started.run, { maxWait: RUN_BOUND });
 
   assertValuesEqual(end, { kind: "COMPLETED", value: EXPECTED_REPORT }, "customer import end");
+  // guarantee: E5
   assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
 
   if (end.kind !== "COMPLETED") {
@@ -398,9 +402,11 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
   await invariants.checkWorkflowEnd(app, started.run, "COMPLETED", end);
   const readInput = await app.input(started.run);
 
+  // guarantee: G23
   assert.equal(readInput.kind, "FOUND", JSON.stringify(readInput));
 
   if (readInput.kind === "FOUND") {
+    // guarantee: SC15
     assert.ok(
       typesEqual(readInput.value, IMPORT_IN),
       `input: read ${formatValue(readInput.value)}, expected ${formatValue(IMPORT_IN)}`,
@@ -506,6 +512,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
 
   const blobEnd = await app.wait(blobStarted.run, { maxWait: RUN_BOUND });
 
+  // guarantee: W9
   assert.equal(
     blobEnd.kind,
     "COMPLETED",

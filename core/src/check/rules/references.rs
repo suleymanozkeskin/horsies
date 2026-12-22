@@ -26,7 +26,7 @@ use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredNumber, DeclaredScheduleTarget,
     DeclaredVersionBody, DeclaredWorkflowVersion,
 };
-use crate::check::{BodyKind, CheckProblemCode};
+use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
 use crate::core::task::fn_trait::RegisteredTask;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, WorkflowCodeKey};
@@ -67,11 +67,12 @@ impl<'a> Listed<'a> {
     }
 }
 
-fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str) {
+fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str, location: ProblemLocation) {
     found.add(
         CheckProblemCode::DefinitionReferencedNotListed,
         owner,
         &format!("{what} `{name}` is named and is not in the definitions"),
+        location,
     );
 }
 
@@ -79,24 +80,48 @@ fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str) {
 /// that the definitions do not list.
 pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let listed = Listed::of(defs);
+    task_limit_listed_problems(defs, &listed, found);
+    version_listed_problems(defs, &listed, found);
+    schedule_listed_problems(defs, &listed, found);
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the run limit of each task that names one.
+fn task_limit_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for task in &defs.tasks {
         if let Some(binding) = task.run_limit() {
-            limit_listed(found, &format!("task {}", task.name), binding, &listed);
+            limit_listed(
+                found,
+                &format!("task {}", task.name),
+                binding,
+                listed,
+                task.site.location(),
+            );
         }
     }
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the names that each workflow version uses.
+fn version_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
             version.workflow_name, version.version
         );
+        let location = version.site.location();
         if !listed
             .workflows
             .contains_key(version.workflow_name.as_str())
         {
-            not_listed(found, &owner, "workflow", &version.workflow_name);
+            not_listed(
+                found,
+                &owner,
+                "workflow",
+                &version.workflow_name,
+                location.clone(),
+            );
         }
         if let Some(binding) = &version.run_limit {
-            limit_listed(found, &owner, binding, &listed);
+            limit_listed(found, &owner, binding, listed, location.clone());
         }
         let targets = version
             .step_definitions
@@ -104,25 +129,31 @@ pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             .chain(version.observed_definitions())
             .chain(version.sent_definitions());
         for target in targets {
-            target_listed(found, &owner, target, &listed);
+            target_listed(found, &owner, target, listed, location.clone());
         }
         for hook in &version.run_hooks {
-            hook_listed(found, &owner, hook, &listed);
+            hook_listed(found, &owner, hook, listed, location.clone());
         }
     }
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the target of each schedule.
+fn schedule_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
+        let location = schedule.site.location();
         match &schedule.target {
             DeclaredScheduleTarget::Task { task_name, .. } => task_target_listed(
                 found,
                 &owner,
                 task_name,
-                (&listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
+                (listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
+                location,
             ),
             DeclaredScheduleTarget::Workflow { workflow_name, .. }
                 if !listed.workflows.contains_key(workflow_name.as_str()) =>
             {
-                not_listed(found, &owner, "workflow", workflow_name);
+                not_listed(found, &owner, "workflow", workflow_name, location);
             }
             DeclaredScheduleTarget::Workflow {
                 workflow_name,
@@ -136,6 +167,7 @@ pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                     &owner,
                     "workflow version",
                     &format!("{workflow_name} version {version}"),
+                    location,
                 );
             }
             DeclaredScheduleTarget::Workflow { .. } => {}
@@ -150,31 +182,45 @@ fn task_target_listed(
     owner: &str,
     task_name: &str,
     (listed, not_queued): (&Listed<'_>, CheckProblemCode),
+    location: ProblemLocation,
 ) {
     match listed.tasks.get(task_name) {
-        None => not_listed(found, owner, "task", task_name),
+        None => not_listed(found, owner, "task", task_name, location),
         Some(TaskKind::DatabaseStep) => found.add(
             not_queued,
             owner,
             &format!("the target task `{task_name}` is a database step task, not a queued task"),
+            location,
         ),
         Some(TaskKind::Queued) => {}
     }
 }
 
-fn limit_listed(found: &mut Found, owner: &str, binding: &RunLimitBinding, listed: &Listed<'_>) {
+fn limit_listed(
+    found: &mut Found,
+    owner: &str,
+    binding: &RunLimitBinding,
+    listed: &Listed<'_>,
+    location: ProblemLocation,
+) {
     if !listed.limits.contains_key(binding.limit_name.as_str()) {
-        not_listed(found, owner, "run limit", &binding.limit_name);
+        not_listed(found, owner, "run limit", &binding.limit_name, location);
     }
 }
 
-fn target_listed(found: &mut Found, owner: &str, target: &WaitTarget, listed: &Listed<'_>) {
+fn target_listed(
+    found: &mut Found,
+    owner: &str,
+    target: &WaitTarget,
+    listed: &Listed<'_>,
+    location: ProblemLocation,
+) {
     match target {
         WaitTarget::Task(name) if !listed.tasks.contains_key(name.as_str()) => {
-            not_listed(found, owner, "task", name);
+            not_listed(found, owner, "task", name, location);
         }
         WaitTarget::Workflow(name) if !listed.workflows.contains_key(name.as_str()) => {
-            not_listed(found, owner, "workflow", name);
+            not_listed(found, owner, "workflow", name, location);
         }
         WaitTarget::Task(_) | WaitTarget::Workflow(_) => {}
     }
@@ -182,13 +228,20 @@ fn target_listed(found: &mut Found, owner: &str, target: &WaitTarget, listed: &L
 
 /// `DEFINITION_REFERENCED_NOT_LISTED` for a hook whose target the definitions
 /// do not list. A version number outside its bound is the parse's problem.
-fn hook_listed(found: &mut Found, owner: &str, hook: &DeclaredHookTarget, listed: &Listed<'_>) {
+fn hook_listed(
+    found: &mut Found,
+    owner: &str,
+    hook: &DeclaredHookTarget,
+    listed: &Listed<'_>,
+    location: ProblemLocation,
+) {
     match hook {
         DeclaredHookTarget::Task { task_name, .. } => task_target_listed(
             found,
             owner,
             task_name,
             (listed, CheckProblemCode::EndHookTargetNotQueuedTask),
+            location,
         ),
         DeclaredHookTarget::WorkflowVersion {
             workflow_name,
@@ -201,6 +254,7 @@ fn hook_listed(found: &mut Found, owner: &str, hook: &DeclaredHookTarget, listed
                 owner,
                 "workflow version",
                 &format!("{workflow_name} {version}"),
+                location,
             );
         }
         DeclaredHookTarget::WorkflowVersion { .. } => {}
@@ -226,6 +280,7 @@ pub(crate) fn signal_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                 CheckProblemCode::SignalNameReserved,
                 &owner,
                 &format!("`{RESERVED_END_REQUEST_SIGNAL}` is the built-in end request signal"),
+                workflow.site.location(),
             );
         }
     }
@@ -248,6 +303,7 @@ pub(crate) fn signal_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                     CheckProblemCode::SignalNotDeclared,
                     &owner,
                     &format!("the version accepts `{signal}` and its workflow does not declare it"),
+                    version.site.location(),
                 );
             }
         }
@@ -280,13 +336,17 @@ pub(crate) fn run_limit_scope_problems(defs: &DeclaredDefinitions, found: &mut F
                     "scope {:?} and key field {:?} do not fit",
                     limit.scope, limit.key_field
                 ),
+                limit.site.location(),
             );
         }
     }
     let bindings = defs
         .tasks
         .iter()
-        .filter_map(|task| task.run_limit().map(|b| (format!("task {}", task.name), b)))
+        .filter_map(|task| {
+            task.run_limit()
+                .map(|b| (format!("task {}", task.name), b, task.site.location()))
+        })
         .chain(defs.workflow_versions.iter().filter_map(|version| {
             version.run_limit.as_ref().map(|binding| {
                 (
@@ -295,10 +355,11 @@ pub(crate) fn run_limit_scope_problems(defs: &DeclaredDefinitions, found: &mut F
                         version.workflow_name, version.version
                     ),
                     binding,
+                    version.site.location(),
                 )
             })
         }));
-    for (owner, binding) in bindings {
+    for (owner, binding, location) in bindings {
         if let Some(scope) = scopes.get(binding.limit_name.as_str()) {
             if *scope != binding.scope {
                 found.add(
@@ -308,6 +369,7 @@ pub(crate) fn run_limit_scope_problems(defs: &DeclaredDefinitions, found: &mut F
                         "binds `{}` with scope {:?}; the limit has scope {:?}",
                         binding.limit_name, binding.scope, scope
                     ),
+                    location,
                 );
             }
         }
@@ -331,12 +393,19 @@ fn hook_target_limit_problems(
                 &owner,
                 hook,
                 hook_target_is_keyed(defs, scopes, hook),
+                version.site.location(),
             );
         }
     }
 }
 
-fn keyed_target_problem(found: &mut Found, owner: &str, hook: &DeclaredHookTarget, keyed: bool) {
+fn keyed_target_problem(
+    found: &mut Found,
+    owner: &str,
+    hook: &DeclaredHookTarget,
+    keyed: bool,
+    location: ProblemLocation,
+) {
     if keyed {
         found.add(
             CheckProblemCode::RunLimitKeyOnEndHookTarget,
@@ -345,6 +414,7 @@ fn keyed_target_problem(found: &mut Found, owner: &str, hook: &DeclaredHookTarge
                 "the hook target {} has a run limit keyed by an input field",
                 hook_text(hook)
             ),
+            location,
         );
     }
 }
@@ -411,10 +481,16 @@ impl<'a> NodeHookRules<'a> {
 
     /// Adds `DEFINITION_REFERENCED_NOT_LISTED` and
     /// `RUN_LIMIT_KEY_ON_END_HOOK_TARGET` for `hook`.
-    pub(super) fn check(&self, found: &mut Found, owner: &str, hook: &DeclaredHookTarget) {
-        hook_listed(found, owner, hook, &self.listed);
+    pub(super) fn check(
+        &self,
+        found: &mut Found,
+        owner: &str,
+        hook: &DeclaredHookTarget,
+        location: ProblemLocation,
+    ) {
+        hook_listed(found, owner, hook, &self.listed, location.clone());
         let keyed = hook_target_is_keyed(self.defs, &self.scopes, hook);
-        keyed_target_problem(found, owner, hook, keyed);
+        keyed_target_problem(found, owner, hook, keyed, location);
     }
 }
 
@@ -481,10 +557,14 @@ pub(crate) fn end_hook_cycle_problems(defs: &DeclaredDefinitions, found: &mut Fo
         }
     }
     for (name, version) in cyclic_nodes(&nodes, &edges) {
+        let site = defs
+            .workflow_version(&name, &version)
+            .map_or(&defs.site, |candidate| &candidate.site);
         found.add(
             CheckProblemCode::EndHookCycle,
             &format!("workflow {name} version {version}"),
             "its run hooks lead back to it",
+            site.location(),
         );
     }
 }
@@ -519,10 +599,11 @@ pub(crate) fn execution_mode_problems(
                 CheckProblemCode::ExecutionModeNotSupportedByClient,
                 &owner,
                 &format!("the {} client does not run {mode:?} tasks", family.as_str()),
+                task.site.location(),
             );
         }
         if let Some(body) = code.tasks().get(&task.name) {
-            body_kind_problem(found, &owner, mode, body);
+            body_kind_problem(found, &owner, mode, body, task.site.location());
         }
     }
     for version in &defs.workflow_versions {
@@ -538,12 +619,19 @@ pub(crate) fn execution_mode_problems(
                     family.as_str(),
                     version.execution_mode
                 ),
+                version.site.location(),
             );
         }
     }
 }
 
-fn body_kind_problem(found: &mut Found, owner: &str, mode: ExecutionMode, body: &RegisteredTask) {
+fn body_kind_problem(
+    found: &mut Found,
+    owner: &str,
+    mode: ExecutionMode,
+    body: &RegisteredTask,
+    location: ProblemLocation,
+) {
     let kind = match body {
         RegisteredTask::Async { .. } => BodyKind::Async,
         RegisteredTask::Blocking { .. } => BodyKind::Blocking,
@@ -553,6 +641,7 @@ fn body_kind_problem(found: &mut Found, owner: &str, mode: ExecutionMode, body: 
             CheckProblemCode::ExecutionModeBodyKindMismatch,
             owner,
             detail,
+            location,
         );
     }
 }
@@ -599,6 +688,7 @@ pub(crate) fn implementation_problems(
                 CheckProblemCode::ImplementationNotListed,
                 &format!("task {}", task.name),
                 "the definition has no body",
+                task.site.location(),
             );
         }
     }
@@ -627,6 +717,7 @@ pub(crate) fn implementation_problems(
                     version.workflow_name, version.version
                 ),
                 "the definition has no body or builder",
+                version.site.location(),
             );
         }
     }
@@ -644,6 +735,7 @@ fn body_without_definition_problems(defs: &DeclaredDefinitions, code: &AppCode, 
                 CheckProblemCode::DefinitionNotListed,
                 &format!("task {name}"),
                 "the body has no definition in the definitions",
+                defs.site.location(),
             );
         }
     }
@@ -658,6 +750,7 @@ fn body_without_definition_problems(defs: &DeclaredDefinitions, code: &AppCode, 
                 CheckProblemCode::DefinitionNotListed,
                 &format!("workflow {name} version {version}"),
                 "the body or builder has no definition in the definitions",
+                defs.site.location(),
             );
         }
     }

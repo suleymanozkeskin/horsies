@@ -50,6 +50,7 @@ async def holders(
     app: horsies.AsyncHorsies, name: str, role: Literal[horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE], key: LimitKey = None
 ) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
     found = await app.limits.list_runs(name, role=role, key=key, page_size=inv.PAGE_SIZE)
+    # guarantee: R08p
     assert isinstance(found, horsies.Found), found
     return [item.run for item in found.value.items]
 
@@ -79,12 +80,14 @@ async def wait_starts(url: str, body: str, count: int, what: str) -> None:
 
 def deadline_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code of a deadline end, whichever reason class carries it (see the bug of GRF-02)."""
+    # guarantee: R09p
     assert isinstance(outcome, horsies.NotCompleted), outcome
     return str(outcome.reason.code.value)
 
 
 async def place_of(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> horsies.LimitPlace:
     state = await app.state(run)
+    # guarantee: R10p
     assert isinstance(state, horsies.Found), state
     return state.value.limit_place
 
@@ -104,14 +107,17 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         unloads: list[Any] = []
         for number in range(1, 6):
             sent = await when_range_open(lambda number=number: app.send(prog.unload, UnloadIn(ref=f'u{number}')))
+            # guarantee: R12p
             assert isinstance(sent, horsies.Sent), sent
             unloads.append(sent.run)
         await wait_places(
             app, DOCK_NAME, holding=unloads[:2], waiting=unloads[2:], what='two holders and three waiting unloads'
         )
         await wait_starts(scenario.url, 'unload', 2, 'two unload bodies at the gate')
+        # guarantee: C11
         assert {s.key for s in ledger.body_starts(scenario.url, 'unload')} == {'u1', 'u2'}
         for run in unloads[:2]:
+            # guarantee: R33p
             assert await place_of(app, run) is horsies.LimitPlace.HOLDS_PLACE
         for run in unloads[2:]:
             assert await place_of(app, run) is horsies.LimitPlace.WAITS_FOR_PLACE
@@ -184,6 +190,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert await place_of(app, unloads[4]) is horsies.LimitPlace.WAITS_FOR_PLACE
         ledger.open_gate(scenario.url, dock_gate('u2'))
         await wait_until(lambda: began('unload', 'u5'), bound=STEP_BOUND, what='u5 begins when u2 ends')
+        # guarantee: G08p
         assert not await began('session', 'pd') and not await began('session', 'pg')
         await wait_starts(scenario.url, 'unload', 5, 'u2 released and u5 holds')
         assert await place_of(app, unloads[1]) is horsies.LimitPlace.PLACE_RELEASED
@@ -203,6 +210,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
             assert unload_end == horsies.Completed(Unloaded(ref=f'u{number}')), (number, unload_end)
             unload_ends.append(unload_end)
         session_starts = ledger.start_times(scenario.url, 'session')
+        # guarantee: G08p
         assert session_starts['pd'][0] < session_starts['pg'][0], session_starts
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
 

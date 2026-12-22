@@ -224,7 +224,12 @@ async fn a_sent_task_run_is_listed_and_its_detail_shows_a_size_and_no_value() {
     let (detail_status, detail) = get(&handler, &format!("/api/tasks/{id}")).await;
 
     assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(list["entries"][0]["task_run_id"], id.to_string());
+    assert_eq!(
+        list["entries"][0]["task_run_id"],
+        crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("the API text")
+    );
     assert_eq!(detail_status, StatusCode::OK, "{detail}");
     let lifecycle = &detail["run"]["lifecycle"];
     assert_eq!(lifecycle["kind"], "ended");

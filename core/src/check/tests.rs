@@ -26,21 +26,100 @@ fn problem(subject: &str) -> CheckProblem {
         CheckSeverity::Problem,
         subject,
         "detail",
+        ProblemLocation::no_source(NoSourceCause::NotCaptured),
     )
 }
 
 #[test]
-fn a_problem_keeps_its_code_severity_subject_and_detail() {
+fn a_problem_keeps_its_code_severity_subject_detail_and_location() {
+    let source = SourceLocation::new("app/app.py", 7, 3).expect("a source location");
     let built = CheckProblem::new(
         CheckProblemCode::SynchronousReplicationOff,
         CheckSeverity::Finding,
         "server",
         "synchronous_commit is off",
+        ProblemLocation::at_source(source.clone()),
     );
     assert_eq!(built.code, CheckProblemCode::SynchronousReplicationOff);
     assert_eq!(built.severity, CheckSeverity::Finding);
     assert_eq!(built.subject.as_str(), "server");
     assert_eq!(built.detail.as_str(), "synchronous_commit is off");
+    assert_eq!(built.location, ProblemLocation::at_source(source));
+    assert_eq!(
+        built.remedy(),
+        "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
+    );
+}
+
+#[test]
+fn a_source_location_refuses_an_empty_file_and_a_zero_line_or_column() {
+    assert_eq!(
+        SourceLocation::new("", 1, 1),
+        Err(SourceLocationRefused::EmptyFile)
+    );
+    assert_eq!(
+        SourceLocation::new("app.py", 0, 1),
+        Err(SourceLocationRefused::ZeroLine)
+    );
+    assert_eq!(
+        SourceLocation::new("app.py", 1, 0),
+        Err(SourceLocationRefused::ZeroColumn)
+    );
+    let source = SourceLocation::new("app.py", 1, 1).expect("a source location");
+    assert_eq!(source.file(), "app.py");
+    assert_eq!(source.line(), 1);
+    assert_eq!(source.column(), 1);
+}
+
+#[test]
+fn every_problem_code_has_a_remedy_within_the_output_line_bound() {
+    use crate::catalog::CodeEnum;
+    for code in CheckProblemCode::VARIANTS {
+        let remedy = code.remedy();
+        assert!(!remedy.is_empty(), "{code:?} has no remedy");
+        assert!(
+            remedy.len() <= CHECK_REMEDY_MAXIMUM_BYTES,
+            "{code:?} remedy is {} bytes, above {CHECK_REMEDY_MAXIMUM_BYTES}",
+            remedy.len()
+        );
+        assert!(!remedy.contains('\n'), "{code:?} remedy has a newline");
+    }
+}
+
+#[test]
+fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
+    use crate::catalog::CodeEnum;
+    use LocationKind as K;
+    let all = CheckProblemCode::VARIANTS;
+    let count = |kind: LocationKind| {
+        all.iter()
+            .filter(|code| code.location_kind() == kind)
+            .count()
+    };
+    assert_eq!(count(K::Definition), 69);
+    assert_eq!(count(K::Body), 25);
+    assert_eq!(count(K::Node), 21);
+    assert_eq!(count(K::Configuration), 19);
+    assert_eq!(count(K::DefinitionsList), 4);
+    assert_eq!(count(K::Import), 1);
+    assert_eq!(count(K::RemovedFromThisBuild), 4);
+    assert_eq!(count(K::ServerSetting), 5);
+    assert_eq!(count(K::RuntimeState), 3);
+    assert_eq!(count(K::BuildSetting), 1);
+    let total = all.len();
+    assert_eq!(
+        count(K::Definition)
+            + count(K::Body)
+            + count(K::Node)
+            + count(K::Configuration)
+            + count(K::DefinitionsList)
+            + count(K::Import)
+            + count(K::RemovedFromThisBuild)
+            + count(K::ServerSetting)
+            + count(K::RuntimeState)
+            + count(K::BuildSetting),
+        total
+    );
 }
 
 #[test]
@@ -129,10 +208,10 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 151);
+    assert_eq!(all.len(), 152);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 86);
-    assert_eq!(count(CheckOrigin::Client), 34);
+    assert_eq!(count(CheckOrigin::Client), 35);
     // 27 live codes of the first design and the 4 codes of the live check that were added.
     assert_eq!(count(CheckOrigin::Live), 31);
     assert_eq!(
@@ -142,11 +221,17 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 151);
+    assert_eq!(wire.len(), 152);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {
-    CheckProblem::new(code, CheckSeverity::Problem, subject, "d")
+    CheckProblem::new(
+        code,
+        CheckSeverity::Problem,
+        subject,
+        "d",
+        ProblemLocation::no_source(NoSourceCause::NotCaptured),
+    )
 }
 
 #[test]
@@ -211,9 +296,7 @@ fn a_wire_text_of_a_core_code_or_of_no_code_is_not_a_client_check_code() {
     );
     assert_eq!(
         ClientCheckCode::from_wire_text("NODE_INPUT_TYPE_MISMATCH"),
-        Err(ClientCheckCodeRefused::UnknownCode {
-            text: "NODE_INPUT_TYPE_MISMATCH".to_owned()
-        })
+        Ok(ClientCheckCode::NodeInputTypeMismatch)
     );
 }
 

@@ -338,6 +338,7 @@ fn client_config_of(
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
         give_up_after,
+        sites: crate::client::ConfigSites::not_captured(),
     }
 }
 

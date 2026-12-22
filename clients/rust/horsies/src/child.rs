@@ -2,9 +2,9 @@
 //!
 //! The v9 Rust API has no entry point for a child process: a worker starts this same binary with child arguments, the
 //! binary runs its `main`, creates a [`Client`](crate::Client), optionally registers notice handlers via
-//! `client.ops().on_notice(...)`, and calls `client.serve().await`. `detect_child_mode` runs in `Client::create` so bad
-//! child arguments fail immediately while valid child processes retain their [`PendingChild`] until `serve()` starts
-//! the child host with any registered notice handlers.
+//! `client.ops().on_notice(...)`, and calls `client.serve()` or `horsies::cli::run(client)`. `detect_child_mode` runs in
+//! `Client::create` so bad child arguments fail immediately while valid child processes retain their [`PendingChild`]
+//! until `serve()` or `cli::run` starts the child host with any registered notice handlers.
 
 use horsies_core::host::{
     AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
@@ -14,14 +14,14 @@ use horsies_core::host::{
 use horsies_core::process_exit::ProcessExit;
 
 use crate::client::Config;
-use crate::compile::compile;
+use crate::compile::{PanicStrategy, compile};
 use crate::registry::Registry;
 
 /// The exit status of a child process that its arguments or its definitions refuse.
 const CHILD_REFUSED_EXIT_CODE: i32 = 2;
 
 /// Child host state captured during `Client::create` when the process was started in child mode,
-/// ready to run when `Client::serve()` is called (after any `ops().on_notice(...)` registrations).
+/// ready to run when `Client::serve()` or `cli::run` is called (after any `ops().on_notice(...)` registrations).
 pub(crate) struct PendingChild {
     args: ChildArgs,
     parts: AppCodeParts,
@@ -29,7 +29,7 @@ pub(crate) struct PendingChild {
 }
 
 /// Checks whether this process was spawned in child mode. Bad child arguments exit immediately;
-/// a valid child process returns `Some(PendingChild)` to be served in `Client::serve()`.
+/// a valid child process returns `Some(PendingChild)` to be served in `Client::serve()` or `cli::run`.
 pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<PendingChild> {
     match child_mode(std::env::args_os()) {
         ChildMode::Worker => None,
@@ -39,7 +39,13 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
                 .worker
                 .as_ref()
                 .and_then(|worker| worker.child_process_start.as_ref());
-            let compiled = compile(registry, &cluster, config.value_codec.as_ref(), child_start);
+            let compiled = compile(
+                registry,
+                &cluster,
+                config.value_codec.as_ref(),
+                child_start,
+                PanicStrategy::of_this_build(),
+            );
             let start_hook = crate::bodies::child_start_hook_of(child_start);
             Some(PendingChild {
                 args,

@@ -100,6 +100,7 @@ async fn scenario_detail(mode: Mode) -> String {
         "the rollup ended",
     )
     .await;
+    // guarantee: D16p
     assert!(
         matches!(
             invariants::wait_now(&app, &root).await,
@@ -125,7 +126,10 @@ async fn scenario_detail(mode: Mode) -> String {
         day: DAY.to_owned(),
     };
     match end {
-        Ok(actual) => assert_eq!(actual, expected_digest, "nightly_digest end"),
+        Ok(actual) => {
+            // guarantee: D19p
+            assert_eq!(actual, expected_digest, "nightly_digest end")
+        }
         Err(failure) => panic!("nightly_digest end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -142,6 +146,8 @@ async fn scenario_detail(mode: Mode) -> String {
         .iter()
         .map(|step| (step.number(), step.kind()))
         .collect();
+    // guarantee: T08p
+    // guarantee: D02p
     assert_eq!(
         shape,
         vec![
@@ -159,6 +165,7 @@ async fn scenario_detail(mode: Mode) -> String {
     )
     .await;
     let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
+    // guarantee: C18
     assert_eq!(
         rollup_runs,
         vec![RunId::Workflow(rollup.id().clone())],
@@ -177,6 +184,7 @@ async fn scenario_detail(mode: Mode) -> String {
             Ok(WaitAnswer::Completed(done)) => done,
             other => panic!("email {number}: wait read {other:?}"),
         };
+        // guarantee: E7
         assert_eq!(
             done,
             program::Emailed {
@@ -354,9 +362,16 @@ async fn scenario_detail(mode: Mode) -> String {
         &invariants::attempts(&app, &mark_run).await,
         &killed_worker,
         "mark_sent",
+        true,
     );
     assert_eq!(lost, 1, "mark_sent lost {lost} attempts");
-    let _lost_root = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    let _lost_root = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("no child process leaked");

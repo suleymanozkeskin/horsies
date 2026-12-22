@@ -63,7 +63,7 @@ mod servers;
 mod settings;
 mod workers;
 
-pub use problems::{live_problems_of, live_problems_of_all};
+pub use problems::{live_problems_of, live_problems_of_all, LiveSites};
 pub use registry_conflicts::RegistryConflict;
 
 use crate::broker::core_rows::StatementLog;

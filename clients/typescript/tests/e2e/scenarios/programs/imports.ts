@@ -7,6 +7,7 @@ import {
   Retry,
   defineDurableFunction,
   defineGraph,
+  defineSignal,
   defineTask,
   h,
   implement,
@@ -47,6 +48,16 @@ export interface Imported {
   readonly label: string;
 }
 
+export const Nudge = defineSignal({
+  name: "sig05_nudge",
+  payload: h.object({ note: h.string() }),
+  bufferLimit: 4,
+});
+
+export interface ChildSignalOut {
+  readonly note: string;
+}
+
 export function childLabel(job: string, role: string): string {
   return `${job}:${role}`;
 }
@@ -59,6 +70,8 @@ export interface Program {
   readonly childGraph: GraphDefinition<Label, Done>;
   readonly childStep: TaskDefinition<Label, Done, never>;
   readonly flush: TaskDefinition<Label, Done, never>;
+  readonly signalChild: DurableFunctionDefinition<Label, ChildSignalOut, never>;
+  readonly signalParent: DurableFunctionDefinition<Label, ChildSignalOut, never>;
   childDefinition(form: ChildForm): unknown;
 }
 
@@ -221,9 +234,80 @@ export function program(mode: Mode): Program {
     }
   });
 
+  const signalChild = defineDurableFunction({
+    name: "sig05_signal_child",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ note: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [Nudge],
+  });
+
+  const signalParent = defineDurableFunction({
+    name: "sig05_signal_parent",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ note: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [Nudge],
+  });
+
+  const signalChildBody = implement(signalChild, async (ctx, value) => {
+    const first = await ctx.waitFirst([Nudge.arrival()], { until: ACCEPT_WINDOW });
+
+    if (first.kind === "TIME_REACHED") {
+      throw new Error(`${value.label}: no signal came to the child`);
+    }
+
+    if (first.kind !== "FIRST" || first.value.kind !== "SIGNAL_RECEIVED") {
+      throw new Error(`${value.label}: signal child wait gave ${JSON.stringify(first)}`);
+    }
+
+    return ok({ note: first.value.payload.note });
+  });
+
+  const signalParentBody = implement(signalParent, async (ctx, value) => {
+    const pending = await ctx.startChild(signalChild, value, { whenParentEnds: "CANCEL" });
+    const first = await ctx.waitFirst([Nudge.arrival()], { until: ACCEPT_WINDOW });
+
+    if (first.kind === "TIME_REACHED") {
+      throw new Error(`${value.label}: no signal came to the parent`);
+    }
+
+    if (first.kind !== "FIRST" || first.value.kind !== "SIGNAL_RECEIVED") {
+      throw new Error(`${value.label}: signal parent wait gave ${JSON.stringify(first)}`);
+    }
+
+    const signaled = await ctx.signal(pending.run, Nudge, { note: `forwarded:${first.value.payload.note}` });
+
+    if (signaled.kind === "NOT_SIGNALED") {
+      return signaled;
+    }
+
+    if (signaled.kind !== "SIGNALED") {
+      throw new Error(`${value.label}: signal child gave ${JSON.stringify(signaled)}`);
+    }
+
+    const [childOutcome] = await ctx.waitAll([pending]);
+
+    if (childOutcome.kind === "COMPLETED") {
+      return ok(childOutcome.value);
+    }
+
+    if (childOutcome.kind === "NOT_COMPLETED") {
+      return childOutcome;
+    }
+
+    throw new Error(`${value.label}: child ended ${JSON.stringify(childOutcome)}`);
+  });
+
   const definitions = scenarioDefinitions({
     tasks: [childStep.body, flushBody],
-    workflows: [importJobBody, childDurableBody, childGraphBody],
+    workflows: [importJobBody, childDurableBody, childGraphBody, signalChildBody, signalParentBody],
   });
 
   const result: Program = {
@@ -234,6 +318,8 @@ export function program(mode: Mode): Program {
     childGraph,
     childStep: childStep.definition,
     flush,
+    signalChild,
+    signalParent,
     childDefinition(form) {
       return form === "durable" ? childDurable : childGraph;
     },

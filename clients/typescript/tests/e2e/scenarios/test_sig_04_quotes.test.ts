@@ -33,6 +33,7 @@ async function startWorkflow(
     (app.start as any).call(app, workflow, input) as Promise<any>
   );
 
+  // guarantee: R14p
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
   return started.run;
@@ -75,6 +76,7 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
           const crashSeller = await startWorkflow(app, prog.seller, { item: CRASH, plan: "normal" });
           const crashSignal = await app.signal(crashSeller, Quote, { item: CRASH });
 
+          // guarantee: P8-5
           assert.equal(crashSignal.kind, "SIGNALED", JSON.stringify(crashSignal));
 
           if (crashSignal.kind !== "SIGNALED") {
@@ -90,6 +92,7 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
           await ledger.openGate(url, `price:${CRASH}`);
           const replied = await waitReply(app, crashSignal.sent, harness.RECOVERY_BOUND);
 
+          // guarantee: T03p
           assert.deepEqual(replied, { kind: "REPLIED", value: offerFor(CRASH) }, JSON.stringify(replied));
 
           // 2. A seller that replies to its first Quote and takes a second one without a reply.
@@ -97,6 +100,7 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
           const two = await startWorkflow(app, prog.seller, { item: TWO, plan: "normal" });
           const one = await app.signal(two, Quote, { item: TWO });
 
+          // guarantee: P8-6
           assert.equal(one.kind, "SIGNALED", JSON.stringify(one));
 
           if (one.kind !== "SIGNALED") {
@@ -325,6 +329,23 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
         const end = await helpers.waitForEnd(app, buyer, { bound: harness.STEP_BOUND });
 
         assert.deepEqual(end, { kind: "COMPLETED", value: offerFor("b1") }, JSON.stringify(end));
+      });
+    });
+  });
+
+  test("sig_04_a_durable_body_starts_a_seller_with_a_signal_and_waits_for_the_reply", async () => {
+    await harness.withScenario("sig04_buyer_or_start", async ({ url, workers }) => {
+      const prog = program("shared_async");
+
+      workers.start("quotes:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        await ledger.openGate(url, "price:or1");
+        const buyer = await startWorkflow(app, prog.buyerOrStart, { label: "or1" });
+        const end = await helpers.waitForEnd(app, buyer, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: offerFor("or1") }, JSON.stringify(end));
       });
     });
   });

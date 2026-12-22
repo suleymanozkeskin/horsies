@@ -1,0 +1,125 @@
+"""Scenario OBS-04: a small graph and durable program read through the web UI JSON routes.
+
+Graph `obs04_graph(label)` waits for the signal `obs04_go` at node `approval` (until 30 s), sleeps 1 s at node `nap`,
+runs the child durable function `obs04_child` at node `child`, and runs the task `obs04_step` at node `finish`.
+`obs04_child` runs one step of the same task. `obs04_bad` raises at once and quarantines with `WORKFLOW_CODE_RAISED`.
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Final, Never
+
+import horsies
+from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker, worker_app
+
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+APPROVAL_WINDOW: Final = timedelta(seconds=30)
+NAP: Final = timedelta(seconds=1)
+SIGNAL_NAME: Final = 'obs04_go'
+LIMIT_NAME: Final = 'obs04_limit'
+BAD_LIMIT: Final = horsies.RunLimit(LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
+
+
+@horsies.signal(SIGNAL_NAME, buffer_limit=4)
+@dataclass(frozen=True)
+class Go(horsies.Signal):
+    label: str
+
+
+@dataclass(frozen=True)
+class WorkIn:
+    label: str
+
+
+@dataclass(frozen=True)
+class WorkOut:
+    label: str
+
+
+@dataclass(frozen=True)
+class Program:
+    definitions: horsies.Definitions
+    graph: horsies.Graph[WorkIn, WorkOut]
+    wait_bad: horsies.Graph[WorkIn, WorkOut]
+    child: horsies.DurableFunction[WorkIn, WorkOut, Never]
+    bad: horsies.DurableFunction[WorkIn, WorkOut, Never]
+    segment: horsies.DurableFunction[WorkIn, WorkOut, Never]
+    step: horsies.Task[WorkIn, WorkOut, Never]
+
+
+@functools.cache
+def program() -> Program:
+    execution = Mode.SHARED_ASYNC.execution
+
+    @horsies.task('obs04_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def step(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut]:
+        _ = attempt
+        return horsies.Ok(WorkOut(label=value.label))
+
+    @horsies.durable_function('obs04_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def child(ctx: horsies.AsyncWorkflowContext, value: WorkIn) -> horsies.WorkflowResult[WorkOut]:
+        match await ctx.run_step(step, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function(
+        'obs04_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=BAD_LIMIT
+    )
+    async def bad(ctx: horsies.AsyncWorkflowContext, value: WorkIn) -> horsies.WorkflowResult[WorkOut]:
+        _ = ctx
+        raise RuntimeError(f'obs04 failure for {value.label}')
+
+    @horsies.durable_function(
+        'obs04_segment', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, max_steps_per_segment=4
+    )
+    async def segment(ctx: horsies.AsyncWorkflowContext, value: WorkIn) -> horsies.WorkflowResult[WorkOut]:
+        for _ in range(4):
+            await ctx.now()
+        return horsies.Ok(WorkOut(label=value.label))
+
+    @horsies.graph(
+        'obs04_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(WorkIn(label='check'),), signals=(Go,),
+    )
+    def graph(g: horsies.GraphBuilder, value: WorkIn) -> horsies.GraphEnd[WorkOut]:
+        approval = g.signal_wait('approval', Go, until=APPROVAL_WINDOW, match_key=value.label)
+        nap = g.sleep('nap', NAP, waits_for=horsies.AllOf(approval))
+        child_node = g.child('child', child, WorkIn(label=value.label), waits_for=horsies.AllOf(nap))
+        finish = g.task(
+            'finish', step, WorkIn(label=value.label), waits_for=horsies.AllOf(child_node)
+        )
+        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+
+    @horsies.graph(
+        'obs04_wait_bad', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(WorkIn(label='check'),),
+    )
+    def wait_bad(g: horsies.GraphBuilder, value: WorkIn) -> horsies.GraphEnd[WorkOut]:
+        bad_node = g.child('bad', bad, WorkIn(label=value.label))
+        finish = g.task(
+            'finish', step, WorkIn(label=value.label), waits_for=horsies.AllOf(bad_node)
+        )
+        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+
+    definitions = horsies.Definitions(tasks=(step,), workflows=(graph, wait_bad, child, bad, segment))
+    return Program(
+        definitions=definitions, graph=graph, wait_bad=wait_bad, child=child, bad=bad, segment=segment,
+        step=step,
+    )
+
+
+def _app() -> horsies.AsyncHorsies:
+    return worker_app(program().definitions, mixed_worker('obs04-worker', isolated=1, shared_seats=4))
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    match name:
+        case 'app_shared_async':
+            return _app()
+        case _:
+            raise AttributeError(name)

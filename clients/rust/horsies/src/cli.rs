@@ -10,8 +10,9 @@
 //! }
 //! ```
 //!
-//! `run` reads the process arguments. The child processes of a worker start the same binary; the core takes them
-//! inside `Client::create`, so `run` never sees them.
+//! A worker starts each child process as the same binary with child arguments (`--horsies-child <fd> <pid>`).
+//! `Client::create` records that the process is a child, and `run` hands such a client to the child host before it
+//! reads the command line: the child host ends the process. In any other process `run` reads the process arguments.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -147,7 +148,10 @@ trait CliApp {
 
 impl CliApp for Client {
     fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
-        crate::checks::check_definitions_only(&self.inner.shared.registry)
+        crate::checks::check_definitions_only(
+            &self.inner.shared.registry,
+            crate::compile::PanicStrategy::of_this_build(),
+        )
     }
 
     fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
@@ -363,9 +367,11 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 
 /// Runs the command that the process arguments name on `client`, and gives the exit status of the process.
 ///
-/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 1 for a refused
-///   config; 2 when the worker config is missing; 3 for a deployment problem; 4 when the database is unreachable
-///   (`WorkerExitCode`).
+/// - `worker`: serves until a stop signal or a drain request. Exit 0 when the worker stopped; 2 when the worker config
+///   is missing; 3 for a deployment problem, which includes a stored schema that serves only newer builds, at start or
+///   while the worker runs; 4 when the database is unreachable (`WorkerExitCode::of_serve_reason`). A liveness
+///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
+///   `run` starts.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard
 ///   output, and each problem and finding on standard error.
@@ -373,9 +379,13 @@ fn execute(app: &dyn CliApp, program: &str, arguments: &[String], streams: &mut 
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
+/// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
+/// process with its own exit status.
+///
 /// The client is closed before `run` returns. Call it from a plain `fn main`, not from an async runtime: the blocking
 /// client does not run on a runtime thread.
 pub fn run(client: Client) -> ExitCode {
+    crate::calls::serve_pending_child(&client.inner);
     let mut arguments: Vec<String> = std::env::args().collect();
     let program = match arguments.is_empty() {
         true => "horsies".to_owned(),
@@ -419,6 +429,7 @@ mod tests {
                 text: "task charge".to_owned(),
             },
             detail: "the detail".to_owned(),
+            location: crate::ProblemLocation::NoSource(crate::NoSourceCause::NotCaptured),
         }
     }
 
@@ -599,7 +610,9 @@ mod tests {
         assert!(stdout.starts_with("check passed: 3 definitions, 1 builders\n"));
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
     }
 
@@ -618,7 +631,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n\
-             [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set the value inside the bound of its field; the detail states the field and the value.\n\
+             [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
     }
 
@@ -668,13 +685,17 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
-            "[FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
+            "[FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n"
         );
         let (status, _, stderr) = ran(&found(vec![finding, blocking]), "check --live");
         assert_eq!(status, 2);
-        assert!(
-            stderr.ends_with("[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n")
-        );
+        assert!(stderr.ends_with(
+            "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"
+        ));
     }
 
     #[test]
@@ -836,7 +857,9 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
 
         let mut live_findings_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -850,7 +873,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
-             [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
+             [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n"
         );
 
         let mut live_problem_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -864,7 +891,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
-             [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
+             [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"
         );
 
         let mut transient_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -879,6 +910,8 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
              transient error (DATABASE_UNREACHABLE): no route\n"
         );
 
@@ -894,6 +927,8 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
              deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
     }

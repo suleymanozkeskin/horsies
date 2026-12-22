@@ -25,7 +25,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
     WorkflowForm,
 };
-use crate::check::RetryCodeDeclaration;
+use crate::check::{DefinitionSite, RetryCodeDeclaration};
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::task::declared_options::{
     check_declared_options, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -146,6 +146,22 @@ pub struct DeclaredQueue {
     pub priority: DeclaredNumber,
     /// The cap of the queue's running tasks; none for no cap.
     pub cap: DeclaredQueueCap,
+    /// The site of the queue declaration.
+    pub site: DefinitionSite,
+}
+
+/// A published value as a client declares it: its name and its declaration site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredPublishedValue {
+    pub name: String,
+    pub site: DefinitionSite,
+}
+
+/// An error code as a client declares it: its code text and its declaration site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredErrorCode {
+    pub code: String,
+    pub site: DefinitionSite,
 }
 
 /// The cap of a queue's running tasks.
@@ -184,6 +200,8 @@ pub enum DeclaredRetention {
 pub struct DeclaredRetentionClass {
     pub family: RetentionFamily,
     pub retention: DeclaredRetention,
+    /// The site of the retention class declaration.
+    pub site: DefinitionSite,
 }
 
 /// A run limit.
@@ -200,6 +218,8 @@ pub struct DeclaredRunLimit {
     /// `scope` is [`RunLimitScope::InputField`].
     pub key_field: Option<String>,
     pub scope: RunLimitScope,
+    /// The site of the run limit declaration.
+    pub site: DefinitionSite,
 }
 
 /// What an isolated task does on a stop request.
@@ -370,8 +390,35 @@ pub struct DeclaredTask {
     pub timeout_micros: DeclaredNumber,
     pub retry: DeclaredTaskRetry,
     /// The error codes that the task declares.
-    pub declared_error_codes: Vec<String>,
-    pub published_value_names: Vec<String>,
+    pub declared_error_codes: Vec<DeclaredErrorCode>,
+    pub published_values: Vec<DeclaredPublishedValue>,
+    /// The site of the task declaration.
+    pub site: DefinitionSite,
+}
+
+impl DeclaredTask {
+    /// The texts of the error codes that the task declares. Pure.
+    pub fn declared_error_code_texts(&self) -> Vec<String> {
+        self.declared_error_codes
+            .iter()
+            .map(|code| code.code.clone())
+            .collect()
+    }
+
+    /// Whether the task declares the error code `text`. Pure.
+    pub fn declares_error_code(&self, text: &str) -> bool {
+        self.declared_error_codes
+            .iter()
+            .any(|code| code.code == text)
+    }
+
+    /// The names of the published values of the task. Pure.
+    pub fn published_value_names(&self) -> Vec<&str> {
+        self.published_values
+            .iter()
+            .map(|value| value.name.as_str())
+            .collect()
+    }
 }
 
 impl DeclaredTask {
@@ -419,6 +466,8 @@ pub struct DeclaredSignal {
     pub name: String,
     /// The most buffered signals of a run: 1 to `MAX_SIGNAL_BUFFER_LIMIT`.
     pub buffer_limit: DeclaredNumber,
+    /// The site of the signal declaration.
+    pub site: DefinitionSite,
 }
 
 /// A workflow, by its name, with its form, signals and published values.
@@ -427,7 +476,19 @@ pub struct DeclaredWorkflow {
     pub name: String,
     pub form: WorkflowForm,
     pub signals: Vec<DeclaredSignal>,
-    pub published_value_names: Vec<String>,
+    pub published_values: Vec<DeclaredPublishedValue>,
+    /// The site of the workflow declaration.
+    pub site: DefinitionSite,
+}
+
+impl DeclaredWorkflow {
+    /// The names of the published values of the workflow. Pure.
+    pub fn published_value_names(&self) -> Vec<&str> {
+        self.published_values
+            .iter()
+            .map(|value| value.name.as_str())
+            .collect()
+    }
 }
 
 /// The form of a workflow version, with what only that form carries.
@@ -546,6 +607,8 @@ pub struct DeclaredWorkflowVersion {
     pub step_definitions: Vec<WaitTarget>,
     /// The names of the signals that this version accepts.
     pub signals: Vec<String>,
+    /// The site of the workflow version declaration.
+    pub site: DefinitionSite,
 }
 
 impl DeclaredWorkflowVersion {
@@ -630,6 +693,7 @@ impl DeclaredScheduleTarget {
             } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Task,
                 retention: retention.clone(),
+                site: DefinitionSite::NotCaptured,
             }),
             Self::Workflow {
                 retention: DeclaredTargetRetention::Resolved(retention),
@@ -637,6 +701,7 @@ impl DeclaredScheduleTarget {
             } => Some(DeclaredRetentionClass {
                 family: RetentionFamily::Workflow,
                 retention: retention.clone(),
+                site: DefinitionSite::NotCaptured,
             }),
             Self::Task {
                 retention: DeclaredTargetRetention::TargetNotListed,
@@ -663,6 +728,8 @@ pub struct DeclaredCodeSchedule {
     pub catch_up: DeclaredNumber,
     /// Plain input bytes (UTF-8 JSON).
     pub input: Vec<u8>,
+    /// The site of the schedule declaration.
+    pub site: DefinitionSite,
 }
 
 /// The cap of the running tasks of the whole cluster.
@@ -695,6 +762,8 @@ pub struct DeclaredClusterSettings {
     /// The shared lock table entries that the live check keeps free for the
     /// applications of the server that are not horsies apps.
     pub lock_entries_for_other_apps: DeclaredNumber,
+    /// The site of the cluster settings declaration.
+    pub site: DefinitionSite,
 }
 
 /// Every definition of an app as its client declares them: the input of the
@@ -707,13 +776,51 @@ pub struct DeclaredDefinitions {
     /// The retention of a definition that names none. `None` means the core
     /// default (`DEFAULT_DEFINITION_RETENTION_DAYS`, 7 days).
     pub default_retention: Option<DeclaredRetention>,
-    pub error_codes: Vec<String>,
+    pub error_codes: Vec<DeclaredErrorCode>,
     pub run_limits: Vec<DeclaredRunLimit>,
     pub tasks: Vec<DeclaredTask>,
     pub workflows: Vec<DeclaredWorkflow>,
     pub workflow_versions: Vec<DeclaredWorkflowVersion>,
     pub code_schedules: Vec<DeclaredCodeSchedule>,
     pub cluster_settings: DeclaredClusterSettings,
+    /// The site of the call that builds the definitions list.
+    pub site: DefinitionSite,
+}
+
+impl DeclaredDefinitions {
+    /// The task named `name`, when the definitions list it. Pure.
+    pub fn task(&self, name: &str) -> Option<&DeclaredTask> {
+        self.tasks.iter().find(|task| task.name == name)
+    }
+
+    /// The workflow named `name`, when the definitions list it. Pure.
+    pub fn workflow(&self, name: &str) -> Option<&DeclaredWorkflow> {
+        self.workflows.iter().find(|workflow| workflow.name == name)
+    }
+
+    /// The workflow version `name` at `version`, when the definitions list
+    /// it. Pure.
+    pub fn workflow_version(
+        &self,
+        name: &str,
+        version: &DeclaredNumber,
+    ) -> Option<&DeclaredWorkflowVersion> {
+        self.workflow_versions
+            .iter()
+            .find(|candidate| candidate.workflow_name == name && candidate.version == *version)
+    }
+
+    /// The run limit named `name`, when the definitions list it. Pure.
+    pub fn run_limit(&self, name: &str) -> Option<&DeclaredRunLimit> {
+        self.run_limits.iter().find(|limit| limit.name == name)
+    }
+
+    /// The code schedule named `name`, when the definitions list it. Pure.
+    pub fn code_schedule(&self, name: &str) -> Option<&DeclaredCodeSchedule> {
+        self.code_schedules
+            .iter()
+            .find(|schedule| schedule.name == name)
+    }
 }
 
 #[cfg(test)]
@@ -800,7 +907,15 @@ mod widened_for_tests {
             timeout_micros: DeclaredNumber::Whole(WIDENED_TIMEOUT_MICROS),
             retry: DeclaredTaskRetry::NoRetry,
             declared_error_codes: Vec::new(),
-            published_value_names: task.published_value_names.clone(),
+            published_values: task
+                .published_value_names
+                .iter()
+                .map(|name| DeclaredPublishedValue {
+                    name: name.clone(),
+                    site: DefinitionSite::NotCaptured,
+                })
+                .collect(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 
@@ -849,6 +964,7 @@ mod widened_for_tests {
                 .collect(),
             step_definitions: version.step_definitions.clone(),
             signals: version.signals.clone(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 
@@ -885,6 +1001,7 @@ mod widened_for_tests {
             time_zone: schedule.time_zone.clone(),
             catch_up: schedule.catch_up.into(),
             input: schedule.input.clone(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 
@@ -898,9 +1015,18 @@ mod widened_for_tests {
                 .map(|signal| DeclaredSignal {
                     name: signal.name.clone(),
                     buffer_limit: signal.buffer_limit.into(),
+                    site: DefinitionSite::NotCaptured,
                 })
                 .collect(),
-            published_value_names: workflow.published_value_names.clone(),
+            published_values: workflow
+                .published_value_names
+                .iter()
+                .map(|name| DeclaredPublishedValue {
+                    name: name.clone(),
+                    site: DefinitionSite::NotCaptured,
+                })
+                .collect(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 
@@ -912,45 +1038,21 @@ mod widened_for_tests {
         pub(crate) fn widened_for_test(defs: &AppDefinitions) -> Self {
             let task_retention = widened_retention(defs, RetentionFamily::Task);
             let workflow_retention = widened_retention(defs, RetentionFamily::Workflow);
-            let cluster = &defs.cluster_settings;
-            let (cap_limit, cap_stripes) = match cluster.cluster_cap {
-                Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
-                None => (None, None),
-            };
             Self {
-                queues: defs
-                    .queues
-                    .iter()
-                    .map(|queue| DeclaredQueue {
-                        name: queue.name.clone(),
-                        priority: queue.priority.into(),
-                        cap: queue_cap_of(queue.permit_limit, queue.stripe_count),
-                    })
-                    .collect(),
+                queues: defs.queues.iter().map(widened_queue).collect(),
                 retention_classes: defs
                     .retention_classes
                     .iter()
-                    .map(|class| DeclaredRetentionClass {
-                        family: class.family,
-                        retention: retention_of(class.kind),
-                    })
+                    .map(widened_retention_class)
                     .collect(),
                 default_retention: Some(task_retention.clone()),
-                error_codes: defs.error_codes.clone(),
-                run_limits: defs
-                    .run_limits
+                error_codes: defs
+                    .error_codes
                     .iter()
-                    .map(|limit| DeclaredRunLimit {
-                        name: limit.name.clone(),
-                        initial_max_open: limit.initial_max_open.into(),
-                        place_reuse_after_micros: limit
-                            .place_reuse_after
-                            .map(DeclaredNumber::microseconds_of),
-                        when_full: limit.when_full,
-                        key_field: limit.key_field.clone(),
-                        scope: limit.scope,
-                    })
+                    .map(String::as_str)
+                    .map(widened_error_code)
                     .collect(),
+                run_limits: defs.run_limits.iter().map(widened_run_limit).collect(),
                 tasks: defs
                     .tasks
                     .iter()
@@ -963,16 +1065,68 @@ mod widened_for_tests {
                     .map(|version| version_of(&workflow_retention, version))
                     .collect(),
                 code_schedules: defs.code_schedules.iter().map(schedule_of).collect(),
-                cluster_settings: DeclaredClusterSettings {
-                    stored_value_limit: cluster.stored_value_limit.into(),
-                    cluster_cap: cap_of(cap_limit, cap_stripes),
-                    worker_snapshot_days: cluster.worker_snapshot_days.into(),
-                    incident_record_days: cluster.incident_record_days.into(),
-                    request_record_days: cluster.request_record_days.into(),
-                    batches_at_once: cluster.batches_at_once.into(),
-                    lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
-                },
+                cluster_settings: widened_cluster_settings(&defs.cluster_settings),
+                site: DefinitionSite::NotCaptured,
             }
+        }
+    }
+
+    fn widened_queue(queue: &crate::broker::registries::QueueDeclaration) -> DeclaredQueue {
+        DeclaredQueue {
+            name: queue.name.clone(),
+            priority: queue.priority.into(),
+            cap: queue_cap_of(queue.permit_limit, queue.stripe_count),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_retention_class(
+        class: &crate::broker::registries::RetentionClassDeclaration,
+    ) -> DeclaredRetentionClass {
+        DeclaredRetentionClass {
+            family: class.family,
+            retention: retention_of(class.kind),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_error_code(code: &str) -> DeclaredErrorCode {
+        DeclaredErrorCode {
+            code: code.to_owned(),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_run_limit(
+        limit: &crate::broker::registries::RunLimitDeclaration,
+    ) -> DeclaredRunLimit {
+        DeclaredRunLimit {
+            name: limit.name.clone(),
+            initial_max_open: limit.initial_max_open.into(),
+            place_reuse_after_micros: limit.place_reuse_after.map(DeclaredNumber::microseconds_of),
+            when_full: limit.when_full,
+            key_field: limit.key_field.clone(),
+            scope: limit.scope,
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_cluster_settings(
+        cluster: &crate::broker::registries::ClusterSettingsDeclaration,
+    ) -> DeclaredClusterSettings {
+        let (cap_limit, cap_stripes) = match cluster.cluster_cap {
+            Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
+            None => (None, None),
+        };
+        DeclaredClusterSettings {
+            stored_value_limit: cluster.stored_value_limit.into(),
+            cluster_cap: cap_of(cap_limit, cap_stripes),
+            worker_snapshot_days: cluster.worker_snapshot_days.into(),
+            incident_record_days: cluster.incident_record_days.into(),
+            request_record_days: cluster.request_record_days.into(),
+            batches_at_once: cluster.batches_at_once.into(),
+            lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 }

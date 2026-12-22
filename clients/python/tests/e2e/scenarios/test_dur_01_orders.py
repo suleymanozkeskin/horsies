@@ -73,26 +73,35 @@ async def signal_payment(
     """Signal PaymentConfirmed once the order waits for it (so it is delivered, never buffered); give the reply handle."""
     await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for its payment')
     sent = await app.signal(run, PaymentConfirmed(payment_id=f'pay-{order_id}'), match_key=order_id)
+    # guarantee: D01p
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
     return sent.sent
 
 
 async def read_ack(app: horsies.AsyncHorsies, handle: horsies.SignalAwaitingReply[PaymentAck], order_id: str) -> PaymentAck:
     replied = await app.wait_reply(handle, max_wait=STEP_BOUND)
+    # guarantee: D21p
     assert isinstance(replied, horsies.Replied), f'order {order_id}: reply read {replied}'
+    # guarantee: D22p
     assert isinstance(replied.value, PaymentAck), replied
     return replied.value
 
 
 def lost_attempt_is_recovered(facts: inv.AttemptTuple, worker: horsies.WorkerId, subject: str) -> None:
     """crash_traceable: the one attempt ended ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the killed worker."""
+    # guarantee: D05p
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts, expected one: {facts}'
     attempt = facts[0]
+    # guarantee: R14p
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
     end = attempt.end
+    # guarantee: D24p
     assert isinstance(end, horsies.AttemptEndedByHorsies), f'{subject}: {end}'
+    # guarantee: D25p
     assert end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {end}'
+    # guarantee: D36p
     assert end.ended_by is horsies.EndedBy.RECOVERY, f'{subject}: {end}'
+    # guarantee: P8-2
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
@@ -110,6 +119,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order_id, order in ORDERS.items():
             started = await when_range_open(lambda order=order: app.start(prog.process_order, order))
+            # guarantee: RR4
             assert isinstance(started, horsies.Started), started
             runs[order_id] = started.run
 

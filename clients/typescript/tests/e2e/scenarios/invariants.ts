@@ -11,6 +11,7 @@ import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_cata
 import * as H from "../../../horsies/src/index.ts";
 
 import * as ledger from "./ledger.ts";
+import { microsOf, microsText } from "./time.ts";
 
 export const PAGE_SIZE = 1_000;
 /** The largest page of a read (the API bound); a scenario's runs have far fewer events or steps. */
@@ -24,6 +25,9 @@ export const FEED_END_BOUND_MS = FEED_END_BOUND.microseconds / 1000;
  * event is written in the end transaction, so only a loaded machine can delay the read. */
 
 export const FEED_READ_WAIT = H.Duration.seconds(1);
+
+/** Engine tuning: health commits on worker beats (1 s), so the poll stays below one beat. */
+const WAKE_UP_POLL_MS = 250;
 /** One read of the feed waits this long for events: the end event is already committed when this check runs. */
 
 const ZERO_WAIT = H.Duration.microseconds(0);
@@ -161,8 +165,8 @@ function timeOf(value: unknown, subject: string): Date {
   return value;
 }
 
-function millis(value: Date): number {
-  return value.getTime();
+function microsOfValue(value: Date): number {
+  return microsOf(value);
 }
 
 function sorted(values: Iterable<string>): string[] {
@@ -280,6 +284,47 @@ export async function stepRunId(
 }
 
 // --- Invariants
+
+/** The attempts of one step carry the same operation key across retries and wake-up replays. */
+export async function checkOperationKeyStable(url: string, body: string, key: string): Promise<string> {
+  const starts = (await ledger.bodyStarts(url, body)).filter((start) => start.key === key);
+
+  assert.ok(starts.length > 0, `${body} ${key}: no body starts`);
+  const keys = new Set(starts.map((start) => start.operationKey));
+
+  assert.equal(keys.size, 1, `${body} ${key}: operation keys differ across attempts: ${JSON.stringify([...keys].sort())}`);
+
+  return [...keys][0] as string;
+}
+
+/** The ended wake-ups of one run never overlap in time and name one generation each. */
+export function checkWakeUpsSerial(
+  events: readonly HistoryEntry[],
+): Extract<H.WorkflowRunEvent, { readonly kind: "WAKE_UP_ENDED_EVENT" }>[] {
+  const wakeUps = eventsOf(events, "WAKE_UP_ENDED_EVENT").sort(
+    (left, right) => left.beganAt.getTime() - right.beganAt.getTime(),
+  );
+
+  for (let index = 1; index < wakeUps.length; index += 1) {
+    const previous = wakeUps[index - 1] as (typeof wakeUps)[number];
+    const current = wakeUps[index] as (typeof wakeUps)[number];
+
+    assert.ok(
+      current.beganAt.getTime() >= previous.endedAt.getTime(),
+      `wake-up ended at ${previous.endedAt.toISOString()}, next wake-up began at ${current.beganAt.toISOString()}`,
+    );
+  }
+
+  const generations = wakeUps.map((event) => event.generation);
+
+  assert.equal(
+    new Set(generations).size,
+    generations.length,
+    `wake-ups repeat a generation: ${JSON.stringify(generations)}`,
+  );
+
+  return wakeUps;
+}
 
 export async function checkEffectsOnce(
   url: string,
@@ -404,8 +449,8 @@ export async function checkTokensGrow(
       }
 
       assert.ok(
-        millis(earlier.startedAt) <= millis(later.startedAt),
-        `${body} ${key}: attempt ${String(later.attempt)} body started at ${later.startedAt.toISOString()}, before attempt ${String(earlier.attempt)} body at ${earlier.startedAt.toISOString()}`,
+        earlier.startedAt <= later.startedAt,
+        `${body} ${key}: attempt ${String(later.attempt)} body started at ${microsText(later.startedAt)}, before attempt ${String(earlier.attempt)} body at ${microsText(earlier.startedAt)}`,
       );
     }
   }
@@ -467,13 +512,13 @@ export function checkAttemptStarts(
       continue;
     }
 
-    const previousEnd = timeOf(previous.end.endedAt, `${subject}: attempt ${String(previous.number)} endedAt`);
-    const currentClaimed = timeOf(current.claimedAt, `${subject}: attempt ${String(current.number)} claimedAt`);
+    const previousEnd = microsOfValue(timeOf(previous.end.endedAt, `${subject}: attempt ${String(previous.number)} endedAt`));
+    const currentClaimed = microsOfValue(timeOf(current.claimedAt, `${subject}: attempt ${String(current.number)} claimedAt`));
 
     assert.ok(
-      millis(currentClaimed) >= millis(previousEnd),
-      `${subject}: attempt ${String(current.number)} was claimed at ${currentClaimed.toISOString()}, `
-        + `before attempt ${String(previous.number)} ended at ${previousEnd.toISOString()}`,
+      currentClaimed >= previousEnd,
+      `${subject}: attempt ${String(current.number)} was claimed at ${microsText(currentClaimed)}, `
+        + `before attempt ${String(previous.number)} ended at ${microsText(previousEnd)}`,
     );
     const previousStart = byAttempt.get(previous.number);
     const currentStart = byAttempt.get(current.number);
@@ -483,9 +528,9 @@ export function checkAttemptStarts(
     }
 
     assert.ok(
-      millis(currentStart.startedAt) >= millis(previousEnd),
-      `${subject}: attempt ${String(current.number)} body started at ${currentStart.startedAt.toISOString()}, `
-        + `before attempt ${String(previous.number)} ended at ${previousEnd.toISOString()}`,
+      currentStart.startedAt >= previousEnd,
+      `${subject}: attempt ${String(current.number)} body started at ${microsText(currentStart.startedAt)}, `
+        + `before attempt ${String(previous.number)} ended at ${microsText(previousEnd)}`,
     );
 
     const loss = previous.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
@@ -503,38 +548,84 @@ export function checkAttemptStarts(
   }
 }
 
-export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
-  const live = await app.ops.listRuns(H.RunFilter.liveTaskRuns(), { pageSize: PAGE_SIZE });
+async function everyRunPage(app: H.Horsies, filter: H.RunFilter, subject: string): Promise<readonly H.RunSummary[]> {
+  const items: H.RunSummary[] = [];
+  let after: H.PageCursor | undefined;
 
-  assert.equal(live.kind, "FOUND", JSON.stringify(live));
+  for (let page = 0; page < PAGE_BOUND; page += 1) {
+    const found = await app.ops.listRuns(filter, {
+      pageSize: PAGE_SIZE,
+      ...(after === undefined ? {} : { after }),
+    });
 
-  if (live.kind !== "FOUND") {
-    throw new Error(JSON.stringify(live));
-  }
-
-  assert.equal(live.value.items.length, 0, `task runs still claimed or running: ${JSON.stringify(live.value.items)}`);
-
-  for (const code of ["ACTIVE", "ENDING", "PAUSED", "QUARANTINED"] as const) {
-    const found = await app.ops.listRuns(H.RunFilter.workflowRuns({ state: code }), { pageSize: PAGE_SIZE });
-
-    assert.equal(found.kind, "FOUND", JSON.stringify(found));
+    assert.equal(found.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
 
     if (found.kind !== "FOUND") {
-      throw new Error(JSON.stringify(found));
+      throw new Error(`${subject}: ${JSON.stringify(found)}`);
     }
 
-    assert.equal(found.value.items.length, 0, `workflow runs still ${code}: ${JSON.stringify(found.value.items)}`);
+    items.push(...found.value.items);
+    after = found.value.nextPage;
+
+    if (after === undefined) {
+      return items;
+    }
   }
 
-  const waiting = await app.ops.listRuns(H.RunFilter.taskRuns({ state: "WAITING" }), { pageSize: PAGE_SIZE });
+  assert.fail(`${subject}: more than ${String(PAGE_BOUND)} pages`);
+}
 
-  assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
+/** The number of wake-ups that live workers report as running now. */
+export async function openWakeUpCount(app: H.Horsies): Promise<number> {
+  const health = await app.ops.health();
 
-  if (waiting.kind !== "FOUND") {
-    throw new Error(JSON.stringify(waiting));
+  assert.equal(health.kind, "FOUND", JSON.stringify(health));
+
+  if (health.kind !== "FOUND") {
+    throw new Error(JSON.stringify(health));
   }
 
-  assert.equal(waiting.value.items.length, 0, `task runs still waiting: ${JSON.stringify(waiting.value.items)}`);
+  return health.value.workers.reduce(
+    (sum, worker) => sum + (worker.kind === "WORKER_FACTS" && worker.state === "LIVE" ? worker.wakeUpsRunning : 0),
+    0,
+  );
+}
+
+export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
+  const live = await everyRunPage(app, H.RunFilter.liveTaskRuns(), "live task runs");
+
+  assert.equal(live.length, 0, `task runs still claimed or running: ${JSON.stringify(live)}`);
+
+  for (const code of [
+    "ACTIVE",
+    "ENDING",
+    "PAUSED",
+    "QUARANTINED",
+    "QUARANTINED_WHILE_PAUSED",
+    "QUARANTINED_WHILE_ENDING",
+  ] as const) {
+    const found = await everyRunPage(app, H.RunFilter.workflowRuns({ state: code }), `workflow runs in ${code}`);
+
+    assert.equal(found.length, 0, `workflow runs still ${code}: ${JSON.stringify(found)}`);
+  }
+
+  for (const taskCode of ["WAITING", "WAITS_FOR_WORKFLOW_RUN"] as const) {
+    const waiting = await everyRunPage(app, H.RunFilter.taskRuns({ state: taskCode }), `task runs in ${taskCode}`);
+
+    assert.equal(waiting.length, 0, `task runs still ${taskCode}: ${JSON.stringify(waiting)}`);
+  }
+
+  const deadline = performance.now() + FEED_END_BOUND_MS;
+  let runningWakeUps = await openWakeUpCount(app);
+
+  while (runningWakeUps > 0 && performance.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, WAKE_UP_POLL_MS);
+    });
+    runningWakeUps = await openWakeUpCount(app);
+  }
+
+  assert.equal(runningWakeUps, 0, `${String(runningWakeUps)} wake-ups still open on live workers`);
 }
 
 export const SignalResolution = {
@@ -708,6 +799,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
 
   try {
     const deadline = performance.now() + FEED_END_BOUND_MS;
+    let found: H.WorkflowRunEndedEvent | undefined;
 
     for (;;) {
       const read = await app.feed.read(reader, { after: position, maxWait: FEED_READ_WAIT });
@@ -722,22 +814,30 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
               event.kind === "WORKFLOW_RUN_ENDED_EVENT" && isSameId(event.run, run.id),
           );
 
-        if (ends.length > 1) {
-          assert.fail(`${idText(run.id)}: ${String(ends.length)} end events in the feed: ${JSON.stringify(ends)}`);
+        if (ends.length > 1 || (ends.length > 0 && found !== undefined)) {
+          assert.fail(`${idText(run.id)}: more than one end event in the feed: ${JSON.stringify(found)} and ${JSON.stringify(ends)}`);
         }
 
-        const found = ends[0];
+        const first = ends[0];
+
+        if (first !== undefined) {
+          found = first;
+        }
+      } else if (read.kind === "FEED_EMPTY") {
+        position = read.position;
 
         if (found !== undefined) {
           return found;
         }
-      } else if (read.kind === "FEED_EMPTY") {
-        position = read.position;
       } else {
         assert.fail(`${idText(run.id)}: feed read failed: ${JSON.stringify(read)}`);
       }
 
       if (performance.now() >= deadline) {
+        if (found !== undefined) {
+          return found;
+        }
+
         assert.fail(`${idText(run.id)}: no end event in the feed within ${String(FEED_END_BOUND_MS / 1000)} s`);
       }
     }
@@ -789,7 +889,7 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
     throw new Error(`${idText(run.id)}: no end event`);
   }
 
-  const endAt = endEntry.at;
+  const endAt = microsOf(endEntry.at);
 
   const stepEvents = events.filter(
     (entry): entry is HistoryEntry & { readonly event: H.StepRecordedEvent } =>
@@ -807,18 +907,20 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
       .map((entry) => entry.at);
 
     if (terminalTimes.length > 0) {
-      const latest = Math.max(...terminalTimes.map((at) => millis(at)));
+      const latest = Math.max(...terminalTimes.map((at) => microsOf(at)));
 
       assert.ok(
-        latest <= millis(endAt),
-        `${subject} step ended at ${new Date(latest).toISOString()}, after the run end at ${endAt.toISOString()}`,
+        latest <= endAt,
+        `${subject} step ended at ${microsText(latest)}, after the run end at ${microsText(endAt)}`,
       );
     }
 
     if (step.state === "RELEASED") {
+      const releasedAt = microsOf(step.releasedAt);
+
       assert.ok(
-        millis(step.releasedAt) <= millis(endAt),
-        `${subject} released at ${step.releasedAt.toISOString()}, after the run end at ${endAt.toISOString()}`,
+        releasedAt <= endAt,
+        `${subject} released at ${microsText(releasedAt)}, after the run end at ${microsText(endAt)}`,
       );
     } else if (step.state === "ENDED") {
       if (step.kind === "TASK") {
@@ -831,9 +933,11 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
             if (began !== undefined) {
               const at = timeOf(began, `${subject} attempt ${String(attempt.number)} beganAt`);
 
+              const beganAt = microsOf(at);
+
               assert.ok(
-                millis(at) <= millis(endAt),
-                `${subject} attempt ${String(attempt.number)} began at ${at.toISOString()}, after the run end at ${endAt.toISOString()}`,
+                beganAt <= endAt,
+                `${subject} attempt ${String(attempt.number)} began at ${microsText(beganAt)}, after the run end at ${microsText(endAt)}`,
               );
             }
           }
@@ -844,9 +948,11 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
             assert.equal(last.kind, "ENDED", `${subject}: last attempt is not ended at the run end: ${JSON.stringify(last)}`);
 
             if (last.kind === "ENDED") {
+              const endedAt = microsOf(last.end.endedAt);
+
               assert.ok(
-                millis(last.end.endedAt) <= millis(endAt),
-                `${subject}: last attempt ended at ${last.end.endedAt.toISOString()}, after the run end at ${endAt.toISOString()}`,
+                endedAt <= endAt,
+                `${subject}: last attempt ended at ${microsText(endedAt)}, after the run end at ${microsText(endAt)}`,
               );
             }
           }
@@ -861,6 +967,39 @@ export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): P
     } else {
       assert.fail(`${subject}: unexpected step facts ${JSON.stringify(step)}`);
     }
+  }
+}
+
+/** The code text of a workflow end cause: a plain code string, or the code of a declared error. */
+function workflowEndCauseCode(ended: H.WorkflowRunEndedEvent["ended"]): string | undefined {
+  switch (ended.end) {
+    case "COMPLETED":
+      return undefined;
+    case "FAILED":
+      return typeof ended.cause === "string" ? ended.cause : ended.cause.code;
+    case "CANCELLED":
+    case "DEADLINE_PASSED":
+      return ended.cause;
+  }
+}
+
+/** The cause code that the end event must carry for the outcome that `wait` read (`undefined` for a completed run). */
+function expectedWorkflowEndCauseCode(waited: WaitLike): string | undefined {
+  switch (waited.kind) {
+    case "COMPLETED":
+      return undefined;
+    case "NOT_COMPLETED": {
+      const reason = waited.reason as { readonly kind?: string; readonly code?: string };
+
+      return reason.code ?? reason.kind;
+    }
+
+    case "STILL_OPEN":
+    case "NOT_READ":
+      assert.fail(`not an ended workflow outcome: ${JSON.stringify(waited)}`);
+
+    default:
+      return waited.kind;
   }
 }
 
@@ -890,6 +1029,14 @@ export async function checkWorkflowEnd(
   const event = await endEvent(app, run);
 
   assert.equal(event.ended.end, end, `${idText(run.id)}: end event ${JSON.stringify(event)}, expected ${end}`);
+  const expectedCause = expectedWorkflowEndCauseCode(waited);
+  const foundCause = workflowEndCauseCode(event.ended);
+
+  assert.equal(
+    foundCause,
+    expectedCause,
+    `${idText(run.id)}: end event cause ${JSON.stringify(foundCause)}, expected ${JSON.stringify(expectedCause)} for ${JSON.stringify(waited)}`,
+  );
   await checkFeedEnd(app, run, event);
 
   if (run.form === "GRAPH") {
@@ -906,10 +1053,11 @@ export function checkAttemptSequence(
   }
 
   const { subject } = options;
-  let previousEnd: Date | undefined;
+  let previousEnd: number | undefined;
   let previousNumber: number | undefined;
   let previousWorker: H.WorkerId | undefined;
   let previousRecoveryLoss = false;
+  let previousReleasedAtDrain = false;
 
   for (const attempt of facts) {
     const number = attempt.number;
@@ -917,50 +1065,55 @@ export function checkAttemptSequence(
     assert.equal(Number.isInteger(number), true, `${subject}: attempt without a number: ${JSON.stringify(attempt)}`);
 
     if (previousNumber !== undefined) {
-      assert.ok(number >= previousNumber, `${subject}: attempt ${String(number)} follows attempt ${String(previousNumber)}`);
+      assert.ok(
+        number > previousNumber || (number === previousNumber && previousReleasedAtDrain),
+        `${subject}: attempt ${String(number)} follows attempt ${String(previousNumber)}`,
+      );
     }
 
     previousNumber = number;
-    const claimed = timeOf(attempt.claimedAt, `${subject}: attempt ${String(number)} claimedAt`);
+    const claimed = microsOfValue(timeOf(attempt.claimedAt, `${subject}: attempt ${String(number)} claimedAt`));
     const began = (attempt as { readonly beganAt?: Date | undefined }).beganAt;
-    let ended: Date;
+    let ended: number;
 
     if (attempt.kind === "ENDED") {
-      ended = timeOf(attempt.end.endedAt, `${subject}: attempt ${String(number)} endedAt`);
+      ended = microsOfValue(timeOf(attempt.end.endedAt, `${subject}: attempt ${String(number)} endedAt`));
     } else if (attempt.kind === "RELEASED_AT_DRAIN") {
-      ended = timeOf(attempt.releasedAt, `${subject}: attempt ${String(number)} releasedAt`);
+      ended = microsOfValue(timeOf(attempt.releasedAt, `${subject}: attempt ${String(number)} releasedAt`));
     } else {
       assert.fail(`${subject}: attempt ${String(number)} is not ended: ${JSON.stringify(attempt)}`);
     }
 
     assert.ok(
-      millis(claimed) <= millis(ended),
-      `${subject}: attempt ${String(number)} ended at ${ended.toISOString()}, before its claim at ${claimed.toISOString()}`,
+      claimed <= ended,
+      `${subject}: attempt ${String(number)} ended at ${microsText(ended)}, before its claim at ${microsText(claimed)}`,
     );
 
     if (began !== undefined) {
-      const beganAt = timeOf(began, `${subject}: attempt ${String(number)} beganAt`);
+      const beganAt = microsOfValue(timeOf(began, `${subject}: attempt ${String(number)} beganAt`));
 
       assert.ok(
-        millis(claimed) <= millis(beganAt),
-        `${subject}: attempt ${String(number)} began at ${beganAt.toISOString()}, before its claim at ${claimed.toISOString()}`,
+        claimed <= beganAt,
+        `${subject}: attempt ${String(number)} began at ${microsText(beganAt)}, before its claim at ${microsText(claimed)}`,
       );
       assert.ok(
-        millis(beganAt) <= millis(ended),
-        `${subject}: attempt ${String(number)} ended at ${ended.toISOString()}, before it began at ${beganAt.toISOString()}`,
+        beganAt <= ended,
+        `${subject}: attempt ${String(number)} ended at ${microsText(ended)}, before it began at ${microsText(beganAt)}`,
       );
     }
 
     if (previousEnd !== undefined) {
       assert.ok(
-        millis(claimed) >= millis(previousEnd),
-        `${subject}: attempt ${String(number)} claimed at ${claimed.toISOString()}, before attempt ${String(number - 1)} ended at ${previousEnd.toISOString()}`,
+        claimed >= previousEnd,
+        `${subject}: attempt ${String(number)} claimed at ${microsText(claimed)}, before attempt ${String(number - 1)} ended at ${microsText(previousEnd)}`,
       );
 
       if (began !== undefined) {
+        const beganAt = microsOfValue(timeOf(began, `${subject}: attempt ${String(number)} beganAt`));
+
         assert.ok(
-          millis(began) >= millis(previousEnd),
-          `${subject}: attempt ${String(number)} began at ${began.toISOString()}, before attempt ${String(number - 1)} ended at ${previousEnd.toISOString()}`,
+          beganAt >= previousEnd,
+          `${subject}: attempt ${String(number)} began at ${microsText(beganAt)}, before attempt ${String(number - 1)} ended at ${microsText(previousEnd)}`,
         );
       }
 
@@ -977,6 +1130,7 @@ export function checkAttemptSequence(
     previousRecoveryLoss = attempt.kind === "ENDED"
       && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
       && attempt.end.endedBy === "RECOVERY";
+    previousReleasedAtDrain = attempt.kind === "RELEASED_AT_DRAIN";
   }
 }
 
@@ -1002,7 +1156,7 @@ export function checkLostThenRetried(
 
     const end = attempt.end;
 
-    if (end.kind === "ATTEMPT_ENDED_BY_HORSIES" && end.code === "ATTEMPT_LOST_WITH_WORKER") {
+    if (end.kind === "ATTEMPT_ENDED_BY_HORSIES" && LOSS_ATTEMPT_CODES.has(end.code)) {
       assert.equal(end.endedBy, "RECOVERY", `${subject}: loss not ended by recovery: ${JSON.stringify(attempt)}`);
       assert.ok(isSameId(attempt.worker, worker), `${subject}: loss on ${idText(attempt.worker)}, the killed worker is ${idText(worker)}`);
       lost += 1;
@@ -1016,7 +1170,7 @@ export function checkLostThenRetried(
 
   if (last.kind === "ENDED") {
     assert.ok(
-      !(last.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && last.end.code === "ATTEMPT_LOST_WITH_WORKER"),
+      !(last.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && LOSS_ATTEMPT_CODES.has(last.end.code)),
       `${subject}: the last attempt is a loss: ${JSON.stringify(last)}`,
     );
 
@@ -1092,35 +1246,51 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
   }
 }
 
-export async function checkLostWakeUps(
-  app: H.Horsies,
-  run: AnyWorkflowRunRef,
-  worker: H.WorkerId,
+function workerKey(worker: { toText(): string }): string {
+  return `${idRuntimeKind(worker)}:${idText(worker)}`;
+}
+
+function formatKilledWorkers(workers: ReadonlySet<H.WorkerId>): string {
+  const names = [...workers].map((worker) => idText(worker)).sort();
+
+  if (names.length === 1) {
+    return `the killed worker is ${names[0]}`;
+  }
+
+  return `the killed workers are [${names.join(", ")}]`;
+}
+
+export function checkLostWakeUpsInRecords(
+  runId: string,
+  entries: readonly HistoryEntry[],
+  workers: ReadonlySet<H.WorkerId>,
   options: {
     readonly expectedCode?: H.WakeUpEndCode;
     readonly attempts?: readonly (readonly H.AttemptFacts[])[];
     readonly requireLoss?: boolean;
   } = {},
-): Promise<number> {
+): number {
   const expectedCode = options.expectedCode ?? "WORKER_LOST";
   const expectedAttemptCode = attemptCodeForWakeUp(expectedCode);
+  const workerKeys = new Set([...workers].map((worker) => workerKey(worker)));
+  const killedDesc = formatKilledWorkers(workers);
   let lostWakeUps = 0;
 
-  for (const event of eventsOf(await history(app, run), "WAKE_UP_ENDED_EVENT")) {
+  for (const event of eventsOf(entries, "WAKE_UP_ENDED_EVENT")) {
     if (WAKE_UP_LOSS_CODES.has(event.endedHow)) {
       assert.equal(
         event.endedHow,
         expectedCode,
-        `${idText(run.id)}: wake-up ended ${event.endedHow}, expected ${expectedCode}: ${JSON.stringify(event)}`,
+        `${runId}: wake-up ended ${event.endedHow}, expected ${expectedCode}: ${JSON.stringify(event)}`,
       );
       assert.ok(
-        isSameId(event.worker, worker),
-        `${idText(run.id)}: wake-up lost on ${idText(event.worker)}, the killed worker is ${idText(worker)}`,
+        workerKeys.has(workerKey(event.worker)),
+        `${runId}: wake-up lost on ${idText(event.worker)}, ${killedDesc}`,
       );
-      const began = timeOf(event.beganAt, `${idText(run.id)} wake-up beganAt`);
-      const ended = timeOf(event.endedAt, `${idText(run.id)} wake-up endedAt`);
+      const began = microsOfValue(timeOf(event.beganAt, `${runId} wake-up beganAt`));
+      const ended = microsOfValue(timeOf(event.endedAt, `${runId} wake-up endedAt`));
 
-      assert.ok(millis(began) <= millis(ended), `${idText(run.id)}: wake-up ended before it began: ${JSON.stringify(event)}`);
+      assert.ok(began <= ended, `${runId}: wake-up ended before it began: ${JSON.stringify(event)}`);
       lostWakeUps += 1;
     }
   }
@@ -1135,8 +1305,8 @@ export async function checkLostWakeUps(
         && attempt.end.code === expectedAttemptCode
       ) {
         assert.ok(
-          isSameId(attempt.worker, worker),
-          `${idText(run.id)}: attempt loss on ${idText(attempt.worker)}, the killed worker is ${idText(worker)}`,
+          workerKeys.has(workerKey(attempt.worker)),
+          `${runId}: attempt loss on ${idText(attempt.worker)}, ${killedDesc}`,
         );
         lostAttempts += 1;
       }
@@ -1146,11 +1316,37 @@ export async function checkLostWakeUps(
   if (options.requireLoss !== false) {
     assert.ok(
       lostWakeUps + lostAttempts >= 1,
-      `${idText(run.id)}: no lost attempt or wake-up with ${expectedCode} on worker ${idText(worker)}`,
+      `${runId}: no lost attempt or wake-up with ${expectedCode} on killed workers [${[...workers].map((worker) => idText(worker)).sort().join(", ")}]`,
     );
   }
 
   return lostWakeUps;
+}
+
+export async function checkLostWakeUpsOn(
+  app: H.Horsies,
+  run: AnyWorkflowRunRef,
+  workers: ReadonlySet<H.WorkerId>,
+  options: {
+    readonly expectedCode?: H.WakeUpEndCode;
+    readonly attempts?: readonly (readonly H.AttemptFacts[])[];
+    readonly requireLoss?: boolean;
+  } = {},
+): Promise<number> {
+  return checkLostWakeUpsInRecords(idText(run.id), await history(app, run), workers, options);
+}
+
+export async function checkLostWakeUps(
+  app: H.Horsies,
+  run: AnyWorkflowRunRef,
+  worker: H.WorkerId,
+  options: {
+    readonly expectedCode?: H.WakeUpEndCode;
+    readonly attempts?: readonly (readonly H.AttemptFacts[])[];
+    readonly requireLoss?: boolean;
+  } = {},
+): Promise<number> {
+  return checkLostWakeUpsOn(app, run, new Set([worker]), options);
 }
 
 function typedValueEqual(left: unknown, right: unknown): boolean {
@@ -1214,6 +1410,106 @@ export async function checkOrigin(
   );
 }
 
+/** lineage, for origins that a task body recorded: the recorded text ends with `origin|root_origin` of the run. */
+export function checkRecordedOrigin(
+  recorded: string,
+  options: { readonly origin: string; readonly rootOrigin: string; readonly subject: string },
+): void {
+  const pair = recorded.slice(recorded.lastIndexOf(":") + 1).split("|");
+
+  assert.equal(pair.length, 2, `${options.subject}: recorded origin ${JSON.stringify(recorded)} is not an origin|root_origin pair`);
+  assert.deepEqual(
+    pair,
+    [options.origin, options.rootOrigin],
+    `${options.subject}: recorded origin ${JSON.stringify(pair[0])}, root origin ${JSON.stringify(pair[1])}; expected ${JSON.stringify(options.origin)}, ${JSON.stringify(options.rootOrigin)}`,
+  );
+}
+
+/** The effect ledger refused exactly the stale writes named by `(effect, key, attempt)`, each with a fencing token
+ * strictly below the fence that a later attempt took. */
+export async function checkRefusals(
+  url: string,
+  expected: readonly (readonly [effect: string, key: string, attempt: number])[],
+): Promise<ledger.Refusal[]> {
+  const refusals = await ledger.refusals(url);
+  const label = (effect: string, key: string, attempt: number): string => `${effect} ${key} ${String(attempt)}`;
+  const got = refusals.map((refusal) => label(refusal.effect, refusal.key, refusal.attempt)).sort();
+  const wanted = expected.map(([effect, key, attempt]) => label(effect, key, attempt)).sort();
+
+  assert.deepEqual(got, wanted, "refused stale writes differ");
+  const effects = new Map((await ledger.effects(url)).map((effect) => [pairKey(effect.effect, effect.key), effect]));
+
+  for (const refusal of refusals) {
+    const applied = effects.get(pairKey(refusal.effect, refusal.key));
+
+    assert.ok(applied !== undefined, `refusal without an applied effect: ${JSON.stringify(refusal)}`);
+    assert.ok(
+      refusal.fencingToken < applied.fencingToken,
+      `${refusal.effect} ${refusal.key}: refused attempt ${String(refusal.attempt)} with token ${String(refusal.fencingToken)}, but the fence token is ${String(applied.fencingToken)}`,
+    );
+    assert.ok(
+      refusal.attempt < applied.attempt,
+      `${refusal.effect} ${refusal.key}: refused attempt ${String(refusal.attempt)}, applied attempt ${String(applied.attempt)}`,
+    );
+  }
+
+  return refusals;
+}
+
+/** The run that a step made; raises when the step made none or has no run. */
+export function stepHasRun(facts: H.StepFacts): H.StepHasRun {
+  switch (facts.state) {
+    case "PENDING":
+    case "READY":
+    case "STARTED":
+    case "ENDED":
+      if (facts.run.kind === "RUN") {
+        return facts.run;
+      }
+
+      assert.fail(`step ${JSON.stringify(facts)} made no run`);
+      break;
+    case "SKIPPED":
+    case "RELEASED":
+      assert.fail(`step ${JSON.stringify(facts)} has no run`);
+  }
+}
+
+/** The task run id of a step that made a task run. */
+export function taskRunIdOfStep(facts: H.StepFacts): H.TaskRunId {
+  const run = stepHasRun(facts).run;
+
+  assert.equal(run.kind, "TASK_RUN_ID", `step run ${JSON.stringify(run)} is not a task run`);
+
+  return run as H.TaskRunId;
+}
+
+/** The workflow run id of a step that made a child workflow run. */
+export function workflowRunIdOfStep(facts: H.StepFacts): H.WorkflowRunId {
+  const run = stepHasRun(facts).run;
+
+  assert.equal(run.kind, "WORKFLOW_RUN_ID", `step run ${JSON.stringify(run)} is not a workflow run`);
+
+  return run as H.WorkflowRunId;
+}
+
+/** The child processes that live workers report DRAINING (they take no new work) and that hold occupants. */
+export async function drainingChildren(app: H.Horsies): Promise<H.ChildProcessFacts[]> {
+  const health = await app.ops.health();
+
+  assert.equal(health.kind, "FOUND", JSON.stringify(health));
+
+  if (health.kind !== "FOUND") {
+    throw new Error(JSON.stringify(health));
+  }
+
+  return health.value.workers.flatMap((worker) =>
+    worker.kind === "WORKER_FACTS" && worker.state === "LIVE"
+      ? worker.childProcesses.filter((child) => child.state === "DRAINING" && child.occupants > 0)
+      : []
+  );
+}
+
 export async function checkEndReads(
   app: H.Horsies,
   run: AnyWorkflowRunRef | AnyTaskRunRef,
@@ -1251,6 +1547,14 @@ export async function checkEndReads(
     const event = await endEvent(app, run);
 
     assert.equal(event.ended.end, end, `${options.subject}: end event ${JSON.stringify(event)}, expected ${end}`);
+    const expectedCause = expectedWorkflowEndCauseCode(waited);
+    const foundCause = workflowEndCauseCode(event.ended);
+
+    assert.equal(
+      foundCause,
+      expectedCause,
+      `${options.subject}: end event cause ${JSON.stringify(foundCause)}, expected ${JSON.stringify(expectedCause)} for ${JSON.stringify(waited)}`,
+    );
     await checkFeedEnd(app, run, event);
 
     if (run.form === "GRAPH") {
@@ -1450,6 +1754,14 @@ export async function checkWorkflowNotCompleted(
   const event = await endEvent(app, run);
 
   assert.equal(event.ended.end, end, `${idText(run.id)}: end event ${JSON.stringify(event)}, expected ${end}`);
+  const expectedCause = expectedWorkflowEndCauseCode(waited);
+  const foundCause = workflowEndCauseCode(event.ended);
+
+  assert.equal(
+    foundCause,
+    expectedCause,
+    `${idText(run.id)}: end event cause ${JSON.stringify(foundCause)}, expected ${JSON.stringify(expectedCause)} for ${JSON.stringify(waited)}`,
+  );
   await checkFeedEnd(app, run, event);
 
   if (run.form === "GRAPH") {

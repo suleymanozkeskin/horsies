@@ -173,6 +173,7 @@ function requireOrder(
   orderId: string,
 ): Promise<H.DurableRunRef<OrderIn, Shipment, OrderError>> {
   return orderRef(app, prog, root, orderId).then((ref) => {
+    // guarantee: P8-11
     assert.ok(ref !== undefined, `order ${orderId} made no run`);
 
     if (ref === undefined) {
@@ -195,6 +196,7 @@ async function drive(
   for (let round = 0; round < DRIVE_ROUNDS; round += 1) {
     const idle = await rt.runUntilIdle({ maxSteps: IDLE_STEPS });
 
+    // guarantee: D04p
     assert.equal(idle.kind, "OK", JSON.stringify(idle));
 
     for (const order of BATCH.orders) {
@@ -210,6 +212,7 @@ async function drive(
 
       const sent = await rt.app.signal(ref, Approved, { approver: APPROVER }, { matchKey: order.orderId });
 
+      // guarantee: D56p
       assert.equal(sent.kind, "SIGNALED", `signal to ${order.orderId}: ${JSON.stringify(sent)}`);
       signaled.add(order.orderId);
     }
@@ -222,6 +225,7 @@ async function drive(
 
     const advanced = await rt.clock.advance(RECOVERY_ADVANCE);
 
+    // guarantee: W8
     assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
   }
 
@@ -238,6 +242,7 @@ async function taskRunsOf(
   const runs: LabeledRun[] = [];
 
   async function addTask(label: { readonly body: string; readonly key: string }, runId: H.TaskRunId | H.WorkflowRunId | undefined, definition: { ref(id: never): invariants.AnyTaskRunRef }): Promise<void> {
+    // guarantee: RR1
     assert.ok(runId !== undefined, `${pairLabel(label.body, label.key)}: no run`);
 
     if (runId === undefined) {

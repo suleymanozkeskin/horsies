@@ -319,9 +319,8 @@ class NewSegment:
         self._target_version = _target_version
 
 
-@final
 class Pending[A](WaitAllMember[A]):
-    """A started step or child not yet awaited; pass to `wait_first`, `wait_all`, `wait_all_list`, or `stop_steps`."""
+    """A started step not yet awaited; pass to `wait_first`, `wait_all`, `wait_all_list`, or `stop_steps`."""
 
     __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map')
     _step_seq: int
@@ -348,6 +347,41 @@ class Pending[A](WaitAllMember[A]):
         self._child_workflow_run_id = child_workflow_run_id
         self._ok_type = ok_type
         self._error_map = error_map
+
+
+@final
+class ChildPending[A, R](Pending[A]):
+    """A started child workflow run not yet awaited; `run` is the child's typed run ref. Pass it to `wait_first`,
+    `wait_all`, `wait_all_list`, or `stop_steps`."""
+
+    __slots__ = ('_run',)
+    _run: R
+
+    def __init__(
+        self,
+        *,
+        run: R,
+        step_seq: int,
+        kind: str,
+        task_run_id: UUID | None,
+        child_workflow_run_id: UUID | None,
+        # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
+        ok_type: object,
+        error_map: Mapping[str, type],
+    ) -> None:
+        super().__init__(
+            step_seq=step_seq,
+            kind=kind,
+            task_run_id=task_run_id,
+            child_workflow_run_id=child_workflow_run_id,
+            ok_type=ok_type,
+            error_map=error_map,
+        )
+        self._run = run
+
+    @property
+    def run(self) -> R:
+        return self._run
 
 
 @final

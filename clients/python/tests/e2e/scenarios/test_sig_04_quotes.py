@@ -70,6 +70,7 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         # 1. A seller whose price step is held when the worker is killed; the reply comes from the new worker.
         crash_seller = await start_workflow(app, prog.seller, SellerIn(item=CRASH, plan=Plan.NORMAL))
         crash_signal = await app.signal(crash_seller, Quote(item=CRASH))
+        # guarantee: R14p
         assert isinstance(crash_signal, horsies.Signaled), crash_signal
         await wait_starts(url, 'price', CRASH, 1, what='the price step standing at its gate')
         first.kill_tree()
@@ -78,13 +79,16 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         await wait_starts(url, 'price', CRASH, 2, what='the retried price step standing at its gate')
         ledger.open_gate(url, f'price:{CRASH}')
         replied = await wait_reply(app, crash_signal.sent, bound=RECOVERY_BOUND)
+        # guarantee: P8-5
         assert replied == horsies.Replied(offer_for(CRASH)), replied
 
         # 2. A seller that replies to its first Quote and takes a second one without a reply.
         ledger.open_gate(url, f'price:{TWO}')
         two = await start_workflow(app, prog.seller, SellerIn(item=TWO, plan=Plan.NORMAL))
         one = await app.signal(two, Quote(item=TWO))
+        # guarantee: T03p
         assert isinstance(one, horsies.Signaled), one
+        # guarantee: P8-6
         assert await wait_reply(app, one.sent, bound=STEP_BOUND) == horsies.Replied(offer_for(TWO))
         two_more = await app.signal(two, Quote(item=TWO))
         assert isinstance(two_more, horsies.Signaled), two_more

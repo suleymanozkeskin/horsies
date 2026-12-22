@@ -155,6 +155,7 @@ async function signalOrder(
 ): Promise<void> {
   const sent = await app.signal(run, Approved, { approver: APPROVER }, { matchKey: orderId });
 
+  // guarantee: E09p
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
 
@@ -162,6 +163,7 @@ function checkNoPayloadAttributes(spans: readonly SpanFacts[], sentinels: readon
   /** No span attribute has a payload-like key or carries a sentinel text of the scenario input. */
   for (const span of spans) {
     for (const [key, value] of span.attributes) {
+      // guarantee: O16
       assert.ok(
         !PAYLOAD_LIKE_KEYS.some((word) => key.toLowerCase().includes(word)),
         `${span.name} ${key} ${String(value)}`,
@@ -169,11 +171,13 @@ function checkNoPayloadAttributes(spans: readonly SpanFacts[], sentinels: readon
       const text = String(value);
 
       for (const sentinel of sentinels) {
+        // guarantee: O5
         assert.ok(!text.includes(sentinel), `${span.name} ${key} ${text}`);
       }
     }
 
     for (const sentinel of sentinels) {
+      // guarantee: E15
       assert.ok(!span.name.includes(sentinel), span.name);
     }
   }
@@ -204,6 +208,7 @@ const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
 function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpanId: string, rootRunText: string): void {
   const tree = spans.filter((span) => !span.attributes.has("horsies.task.name"));
 
+  // guarantee: E14p
   assert.ok(
     tree.length > 0,
     `the collector has only ${String(spans.length)} task attempt spans and no run span, wake-up span or step span; `

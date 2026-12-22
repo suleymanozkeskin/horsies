@@ -1,6 +1,6 @@
 ---
 title: PgBouncer Troubleshooting
-section: python
+section: shared
 summary: Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives.
 related: [../configuration/broker-config, ../configuration/remote-postgres, ../operations/deployment-topology]
 tags: [troubleshooting, pgbouncer, pooler, postgres, session]
@@ -9,6 +9,14 @@ tags: [troubleshooting, pgbouncer, pooler, postgres, session]
 # PgBouncer Troubleshooting
 
 horsies runs behind PgBouncer in transaction mode only with a second URL that reaches the database directly, or through a pooler in session mode.
+
+| Python | TypeScript | Rust |
+|--------|------------|------|
+| `Database(url=, pooler_session_url=)` | `database: { url, poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
+| `RelayWake.listen_on_session_url(url)` | `{ kind: "LISTEN_ON_SESSION_URL", url }` | `RelayWake::ListenOnSessionUrl(url)` |
+| `RelayWake.poll(every)` | `{ kind: "POLL", every }` | `RelayWake::Poll(every)` |
+
+The example below is Python.
 
 ```python
 from horsies import Database
@@ -20,7 +28,7 @@ database = Database(
 ```
 
 - `url` is the pooled URL. The ordinary statements use it.
-- `pooler_session_url` is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
+- `pooler_session_url` (TypeScript: `poolerSessionUrl`) is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
 - The server does not tell horsies that `url` is pooled. A deployment behind a transaction pooler must set `pooler_session_url`. Do not infer pooling from a port number.
 
 Managed services, such as PlanetScale Postgres, may show a pooled and a direct connection string. Check the current ports and hostnames in the dashboard of the service before you copy them.

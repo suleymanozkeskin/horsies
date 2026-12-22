@@ -1,6 +1,6 @@
 ---
 title: Deployment Topology
-section: python
+section: shared
 summary: Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability.
 related: [send-in-your-transaction, deploying-code-changes, ../configuration/remote-postgres, ../configuration/broker-config, ../troubleshooting/pgbouncer]
 tags: [operations, topology, deployment, postgres, failover, replication]
@@ -10,11 +10,25 @@ tags: [operations, topology, deployment, postgres, failover, replication]
 
 The horsies database holds the queues and the records of runs. Your application holds its own data. The two can share one PostgreSQL database or live apart. The choice decides what is atomic.
 
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Transaction on the horsies database | `app.transaction(conn)` | `app.inTransaction(conn, body)` (horsies sends `BEGIN` and `COMMIT`) | `app.transaction(&mut conn)` |
+| Transaction on a separate database | `app.transaction(conn, database="name")` | `app.inTransaction(conn, { database: "name" }, body)` | `app.transaction_in(&mut conn, "name")` |
+| Send with a key | `app.send_keyed(task, input, key=Once(key, keep=timedelta(days=7)))` | `app.sendKeyed(task, input, { key: Once(key, { keep }) })` | `app.send_keyed(call, Once::keep(key, length))` |
+| Repair a send that answers `MaybeSent` | `app.repeat(maybe)` | `app.repeat(maybe)` | `app.repeat(maybe)` |
+| Direct URL behind a pooler | `Database(pooler_session_url=)` | `database: { poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
+| Read the server settings | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| Time before a worker stops itself | `Worker(self_stop_after=)` | `worker: { selfStopAfter }` | `Worker::new(name).self_stop_after(..)` |
+
+The text and the code of this page name the Python forms.
+
 ## The Topologies
 
 | Topology | Application write plus a send |
 |----------|-------------------------------|
-| The horsies schema in the application database | One transaction: `app.transaction(conn)`. An unkeyed send is written in your transaction. Every other call is held in the same database and applied after your commit. |
+| The horsies schema in the application database | One transaction: `app.transaction(conn)`. An unkeyed send, an unkeyed send batch and an unkeyed rerun are written in your transaction. Every other call is held in the same database and applied after your commit. |
 | A separate horsies database, and an application database with an outbox | One transaction on the application database: `app.transaction(conn, database="name")`. Every call is held in the outbox and relayed by a worker after your commit. |
 | A separate horsies database, and no caller transaction | Two transactions on two databases. The application commits, and then the code sends. |
 
@@ -36,7 +50,7 @@ The core of horsies opens the connections of a process. The settings are on [Dat
 
 - Run the horsies database on an instance of its own when the application load can compete with it for connections, CPU or vacuum. The queue tables churn (see [Autovacuum Tuning](/horsies/operations/autovacuum-tuning/)).
 - With asynchronous replication, a failover can lose the commits that the standby had not received. `horsies check --live` reports `SYNCHRONOUS_REPLICATION_OFF` when no commit waits for a standby.
-- Set `idle_in_transaction_session_timeout` on the server. `horsies check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`.
+- Set `idle_in_transaction_session_timeout` on the server above 0 and below the wake-up time limit. It frees the locks of a worker that froze inside a horsies transaction. `horsies check --live` reports a value of 0 as the problem `IDLE_TRANSACTION_TIMEOUT_OFF`, and a value that is not below the wake-up time limit as the problem `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
 - A worker that loses its database connection beats late and stops itself after `self_stop_after`. See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
 ## Next Steps

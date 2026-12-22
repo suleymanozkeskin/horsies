@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use horsies_core::check::DefinitionSite;
 use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
@@ -226,6 +227,7 @@ pub(crate) struct TaskEntry {
     pub(crate) blocking: bool,
     pub(crate) spec: TaskSpecData,
     pub(crate) error_codes: &'static [&'static str],
+    pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -238,6 +240,7 @@ pub(crate) struct DatabaseStepEntry {
     pub(crate) blocking: bool,
     pub(crate) spec: DatabaseStepSpecData,
     pub(crate) error_codes: &'static [&'static str],
+    pub(crate) site: DefinitionSite,
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
@@ -281,6 +284,7 @@ pub(crate) struct WorkflowEntry {
     pub(crate) kind: WorkflowKindEntry,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) site: DefinitionSite,
 }
 
 impl WorkflowEntry {
@@ -396,6 +400,7 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) retention: Option<Retention>,
     pub(crate) deadline_after: Option<Duration>,
     pub(crate) priority: Option<u8>,
+    pub(crate) site: DefinitionSite,
 }
 
 /// The definitions of the app, by kind.
@@ -541,7 +546,9 @@ impl Registry {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             schedules: Vec::new(),
-            default_retention: DeclaredRetention::Default(Retention::days(7)),
+            default_retention: DeclaredRetention::Default(Retention::days(
+                crate::generated_defaults::DEFAULT_RETENTION_DAYS,
+            )),
         }
     }
 
@@ -585,6 +592,30 @@ impl Registry {
             .iter()
             .filter(|entry| entry.name == name)
             .max_by_key(|entry| entry.version)
+    }
+
+    /// The declared step limit of each durable function version of the app.
+    pub(crate) fn segment_limits(&self) -> std::collections::BTreeMap<(String, i16), u32> {
+        let mut limits = std::collections::BTreeMap::new();
+        for entry in &self.workflows {
+            match &entry.kind {
+                WorkflowKindEntry::Durable { spec, .. } => {
+                    let version = i16::try_from(entry.version).unwrap_or_else(|_| {
+                        crate::link::defect(
+                            "segment_limits".to_owned(),
+                            format!(
+                                "the workflow version {} of {} is outside 1 to 32767",
+                                entry.version, entry.name
+                            ),
+                        )
+                    });
+                    let _previous =
+                        limits.insert((entry.name.to_owned(), version), spec.max_steps_per_segment);
+                }
+                WorkflowKindEntry::Graph { .. } => {}
+            }
+        }
+        limits
     }
 
     /// Lightweight, body-free call metadata for building sends, starts, and graph nodes, under the stored value limit

@@ -1,4 +1,7 @@
-use crate::domain::{AlignedReads, CohortSummaryOutput, FinalizeCohortInput, QualityMetrics, SampleSpec, SampleVariantReport};
+use crate::domain::{
+    AlignedReads, CohortSummaryOutput, FinalizeCohortInput, QualityMetrics, SampleSpec,
+    SampleVariantReport,
+};
 
 #[derive(Debug, Clone)]
 pub enum SequencingClientError {
@@ -68,7 +71,10 @@ impl SequencingEngineClient {
             total_samples: input.total_samples,
             quorum_required: input.quorum_required,
             completed_samples: input.quorum_required,
-            manifest_uri: format!("s3://genomics-manifests/{}/{operation_key}.json", input.cohort_id),
+            manifest_uri: format!(
+                "s3://genomics-manifests/{}/{operation_key}.json",
+                input.cohort_id
+            ),
         })
     }
 }

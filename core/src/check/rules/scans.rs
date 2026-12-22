@@ -17,7 +17,8 @@ use super::DefinitionsUnderCheck;
 use crate::broker::registries::{ExecutionMode, WaitTarget};
 use crate::check::declared::{DeclaredTask, DeclaredWorkflowVersion};
 use crate::check::{
-    BodyKind, CheckProblemCode, DurableBodyScan, WakeUpTimeLimit, CHECK_INPUT_LIST_MAXIMUM,
+    BodyKind, CheckProblemCode, DurableBodyScan, ProblemLocation, ScannedCall, WakeUpTimeLimit,
+    CHECK_INPUT_LIST_MAXIMUM,
 };
 
 /// Why a body does not fit the execution mode of its definition, or none when
@@ -69,32 +70,43 @@ pub(crate) fn scan_problems(input: &DefinitionsUnderCheck<'_>, found: &mut Found
                 CheckProblemCode::DefinitionReferencedNotListed,
                 &owner,
                 "the client scanned a body for a workflow version that the definitions do not list",
+                input.definitions.site.location(),
             );
             continue;
         };
-        list_size_problems(found, &owner, scan);
+        let list_location = input.definitions.site.location();
+        list_size_problems(found, &owner, scan, &list_location);
         call_problems(found, &owner, scan, version);
         if let Some(detail) = body_kind_mismatch(version.execution_mode, scan.body_kind) {
             found.add(
                 CheckProblemCode::ExecutionModeBodyKindMismatch,
                 &owner,
                 detail,
+                version.site.location(),
             );
         }
-        for name in &scan.inline_step_tasks {
+        for call in &scan.inline_step_tasks {
+            let WaitTarget::Task(name) = &call.target else {
+                continue;
+            };
             let declared = input
                 .definitions
                 .tasks
                 .iter()
                 .find(|task| &task.name == name);
             if let Some(task) = declared {
-                inline_step_problems(found, &owner, version, task, input);
+                inline_step_problems(found, &owner, version, task, call, input);
             }
         }
     }
 }
 
-fn list_size_problems(found: &mut Found, owner: &str, scan: &DurableBodyScan) {
+fn list_size_problems(
+    found: &mut Found,
+    owner: &str,
+    scan: &DurableBodyScan,
+    location: &ProblemLocation,
+) {
     let lists = [
         ("step calls", scan.step_calls.len()),
         ("observed calls", scan.observed_calls.len()),
@@ -109,6 +121,7 @@ fn list_size_problems(found: &mut Found, owner: &str, scan: &DurableBodyScan) {
                 &format!(
                     "the scan of `{list}` has {len} entries; the maximum is {CHECK_INPUT_LIST_MAXIMUM}"
                 ),
+                location.clone(),
             );
         }
     }
@@ -125,16 +138,17 @@ fn missing_calls(
     found: &mut Found,
     code: CheckProblemCode,
     (owner, list_name): (&str, &str),
-    (calls, listed): (&[WaitTarget], &[WaitTarget]),
+    (calls, listed): (&[ScannedCall], &[WaitTarget]),
 ) {
-    for target in calls.iter().filter(|target| !listed.contains(target)) {
+    for call in calls.iter().filter(|call| !listed.contains(&call.target)) {
         found.add(
             code,
             owner,
             &format!(
                 "the body calls {}, and `{list_name}` of the version does not list it",
-                target_text(target)
+                target_text(&call.target)
             ),
+            call.site.location(),
         );
     }
 }
@@ -145,8 +159,8 @@ fn call_problems(
     scan: &DurableBodyScan,
     version: &DeclaredWorkflowVersion,
 ) {
-    let mut steps: Vec<WaitTarget> = scan.step_calls.clone();
-    steps.extend(scan.inline_step_tasks.iter().cloned().map(WaitTarget::Task));
+    let mut steps: Vec<ScannedCall> = scan.step_calls.clone();
+    steps.extend(scan.inline_step_tasks.iter().cloned());
     missing_calls(
         found,
         CheckProblemCode::StepCallNotInDefinitions,
@@ -172,9 +186,11 @@ fn inline_step_problems(
     owner: &str,
     version: &DeclaredWorkflowVersion,
     task: &DeclaredTask,
+    call: &ScannedCall,
     input: &DefinitionsUnderCheck<'_>,
 ) {
     let subject = format!("{owner} inline step {}", task.name);
+    let location = call.site.location();
     if let Some(mode) = task.execution_mode() {
         if !inline_step_allowed(version.execution_mode, mode) {
             found.add(
@@ -184,6 +200,7 @@ fn inline_step_problems(
                     "a wake-up of mode {:?} cannot run a task of mode {mode:?} inline",
                     version.execution_mode
                 ),
+                location.clone(),
             );
         }
     }
@@ -192,13 +209,15 @@ fn inline_step_problems(
             CheckProblemCode::InlineStepOfLimitedTask,
             &subject,
             "the task names a run limit, and an inline step cannot wait for a place",
+            location.clone(),
         );
     }
-    if !task.published_value_names.is_empty() {
+    if !task.published_values.is_empty() {
         found.add(
             CheckProblemCode::InlineStepTaskPublishesValue,
             &subject,
             "the task publishes values, and an inline step cannot",
+            location,
         );
     }
     timeout_problem(found, &subject, task, input.wake_up_time_limit);
@@ -222,6 +241,7 @@ fn timeout_problem(
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit,
             subject,
             &format!("the task timeout {timeout:?} is not below the wake-up time limit {limit:?}"),
+            task.site.location(),
         );
     }
 }

@@ -32,6 +32,8 @@ pub enum Program {
     ReleaseTrain,
     /// DUR-03: bulk re-pricing under a per-creating-run limit.
     Repricing,
+    /// DUR-07: the wait_all load point of 1,000 members.
+    LoadPoint,
     /// DUR-04: recorded values, published values and change waits.
     PriceWatch,
     /// CMP-01: batch fulfilment on uniform isolated seats.
@@ -50,6 +52,8 @@ pub enum Program {
     Digest,
     /// DUR-05: a meter rolls into a new segment on version 2.
     Meter,
+    /// DUR-05: the greedy run with a raised segment limit.
+    MeterLarge,
     /// DUR-02: ledger posting through inline and database steps.
     LedgerPosting,
     /// SIG-03: expense approval graph with signal-wait nodes.
@@ -62,6 +66,22 @@ pub enum Program {
     Imports,
     /// GRF-01: invoice graphs.
     Invoices,
+    /// GRF-01: a graph node that publishes its value with its node completion.
+    PublishNode,
+    /// CTL-05: parked steps with a prefetch buffer of one.
+    ParkedPrefetch,
+    /// CTL-05: parked steps without a prefetch buffer.
+    ParkedNoPrefetch,
+    /// QUE-01: queue claim tasks with one isolated child and no claim ahead.
+    QueueClaimOneSeat,
+    /// QUE-01: queue claim tasks with a prefetch buffer of one claimed task.
+    QueueClaimPrefetch,
+    /// FLT-10: fleet churn with a mixed worker.
+    FleetChurnMixed,
+    /// FLT-10: fleet churn with an isolated-only worker.
+    FleetChurnIsolated,
+    /// FLT-10: fleet churn with a shared-only worker.
+    FleetChurnShared,
     /// GRF-02: graph join edge cases.
     Joins,
     /// GRF-02: graph join edge cases on a worker with one seat.
@@ -132,6 +152,14 @@ pub enum Program {
     Loans,
     /// VER-02: claims.
     ClaimFlow,
+    /// VER-02: body guards.
+    BodyGuards,
+    /// VER-02: ending poison.
+    EndingPoison,
+    /// REF-01: deployment refusals with a subset worker.
+    DeployRefusalsSubset,
+    /// REF-01: deployment refusals with a conflicting worker.
+    DeployRefusalsConflict,
     /// VER-03: pricing.
     Pricing,
     /// VER-04: reports.
@@ -150,6 +178,18 @@ pub enum Program {
     Checkout,
     /// QUE-01: shared infrastructure queues.
     Queues,
+    /// QUE-01: queue wakes on a capped queue.
+    QueueWakes,
+    /// OBS-01: JSON worker log lines.
+    ObservedLogs,
+    /// OBS-01: the worker metrics endpoint.
+    ObservedMetrics,
+    /// OBS-02: the app database identity checks.
+    AppDatabaseIdentity,
+    /// OBS-04: the web UI routes and read views of a live graph, durable function, task and quarantine.
+    WebUi,
+    /// RET-01: retention under a live worker.
+    Retention,
     /// SCH-01: back office schedules.
     BackOffice,
     /// SCH-02: schedule operations.
@@ -166,6 +206,8 @@ pub enum Program {
     OneKey,
     /// LIM-05: whole-value graph node with a keyed run limit.
     WholeKey,
+    /// ADP-24: the feature surface.
+    SurfaceOps,
 }
 
 impl Program {
@@ -180,6 +222,7 @@ impl Program {
             Program::Campaign => "campaign",
             Program::ReleaseTrain => "release_train",
             Program::Repricing => "repricing",
+            Program::LoadPoint => "load_point",
             Program::PriceWatch => "price_watch",
             Program::FulfilmentIsolated => "fulfilment_isolated",
             Program::FulfilmentSharedAsync => "fulfilment_shared_async",
@@ -189,12 +232,21 @@ impl Program {
             Program::OrgChart => "org_chart",
             Program::Digest => "digest",
             Program::Meter => "dur05_meter",
+            Program::MeterLarge => "dur05_meter_large",
             Program::LedgerPosting => "ledger_posting",
             Program::Approvals => "approvals",
             Program::Quotes => "quotes",
             Program::Failures => "failures",
             Program::Imports => "imports",
             Program::Invoices => "invoices",
+            Program::PublishNode => "publish_node",
+            Program::ParkedPrefetch => "parked_prefetch",
+            Program::ParkedNoPrefetch => "parked_no_prefetch",
+            Program::QueueClaimOneSeat => "queue_claim_one_seat",
+            Program::QueueClaimPrefetch => "queue_claim_prefetch",
+            Program::FleetChurnMixed => "fleet_churn_mixed",
+            Program::FleetChurnIsolated => "fleet_churn_isolated",
+            Program::FleetChurnShared => "fleet_churn_shared",
             Program::Joins => "joins",
             Program::JoinsOneSeat => "joins_one_seat",
             Program::Pipeline => "pipeline",
@@ -230,6 +282,10 @@ impl Program {
             Program::ObservedFulfilment => "observed_fulfilment",
             Program::Loans => "loans",
             Program::ClaimFlow => "claim_flow",
+            Program::BodyGuards => "body_guards",
+            Program::EndingPoison => "ending_poison",
+            Program::DeployRefusalsSubset => "deploy_refusals_subset",
+            Program::DeployRefusalsConflict => "deploy_refusals_conflict",
             Program::Pricing => "pricing",
             Program::MonthlyReport => "monthly_report",
             Program::Claims => "claims",
@@ -239,6 +295,12 @@ impl Program {
             Program::Dock => "dock",
             Program::Checkout => "checkout",
             Program::Queues => "queues",
+            Program::QueueWakes => "queue_wakes",
+            Program::ObservedLogs => "observed_logs",
+            Program::ObservedMetrics => "observed_metrics",
+            Program::AppDatabaseIdentity => "app_database_identity",
+            Program::WebUi => "web_ui",
+            Program::Retention => "retention",
             Program::BackOffice => "back_office",
             Program::SchedOps => "sched_ops",
             Program::Capture => "capture",
@@ -247,6 +309,7 @@ impl Program {
             Program::RerunDesk => "rerun_desk",
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
+            Program::SurfaceOps => "surface_ops",
         }
     }
 
@@ -261,6 +324,7 @@ impl Program {
             "campaign" => Ok(Program::Campaign),
             "release_train" => Ok(Program::ReleaseTrain),
             "repricing" => Ok(Program::Repricing),
+            "load_point" => Ok(Program::LoadPoint),
             "price_watch" => Ok(Program::PriceWatch),
             "fulfilment_isolated" => Ok(Program::FulfilmentIsolated),
             "fulfilment_shared_async" => Ok(Program::FulfilmentSharedAsync),
@@ -270,12 +334,21 @@ impl Program {
             "org_chart" => Ok(Program::OrgChart),
             "digest" => Ok(Program::Digest),
             "dur05_meter" => Ok(Program::Meter),
+            "dur05_meter_large" => Ok(Program::MeterLarge),
             "ledger_posting" => Ok(Program::LedgerPosting),
             "approvals" => Ok(Program::Approvals),
             "quotes" => Ok(Program::Quotes),
             "failures" => Ok(Program::Failures),
             "imports" => Ok(Program::Imports),
             "invoices" => Ok(Program::Invoices),
+            "publish_node" => Ok(Program::PublishNode),
+            "parked_prefetch" => Ok(Program::ParkedPrefetch),
+            "parked_no_prefetch" => Ok(Program::ParkedNoPrefetch),
+            "queue_claim_one_seat" => Ok(Program::QueueClaimOneSeat),
+            "queue_claim_prefetch" => Ok(Program::QueueClaimPrefetch),
+            "fleet_churn_mixed" => Ok(Program::FleetChurnMixed),
+            "fleet_churn_isolated" => Ok(Program::FleetChurnIsolated),
+            "fleet_churn_shared" => Ok(Program::FleetChurnShared),
             "joins" => Ok(Program::Joins),
             "joins_one_seat" => Ok(Program::JoinsOneSeat),
             "pipeline" => Ok(Program::Pipeline),
@@ -311,6 +384,10 @@ impl Program {
             "observed_fulfilment" => Ok(Program::ObservedFulfilment),
             "loans" => Ok(Program::Loans),
             "claim_flow" => Ok(Program::ClaimFlow),
+            "body_guards" => Ok(Program::BodyGuards),
+            "ending_poison" => Ok(Program::EndingPoison),
+            "deploy_refusals_subset" => Ok(Program::DeployRefusalsSubset),
+            "deploy_refusals_conflict" => Ok(Program::DeployRefusalsConflict),
             "pricing" => Ok(Program::Pricing),
             "monthly_report" => Ok(Program::MonthlyReport),
             "claims" => Ok(Program::Claims),
@@ -320,6 +397,12 @@ impl Program {
             "dock" => Ok(Program::Dock),
             "checkout" => Ok(Program::Checkout),
             "queues" => Ok(Program::Queues),
+            "queue_wakes" => Ok(Program::QueueWakes),
+            "observed_logs" => Ok(Program::ObservedLogs),
+            "observed_metrics" => Ok(Program::ObservedMetrics),
+            "app_database_identity" => Ok(Program::AppDatabaseIdentity),
+            "web_ui" => Ok(Program::WebUi),
+            "retention" => Ok(Program::Retention),
             "back_office" => Ok(Program::BackOffice),
             "sched_ops" => Ok(Program::SchedOps),
             "capture" => Ok(Program::Capture),
@@ -328,6 +411,7 @@ impl Program {
             "rerun_desk" => Ok(Program::RerunDesk),
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
+            "surface_ops" => Ok(Program::SurfaceOps),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -396,6 +480,8 @@ pub enum Build {
     ClaimReordered,
     ClaimFixed,
     ClaimChangedInput,
+    ClaimEarlyReturn,
+    ClaimChangedOutput,
     PricingVersions1,
     PricingVersions12,
     PricingVersions123,
@@ -421,6 +507,8 @@ impl Build {
             Build::ClaimReordered => "claim_reordered",
             Build::ClaimFixed => "claim_fixed",
             Build::ClaimChangedInput => "claim_changed_input",
+            Build::ClaimEarlyReturn => "claim_early_return",
+            Build::ClaimChangedOutput => "claim_changed_output",
             Build::PricingVersions1 => "pricing_versions_1",
             Build::PricingVersions12 => "pricing_versions_12",
             Build::PricingVersions123 => "pricing_versions_123",
@@ -446,6 +534,8 @@ impl Build {
             "claim_reordered" => Ok(Build::ClaimReordered),
             "claim_fixed" => Ok(Build::ClaimFixed),
             "claim_changed_input" => Ok(Build::ClaimChangedInput),
+            "claim_early_return" => Ok(Build::ClaimEarlyReturn),
+            "claim_changed_output" => Ok(Build::ClaimChangedOutput),
             "pricing_versions_1" => Ok(Build::PricingVersions1),
             "pricing_versions_12" => Ok(Build::PricingVersions12),
             "pricing_versions_123" => Ok(Build::PricingVersions123),

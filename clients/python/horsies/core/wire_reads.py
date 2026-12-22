@@ -1885,7 +1885,14 @@ def decode_database_time_reply(answered: bool, meta: bytes, values: bytes) -> Da
 
 
 def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveCheckOutcome:
-    from horsies._app import CheckSubject, ConfigProblem
+    from horsies._app import (
+        CheckSubject,
+        ConfigProblem,
+        NoSourceCause,
+        NoSourceLocation,
+        ProblemLocation,
+        SourceLocation,
+    )
 
     if not answered:
         # SAFETY: the core refusal profile of `check_live` allows only the deploy and transient reasons of `OpsRead`.
@@ -1893,8 +1900,20 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
     ans = wo.decode_check_live_answer(meta, values)
     if isinstance(ans, wo.CheckLiveAnsPassed):
         return LiveCheckPassed(installation=ans.installation)
+
+    def location_of(item: wo.CheckLiveAnsProblemsProblemsItem) -> ProblemLocation:
+        if isinstance(item.location, wo.CheckLiveAnsProblemsProblemsItemLocationAtSource):
+            return SourceLocation(file=item.location.file, line=item.location.line, column=item.location.column)
+        return NoSourceLocation(cause=NoSourceCause(item.location.cause))
+
     probs = tuple(
-        ConfigProblem(code=CheckProblemCode(p.code), severity=p.severity, subject=CheckSubject(text=p.subject), detail=p.detail)
+        ConfigProblem(
+            code=CheckProblemCode(p.code),
+            severity=p.severity,
+            subject=CheckSubject(text=p.subject),
+            detail=p.detail,
+            location=location_of(p),
+        )
         for p in ans.problems
     )
     if not probs:

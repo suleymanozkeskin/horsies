@@ -3,7 +3,7 @@
 The TypeScript client of horsies, a task queue and workflow engine on PostgreSQL, for Node and Bun.
 
 The Python client, the Rust client and this package run on one core, written in Rust. This package loads the core as a
-prebuilt native addon. The behaviour and the guarantees of the core are the same in each client, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task seats on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
+prebuilt native addon. The behaviour and the guarantees of the core are the same in each client, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task seats on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). On a `SHARED_ASYNC` seat, a body that does not end before `cancelGrace` passes is abandoned rather than cancelled (JavaScript cannot cancel a running promise): its later horsies writes have no effect because the claim fence rejects them, and the child process stops once no other occupant remains.
 
 A database belongs to one client. The core refuses a database that the Python client or the Rust client installed.
 
@@ -30,8 +30,7 @@ With Bun:
 bun add horsies
 ```
 
-The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/caller/pg` and
-`horsies/caller/postgres`.
+The package is ES modules only. Its one entry point is `horsies`.
 
 ## Platform packages
 
@@ -45,10 +44,7 @@ An install runs no install script and needs no Rust toolchain.
 | Linux arm64 | `@horsies/native-linux-arm64-gnu` | glibc 2.28 or later |
 | macOS arm64 | `@horsies/native-darwin-arm64` | - |
 
-The musl platform packages (`@horsies/native-linux-x64-musl` and `@horsies/native-linux-arm64-musl`, for example for
-Alpine Linux) are built and checked with each release. They are on the npm registry only for a release that publishes
-them. Check with `npm view @horsies/native-linux-x64-musl versions`. If `horsies` does not list the package as an
-optional dependency, install it by name beside `horsies`. If the registry does not have it, use a glibc image, for
+Linux with musl (for example Alpine Linux) has no platform package in this release. Use a glibc image, for
 example `node:26-trixie-slim` or `oven/bun:debian`.
 macOS on x86_64 has no platform package.
 
@@ -56,10 +52,12 @@ macOS on x86_64 has no platform package.
 
 | Package | Needed for |
 |---------|------------|
-| `zod` | zod schemas in `defineTask` and `defineWorkflow`, and the codecs of `horsies/zod` |
-| `pg` | `horsies/caller/pg` |
-| `postgres` | `horsies/caller/postgres` |
 | `@opentelemetry/api` | the spans and the producer metrics of an app that turns on OpenTelemetry tracing |
+| `pg` | a caller transaction (`app.inTransaction`) with a node-postgres client; any client with `query(text, params)` works |
+| `postgres` | a caller transaction with a postgres.js client; any client with `query(text, params)` works |
+| `zod` | an optional peer that the package declares; no import of this release uses it |
+
+A caller transaction takes any driver client that has `query(text, params)`. The package needs no driver of its own.
 
 ## Lint rule
 

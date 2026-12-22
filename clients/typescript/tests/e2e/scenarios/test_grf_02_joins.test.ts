@@ -70,6 +70,7 @@ function isEndJoinNotMet(outcome: unknown): boolean {
 }
 
 function assertEndJoinNames(outcome: unknown, expected: readonly string[]): void {
+  // guarantee: G1
   assert.ok(isEndJoinNotMet(outcome), JSON.stringify(outcome));
 
   const value = outcome as {
@@ -81,9 +82,13 @@ function assertEndJoinNames(outcome: unknown, expected: readonly string[]): void
     };
   };
 
+  // guarantee: G2
   assert.equal(value.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+  // guarantee: G11
   assert.equal(value.reason?.kind, "END_JOIN_NOT_MET", JSON.stringify(outcome));
+  // guarantee: C11
   assert.deepEqual(value.reason?.notCompleted, expected, JSON.stringify(value.reason));
+  // guarantee: C13
   assert.equal(value.reason?.total, expected.length, JSON.stringify(value.reason));
 }
 
@@ -98,6 +103,7 @@ function isUnhandledException(outcome: unknown): boolean {
 async function node(app: H.Horsies, run: H.GraphRunRef<GraphIn, NodeOut>, nodeId: string, definition: any): Promise<any> {
   const found = await (app.step as any)(run, nodeId, definition) as { readonly kind: string; readonly value?: any };
 
+  // guarantee: G13p
   assert.equal(found.kind, "FOUND", `node ${nodeId}: ${JSON.stringify(found)}`);
 
   if (found.kind !== "FOUND" || found.value === undefined) {
@@ -233,6 +239,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
 
           assert.equal(outcomeKind(stopped), "NOT_COMPLETED", JSON.stringify(stopped));
           assert.equal(outcomeReason(stopped)?.kind, "CANCELLED", JSON.stringify(stopped));
+          // guarantee: R32p
           assert.equal(outcomeReason(stopped)?.code, "CANCELLED_BY_WORKFLOW_ENDING", JSON.stringify(stopped));
 
           // Any-of whose members all fail: the node is skipped and the graph fails.

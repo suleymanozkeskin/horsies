@@ -48,9 +48,12 @@ def root_wake_up_open_at_kill(url: str, run_id: uuid.UUID) -> bool:
         row = connection.execute(
             'SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = %s', (run_id,)
         ).fetchone()
+    # guarantee: D16p
     assert row is not None, f'no workflow run row for {run_id}'
     state = row[0]
+    # guarantee: D19p
     assert isinstance(state, int), f'wake_up_state of {run_id} is {state!r}, expected 1 (idle) or 2 (running)'
+    # guarantee: T08p
     assert state in (1, 2), f'wake_up_state of {run_id} is {state}, expected 1 (idle) or 2 (running)'
     return state == 2
 
@@ -67,6 +70,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.nightly_digest, DigestIn(day=DAY)))
+        # guarantee: C18
         assert isinstance(started, horsies.Started), started
         root = started.run
 
@@ -83,6 +87,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             return None if isinstance(waited, horsies.StillOpen) else waited
 
         rollup_end = await wait_until(rollup_ended, bound=STEP_BOUND, what='the rollup ended')
+        # guarantee: E7
         assert isinstance(await app.wait(root, max_wait=timedelta(0)), horsies.StillOpen)
         first.kill_tree()
         # SAFETY: the SQL helper takes the raw UUID of the root workflow run id
@@ -97,6 +102,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
 
         # The replay made no second run: three sends and one keyed start stand in the journal, and one run per key exists.
         steps = await inv.steps(app, root)
+        # guarantee: D02p
         assert [(s.number, s.kind) for s in steps] == [
             (1, horsies.StepKind.SEND), (2, horsies.StepKind.SEND), (3, horsies.StepKind.SEND),
             (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),

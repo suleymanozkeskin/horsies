@@ -40,6 +40,7 @@ RERUN_KEY: Final = horsies.Once('payout-p1-rerun', keep=timedelta(hours=1))
 def _outbox_count(app_url: str) -> int:
     with psycopg.connect(app_url, autocommit=True) as conn:
         row = conn.execute('SELECT count(*) FROM public.horsies_app_outbox').fetchone()
+    # guarantee: O16p
     assert row is not None
     return int(row[0])
 
@@ -51,6 +52,7 @@ async def _outbox_empty(app_url: str) -> bool | None:
 def _payout_rows(app_url: str) -> int:
     with psycopg.connect(app_url, autocommit=True) as conn:
         row = conn.execute('SELECT count(*) FROM e2e_payouts').fetchone()
+    # guarantee: O17p
     assert row is not None
     return int(row[0])
 
@@ -82,6 +84,7 @@ async def _commit_send(
             tx = app.transaction(connection, database=rerun_desk.PAYOUTS_DATABASE)
             await connection.execute('INSERT INTO e2e_payouts (ref) VALUES (%s)', (REF,))
             held = await tx.send_keyed(prog.pay_out, PayoutIn(ref=REF), key=SEND_KEY)
+    # guarantee: O18p
     assert isinstance(held, horsies.SendHeld), held
     return held
 
@@ -94,6 +97,7 @@ async def _commit_rerun(
         async with connection.transaction():
             tx = app.transaction(connection, database=rerun_desk.PAYOUTS_DATABASE)
             held = await tx.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
+    # guarantee: S4
     assert isinstance(held, horsies.RerunHeld), held
     assert isinstance(held.call, horsies.DeferredRerunKeyed), held
     return held

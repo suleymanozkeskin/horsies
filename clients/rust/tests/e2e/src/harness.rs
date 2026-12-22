@@ -14,9 +14,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, SendOutcome, SendReason, SendTransient,
-    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartOutcome, StartReason,
-    StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    BatchSendOutcome, BatchStartOutcome, BatchStartReason, Client, Config, Database, Definitions,
+    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedStartOutcome,
+    KeyedStartReason, SendBatchKeyedTransient, SendOutcome, SendReason, SendTransient,
+    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartBatchKeyedTransient,
+    StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason, StartTransient,
+    WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -237,6 +240,10 @@ impl WorkerProcess {
         let found = ProcessTable::read()?.descendants(self.pid());
         self.children_seen.extend(found.iter().copied());
         Ok(found)
+    }
+
+    pub fn log_path(&self) -> &Path {
+        &self.log_path
     }
 
     pub fn log_tail(&self) -> String {
@@ -501,6 +508,7 @@ static FOLDER_COUNT: AtomicU32 = AtomicU32::new(0);
 pub struct Scenario {
     pub url: String,
     pub workers: Workers,
+    label: String,
     log_folder: PathBuf,
     // The database drops after the workers (field order): a worker never outlives its database.
     _database: ScratchDatabase,
@@ -549,6 +557,7 @@ impl Scenario {
         Ok(Scenario {
             url,
             workers,
+            label: label.to_owned(),
             log_folder,
             _database: database,
             _serial: serial,
@@ -563,6 +572,8 @@ impl Scenario {
             Err(error) => vec![error.to_string()],
         };
         if problems.is_empty() {
+            crate::history_capture::capture_if_requested(&self.url, &self.label)
+                .map_err(|error| ScenarioProblems(vec![error]))?;
             let _removed = std::fs::remove_dir_all(&self.log_folder);
             Ok(())
         } else {
@@ -657,6 +668,59 @@ pub async fn live_worker_id(app: &Client, pid: u32) -> WorkerId {
     .await
 }
 
+/// The id of the live worker process `pid`, once its snapshot lists child processes: a snapshot with child processes
+/// means that the worker has started its children and is claiming.
+pub async fn serving_worker_id(app: &Client, pid: u32) -> WorkerId {
+    let read = async || {
+        let report = app.ops().health().await.ok()?;
+        report.workers.into_iter().find_map(|entry| match entry {
+            WorkerEntry::Reported(facts)
+                if facts.pid == pid
+                    && facts.state == WorkerStateCode::Live
+                    && facts.child_process_count > 0 =>
+            {
+                Some(facts.id)
+            }
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+    };
+    wait_until(
+        read,
+        WORKER_BOOT_BOUND,
+        &format!("the worker of pid {pid} live with child processes in ops().health()"),
+    )
+    .await
+}
+
+/// Wait until the snapshot of the worker `worker_pid` lists every pid in `pids` with the seat kind `mode`.
+pub async fn wait_child_modes(
+    app: &Client,
+    worker_pid: u32,
+    pids: &BTreeSet<u32>,
+    mode: horsies::ExecutionKind,
+    what: &str,
+) {
+    let read = async || {
+        let report = app.ops().health().await.ok()?;
+        for entry in report.workers {
+            if let WorkerEntry::Reported(facts) = entry
+                && facts.pid == worker_pid
+                && !facts.child_processes.is_empty()
+            {
+                let known: BTreeMap<u32, horsies::ExecutionKind> = facts
+                    .child_processes
+                    .iter()
+                    .map(|child| (child.pid, child.mode))
+                    .collect();
+                let all_match = pids.iter().all(|pid| known.get(pid).copied() == Some(mode));
+                return all_match.then_some(());
+            }
+        }
+        None
+    };
+    wait_until(read, WORKER_BOOT_BOUND, what).await;
+}
+
 /// The caller app of a scenario: the same definitions, no worker.
 pub fn producer(definitions: Definitions, database_url: &str) -> Result<Client, HarnessError> {
     Client::create(definitions, Config::new(Database::new(database_url)))
@@ -692,6 +756,20 @@ impl<R> RangeOutcome for SendOutcome<R> {
     }
 }
 
+impl<R> RangeOutcome for KeyedStartOutcome<R> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            KeyedStartOutcome::NotStarted(KeyedStartReason::TransientError(reason)) => {
+                reason.code == StartKeyedTransient::IdRangeNotOpen
+            }
+            KeyedStartOutcome::NotStarted(_)
+            | KeyedStartOutcome::Started(_)
+            | KeyedStartOutcome::KeyConflict(_)
+            | KeyedStartOutcome::MaybeStarted(_) => false,
+        }
+    }
+}
+
 impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
@@ -703,6 +781,45 @@ impl<W, R> RangeOutcome for SignalOrStartOutcome<W, R> {
             | SignalOrStartOutcome::StartedWithSignal(_)
             | SignalOrStartOutcome::KeyConflict(_)
             | SignalOrStartOutcome::MaybeSignaledOrStarted(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchSendOutcome<R, KeyedBatchSendReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchSendOutcome::NotSent(KeyedBatchSendReason::TransientError(reason)) => {
+                reason.code == SendBatchKeyedTransient::IdRangeNotOpen
+            }
+            BatchSendOutcome::NotSent(_)
+            | BatchSendOutcome::BatchSent(_)
+            | BatchSendOutcome::MaybeBatchSent(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchStartOutcome<R, BatchStartReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchStartOutcome::NotStarted(BatchStartReason::TransientError(reason)) => {
+                reason.code == StartBatchTransient::IdRangeNotOpen
+            }
+            BatchStartOutcome::NotStarted(_)
+            | BatchStartOutcome::BatchStarted(_)
+            | BatchStartOutcome::MaybeBatchStarted(_) => false,
+        }
+    }
+}
+
+impl<R, M> RangeOutcome for BatchStartOutcome<R, KeyedBatchStartReason, M> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            BatchStartOutcome::NotStarted(KeyedBatchStartReason::TransientError(reason)) => {
+                reason.code == StartBatchKeyedTransient::IdRangeNotOpen
+            }
+            BatchStartOutcome::NotStarted(_)
+            | BatchStartOutcome::BatchStarted(_)
+            | BatchStartOutcome::MaybeBatchStarted(_) => false,
         }
     }
 }

@@ -2,7 +2,7 @@
 // problem: a severity other than "PROBLEM" or "FINDING", or a refused check that lists no problem, is a defect.
 
 import { checkSubject } from "../api/invalid_config.ts";
-import type { CheckProblemCode, ConfigProblem, DefaultedOption, DefinitionDefaults, UsedDefault } from "../api/types.ts";
+import type { CheckProblemCode, ConfigProblem, DefaultedOption, DefinitionDefaults, NoSourceCause, UsedDefault } from "../api/types.ts";
 import { HorsiesDefect } from "../defect.ts";
 import type { NativeCheckProblem, NativeDefinitionDefaults, NativeUsedDefault } from "./bridge.ts";
 
@@ -18,6 +18,30 @@ function severityOf(native: NativeCheckProblem, subject: string): ConfigProblem[
   }
 }
 
+const NO_SOURCE_CAUSES: ReadonlySet<string> = new Set([
+  "SERVER_SETTING",
+  "RUNTIME_STATE",
+  "REMOVED_FROM_THIS_BUILD",
+  "BUILD_SETTING",
+  "NOT_CAPTURED",
+]);
+
+function locationOf(native: NativeCheckProblem, subject: string): ConfigProblem["location"] {
+  if (native.locationKind === "AT_SOURCE" && native.locationFile != null && native.locationLine != null && native.locationColumn != null) {
+    return { file: native.locationFile, line: native.locationLine, column: native.locationColumn };
+  }
+
+  if (native.locationKind === "NO_SOURCE" && native.locationCause != null) {
+    if (!NO_SOURCE_CAUSES.has(native.locationCause)) {
+      throw new HorsiesDefect(subject, `the core gave the problem ${native.code} the no-source cause ${JSON.stringify(native.locationCause)}`);
+    }
+
+    return { cause: /* SAFETY: the check above proved the cause is one of the five no-source causes. */ native.locationCause as NoSourceCause };
+  }
+
+  return { cause: "NOT_CAPTURED" };
+}
+
 /** One problem of the core as a `ConfigProblem`. `subject`: the call that asked the core, for a defect. Pure. */
 export function configProblemOf(native: NativeCheckProblem, subject: string): ConfigProblem {
   return {
@@ -25,6 +49,7 @@ export function configProblemOf(native: NativeCheckProblem, subject: string): Co
     code: /* SAFETY: the core gives only codes of its check catalog, and the client lists each code the core gives it. */ native.code as CheckProblemCode,
     subject: checkSubject(native.subject),
     detail: native.detail,
+    location: locationOf(native, subject),
   };
 }
 

@@ -23,8 +23,8 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode};
 use crate::check::{
-    CheckProblem, CheckProblemCode, CheckSeverity, CHECK_PROBLEM_LIST_MAXIMUM,
-    CHECK_TEXT_MAXIMUM_BYTES,
+    CheckProblem, CheckProblemCode, CheckSeverity, NoSourceCause, ProblemLocation,
+    CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES, CHECK_TEXT_MAXIMUM_BYTES,
 };
 use crate::client::IdClock;
 use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
@@ -45,7 +45,7 @@ use crate::operations::ops::ReadDatabaseTime;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text};
-use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CallName;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, RegisteredName};
@@ -356,11 +356,108 @@ impl WriteWire for CheckCodeWire {
     }
 }
 
+/// The wire texts of the causes of a problem with no source.
+const NO_SOURCE_CAUSE_TEXTS: [&str; 5] = [
+    "SERVER_SETTING",
+    "RUNTIME_STATE",
+    "REMOVED_FROM_THIS_BUILD",
+    "BUILD_SETTING",
+    "NOT_CAPTURED",
+];
+
+const AT_SOURCE_FIELDS: &[WireField] = &[
+    WireField {
+        name: "file",
+        ty: WireType::Text {
+            max_bytes: CHECK_TEXT_MAXIMUM_BYTES,
+        },
+        presence: Presence::Required,
+    },
+    WireField {
+        name: "line",
+        ty: WireType::Integer {
+            min: 1,
+            max: 4_294_967_295,
+        },
+        presence: Presence::Required,
+    },
+    WireField {
+        name: "column",
+        ty: WireType::Integer {
+            min: 1,
+            max: 4_294_967_295,
+        },
+        presence: Presence::Required,
+    },
+];
+
+const NO_SOURCE_FIELDS: &[WireField] = &[WireField {
+    name: "cause",
+    ty: WireType::Choice(&NO_SOURCE_CAUSE_TEXTS),
+    presence: Presence::Required,
+}];
+
+const PROBLEM_LOCATION_VARIANTS: &[WireVariant] = &[
+    WireVariant {
+        tag: "AT_SOURCE",
+        fields: AT_SOURCE_FIELDS,
+    },
+    WireVariant {
+        tag: "NO_SOURCE",
+        fields: NO_SOURCE_FIELDS,
+    },
+];
+
+impl WireShape for ProblemLocation {
+    const SHAPE: WireType = WireType::Tagged {
+        tag: "kind",
+        variants: PROBLEM_LOCATION_VARIANTS,
+    };
+}
+
+impl WriteWire for ProblemLocation {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let mut members = serde_json::Map::new();
+        match self {
+            ProblemLocation::AtSource(source) => {
+                members.insert("kind".to_owned(), Value::String("AT_SOURCE".to_owned()));
+                members.insert(
+                    "file".to_owned(),
+                    bounded_text::<CHECK_TEXT_MAXIMUM_BYTES>(source.file()).write(out),
+                );
+                members.insert("line".to_owned(), Value::from(source.line()));
+                members.insert("column".to_owned(), Value::from(source.column()));
+            }
+            ProblemLocation::NoSource(cause) => {
+                members.insert("kind".to_owned(), Value::String("NO_SOURCE".to_owned()));
+                members.insert(
+                    "cause".to_owned(),
+                    Value::String(cause_text(*cause).to_owned()),
+                );
+            }
+        }
+        Value::Object(members)
+    }
+}
+
+/// The wire text of a no-source cause. Pure.
+const fn cause_text(cause: NoSourceCause) -> &'static str {
+    match cause {
+        NoSourceCause::ServerSetting => NO_SOURCE_CAUSE_TEXTS[0],
+        NoSourceCause::RuntimeState => NO_SOURCE_CAUSE_TEXTS[1],
+        NoSourceCause::RemovedFromThisBuild => NO_SOURCE_CAUSE_TEXTS[2],
+        NoSourceCause::BuildSetting => NO_SOURCE_CAUSE_TEXTS[3],
+        NoSourceCause::NotCaptured => NO_SOURCE_CAUSE_TEXTS[4],
+    }
+}
+
 wire_answer!(CheckProblem {
     code: CheckCodeWire = |problem| CheckCodeWire(problem.code),
     severity: SeverityWire = |problem| SeverityWire(problem.severity),
     subject: Text<CHECK_TEXT_MAXIMUM_BYTES> = |problem| bounded_text(problem.subject.as_str()),
     detail: Text<CHECK_TEXT_MAXIMUM_BYTES> = |problem| bounded_text(problem.detail.as_str()),
+    location: ProblemLocation = |problem| problem.location.clone(),
+    remedy: Text<CHECK_REMEDY_MAXIMUM_BYTES> = |problem| bounded_text(problem.remedy()),
 });
 
 wire_union!(LiveCheck, "kind", {

@@ -95,7 +95,7 @@ pub(crate) fn command_error_of<N: FromAnyRefusal>(any: AnyRefusal) -> CommandRef
     match any {
         AnyRefusal::LostReplyRepeatable { reply, .. } => {
             CommandRefused::MaybeApplied(MaybeApplied {
-                reason: reply.only_as_repeat("command"),
+                reason: reply.calling_again("command"),
             })
         }
         AnyRefusal::LostReplySameCall(_) => crate::link::defect(

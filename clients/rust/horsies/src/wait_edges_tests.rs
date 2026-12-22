@@ -16,7 +16,13 @@ mod programs;
 
 /// The step and observed targets of each workflow version, by workflow name, as the core receives them.
 fn sent_edges(definitions: &Definitions) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
-    let compiled = crate::compile::compile(definitions.registry(), &Cluster::new(), None, None);
+    let compiled = crate::compile::compile(
+        definitions.registry(),
+        &Cluster::new(),
+        None,
+        None,
+        crate::compile::PanicStrategy::Unwind,
+    );
     let sorted_names = |targets: &[WaitTarget]| {
         let mut names: Vec<String> = targets
             .iter()

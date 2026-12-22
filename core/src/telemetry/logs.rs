@@ -14,6 +14,13 @@
 //! line. A field that has the name but a value of another form is
 //! unreadable, and its text stays visible in both formats.
 //!
+//! An id field ([`IdField`]: `workflow_run_id`, `task_run_id`, `worker_id`)
+//! shows its id in the text form of the API (`wr_...`, `tr_...`, `wk_...`),
+//! the text that `to_text()` of the id gives in each client. A log query by
+//! the id of a call result finds the lines of the run. A log call gives a run
+//! id as its UUID and a worker id as its number; the text form of the API is
+//! read too.
+//!
 //! - The JSON line has the same keys in every line, in the order of
 //!   [`JSON_KEYS`].
 //! - The text line is the time, the level, the logger, the message and each
@@ -43,6 +50,93 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 use uuid::Uuid;
+
+use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
+
+/// The logger names of the records: the names of the Python and TypeScript
+/// clients, `horsies.<component>`. Pure and total: a target that is one of
+/// the names goes to it; a module path or named target of the core goes
+/// through the routes; another target is no record of this process.
+const LOGGER_NAMES: [&str; 19] = [
+    "horsies.app",
+    "horsies.bridge",
+    "horsies.broker",
+    "horsies.cli",
+    "horsies.codec",
+    "horsies.core",
+    "horsies.db",
+    "horsies.lifecycle",
+    "horsies.listener",
+    "horsies.monitoring",
+    "horsies.scheduler",
+    "horsies.scheduler.state",
+    "horsies.sql",
+    "horsies.telemetry",
+    "horsies.web",
+    "horsies.worker",
+    "horsies.workflow.engine",
+    "horsies.workflow.handle",
+    "horsies.workflow.recovery",
+];
+
+/// Target prefixes and their logger names. A prefix matches a target that
+/// equals it or continues with `::`. The first match wins.
+const TARGET_ROUTES: [(&str, &str); 20] = [
+    ("horsies_core::broker::process_listener", "horsies.listener"),
+    ("horsies_core::broker::listener", "horsies.listener"),
+    ("horsies_core::broker", "horsies.broker"),
+    ("horsies_core::core::lifecycle", "horsies.lifecycle"),
+    ("horsies_core::core::codec", "horsies.codec"),
+    ("horsies_core::core::config", "horsies.app"),
+    ("horsies_core::monitoring", "horsies.monitoring"),
+    ("horsies_core::web", "horsies.web"),
+    (
+        "horsies_core::worker::scheduler::state",
+        "horsies.scheduler.state",
+    ),
+    ("horsies_core::worker::scheduler", "horsies.scheduler"),
+    ("horsies_core::worker::cli", "horsies.cli"),
+    ("horsies_core::worker", "horsies.worker"),
+    (
+        "horsies_core::workflow_engine::recovery",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::recovery_limit",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::phase2_recovery",
+        "horsies.workflow.recovery",
+    ),
+    (
+        "horsies_core::workflow_engine::query",
+        "horsies.workflow.handle",
+    ),
+    ("horsies_core::workflow_engine", "horsies.workflow.engine"),
+    ("horsies::claim", "horsies.worker"),
+    ("horsies.listener", "horsies.listener"),
+    ("horsies_core", "horsies.core"),
+];
+
+/// The logger name of an event target: a `horsies.*` name, or `None` for a
+/// target of another crate. Pure.
+pub fn logger_name(target: &str) -> Option<&'static str> {
+    if let Some(name) = LOGGER_NAMES.into_iter().find(|name| *name == target) {
+        return Some(name);
+    }
+    TARGET_ROUTES
+        .iter()
+        .find(|(prefix, _)| prefix_matches(prefix, target))
+        .map(|(_, name)| *name)
+}
+
+fn prefix_matches(prefix: &str, target: &str) -> bool {
+    match target.strip_prefix(prefix) {
+        Some(rest) => rest.is_empty() || rest.starts_with("::"),
+        None => false,
+    }
+}
 
 /// The format of the log lines of a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,12 +192,12 @@ pub enum Correlated<T> {
 /// The correlation fields of one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Correlation {
-    pub workflow_run_id: Correlated<Uuid>,
+    pub workflow_run_id: Correlated<WorkflowRunIdText>,
     pub step_seq: Correlated<i64>,
     pub wake_up_generation: Correlated<i64>,
-    pub task_run_id: Correlated<Uuid>,
+    pub task_run_id: Correlated<TaskRunIdText>,
     pub attempt: Correlated<i64>,
-    pub worker_id: Correlated<i64>,
+    pub worker_id: Correlated<WorkerIdText>,
     /// The trace id as the log field text (32 hex digits).
     pub trace_id: Correlated<String>,
     pub span_id: Correlated<String>,
@@ -122,6 +216,191 @@ impl Correlation {
             trace_id: Correlated::Absent,
             span_id: Correlated::Absent,
         }
+    }
+
+    /// The correlation of a log call whose fields are `fields`, each a name
+    /// and the value that the call gave. A field whose name is no
+    /// correlation field is left out; of two fields with one name, the first
+    /// counts. Pure.
+    pub fn of_fields<'a>(fields: impl IntoIterator<Item = (&'a str, &'a FieldForm)>) -> Self {
+        let mut found: [Option<&FieldForm>; CORRELATION_FIELDS.len()] =
+            [None; CORRELATION_FIELDS.len()];
+        for (name, form) in fields {
+            let index = CORRELATION_FIELDS.iter().position(|known| *known == name);
+            match index.and_then(|index| found.get_mut(index)) {
+                Some(slot) if slot.is_none() => *slot = Some(form),
+                Some(_) | None => {}
+            }
+        }
+        let [workflow_run_id, step_seq, wake_up_generation, task_run_id, attempt, worker_id, trace_id, span_id] =
+            found;
+        Self {
+            workflow_run_id: correlated(workflow_run_id, workflow_run_id_of),
+            step_seq: correlated(step_seq, number_of),
+            wake_up_generation: correlated(wake_up_generation, number_of),
+            task_run_id: correlated(task_run_id, task_run_id_of),
+            attempt: correlated(attempt, number_of),
+            worker_id: correlated(worker_id, worker_id_of),
+            trace_id: correlated(trace_id, |form| Some(form.text())),
+            span_id: correlated(span_id, |form| Some(form.text())),
+        }
+    }
+}
+
+/// A field value of a log call, in the form in which the reader took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldForm {
+    /// A text: a `&str`, or the `Display` or `Debug` text of a value.
+    Text(String),
+    /// A signed integer.
+    Signed(i64),
+    /// An unsigned integer.
+    Unsigned(u64),
+}
+
+impl FieldForm {
+    /// The text of the value: a line shows it for a value that it cannot
+    /// read. Pure.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Signed(value) => value.to_string(),
+            Self::Unsigned(value) => value.to_string(),
+        }
+    }
+}
+
+/// A correlation field that holds an id. A line shows the id in the text
+/// form of the API: the text that `to_text()` of the id gives in each
+/// client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdField {
+    /// `workflow_run_id`: a workflow run id, shown as `wr_...`.
+    WorkflowRun,
+    /// `task_run_id`: a task run id, shown as `tr_...`.
+    TaskRun,
+    /// `worker_id`: a worker id, shown as `wk_...`.
+    Worker,
+}
+
+impl IdField {
+    /// The id fields.
+    pub const ALL: [Self; 3] = [Self::WorkflowRun, Self::TaskRun, Self::Worker];
+
+    /// The name of the field in a log call and in a line. Pure.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WorkflowRun => "workflow_run_id",
+            Self::TaskRun => "task_run_id",
+            Self::Worker => "worker_id",
+        }
+    }
+
+    /// The id field named `name`; `None` when `name` names another field.
+    /// Pure.
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.name() == name)
+    }
+
+    /// The text form of the API of the id that `value` gives; `None` when
+    /// `value` gives no id of this field. A run id reads from its UUID text
+    /// or its API text; a worker id from its number, its decimal text or its
+    /// API text. Pure.
+    pub fn api_text(self, value: &FieldForm) -> Option<String> {
+        match self {
+            Self::WorkflowRun => workflow_run_id_of(value).map(ApiText::api_text),
+            Self::TaskRun => task_run_id_of(value).map(ApiText::api_text),
+            Self::Worker => worker_id_of(value).map(ApiText::api_text),
+        }
+    }
+}
+
+/// An id with a text form of the API.
+trait ApiText: Copy {
+    /// The text form of the API of the id. Pure.
+    fn api_text(self) -> String;
+}
+
+impl ApiText for WorkflowRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte workflow run id always encodes inside its text bound")
+    }
+}
+
+impl ApiText for TaskRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte task run id always encodes inside its text bound")
+    }
+}
+
+impl ApiText for WorkerIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 4-byte worker id always encodes inside its text bound")
+    }
+}
+
+/// The correlation field of `form`: absent with no form, present when
+/// `read` reads the form, else unreadable with its text. Pure.
+fn correlated<T>(
+    form: Option<&FieldForm>,
+    read: impl Fn(&FieldForm) -> Option<T>,
+) -> Correlated<T> {
+    match form {
+        None => Correlated::Absent,
+        Some(form) => match read(form) {
+            Some(value) => Correlated::Present(value),
+            None => Correlated::Unreadable(form.text()),
+        },
+    }
+}
+
+/// The number of a counting field: an integer in the range of `i64`, or
+/// its decimal text. Pure.
+fn number_of(form: &FieldForm) -> Option<i64> {
+    match form {
+        FieldForm::Signed(value) => Some(*value),
+        FieldForm::Unsigned(value) => i64::try_from(*value).ok(),
+        FieldForm::Text(text) => text.parse::<i64>().ok(),
+    }
+}
+
+/// The workflow run id of a `workflow_run_id` field: its UUID text or its
+/// API text. Pure.
+fn workflow_run_id_of(form: &FieldForm) -> Option<WorkflowRunIdText> {
+    match form {
+        FieldForm::Text(text) => match Uuid::parse_str(text) {
+            Ok(id) => Some(WorkflowRunIdText(id)),
+            Err(_) => WorkflowRunIdText::parse(text).ok(),
+        },
+        FieldForm::Signed(_) | FieldForm::Unsigned(_) => None,
+    }
+}
+
+/// The task run id of a `task_run_id` field: its UUID text or its API text.
+/// Pure.
+fn task_run_id_of(form: &FieldForm) -> Option<TaskRunIdText> {
+    match form {
+        FieldForm::Text(text) => match Uuid::parse_str(text) {
+            Ok(id) => Some(TaskRunIdText(id)),
+            Err(_) => TaskRunIdText::parse(text).ok(),
+        },
+        FieldForm::Signed(_) | FieldForm::Unsigned(_) => None,
+    }
+}
+
+/// The worker id of a `worker_id` field: an integer in the range of a
+/// worker id (`i32`), its decimal text or its API text. Pure.
+fn worker_id_of(form: &FieldForm) -> Option<WorkerIdText> {
+    match form {
+        FieldForm::Signed(value) => i32::try_from(*value).ok().map(WorkerIdText),
+        FieldForm::Unsigned(value) => i32::try_from(*value).ok().map(WorkerIdText),
+        FieldForm::Text(text) => match text.parse::<i32>() {
+            Ok(value) => Some(WorkerIdText(value)),
+            Err(_) => WorkerIdText::parse(text).ok(),
+        },
     }
 }
 
@@ -190,10 +469,12 @@ fn json_value<T>(field: &Correlated<T>, present: impl Fn(&T) -> String) -> Strin
 }
 
 /// The JSON line of `record` written by the process `process`, with no
-/// newline. Pure.
+/// newline. An id field holds the text form of the API of its id. Pure.
 pub fn render_json(record: &LogRecord, process: u32) -> String {
     let correlation = &record.correlation;
-    let id_text = |id: &Uuid| json_text(&id.to_string());
+    fn id_text(id: &impl ApiText) -> String {
+        json_text(&id.api_text())
+    }
     let number = |value: &i64| value.to_string();
     let text = |value: &String| json_text(value);
     let values = [
@@ -207,7 +488,7 @@ pub fn render_json(record: &LogRecord, process: u32) -> String {
         json_value(&correlation.wake_up_generation, number),
         json_value(&correlation.task_run_id, id_text),
         json_value(&correlation.attempt, number),
-        json_value(&correlation.worker_id, number),
+        json_value(&correlation.worker_id, id_text),
         json_value(&correlation.trace_id, text),
         json_value(&correlation.span_id, text),
         "null".to_owned(),
@@ -240,10 +521,13 @@ fn text_field<T>(
     }
 }
 
-/// The text line of `record`, with no newline. Pure.
+/// The text line of `record`, with no newline. An id field holds the text
+/// form of the API of its id. Pure.
 pub fn render_text(record: &LogRecord) -> String {
     let correlation = &record.correlation;
-    let id_text = |id: &Uuid| id.to_string();
+    fn id_text(id: &impl ApiText) -> String {
+        id.api_text()
+    }
     let number = |value: &i64| value.to_string();
     let text = |value: &String| value.clone();
     let mut line = format!(
@@ -263,7 +547,7 @@ pub fn render_text(record: &LogRecord) -> String {
         ),
         text_field("task_run_id", &correlation.task_run_id, id_text),
         text_field("attempt", &correlation.attempt, number),
-        text_field("worker_id", &correlation.worker_id, number),
+        text_field("worker_id", &correlation.worker_id, id_text),
         text_field("trace_id", &correlation.trace_id, text),
         text_field("span_id", &correlation.span_id, text),
     ];
@@ -287,13 +571,6 @@ pub fn render(format: LogFormat, record: &LogRecord) -> String {
 struct EventFields {
     message: String,
     correlation_texts: Vec<(&'static str, FieldForm)>,
-}
-
-/// The form in which a field arrived.
-enum FieldForm {
-    Text(String),
-    Signed(i64),
-    Unsigned(u64),
 }
 
 impl Visit for EventFields {
@@ -321,9 +598,7 @@ impl EventFields {
     fn take(&mut self, field: &Field, form: FieldForm) {
         let name = field.name();
         match (name, form) {
-            ("message", FieldForm::Text(text)) => self.message = text,
-            ("message", FieldForm::Signed(value)) => self.message = value.to_string(),
-            ("message", FieldForm::Unsigned(value)) => self.message = value.to_string(),
+            ("message", form) => self.message = form.text(),
             (_, form) => {
                 if let Some(known) = CORRELATION_FIELDS.iter().find(|known| **known == name) {
                     self.correlation_texts.push((known, form));
@@ -332,67 +607,12 @@ impl EventFields {
         }
     }
 
-    fn form_of(&self, name: &str) -> Option<&FieldForm> {
-        self.correlation_texts
-            .iter()
-            .find(|(known, _)| *known == name)
-            .map(|(_, form)| form)
-    }
-
-    fn text_of(form: &FieldForm) -> String {
-        match form {
-            FieldForm::Text(text) => text.clone(),
-            FieldForm::Signed(value) => value.to_string(),
-            FieldForm::Unsigned(value) => value.to_string(),
-        }
-    }
-
-    fn uuid(&self, name: &str) -> Correlated<Uuid> {
-        match self.form_of(name) {
-            None => Correlated::Absent,
-            Some(form @ FieldForm::Text(text)) => match Uuid::parse_str(text) {
-                Ok(id) => Correlated::Present(id),
-                Err(_) => Correlated::Unreadable(Self::text_of(form)),
-            },
-            Some(form @ (FieldForm::Signed(_) | FieldForm::Unsigned(_))) => {
-                Correlated::Unreadable(Self::text_of(form))
-            }
-        }
-    }
-
-    fn number(&self, name: &str) -> Correlated<i64> {
-        match self.form_of(name) {
-            None => Correlated::Absent,
-            Some(FieldForm::Signed(value)) => Correlated::Present(*value),
-            Some(form @ FieldForm::Unsigned(value)) => match i64::try_from(*value) {
-                Ok(value) => Correlated::Present(value),
-                Err(_) => Correlated::Unreadable(Self::text_of(form)),
-            },
-            Some(form @ FieldForm::Text(text)) => match text.parse::<i64>() {
-                Ok(value) => Correlated::Present(value),
-                Err(_) => Correlated::Unreadable(Self::text_of(form)),
-            },
-        }
-    }
-
-    fn text(&self, name: &str) -> Correlated<String> {
-        match self.form_of(name) {
-            None => Correlated::Absent,
-            Some(form) => Correlated::Present(Self::text_of(form)),
-        }
-    }
-
     fn correlation(&self) -> Correlation {
-        Correlation {
-            workflow_run_id: self.uuid("workflow_run_id"),
-            step_seq: self.number("step_seq"),
-            wake_up_generation: self.number("wake_up_generation"),
-            task_run_id: self.uuid("task_run_id"),
-            attempt: self.number("attempt"),
-            worker_id: self.number("worker_id"),
-            trace_id: self.text("trace_id"),
-            span_id: self.text("span_id"),
-        }
+        Correlation::of_fields(
+            self.correlation_texts
+                .iter()
+                .map(|(name, form)| (*name, form)),
+        )
     }
 }
 
@@ -404,7 +624,9 @@ pub fn record_of_event(event: &Event<'_>) -> LogRecord {
     LogRecord {
         at: Utc::now(),
         level: LogLevel::of(metadata.level()),
-        logger: metadata.target().to_owned(),
+        logger: logger_name(metadata.target())
+            .map(str::to_owned)
+            .unwrap_or_else(|| metadata.target().to_owned()),
         message: fields.message.clone(),
         correlation: fields.correlation(),
     }
@@ -453,7 +675,7 @@ pub fn install_global_stderr(format: LogFormat) -> bool {
 
 impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= self.max_level
+        *metadata.level() <= self.max_level && logger_name(metadata.target()).is_some()
     }
 
     fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {

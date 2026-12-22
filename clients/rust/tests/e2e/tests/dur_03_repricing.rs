@@ -135,6 +135,7 @@ async fn scenario(mode: Mode) {
         "four places held, thirty-six runs waiting",
     )
     .await;
+    // guarantee: D15p
     assert_eq!(
         stands, LIMIT_MAX_OPEN as usize,
         "{stands} price bodies started under a limit of {LIMIT_MAX_OPEN}"
@@ -145,6 +146,7 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // guarantee: D17p
     assert_eq!(
         gate_keys, expected_gate_keys,
         "places go in arrival order: {at_gate:?}"
@@ -187,6 +189,7 @@ async fn scenario(mode: Mode) {
         .find(|(name, _)| *name == victim_name)
         .map(|(_, handle)| *handle)
         .expect("the victim handle");
+    // guarantee: D57p
     assert!(
         held_by[victim_name] >= 1,
         "no worker holds a body: {held_by:?}"
@@ -203,6 +206,7 @@ async fn scenario(mode: Mode) {
         .get(victim_handle)
         .kill_tree()
         .expect("the kill of the victim worker");
+    // guarantee: D13p
     assert!(
         !scenario
             .workers
@@ -227,7 +231,10 @@ async fn scenario(mode: Mode) {
         stopped: PROBE_REGIONS - PROBES_NEEDED,
     };
     match end {
-        Ok(actual) => assert_eq!(actual, expected_end),
+        Ok(actual) => {
+            // guarantee: D16p
+            assert_eq!(actual, expected_end)
+        }
         Err(failure) => panic!("reprice end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -238,6 +245,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    // guarantee: D05p
     assert_eq!(
         invariants::read_text(&fresh, &run).await,
         completed_text(&expected_end),
@@ -252,6 +260,7 @@ async fn scenario(mode: Mode) {
         .filter(|step| step.kind() == StepKind::Task)
         .map(StepFacts::number)
         .collect();
+    // guarantee: R2
     assert_eq!(
         task_numbers.len(),
         (SKU_COUNT + PROBE_REGIONS) as usize,
@@ -350,6 +359,7 @@ async fn scenario(mode: Mode) {
             (begin, applied[sku])
         })
         .collect();
+    // guarantee: D20p
     assert_eq!(
         max_overlap(&spans),
         LIMIT_MAX_OPEN as usize,
@@ -390,17 +400,19 @@ async fn scenario(mode: Mode) {
         let _previous = expected_starts.insert(body_key("probe", &region.to_string()), 1);
     }
     invariants::check_body_starts(&url, &expected_starts).await;
-    invariants::check_tokens_grow(&url, "price", &[]).await;
 
     // history_matches_effects: attempts per price run equal the body starts; the completed attempts equal the effects.
     let mut attempts_runs = Vec::new();
+    let mut price_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
     for (sku, price_ref) in price_refs.iter().enumerate() {
         let attempts = invariants::attempts(&app, price_ref).await;
+        let _previous = price_attempts.insert(sku.to_string(), attempts.clone());
         attempts_runs.push(AttemptsOfBody {
             label: body_key("price", &sku.to_string()),
             attempts,
         });
     }
+    invariants::check_tokens_grow_with_keys(&url, "price", &[], &price_attempts).await;
     for (region, probe_ref) in probe_refs.iter().take(PROBES_NEEDED as usize).enumerate() {
         let attempts = invariants::attempts(&app, probe_ref).await;
         attempts_runs.push(AttemptsOfBody {
@@ -421,6 +433,7 @@ async fn scenario(mode: Mode) {
                 &facts,
                 &killed_worker,
                 &format!("price {sku}"),
+                true,
             );
         } else {
             assert_eq!(facts.len(), 1, "price {sku}: {facts:?}");
@@ -432,7 +445,13 @@ async fn scenario(mode: Mode) {
         }
     }
     assert_eq!(lost_count, lost_skus.len(), "{lost_skus:?}");
-    let _lost_wake_ups = invariants::check_lost_wake_ups(&app, &run, &killed_worker).await;
+    let _lost_wake_ups = invariants::check_lost_wake_ups_with(
+        &app,
+        &run,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
 
     // The wait_all_list step ended once, after the last price effect; the wake-ups ran on the three workers only.
     let last_effect = applied.values().max().cloned().expect("the price effects");

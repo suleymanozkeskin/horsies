@@ -1,6 +1,6 @@
 //! The fire of one fire time of a schedule, for both targets: a task target
 //! sends a task run; a workflow target starts a root workflow run of the
-//! workflow's newest registered version (a graph run is built by its first
+//! version that the schedule declares (a graph run is built by its first
 //! wake-up, so the scheduler runs no user code).
 //!
 //! One fire rule for every target: the run's id is the fixed fire id of
@@ -154,6 +154,8 @@ enum FireHolder {
 /// A refusal of a fire time, with the facts that ‹fire_slot› returns.
 enum FireRefusal {
     IdRangeClosed,
+    /// No partition range covers the fire time yet (the range was not provisioned).
+    IdRangeNotOpen,
     RunLimitFull {
         limit_name: String,
     },
@@ -166,13 +168,17 @@ enum FireRefusal {
 }
 
 impl FireRefusal {
-    /// The refused-fire cause of the scheduler's row. Pure.
-    const fn cause(&self) -> ScheduleRefusalCause {
+    /// The refused-fire cause of the scheduler's row, or `None` for a
+    /// fire time whose range is not open: the scheduler defers that fire.
+    /// Pure.
+    const fn cause(&self) -> Option<ScheduleRefusalCause> {
         match self {
-            Self::IdRangeClosed => ScheduleRefusalCause::IdRangeClosed,
-            Self::RunLimitFull { .. } => ScheduleRefusalCause::RunLimitFull,
-            Self::QueueNotServed => ScheduleRefusalCause::QueueNotServedForTaskMode,
-            Self::ValueOverRegisteredLimit { .. } => ScheduleRefusalCause::ValueOverRegisteredLimit,
+            Self::IdRangeClosed | Self::IdRangeNotOpen => None,
+            Self::RunLimitFull { .. } => Some(ScheduleRefusalCause::RunLimitFull),
+            Self::QueueNotServed => Some(ScheduleRefusalCause::QueueNotServedForTaskMode),
+            Self::ValueOverRegisteredLimit { .. } => {
+                Some(ScheduleRefusalCause::ValueOverRegisteredLimit)
+            }
         }
     }
 
@@ -191,6 +197,7 @@ impl FireRefusal {
         let name = name.to_owned();
         match self {
             Self::IdRangeClosed => ScheduleError::IdRangeClosed { name, fire_time },
+            Self::IdRangeNotOpen => ScheduleError::IdRangeNotOpen { name, fire_time },
             Self::RunLimitFull { limit_name } => {
                 match read_run_limit_max_open_in_tx(tx, log, &limit_name, deadline).await {
                     Ok(max_open) => ScheduleError::RunLimitFull {
@@ -287,7 +294,7 @@ async fn load_probe_scope_in_tx(
 }
 
 /// Reads what a fire of `def` makes runs of: the task's fire metadata, or
-/// the workflow's newest version with its run limit.
+/// the workflow's declared version with its run limit.
 ///
 /// Errors: `ScheduleTargetNotRegistered` (no queued task of the id, no
 /// version of the workflow); `InputFieldRunLimitNotSupported` (the target's
@@ -675,7 +682,10 @@ fn task_fire_failure(
     error: SendTaskError,
 ) -> FireFailure {
     match error {
-        SendTaskError::IdRangeNotOpen { .. } => FireFailure::Refused(FireRefusal::IdRangeClosed),
+        SendTaskError::IdRangeNotOpen { range_id, .. } => FireFailure::Refused(match range_id {
+            None => FireRefusal::IdRangeNotOpen,
+            Some(_) => FireRefusal::IdRangeClosed,
+        }),
         SendTaskError::RunLimitFull { limit_name, .. } => {
             FireFailure::Refused(FireRefusal::RunLimitFull { limit_name })
         }
@@ -733,8 +743,11 @@ fn workflow_fire_failure(
     error: StartWorkflowError,
 ) -> FireFailure {
     match error {
-        StartWorkflowError::IdRangeNotOpen { .. } => {
-            FireFailure::Refused(FireRefusal::IdRangeClosed)
+        StartWorkflowError::IdRangeNotOpen { range_id, .. } => {
+            FireFailure::Refused(match range_id {
+                None => FireRefusal::IdRangeNotOpen,
+                Some(_) => FireRefusal::IdRangeClosed,
+            })
         }
         StartWorkflowError::RunLimitFull { limit_name, .. } => {
             FireFailure::Refused(FireRefusal::RunLimitFull { limit_name })
@@ -807,7 +820,7 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
         FireHolder::ThisFire => return Ok(SlotFired::AlreadyFired { run }),
         FireHolder::AnotherRun(_) => {
             return Ok(SlotFired::Refused(
-                ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                ScheduleRefusalCause::FireTimeTakenByAnotherRun,
             ))
         }
     }
@@ -830,13 +843,18 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
         .map_err(BrokerError::from)?;
     run_script(tx, log, &RELEASE_SAVEPOINT_FIRE_SLOT, deadline).await?;
     match failure {
-        FireFailure::Refused(FireRefusal::IdRangeClosed) => Ok(SlotFired::Deferred),
-        FireFailure::Refused(refusal) => Ok(SlotFired::Refused(refusal.cause())),
+        FireFailure::Refused(FireRefusal::IdRangeClosed | FireRefusal::IdRangeNotOpen) => {
+            Ok(SlotFired::Deferred)
+        }
+        FireFailure::Refused(refusal) => match refusal.cause() {
+            Some(cause) => Ok(SlotFired::Refused(cause)),
+            None => Ok(SlotFired::Deferred),
+        },
         FireFailure::RunIdTaken => {
             match probe_holder_in_tx(tx, log, def, &target.scope, slot, deadline).await? {
                 FireHolder::ThisFire => Ok(SlotFired::AlreadyFired { run }),
                 FireHolder::Free | FireHolder::AnotherRun(_) => Ok(SlotFired::Refused(
-                    ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                    ScheduleRefusalCause::FireTimeTakenByAnotherRun,
                 )),
             }
         }
@@ -850,9 +868,10 @@ pub(super) async fn fire_slot_of_scheduler_in_tx(
 /// other family is named in the refusal), then the target's read and the
 /// run's write.
 ///
-/// Errors: `FireTimeHeldByAnotherRun`, `IdRangeClosed`, `RunLimitFull`,
-/// `QueueNotServedForTaskMode`, `ValueOverRegisteredLimit` (nothing written;
-/// the caller rolls back), the target's errors and failed statements.
+/// Errors: `FireTimeTakenByAnotherRun`, `IdRangeClosed`, `IdRangeNotOpen`,
+/// `RunLimitFull`, `QueueNotServedForTaskMode`, `ValueOverRegisteredLimit`
+/// (nothing written; the caller rolls back), the target's errors and failed
+/// statements.
 pub(super) async fn fire_slot_of_command_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -863,7 +882,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
 ) -> Result<CommandFired, ScheduleError> {
     let scope = load_probe_scope_in_tx(tx, log, def, deadline).await?;
     let run = FiredRun::of_target(scope.kind, slot.fire_id);
-    let held = |existing_run: FiredRun| ScheduleError::FireTimeHeldByAnotherRun {
+    let held = |existing_run: FiredRun| ScheduleError::FireTimeTakenByAnotherRun {
         name: def.name.clone(),
         fire_time: slot.fire_time,
         existing_run,
@@ -1073,9 +1092,45 @@ mod pure_tests {
     }
 
     #[test]
+    fn a_fire_with_no_open_range_is_refused_as_not_open_and_a_closed_range_as_closed() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        for range_id in [None, Some(4)] {
+            let task = task_fire_failure(
+                "s",
+                at,
+                SendTaskError::IdRangeNotOpen {
+                    item_index: 0,
+                    retention_class_id: 1,
+                    range_id,
+                },
+            );
+            match (range_id, task) {
+                (None, FireFailure::Refused(FireRefusal::IdRangeNotOpen))
+                | (Some(_), FireFailure::Refused(FireRefusal::IdRangeClosed)) => {}
+                (_, _) => panic!("unexpected task fire failure"),
+            }
+            let workflow = workflow_fire_failure(
+                "s",
+                at,
+                StartWorkflowError::IdRangeNotOpen {
+                    item_index: 0,
+                    retention_class_id: 1,
+                    range_id,
+                },
+            );
+            match (range_id, workflow) {
+                (None, FireFailure::Refused(FireRefusal::IdRangeNotOpen))
+                | (Some(_), FireFailure::Refused(FireRefusal::IdRangeClosed)) => {}
+                (_, _) => panic!("unexpected workflow fire failure"),
+            }
+        }
+    }
+
+    #[test]
     fn each_refusal_names_its_refused_fire_cause() {
         let causes = [
             FireRefusal::IdRangeClosed.cause(),
+            FireRefusal::IdRangeNotOpen.cause(),
             FireRefusal::RunLimitFull {
                 limit_name: "lim".to_owned(),
             }
@@ -1090,10 +1145,11 @@ mod pure_tests {
         assert_eq!(
             causes,
             [
-                ScheduleRefusalCause::IdRangeClosed,
-                ScheduleRefusalCause::RunLimitFull,
-                ScheduleRefusalCause::QueueNotServedForTaskMode,
-                ScheduleRefusalCause::ValueOverRegisteredLimit,
+                None,
+                None,
+                Some(ScheduleRefusalCause::RunLimitFull),
+                Some(ScheduleRefusalCause::QueueNotServedForTaskMode),
+                Some(ScheduleRefusalCause::ValueOverRegisteredLimit),
             ]
         );
     }

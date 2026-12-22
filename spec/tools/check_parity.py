@@ -838,7 +838,8 @@ def check_records(model: model_module.Model, package: PyPackage, report: Report)
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
         }
         for field_name, type_name in record.get("types", {}).items():
-            if re.fullmatch(r"\w+", type_name) and annotations.get(field_name) != type_name:
+            expected = "str" if type_name == "text" else type_name
+            if re.fullmatch(r"\w+", type_name) and annotations.get(field_name) != expected:
                 report.add("record", name, f"field {field_name}: {annotations.get(field_name)}, model {type_name}")
         report.count("record")
     for name, union in model.unions.items():

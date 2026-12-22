@@ -57,7 +57,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 | `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, operation key and limit place. A workflow run adds `allowed_commands`. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
-| `app.history(&run, PageRequest::first(n))` | The events of the run with UTC times, in order. |
+| `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history read. |
 | `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the run ref from an id alone. |
@@ -65,17 +65,15 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 
 A task run is `TaskRunStatus::Open(TaskRunOpen { code })` with code `Waiting`, `WaitsForWorkflowRun`, `Claimed`, `Running`, `Cancelling`; or `TaskRunStatus::Ended(RunEnded { end })`. `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such as `OPEN RUNNING` or `ENDED COMPLETED`.
 
-<!-- rust-check: skip partial -- history reads workflow runs; task state reads attempts -->
+<!-- rust-check: skip partial -- reads the state and the attempts of a task run -->
 ```rust
-use horsies::{AttemptFacts, Client, PageRequest, TaskRunRef};
+use horsies::{AttemptFacts, Client, TaskRunRef};
 
-pub async fn print_history(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> Result<(), String> {
+pub async fn print_state_and_attempts(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> Result<(), String> {
     let state = app.state(run).await.map_err(|reason| reason.to_string())?;
     println!("{} {}", state.task_name, state.state);
     let attempts: Vec<AttemptFacts> = app.attempts(run).await.map_err(|reason| reason.to_string())?;
     println!("{} attempt(s)", attempts.len());
-    let history = app.history(run, PageRequest::first(20)).await.map_err(|reason| reason.to_string())?;
-    println!("{} event(s)", history.items.len());
     Ok(())
 }
 ```
@@ -95,9 +93,9 @@ A pause never ends a wait. `Duration::ZERO` reads the current answer once.
 
 ## Read Reasons
 
-A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`, and a read returns its answer directly. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/horsies/tasks/errors/).
+A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/horsies/tasks/errors/).
 
-A read of a run that is not held gives a reason whose code is `TASK_NOT_FOUND`. A run that has not ended answers `StillOpen` on a wait or stays open in a state read. A stored value that does not read as the requested type gives a reason whose code is `RESULT_DESERIALIZATION_ERROR`; a stored custom error code that the requested error type does not name gives `UNKNOWN_CUSTOM_CODE`.
+A read of a run that is not held gives a reason whose code is `RUN_NOT_FOUND`. A run that has not ended answers `StillOpen` on a wait or stays open in a state read. A stored value that does not read as the requested type gives a `DeployError` whose code is `RUN_VALUE_UNREADABLE`; a stored custom error code that the requested error type does not name gives `RUN_ERROR_CODE_UNKNOWN`.
 
 ## Run Refs Made From an Id
 
@@ -114,7 +112,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
 - **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-Inside a durable body, location-bearing calls send `not_known` retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target.
+Inside a durable body, a call on an id-only ref lets the core resolve the real retention class of the run. Replays of recorded reads check the journal before locating the target.
 
 ```rust
 use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};

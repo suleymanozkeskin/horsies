@@ -73,14 +73,14 @@ Rules of a definition:
 - `#[horsies::task]` goes above `impl Task for ...` or `impl BlockingTask for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
 - A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `Task`, and `fn run(attempt: horsies::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `BlockingTask`.
 - A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure.
-- A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`. Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum. The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes. A code that is the name of an outcome or a reason of horsies is a compile error. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
+- A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`. Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s. A length is whole microseconds.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound). Values are stored as JSON. A type that does not meet the bound does not compile. A value that serde cannot encode is refused at the call with `InvalidCall`.
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
 
-List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A task that is not listed is refused at `create`.
+List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
 
 ## Execution modes, timeout and cancel grace
 
@@ -185,6 +185,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `Retry::none()`: no retry. `.jitter_pct(pct)` adds symmetric jitter.
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again, alone in an isolated child, only when its retry policy lists that code. Otherwise the run ends failed.
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 

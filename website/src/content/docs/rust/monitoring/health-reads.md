@@ -30,13 +30,19 @@ pub async fn print_health(app: &Client) -> Result<HealthReport, String> {
 `app.ops().health().await` gives `Ok(HealthReport)` with one entry per worker and a list of named checks. A check has
 a name, a detail and `HealthCheckStatus::Passing` or `Failing`. The named checks include `Schema`,
 `FutureIdRanges`, `FeedReaderLag` and `TaskBodyMissing`. A worker state is `WorkerStateCode::Live`,
-`DrainRequested` or `DeclaredDead`.
+`DrainRequested`, `Stopped` or `DeclaredDead`.
+
+A worker snapshot lists up to 64 child processes (`ChildProcessFacts`). A child process has a `ChildProcessState`:
+`Serving`, `Closing`, `Draining` or `KilledExitNotSeen`. Its `drain` field is a `DrainClock`. The clock is
+`DrainClockRunning { started_at, deadline }` only while the state is `Draining`; otherwise it is `NoDrainClock`. The
+clock starts when an occupant of the child process is first stuck. The worker kills the child process at `deadline` at
+the latest.
 
 A worker writes its first snapshot only after its first partition coverage pass; until then it reads as not yet
 reported and its entry is `WorkerEntry::WithoutSnapshot { id, state, started_at, last_beat_at }` instead of
-`WorkerEntry::Reported`, and its beats continue while the pass runs. `FUTURE_ID_RANGES` is the readiness check for sends: a send or start during that
-first boot is refused with `ID_RANGE_NOT_OPEN` (a transient error with retry `Later`), and a fire by hand with
-`ID_RANGE_CLOSED`. Both clear when the coverage pass ends; repeat the call after the check passes. Before any worker
+`WorkerEntry::Reported`, and its beats continue while the pass runs. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand
+during that first boot is refused with `ID_RANGE_NOT_OPEN` (a transient error with retry `Later`). The refusal clears
+when the coverage pass ends; repeat the call after the check passes. Before any worker
 has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ahead and a send is refused with
 `RETENTION_CLASS_NOT_REGISTERED`.
 
@@ -45,7 +51,8 @@ has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ah
 - `app.ops().database_time().await` gives the database clock as a `Timestamp`. Use it to pin a run-list snapshot while
   you page: pass the timestamp to `RunFilter::before(timestamp)`.
 - `app.ops().drain_worker(&worker_id, reason).await` asks a worker to finish its running work and claim nothing new.
-  Its attempts that began are released with no failure and no retry. The command gives `CommandOutcome`.
+  Running work finishes. An attempt is released with no failure and no retry only when its body ends with the
+  `WorkerDraining` stop request (`AttemptStop::Stopped`). The command gives `CommandOutcome`.
 - `app.ops().registered_workflow(name, version).await` lists the registered versions of a workflow.
 - `app.queues().state(name)`, `app.queues().pause(name, reason)` and `app.queues().resume(name, reason)` read and
   control the claim state of a queue. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
@@ -61,8 +68,8 @@ has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ah
 
 ## Install at Startup
 
-`Client::create` does no I/O. The first operation of a client on the horsies database installs the schema of the core,
-or validates the schema that is there. The live check runs against the installed schema. See
+`Client::create` does no I/O. The first worker (`serve`) installs the schema of the core, or validates the schema that is
+there. A client with no worker installs nothing. The live check runs against the installed schema. See
 [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
 
 The static check `horsies::check(&definitions)` needs no database. It gives `Result<CheckPassed, InvalidConfig>`.

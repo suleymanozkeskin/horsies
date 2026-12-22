@@ -351,14 +351,14 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
     }
 }
 
-/// The root origin of a task attempt. A root origin that is no longer stored is the origin of the attempt.
-fn root_origin_of(
-    origin: &horsies_core::host::RootOrigin,
-    own: &horsies_core::host::AttemptOrigin,
-) -> Origin {
+/// The root origin of a task attempt. A root origin that is no longer stored is a defect.
+fn root_origin_of(origin: &horsies_core::host::RootOrigin) -> Origin {
     match origin {
         horsies_core::host::RootOrigin::Known(known) => attempt_origin_of(known),
-        horsies_core::host::RootOrigin::NoLongerStored => attempt_origin_of(own),
+        horsies_core::host::RootOrigin::NoLongerStored => crate::link::defect(
+            "attempt.root_origin".to_owned(),
+            "core fact missing: this attempt names no root origin".to_owned(),
+        ),
     }
 }
 
@@ -368,6 +368,9 @@ fn stop_cause_of_cancel(cause: horsies_core::host::CancelCause) -> StopCause {
     match cause {
         Core::Deadline => StopCause::TimeoutPassed,
         Core::Operator => StopCause::TaskRunCancel,
+        Core::WorkflowEnding => StopCause::WorkflowRunEnding,
+        Core::WorkflowStopSteps => StopCause::StoppedByWorkflowCode,
+        Core::RunCancel => StopCause::TaskRunCancelByRun,
         Core::ClaimLost => StopCause::ClaimLost,
         Core::WakeUpTimeLimit => StopCause::WakeUpTimeLimit,
         Core::WorkerDraining => StopCause::WorkerDraining,
@@ -405,7 +408,7 @@ impl Attempt {
     pub fn origin(&self) -> &Origin {
         &self.facts.origin
     }
-    /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         &self.facts.root_origin
     }
@@ -587,51 +590,8 @@ impl Attempt {
             operation_key: attempt.operation_key(),
             worker,
             origin: attempt_origin_of(attempt.origin()),
-            root_origin: root_origin_of(attempt.root_origin(), attempt.origin()),
+            root_origin: root_origin_of(attempt.root_origin()),
             progress_run,
-        }
-    }
-
-    /// The facts of an inline step, which runs in the seat of a wake-up: it has the step's task run and no output.
-    fn facts_of_inline_step(inline: &horsies_core::operations::InlineStepFence) -> AttemptFacts {
-        let core_run = inline.step_task_run;
-        AttemptFacts {
-            run: TaskRunId::of_core(core_run),
-            number: 1,
-            fencing_token: 1,
-            operation_key: core_run.uuid().to_string(),
-            worker: AttemptWorker::Worker(WorkerId::of_core(
-                horsies_core::text_forms::WorkerIdText(inline.wake_up.worker_id),
-            )),
-            origin: Origin::SentByRun {
-                run: RunId::Workflow(WorkflowRunId::of_core(inline.workflow_run)),
-                step: None,
-            },
-            root_origin: Origin::SentByCaller,
-            progress_run: ProgressRun::InlineStep,
-        }
-    }
-
-    /// The facts of an attempt that has only its fence: the run, the attempt number, the worker, the claim generation
-    /// as the fencing token, and the tree root as the operation key. The fence holds no origin and no retention class:
-    /// the origin is `SentByCaller` and the progress writes are a defect (`ProgressRun::ClassNotGiven`).
-    fn facts_of_fence_attempt(queued: &horsies_core::operations::QueuedAttempt) -> AttemptFacts {
-        let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
-        let number = crate::link::narrowed::<_, u32>("Attempt", queued.fence.attempt);
-        AttemptFacts {
-            run: TaskRunId::of_core(core_run),
-            number,
-            fencing_token: crate::link::narrowed::<_, u64>(
-                "Attempt",
-                queued.fence.claim_generation,
-            ),
-            operation_key: queued.tree_root.to_string(),
-            worker: AttemptWorker::Worker(WorkerId::of_core(
-                horsies_core::text_forms::WorkerIdText(queued.fence.worker_id),
-            )),
-            origin: Origin::SentByCaller,
-            root_origin: Origin::SentByCaller,
-            progress_run: ProgressRun::ClassNotGiven,
         }
     }
 
@@ -643,44 +603,41 @@ impl Attempt {
         };
         let facts = match horsies_core::host::run_task_attempt() {
             Ok(attempt) => Attempt::facts_of_task_attempt(&attempt),
-            Err(_) => match handle.fence() {
-                horsies_core::client::HeldFence::Here(
-                    horsies_core::operations::CallOrigin::InlineStep(inline),
-                ) => Attempt::facts_of_inline_step(&inline),
-                horsies_core::client::HeldFence::Here(
-                    horsies_core::operations::CallOrigin::Attempt(queued),
-                ) => Attempt::facts_of_fence_attempt(&queued),
-                other => crate::link::defect(
-                    "Attempt".to_owned(),
-                    format!(
-                        "the attempt has no facts in this scope ({other:?}); a body runs inside a worker child or the test runtime"
-                    ),
+            Err(missing) => crate::link::defect(
+                "Attempt".to_owned(),
+                format!(
+                    "the attempt has no core lineage in this scope ({missing}); a body runs inside a worker child, inline step scope, or the test runtime"
                 ),
-            },
+            ),
         };
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
 
     /// The attempt of a stand-in body of the test runtime: the facts are the ones of the run that the test runtime
-    /// gave in `view`; an inline step keeps the facts of its fence.
+    /// gave in `view`.
     pub(crate) fn of_stand_in(
         handle: horsies_core::client::AttemptHandle,
         view: &horsies_core::testing::AttemptView,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
     ) -> Attempt {
         use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
-        let facts = match handle.fence() {
+        let Ok(number) = u32::try_from(view.attempt) else {
+            crate::link::defect(
+                "Attempt".to_owned(),
+                format!("the test runtime gave the attempt number {}", view.attempt),
+            )
+        };
+        let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
+        let (worker, progress_run) = match handle.fence() {
             horsies_core::client::HeldFence::Here(
                 horsies_core::operations::CallOrigin::InlineStep(inline),
-            ) => Attempt::facts_of_inline_step(&inline),
+            ) => (
+                AttemptWorker::Worker(WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
+                    inline.wake_up.worker_id,
+                ))),
+                ProgressRun::InlineStep,
+            ),
             _ => {
-                let Ok(number) = u32::try_from(view.attempt) else {
-                    crate::link::defect(
-                        "Attempt".to_owned(),
-                        format!("the test runtime gave the attempt number {}", view.attempt),
-                    )
-                };
-                let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
                 let retention_class = match RetentionClassId::new(view.retention_class_id) {
                     Ok(retention_class) => retention_class,
                     Err(refused) => crate::link::defect(
@@ -691,21 +648,24 @@ impl Attempt {
                         ),
                     ),
                 };
-                let origin = attempt_origin_of(&view.origin);
-                AttemptFacts {
-                    run: TaskRunId::of_core(core_run),
-                    number,
-                    fencing_token: u64::from(number),
-                    operation_key: view.operation_key.to_string(),
-                    worker: AttemptWorker::RanOnTestRuntime,
-                    root_origin: root_origin_of(&view.root_origin, &view.origin),
-                    origin,
-                    progress_run: ProgressRun::Claimed(AttemptRun {
+                (
+                    AttemptWorker::RanOnTestRuntime,
+                    ProgressRun::Claimed(AttemptRun {
                         run: core_run,
                         retention_class,
                     }),
-                }
+                )
             }
+        };
+        let facts = AttemptFacts {
+            run: TaskRunId::of_core(core_run),
+            number,
+            fencing_token: u64::from(number),
+            operation_key: view.operation_key.to_string(),
+            worker,
+            root_origin: root_origin_of(&view.root_origin),
+            origin: attempt_origin_of(&view.origin),
+            progress_run,
         };
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
@@ -850,24 +810,22 @@ impl WaitMember<EndRequested> {
 fn decode_signal<P: Value, R>(signal: ReceivedSignal) -> SignalReceived<P, R> {
     match serde_json::from_slice::<P>(&signal.payload) {
         Ok(payload) => SignalReceived::of_core(payload, signal),
-        Err(cause) => crate::link::defect(
-            "signal".to_owned(),
-            format!("the payload of a received signal does not read as its type: {cause}"),
+        Err(cause) => crate::link::unreadable_record(
+            horsies_core::host::UnreadableRecord::WaitAnswer,
+            std::any::type_name::<P>(),
+            format!("the stored payload of a signal does not decode: {cause}"),
         ),
     }
 }
 
-fn decode_pending_list<A>(pending: &[Pending<A>], members: Vec<WaitAllMemberAnswer>) -> Vec<A> {
+fn decode_pending_list<P: WaitAllMember>(
+    pending: &[P],
+    members: Vec<WaitAllMemberAnswer>,
+) -> Vec<P::Answer> {
     pending
         .iter()
         .zip(members)
-        .map(|(item, answer)| match answer {
-            WaitAllMemberAnswer::Step(outcome) => item.decode_outcome(outcome),
-            other => crate::link::defect(
-                "wait_all_list".to_owned(),
-                format!("a pending item got the answer {other:?}"),
-            ),
-        })
+        .map(|(item, answer)| ops::WaitAllPendingOps::decode_pending_item(item, answer))
         .collect()
 }
 
@@ -904,7 +862,7 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     }
 }
 
-/// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// A step that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
 pub struct Pending<A> {
     handle: DurableHandle,
     decode: fn(DurableStepOutcome) -> A,
@@ -940,6 +898,37 @@ impl<A> Clone for Pending<A> {
         Pending {
             handle: self.handle,
             decode: self.decode,
+        }
+    }
+}
+
+/// A child workflow run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// `R` is the typed run ref of the child (`DurableRunRef` or `GraphRunRef`).
+pub struct ChildPending<A, R> {
+    pending: Pending<A>,
+    /// The typed run ref of the child run.
+    pub run: R,
+}
+
+impl<A, R> fmt::Debug for ChildPending<A, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChildPending")
+            .field("pending", &self.pending)
+            .finish()
+    }
+}
+
+impl<A, R> ChildPending<A, R> {
+    pub(crate) fn of_core(pending: Pending<A>, run: R) -> ChildPending<A, R> {
+        ChildPending { pending, run }
+    }
+}
+
+impl<A, R: Clone> Clone for ChildPending<A, R> {
+    fn clone(&self) -> Self {
+        ChildPending {
+            pending: self.pending.clone(),
+            run: self.run.clone(),
         }
     }
 }
@@ -993,6 +982,13 @@ pub(crate) mod ops {
         fn handles(&self) -> Vec<DurableHandle>;
         fn to_pending_wires(&self) -> Vec<WaitMemberWire>;
         fn decode_pending_tuple(&self, answers: Vec<WaitAllMemberAnswer>) -> Self::TupleAnswers;
+    }
+
+    pub trait WaitAllPendingOps {
+        type PendingAnswer;
+        fn core_handle(&self) -> DurableHandle;
+        fn pending_wire(&self) -> WaitMemberWire;
+        fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> Self::PendingAnswer;
     }
 }
 
@@ -1085,6 +1081,70 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
 impl<A> AnyWaitMember for Pending<A> {
     type Answer = A;
 }
+
+impl<A, R> Sealed for ChildPending<A, R> {}
+impl<A, R> ops::AnyWaitMemberOps for ChildPending<A, R> {
+    type MemberAnswer = A;
+
+    fn to_wait_member_wire(
+        &self,
+        call: CallName,
+        specs: &CallSpecs,
+    ) -> Result<WaitMemberWire, InvalidCall> {
+        ops::AnyWaitMemberOps::to_wait_member_wire(&self.pending, call, specs)
+    }
+
+    fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
+        ops::AnyWaitMemberOps::decode_first(&self.pending, answer, codec)
+    }
+
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
+        ops::AnyWaitMemberOps::decode_all_item(&self.pending, answer, codec)
+    }
+}
+impl<A, R> AnyWaitMember for ChildPending<A, R> {
+    type Answer = A;
+}
+
+impl<A> ops::WaitAllPendingOps for Pending<A> {
+    type PendingAnswer = A;
+
+    fn core_handle(&self) -> DurableHandle {
+        Pending::core_handle(self)
+    }
+
+    fn pending_wire(&self) -> WaitMemberWire {
+        durable_calls::pending_handle_wire(self)
+    }
+
+    fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
+        match answer {
+            WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
+            other => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("a pending member got the answer {other:?}, which is no step end"),
+            ),
+        }
+    }
+}
+impl<A> WaitAllMember for Pending<A> {}
+
+impl<A, R> ops::WaitAllPendingOps for ChildPending<A, R> {
+    type PendingAnswer = A;
+
+    fn core_handle(&self) -> DurableHandle {
+        Pending::core_handle(&self.pending)
+    }
+
+    fn pending_wire(&self) -> WaitMemberWire {
+        durable_calls::pending_handle_wire(&self.pending)
+    }
+
+    fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
+        ops::WaitAllPendingOps::decode_pending_item(&self.pending, answer)
+    }
+}
+impl<A, R> WaitAllMember for ChildPending<A, R> {}
 
 /// A signal that a wait took. Reply with `ctx.reply(&received, value)`; a second reply is a defect (a panic).
 #[derive(Debug, Clone)]
@@ -1314,8 +1374,15 @@ pub trait WaitFirstMembers:
     type AllAnswers;
 }
 
-/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`]s; `wait_all` answers their ends in
-/// order.
+/// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
+/// program cannot add a pending kind.
+pub trait WaitAllMember:
+    AnyWaitMember + ops::WaitAllPendingOps<PendingAnswer = Self::Answer>
+{
+}
+
+/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`] steps or [`ChildPending`] children;
+/// `wait_all` answers their ends in order.
 pub trait WaitAllMembers: Sealed + ops::WaitAllMembersOps<TupleAnswers = Self::Answers> {
     type Answers;
 }
@@ -1481,29 +1548,32 @@ macro_rules! first_of {
             type Answer = $name<$($param::Answer),+>;
             type AllAnswers = ($($param::Answer,)+);
         }
-        impl<$($param),+> ops::WaitAllMembersOps for ($(Pending<$param>,)+) {
-            type TupleAnswers = ($($param,)+);
+        impl<$($param: WaitAllMember),+> ops::WaitAllMembersOps for ($($param,)+) {
+            type TupleAnswers = ($($param::Answer,)+);
 
             fn handles(&self) -> Vec<DurableHandle> {
-                vec![$(self.$idx.core_handle(),)+]
+                vec![$(ops::WaitAllPendingOps::core_handle(&self.$idx),)+]
             }
 
             fn to_pending_wires(&self) -> Vec<WaitMemberWire> {
-                vec![$(durable_calls::pending_handle_wire(&self.$idx),)+]
+                vec![$(ops::WaitAllPendingOps::pending_wire(&self.$idx),)+]
             }
 
             fn decode_pending_tuple(&self, answers: Vec<WaitAllMemberAnswer>) -> Self::TupleAnswers {
                 let mut answers = answers.into_iter();
                 ($(
                     match answers.next() {
-                        Some(WaitAllMemberAnswer::Step(outcome)) => self.$idx.decode_outcome(outcome),
-                        other => crate::link::defect("wait_all".to_owned(), format!("a pending member got {other:?}")),
+                        Some(answer) => ops::WaitAllPendingOps::decode_pending_item(&self.$idx, answer),
+                        None => crate::link::defect(
+                            "wait_all".to_owned(),
+                            "the core answered fewer members than the wait has".to_owned(),
+                        ),
                     },
                 )+)
             }
         }
-        impl<$($param),+> WaitAllMembers for ($(Pending<$param>,)+) {
-            type Answers = ($($param,)+);
+        impl<$($param: WaitAllMember),+> WaitAllMembers for ($($param,)+) {
+            type Answers = ($($param::Answer,)+);
         }
     };
 }
@@ -1948,7 +2018,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1960,7 +2030,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -2126,11 +2196,11 @@ impl WorkflowContext {
             },
         }
     }
-    /// Waits for every pending member of one type (1 to 10,000).
-    pub async fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+    /// Waits for every pending step or child member of one type (1 to 10,000).
+    pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
             WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
@@ -2141,14 +2211,14 @@ impl WorkflowContext {
         }
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub async fn wait_all_list_until<A>(
+    pub async fn wait_all_list_until<P: WaitAllMember>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<A>> {
+    ) -> FirstOf1<Vec<P::Answer>> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let bound = crate::sealed::BoundSource::to_bound(&until);
         match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
@@ -2165,15 +2235,15 @@ impl WorkflowContext {
         }
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<A, S: 'static>(
+    pub async fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         early: WaitMember<S>,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<A>, S> {
+    ) -> FirstOf2<Vec<P::Answer>, S> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
@@ -2194,8 +2264,11 @@ impl WorkflowContext {
         durable_calls::stop_steps(&self.inner, pending.handles()).await;
     }
     /// As `stop_steps`, for a list (1 to 1,000).
-    pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        let handles = items.iter().map(Pending::core_handle).collect();
+    pub async fn stop_steps_list<P: WaitAllMember>(&self, items: Vec<P>) {
+        let handles = items
+            .iter()
+            .map(ops::WaitAllPendingOps::core_handle)
+            .collect();
         durable_calls::stop_steps(&self.inner, handles).await;
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
@@ -2805,5 +2878,17 @@ mod first_of_tests {
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "wait_first_list");
+    }
+
+    #[test]
+    fn a_root_origin_that_is_no_longer_stored_is_a_defect() {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            root_origin_of(&horsies_core::host::RootOrigin::NoLongerStored)
+        }));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "attempt.root_origin");
     }
 }

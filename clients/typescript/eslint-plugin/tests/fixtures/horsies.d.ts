@@ -1066,8 +1066,6 @@ export type QuarantineReason =
   | "SEGMENT_FULL"
   /** A stored record for this run could not be decoded against the current schema. */
   | "RECORD_UNREADABLE"
-  /** The worker has no registered builder implementation for this graph version. */
-  | "GRAPH_BUILDER_NOT_ON_WORKER"
   /** The graph builder threw or returned an invalid graph at run time. */
   | "GRAPH_BUILD_REFUSED"
   /** A wake-up returned without recording a valid terminal or suspend decision. */
@@ -1540,7 +1538,6 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `7` `SELF_STOPPED_BY_SCHEMA`: worker stopped itself because the database schema is newer than this build.
  * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
@@ -1550,7 +1547,6 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "SELF_STOPPED_BY_SCHEMA"
   | "USAGE_INVALID";
 
 // =====================================================================================================================
@@ -3307,21 +3303,13 @@ export interface ErrorDefinition<C extends string, D = void> extends AnyErrorDef
 }
 /** A declared error value: its code is its `kind`, and its data fields sit beside it. */
 export type DeclaredError<C extends string, D = Record<never, never>> = { readonly kind: C } & Readonly<D>;
-/** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
- * would merge the two. The decided rule names the outcome kinds; the reason kinds join them, because
- * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
-type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunEndReason["kind"];
-/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`).
- * They are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
- * them either. */
+/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`). They are not outcomes of a call, so they stay out of `OutcomeKind`. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
-type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
-/** Declares an error with no data: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The type refuses a code that is a
- * kind of horsies; `horsies check` refuses a repeated code and a built-in code name. */
-export declare function defineError<const C extends string>(code: DeclarableCode<C>): ErrorDefinition<C, void>;
+/** Declares an error with no data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name. */
+export declare function defineError<const C extends string>(code: C): ErrorDefinition<C, void>;
 /** Declares an error with typed data: its code and its data schema (no field named `kind`). */
 export declare function defineError<const C extends string, D>(
-  code: DeclarableCode<C>,
+  code: C,
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 
@@ -4170,7 +4158,7 @@ export interface Attempt {
   readonly worker: WorkerId;
   /** The origin of this task run. */
   readonly origin: Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   readonly rootOrigin: Origin;
   /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
    * `StopRequested` (see `TaskResult`). */
@@ -4410,7 +4398,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
   /** The origin of this workflow run. */
   origin(): Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   rootOrigin(): Origin;
 }
 
@@ -4541,7 +4529,7 @@ export interface GraphBuilder {
   end<O>(rule: { readonly output: WorkNode<O, unknown, RunEndReason>; readonly completesWhen: Join }): GraphEnd<O>;
   /** The origin of this graph run. */
   origin(): Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   rootOrigin(): Origin;
 }
 
@@ -5590,8 +5578,7 @@ export declare const TestRuntime: {
   ): Promise<Ok<TestRuntime> | Err<InvalidConfig | TestCreateFaults>>;
 };
 
-/** Every outcome kind of horsies. A declared error code cannot be one of them (nor a reason kind, nor a
- * `ReturnValueKind`), because a switch on `kind` would merge the two. */
+/** Every outcome kind of horsies. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"
@@ -7245,7 +7232,7 @@ export type TaskRunEndFailure =
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP";
 export type TaskRunEndCancel =
-  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE"
+  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
 export type TaskRunEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
@@ -7262,7 +7249,7 @@ export type StepEndFailure =
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
   | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
-  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE"
+  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
 export type StepEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
@@ -7306,10 +7293,9 @@ export type NodeEndFailure =
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
   | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
 export type NodeEndCancel =
-  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE"
-  | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT"
-  | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE"
-  | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED";
+  | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
+  | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
+  | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED";
 export type NodeEndDeadline =
   | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
   | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"

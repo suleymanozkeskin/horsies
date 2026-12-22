@@ -1,4 +1,5 @@
-//! The log bridge: core `tracing` events to Python `logging`.
+//! The log bridge: core `tracing` events to Python `logging`, or to JSON
+//! lines on stderr.
 //!
 //! - The subscriber checks each event against the level snapshot, reads its
 //!   fields, and pushes one record into a bounded channel. A core thread
@@ -6,42 +7,50 @@
 //! - The record's message is the event's `message` field alone. Every other
 //!   field goes on the Python `LogRecord` as an attribute, as the keys of
 //!   `extra` do; the forwarder states the rule for a field whose name the
-//!   `LogRecord` already uses.
-//! - One forwarder thread takes the GIL and hands the records to Python
-//!   `logging` with the core's time and thread name. Records arrive after the
-//!   event, from the forwarder thread.
+//!   `LogRecord` already uses. An id field holds the text form of the API of
+//!   its id ([`field_in_api_form`]).
+//! - One forwarder thread hands the records to the output of the process
+//!   ([`RecordOutput`], `Telemetry.logs`): Python `logging`, with the core's
+//!   time and thread name, or one JSON line per record on stderr. Records
+//!   arrive after the event, from the forwarder thread.
 //! - When the channel is full, a DEBUG or INFO record is dropped and counted.
 //!   A WARNING or ERROR record is never dropped: it waits up to
 //!   [`HIGH_RECORD_WAIT`], then goes to stderr with the drop counts. The
 //!   forwarder logs one warning with the counts when space returns.
-//! - Python `logging` is the only configuration surface: the forwarder reads
-//!   `getEffectiveLevel()` of each logger at start, every
+//! - Python `logging` sets the level of every record, with either output:
+//!   the forwarder reads `getEffectiveLevel()` of each logger at start, every
 //!   [`forwarder::LEVEL_REFRESH_INTERVAL`], and on `refresh_log_levels()`.
 //! - Before a worker process aborts, it waits up to a bound until the
 //!   forwarder has handled every record in the channel
 //!   ([`LogBridge::wait_for_drain`]).
 //!
-//! The subscriber is the default dispatcher of the runtime threads and of
-//! every bridged operation; it is never the process-global default, so it
-//! does not take the place of another library's subscriber.
+//! One log bridge serves the process ([`started_log`]). Its subscriber is the
+//! default dispatcher of the runtime threads and of every bridged operation.
+//! In a worker child that writes JSON lines it is also the process-global
+//! default of this extension, so the records of every thread of the child
+//! host reach it; the `tracing` statics of this extension serve only the
+//! horsies core, so it takes no other library's subscriber's place.
 
 mod forwarder;
 mod levels;
 mod names;
+mod output;
 mod subscriber;
 
 use std::fmt;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use horsies_core::telemetry::logs::{FieldForm, IdField};
 use pyo3::prelude::*;
 
 pub use forwarder::start_forwarder;
 pub use levels::RecordLevel;
 pub use names::LoggerName;
+pub use output::{json_line, record_output, set_record_output, RecordOutput};
 
 use levels::LevelSnapshot;
 
@@ -111,12 +120,46 @@ impl fmt::Display for FieldValue {
     }
 }
 
+impl FieldValue {
+    /// The value in the form in which the core reads a log field: an integer
+    /// in the range of `i64` or `u64` as that integer, any other value as its
+    /// text. Pure.
+    pub fn form(&self) -> FieldForm {
+        match self {
+            Self::Signed(value) => match i64::try_from(*value) {
+                Ok(number) => FieldForm::Signed(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Unsigned(value) => match u64::try_from(*value) {
+                Ok(number) => FieldForm::Unsigned(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Bool(_) | Self::Float(_) | Self::Text(_) => FieldForm::Text(self.to_string()),
+        }
+    }
+}
+
 /// One field of a core event other than `message`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordField {
     /// The name that the event's callsite gives the field.
     pub name: &'static str,
     pub value: FieldValue,
+}
+
+/// `field` with the text form of the API (`wr_...`, `tr_...`, `wk_...`) as
+/// the value of an id field ([`IdField`]) whose value names its id; any
+/// other field as it is. The Python `LogRecord` and the JSON line of a record
+/// then name a run as `to_text()` of its id does. Pure.
+pub fn field_in_api_form(field: RecordField) -> RecordField {
+    let api_text = IdField::of_name(field.name).and_then(|id| id.api_text(&field.value.form()));
+    match api_text {
+        Some(text) => RecordField {
+            name: field.name,
+            value: FieldValue::Text(text),
+        },
+        None => field,
+    }
 }
 
 /// One core log record on its way to Python.
@@ -301,18 +344,19 @@ impl LogSink {
         }
     }
 
-    /// Write a record that cannot reach Python to stderr, with the counts.
+    /// Write a record that cannot enter the channel to stderr, with the
+    /// counts, in the form of the output of the process.
     fn spill(&self, record: &CoreLogRecord) {
-        let _write_failure_ignored = writeln!(
-            std::io::stderr(),
-            "{} {:?} {}{} (horsies log channel full or closed; dropped DEBUG/INFO records: {}, \
-             WARNING/ERROR records written to stderr: {})",
-            record.logger.python_name(),
-            record.level,
-            record.message,
-            record.fields_text(),
+        let counts = format!(
+            "horsies log channel full or closed; dropped DEBUG/INFO records: {}, WARNING/ERROR \
+             records written to stderr: {}",
             self.dropped_low.load(Ordering::Relaxed),
             self.spilled_high.load(Ordering::Relaxed),
+        );
+        let _write_failure_ignored = writeln!(
+            std::io::stderr(),
+            "{}",
+            output::spill_text(record_output(), record, counts)
         );
     }
 
@@ -387,6 +431,45 @@ impl LogBridge {
     pub fn wait_for_drain(&self, bound: Duration) -> DrainOutcome {
         self.sink.wait_for_drain(bound)
     }
+}
+
+/// The log bridge of this process, once it started.
+static LOG: OnceLock<LogBridge> = OnceLock::new();
+
+/// Serializes the starts of the log bridge of this process.
+static LOG_START: Mutex<()> = Mutex::new(());
+
+/// The forwarder thread of the log bridge did not start: the cause that the
+/// OS gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogStartFailure {
+    pub cause: String,
+}
+
+/// The log bridge of this process: it starts at the first call, with its
+/// forwarder thread, and every later call gives the same bridge. When the
+/// forwarder cannot start, nothing is kept, and the next call starts again.
+/// Sets no dispatcher.
+pub fn started_log() -> Result<&'static LogBridge, LogStartFailure> {
+    if let Some(log) = LOG.get() {
+        return Ok(log);
+    }
+    // The lock guards no data: a start that panicked leaves nothing to repair.
+    let _start = LOG_START.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(log) = LOG.get() {
+        return Ok(log);
+    }
+    let (bridge, records) = LogBridge::new();
+    start_forwarder(records, &bridge.sink()).map_err(|error| LogStartFailure {
+        cause: error.to_string(),
+    })?;
+    // The start lock is held and the cell is empty, so this stores `bridge`.
+    Ok(LOG.get_or_init(|| bridge))
+}
+
+/// The log bridge of this process when it started. Starts nothing.
+pub fn running_log() -> Option<&'static LogBridge> {
+    LOG.get()
 }
 
 /// Make `dispatch` the default dispatcher of the current thread for the

@@ -72,6 +72,7 @@ async fn check_scheduled_targets<W>(
         )
         .await;
         let waited = app.wait(&run, STEP_BOUND).await;
+        // guarantee: T05p
         assert!(
             matches!(waited, Ok(WaitAnswer::Completed(_))),
             "{name}: fired run {} did not complete",
@@ -162,6 +163,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         "sync",
     )
     .await;
+    // guarantee: T06p
     assert!(
         down_since >= sync_before[0].fire_time,
         "down_since {down_since} before the first fire {}",
@@ -224,6 +226,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         .await
         .expect("limits().list_runs");
     let place_runs: Vec<RunId> = places.items.iter().map(RunSummary::run).collect();
+    // guarantee: T07p
     assert_eq!(
         place_runs,
         vec![RunId::Workflow(held.id().clone())],
@@ -236,12 +239,15 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
     }
     let held_end = app.wait(&held, STEP_BOUND).await;
     match held_end {
-        Ok(WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            Done {
-                label: "holder".to_owned()
-            }
-        ),
+        Ok(WaitAnswer::Completed(value)) => {
+            // guarantee: T08p
+            assert_eq!(
+                value,
+                Done {
+                    label: "holder".to_owned()
+                }
+            )
+        }
         other => panic!("the holder end: {other:?}"),
     }
     let quota_history = history_of(&app, "quota").await;
@@ -258,7 +264,9 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             Fire::Refused(refused) => refused.fire_time == refusal_time,
         })
         .collect();
+    // guarantee: SC9
     assert_eq!(same_time.len(), 1, "{same_time:?}");
+    // guarantee: D20p
     assert!(
         matches!(same_time[0], Fire::Refused(_)),
         "the refused fire time made a run"
@@ -267,6 +275,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
     // Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
     for name in SCHEDULES {
         let stopped = app.schedules().pause(name, "scenario end").await;
+        // guarantee: R27p
         assert!(
             matches!(stopped, CommandOutcome::Applied { .. }),
             "pause {name}: {stopped:?}"
@@ -330,12 +339,14 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         if name == "quota" {
             let _inserted = expected.insert("hand".to_owned());
         }
+        // guarantee: SC8
         assert_eq!(
             applied.get(name).cloned().unwrap_or_default(),
             expected,
             "{name}: applied {applied:?}"
         );
     }
+    // guarantee: E18p
     assert!(
         ledger::repeats(&url)
             .await

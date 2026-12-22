@@ -12,18 +12,23 @@ import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import * as bodyGuards from "./programs/body_guards.ts";
 import {
   BUILD_VARIABLE,
   CHANGED_INPUT_BUILD,
   Decision,
+  EARLY_RETURN_BUILD,
   FIRST_BUILD,
   FIXED_BUILD,
   INTAKE_QUEUE_NAME,
+  OUTPUT_CHANGED_BUILD,
   REORDERED_BUILD,
   program,
   type Claim,
   type Paid,
 } from "./programs/claim_flow.ts";
+import * as endingPoison from "./programs/ending_poison.ts";
 
 const MODES = ["isolated", "shared_async"] as const;
 const END_BOUND = H.Duration.seconds(60);
@@ -92,18 +97,24 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               // first difference, and not R3, whose journal ends in step 1.
               const replay = await appReordered.ops.replayTest({ maxRuns: 100 });
 
+              // guarantee: D32p
               assert.equal(replay.kind, "REPLAY_FOUND_PROBLEMS", JSON.stringify(replay));
 
               if (replay.kind !== "REPLAY_FOUND_PROBLEMS") {
                 throw new Error(`replayTest found no problem: ${JSON.stringify(replay)}`);
               }
 
+              // guarantee: D44p
               assert.equal(replay.groups.length, 1, JSON.stringify(replay.groups));
               const group = helpersH.must(replay.groups[0], "missing replay group");
 
+              // guarantee: C25p
               assert.equal(group.workflowName, "ver02_claim_flow", JSON.stringify(group));
+              // guarantee: C27p
               assert.equal(group.workflowVersion, 1, JSON.stringify(group));
+              // guarantee: R45p
               assert.equal(group.total, 3, JSON.stringify(group));
+              // guarantee: R40p
               assert.ok(
                 helpersH.sameIdSet(
                   group.runs,
@@ -111,7 +122,9 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 ),
                 JSON.stringify(group.runs.map((run) => run.toText())),
               );
+              // guarantee: R41p
               assert.ok(group.firstDifference.includes("step 2"), group.firstDifference);
+              // guarantee: X12p
               assert.ok(group.firstDifference.includes("ver02_assess"), group.firstDifference);
               assert.ok(group.firstDifference.includes("ver02_review"), group.firstDifference);
 
@@ -141,7 +154,9 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                   { what: `${claim} quarantined by build 2` },
                 );
 
+                // guarantee: D31p
                 assert.equal(quarantine.reason, "JOURNAL_MISMATCH", JSON.stringify(quarantine));
+                // guarantee: D31p
                 assert.ok(quarantine.detail.includes("step 2"), JSON.stringify(quarantine));
                 quarantines.set(claim, quarantine);
               }
@@ -319,6 +334,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 const events = await invariants.history(app, run);
                 const held = invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT");
 
+                // guarantee: G21
                 assert.equal(held.length, 1, `${claim}: ${JSON.stringify(held)}`);
                 const onlyHeld = helpersH.must(held[0], `missing quarantine event of ${claim}`);
 
@@ -334,6 +350,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
 
                 const causes = await invariants.stateCauses(app, run);
 
+                // guarantee: G21
                 assert.equal(causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length, 1, `${claim}: ${JSON.stringify(causes)}`);
                 await invariants.checkSignalsOnce(
                   app,
@@ -437,6 +454,83 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
   }
 });
 
+describe("VER-02 a body that returns over recorded steps quarantines with JOURNAL_MISMATCH", () => {
+  for (const mode of MODES) {
+    test(`ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_journal_mismatch [${mode}]`, async () => {
+      await harness.withScenario("ver02_early_return", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const early = program(mode, EARLY_RETURN_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          await harness.openApp(early.definitions, url, async (appEarly) => {
+            const w1 = worker("build1", FIRST_BUILD);
+
+            await helpersH.liveWorkerId(app, w1.pid);
+            const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R6" }));
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              throw new Error(JSON.stringify(started));
+            }
+
+            const run = started.run;
+
+            await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R6 waiting for its decision" });
+            await helpersH.waitBodyKeys(url, "review", new Set(["R6"]));
+            await w1.terminate();
+            const w2 = worker("build5", EARLY_RETURN_BUILD);
+
+            await helpersH.liveWorkerId(app, w2.pid);
+            const sent = await app.signal(run, Decision, { adjuster: "early" }, { matchKey: "R6" });
+
+            assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+
+            const held = await helpersH.waitQuarantined(app, run, {
+              what: "R6 quarantined by the body that returns early",
+            });
+
+            // guarantee: D37p
+            assert.equal(held.reason, "JOURNAL_MISMATCH", JSON.stringify(held));
+            assert.equal(
+              held.detail,
+              "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
+              held.detail,
+            );
+
+            const cancelled = await app.cancel(run, {
+              runningSteps: "STOP_RUNNING_STEPS",
+              reason: "scenario end",
+            });
+
+            assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+            const end = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+            assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+            await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+            await invariants.checkEffectsOnce(url, {
+              intake: new Set(["R6"]),
+              assess: new Set(["R6"]),
+              review: new Set(["R6"]),
+            });
+            await invariants.checkBodyStarts(url, {
+              [invariants.pairKey("intake", "R6")]: 1,
+              [invariants.pairKey("assess", "R6")]: 1,
+              [invariants.pairKey("review", "R6")]: 1,
+            });
+            await invariants.checkNoStuckRun(app);
+            void appEarly;
+          });
+        });
+      });
+    }, 180_000);
+  }
+});
+
 async function checkDeadlineEnd(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
   const waited = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
 
@@ -487,3 +581,342 @@ async function checkAttemptsOfEveryStep(
 
   await helpersH.checkAttemptsMatchLedger(app, url, attempts);
 }
+
+async function cancelQuarantined(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  reason: string,
+): Promise<void> {
+  const cancelled = await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason });
+
+  assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+  const end = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+  assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+}
+
+describe("VER-02 a changed stored outcome type is reported by checkLive and quarantines RECORD_UNREADABLE", () => {
+  for (const mode of MODES) {
+    test(`ver_02_a_changed_stored_outcome_type_is_reported_by_check_live [${mode}]`, async () => {
+      await harness.withScenario("ver02_stored_outcome_check_live", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const changed = program(mode, OUTPUT_CHANGED_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          await harness.openApp(changed.definitions, url, async (appChanged) => {
+            const w1 = worker("build1", FIRST_BUILD);
+
+            await helpersH.liveWorkerId(app, w1.pid);
+            const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R7" }));
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              throw new Error(JSON.stringify(started));
+            }
+
+            const run = started.run;
+
+            await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R7 waiting for its decision" });
+            await helpers.waitBodyKeys(url, "assess", new Set(["R7"]));
+            await w1.terminate();
+            const w2 = worker("build6", OUTPUT_CHANGED_BUILD);
+
+            await helpersH.liveWorkerId(app, w2.pid);
+            const live = await appChanged.ops.checkLive();
+            const problems = live.kind === "LIVE_CHECK_FOUND_PROBLEMS" ? live.problems : [];
+            const changedProblem = problems.find((problem) => problem.code === "STORED_OUTCOME_TYPE_CHANGED");
+
+            assert.ok(changedProblem !== undefined, JSON.stringify(live));
+            assert.equal(changedProblem.subject.text, "workflow ver02_claim_flow version 1 step ver02_assess");
+            const cancelled = await app.cancel(run, {
+              runningSteps: "STOP_RUNNING_STEPS",
+              reason: "scenario end",
+            });
+
+            assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+            const end = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+            assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+            await invariants.checkNoStuckRun(app);
+          });
+        });
+      });
+    }, 180_000);
+
+    test(`ver_02_a_changed_stored_outcome_type_quarantines_record_unreadable [${mode}]`, async () => {
+      await harness.withScenario("ver02_stored_outcome_unreadable", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const changed = program(mode, OUTPUT_CHANGED_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          const w1 = worker("build1", FIRST_BUILD);
+
+          await helpersH.liveWorkerId(app, w1.pid);
+          const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R7" }));
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const run = started.run;
+
+          await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R7 waiting for its decision" });
+          await helpers.waitBodyKeys(url, "assess", new Set(["R7"]));
+          await w1.terminate();
+          const w2 = worker("build6", OUTPUT_CHANGED_BUILD);
+
+          await helpersH.liveWorkerId(app, w2.pid);
+          const sent = await app.signal(run, Decision, { adjuster: "changed" }, { matchKey: "R7" });
+
+          assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+          const held = await helpersH.waitQuarantined(app, run, {
+            what: "R7 quarantined by the changed stored outcome type",
+          });
+
+          assert.equal(held.reason, "RECORD_UNREADABLE", JSON.stringify(held));
+          assert.ok(held.detail.includes("extra"), held.detail);
+          const cancelled = await app.cancel(run, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "scenario end",
+          });
+
+          assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+          const end = await helpers.waitForEnd(app, run, { bound: END_BOUND });
+
+          assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+  }
+});
+
+describe("VER-02 body guards and the cancelled run quarantined while ending", () => {
+  for (const mode of MODES) {
+    test(`ver_02_concurrent_journal_calls_and_a_swallowed_suspend_quarantine_the_run [${mode}]`, async () => {
+      await harness.withScenario("ver02_body_guards", async ({ url, workers }) => {
+        const prog = bodyGuards.program(mode);
+        const locator = `body_guards:${mode}`;
+        const worker = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, worker.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.concurrent, { label: "concurrent" })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const concurrent = started.run;
+
+          const held = await helpersH.waitQuarantined(app, concurrent, {
+            what: "the concurrent journal calls quarantined the run",
+          });
+
+          assert.equal(held.reason, "WORKFLOW_CODE_RAISED", JSON.stringify(held));
+          // guarantee: D38p
+          assert.ok(held.detail.toLowerCase().includes("another context call"), held.detail);
+          await cancelQuarantined(app, concurrent, "scenario end concurrent");
+          await invariants.checkNoStuckRun(app);
+
+          const swallowStarted = await harness.whenRangeOpen(() =>
+            app.start(prog.swallow, { label: "swallow" })
+          );
+
+          assert.equal(swallowStarted.kind, "STARTED", JSON.stringify(swallowStarted));
+
+          if (swallowStarted.kind !== "STARTED") {
+            return;
+          }
+
+          const swallow = swallowStarted.run;
+
+          const swallowHeld = await helpersH.waitQuarantined(app, swallow, {
+            what: "the swallowed suspend quarantined the run",
+          });
+
+          assert.equal(swallowHeld.reason, "DURABLE_SUSPEND_SWALLOWED", JSON.stringify(swallowHeld));
+          await cancelQuarantined(app, swallow, "scenario end swallow");
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+
+    test(`ver_02_a_dynamic_target_missing_from_the_derived_lists_quarantines_before_a_write [${mode}]`, async () => {
+      await harness.withScenario("ver02_body_guards_target", async ({ url, workers }) => {
+        const prog = bodyGuards.program(mode);
+        const locator = `body_guards:${mode}`;
+        const worker = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, worker.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.undeclared, { label: "undeclared" })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const undeclared = started.run;
+
+          const held = await helpersH.waitQuarantined(app, undeclared, {
+            what: "the undeclared step target quarantined the run",
+          });
+
+          // guarantee: D65p
+          assert.equal(held.reason, "STEP_NOT_IN_DEFINITIONS", JSON.stringify(held));
+          assert.ok(held.detail.includes("ver02_guard_step"), held.detail);
+          const steps = await invariants.steps(app, undeclared);
+
+          assert.deepEqual(steps, [], JSON.stringify(steps));
+          assert.deepEqual(await ledger.bodyStarts(url, "guard_step"), [], JSON.stringify(await ledger.bodyStarts(url, "guard_step")));
+          await cancelQuarantined(app, undeclared, "scenario end undeclared");
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+
+    test(`ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook_after_the_final_end [${mode}]`, async () => {
+      await harness.withScenario("ver02_ending_poison", async ({ url, workers }) => {
+        const prog = endingPoison.program(mode);
+        const locator = `ending_poison:${mode}`;
+        const worker = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, worker.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.poison, { label: endingPoison.LABEL })
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const run = started.run;
+
+          await harness.waitUntil(
+            async () => {
+              const starts = await ledger.bodyStarts(url, "ending_poison");
+
+              return starts.some((start) => start.key === endingPoison.LABEL) ? true : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the ending poison inline step at its gate" },
+          );
+
+          const cancelled = await app.cancel(run, {
+            runningSteps: "LET_RUNNING_STEPS_FINISH",
+            reason: "r29p: let the running step finish",
+          });
+
+          assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+          await harness.waitUntil(
+            async () => {
+              const state = await app.state(run);
+
+              assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+              return state.kind === "FOUND" && state.value.state.kind === "OPEN" && state.value.state.code === "ENDING"
+                ? true
+                : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the cancelled run ENDING while its inline step runs" },
+          );
+          // guarantee: R19p
+          // guarantee: D66p
+          assert.deepEqual(await ledger.bodyStarts(url, "ending_hook"), [], "the run end hook started while the run was ending");
+          await ledger.openGate(url, endingPoison.GATE);
+
+          const status = await harness.waitUntil(
+            async () => {
+              const state = await app.state(run);
+
+              assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+              if (state.kind !== "FOUND") {
+                return undefined;
+              }
+
+              const held = state.value.state;
+
+              return held.kind === "QUARANTINED" && held.code === "QUARANTINED_WHILE_ENDING" ? held : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the run quarantined while ending" },
+          );
+
+          // guarantee: R29p
+          assert.equal(status.quarantine.reason, "WAKE_UP_CRASH_LIMIT_REACHED", JSON.stringify(status));
+          assert.deepEqual(
+            await ledger.bodyStarts(url, "ending_hook"),
+            [],
+            "the run end hook started while quarantined while ending",
+          );
+
+          const unblocked = await app.unblock(run, {
+            quarantine: status.quarantine.id,
+            reason: "r29p: unblock the ending",
+          });
+
+          assert.equal(unblocked.kind, "APPLIED", JSON.stringify(unblocked));
+          const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+          const endRead = end as { readonly kind?: string; readonly reason?: { readonly kind?: string; readonly code?: string } };
+
+          assert.equal(endRead.kind, "NOT_COMPLETED", JSON.stringify(end));
+          assert.equal(endRead.reason?.kind, "CANCELLED", JSON.stringify(end));
+          assert.equal(endRead.reason?.code, "CANCELLED_BY_OPERATOR", JSON.stringify(end));
+          await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+
+          const starts = await harness.waitUntil(
+            async () => {
+              const found = await ledger.bodyStarts(url, "ending_hook");
+
+              return found.length > 0 ? found : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the run end hook after the final end" },
+          );
+
+          // guarantee: D66p
+          assert.deepEqual(starts.map((start) => start.key), [endingPoison.LABEL], JSON.stringify(starts));
+          await harness.waitUntil(
+            async () => {
+              const effects = await ledger.effects(url);
+
+              return effects.some((effect) => effect.effect === "ending_hook" && effect.key === endingPoison.LABEL)
+                ? true
+                : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the end hook effect after the final end" },
+          );
+          await invariants.checkEffectsOnce(url, { ending_hook: new Set([endingPoison.LABEL]) });
+          await invariants.checkBodyStarts(url, {
+            [invariants.pairKey("ending_poison", endingPoison.LABEL)]: 1,
+            [invariants.pairKey("ending_hook", endingPoison.LABEL)]: 1,
+          });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+  }
+});

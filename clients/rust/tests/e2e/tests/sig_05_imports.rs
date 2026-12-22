@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, EndRequestOutcome, Origin, RunEndKind, RunId, StateChangeCause,
-    StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
+    Client, DurableRunEndReason, EndRequestOutcome, Origin, RunEndKind, RunId, SignalOutcome,
+    StateChangeCause, StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
@@ -18,7 +18,8 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::imports::{
     self as program, CHILD_STEP_CANCEL, CHILD_STEP_KEEP, CHILD_STEP_WAITED, ChildDurableRef,
-    ChildForm, ChildGraphRef, Done, ImportIn, ImportRef, ROLES, child_label, gate_name,
+    ChildForm, ChildGraphRef, ChildSignalOut, Done, ImportIn, ImportRef, Label, NUDGE, Nudge,
+    ROLES, child_label, gate_name,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -218,6 +219,7 @@ async fn scenario(mode: Mode) {
         .await;
     match again {
         EndRequestOutcome::EarlierEndRequestKept { window_ends_at } => {
+            // guarantee: P8-7
             assert_eq!(window_ends_at, windows["JD"])
         }
         other => panic!("JD second request_end: {other:?}"),
@@ -271,8 +273,10 @@ async fn scenario(mode: Mode) {
                 .iter()
                 .filter(|row| matches!(row.event, WorkflowRunEvent::EndRequested { .. }))
                 .count();
+            // guarantee: D36p
             assert_eq!(requests, 1, "{job}: end requests recorded");
             let causes = invariants::state_causes(&app, root).await;
+            // guarantee: R32p
             assert_eq!(
                 causes
                     .iter()
@@ -292,6 +296,7 @@ async fn scenario(mode: Mode) {
             stage: "child".to_owned(),
             label: child_label(job, "keep"),
         };
+        // guarantee: D18p
         assert_eq!(
             keep.read_text(&app).await,
             completed_text(&expected_done),
@@ -315,6 +320,7 @@ async fn scenario(mode: Mode) {
         };
         match definition {
             StepFacts::Released(released) => {
+                // guarantee: D16p
                 assert_eq!(&released.child, keep.id(), "{job}: released child")
             }
             other => panic!("{job}: keep step facts {other}"),
@@ -352,6 +358,7 @@ async fn scenario(mode: Mode) {
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
     for (job, _, _) in JOBS {
         let keep = &kids[job]["keep"];
+        // guarantee: X07p
         assert_eq!(
             keep.read_text(&fresh).await,
             keep.read_text(&app).await,
@@ -424,3 +431,88 @@ async fn sig_05_history_of_a_run_that_received_an_end_request_is_readable() {
     app.close().await;
     scenario.finish().expect("no child process leaked");
 }
+
+async fn signal_scenario(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "sig05sig")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Imports, mode);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let _id = horsies_e2e::harness::live_worker_id(&app, pid).await;
+    wait_for_workers(&app, 1).await;
+    let root = mix::start_run(&app, || {
+        program::signal_parent_call(
+            mode,
+            Label {
+                label: "SP".to_owned(),
+            },
+        )
+    })
+    .await;
+    let child_id = child_run(
+        &app,
+        &root,
+        StepAddress::Number(1),
+        "the child run of the signal parent",
+    )
+    .await;
+    let child = program::signal_child_ref(workflow_id(child_id, "SP child"));
+    let sent = app
+        .signal(
+            &root,
+            NUDGE.with(Nudge {
+                note: "for-parent".to_owned(),
+            }),
+        )
+        .await;
+    assert!(
+        matches!(sent, SignalOutcome::Signaled(_)),
+        "signal to the parent: {sent:?}"
+    );
+    let _ = wait_for_end(&app, &root, STEP_BOUND).await;
+    let _ = wait_for_end(&app, &child, STEP_BOUND).await;
+    let expected = completed_text(&ChildSignalOut {
+        note: "forwarded:for-parent".to_owned(),
+    });
+    // guarantee: R16p
+    assert_eq!(invariants::read_text(&app, &root).await, expected);
+    // guarantee: R16b
+    assert_eq!(invariants::read_text(&app, &child).await, expected);
+    let parent_events = invariants::history(&app, &root).await;
+    let child_events = invariants::history(&app, &child).await;
+    let parent_accepted = parent_events
+        .iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::SignalAccepted { .. }))
+        .count();
+    let child_accepted = child_events
+        .iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::SignalAccepted { .. }))
+        .count();
+    let child_consumed = child_events
+        .iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
+        .count();
+    // guarantee: R16p
+    assert_eq!(parent_accepted, 1, "parent SignalAccepted events");
+    // guarantee: R16p
+    assert_eq!(child_accepted, 1, "child SignalAccepted events");
+    // guarantee: R16p
+    assert_eq!(child_consumed, 1, "child SignalConsumed events");
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    signal_scenario,
+    [
+        SharedAsync => sig_05_a_parent_signals_its_own_child_shared_async,
+        Isolated => sig_05_a_parent_signals_its_own_child_isolated,
+    ]
+);

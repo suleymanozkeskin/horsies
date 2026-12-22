@@ -1,7 +1,7 @@
 ---
 title: Rerun
 summary: Make a new run from the input of a failed, cancelled or expired run with app.rerun, rerun with a key, rerun in your own transaction, and read why a rerun is refused.
-related: [send-in-your-transaction, ../tasks/errors, ../tasks/retrieving-results, ../../operations/rerun-in-your-transaction]
+related: [send-in-your-transaction, ../tasks/errors, ../tasks/retrieving-results, ../../operations/send-in-your-transaction]
 tags: [typescript, rerun, rerunKeyed, repeat, origin, caller transaction]
 ---
 

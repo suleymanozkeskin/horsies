@@ -1538,7 +1538,6 @@ impl QuarantineReason {
             QuarantineReason::ObservedRunNotInDefinitions => "OBSERVED_RUN_NOT_IN_DEFINITIONS",
             QuarantineReason::SegmentFull => "SEGMENT_FULL",
             QuarantineReason::RecordUnreadable => "RECORD_UNREADABLE",
-            QuarantineReason::GraphBuilderNotOnWorker => "GRAPH_BUILDER_NOT_ON_WORKER",
             QuarantineReason::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
             QuarantineReason::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
             QuarantineReason::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
@@ -6668,6 +6667,8 @@ pub enum ServeDeploy {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
+    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseOutboxSchemaOld,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -6690,8 +6691,9 @@ code_set!(ServeDeploy => DeployCode {
     WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
     ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
+    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, DatabaseAuthorizationSpecificationInvalid,
+    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
+    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
 });
 
@@ -7444,11 +7446,12 @@ pub enum StepEndCancel {
     TaskRunCancelledByOperator,
     CancelledByWorkflowEnding,
     StoppedByWorkflowCode,
+    CancelledByRun,
     RefusedByRunLimit,
 }
 
 code_set!(StepEndCancel => CancelCause {
-    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, RefusedByRunLimit,
+    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, CancelledByRun, RefusedByRunLimit,
 });
 
 /// The `DeadlinePassed` codes of the calls of profile `step_end`.
@@ -7546,11 +7549,12 @@ pub enum TaskRunEndCancel {
     TaskRunCancelledByOperator,
     CancelledByWorkflowEnding,
     StoppedByWorkflowCode,
+    CancelledByRun,
     RefusedByRunLimit,
 }
 
 code_set!(TaskRunEndCancel => CancelCause {
-    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, RefusedByRunLimit,
+    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, CancelledByRun, RefusedByRunLimit,
 });
 
 /// The `DeadlinePassed` codes of the calls of profile `task_run_end`.

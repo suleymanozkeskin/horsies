@@ -1,6 +1,6 @@
-//! The metrics endpoint of a worker, which `--metrics-listen HOST:PORT`
-//! turns on: what the worker holds for it, the `telemetry` column of its
-//! snapshot, and the start and the stop of its thread.
+//! The metrics endpoint of a worker, which the `Telemetry` metrics port of
+//! its Worker turns on: what the worker holds for it, the `telemetry` column
+//! of its snapshot, and the start and the stop of its thread.
 //!
 //! Without the `metrics-endpoint` feature a worker has no endpoint: the
 //! only value is [`WorkerEndpoint::NoMetricsEndpoint`], each point of the
@@ -32,9 +32,9 @@ pub(crate) use serve::ListenEndpoint;
 /// The metrics endpoint of a worker. Clones share one endpoint.
 #[derive(Clone)]
 pub(crate) enum WorkerEndpoint {
-    /// No `--metrics-listen`: no thread, no probe state.
+    /// No metrics endpoint: no thread, no probe state.
     NoMetricsEndpoint,
-    /// The endpoint of `--metrics-listen`: its address, the registry that
+    /// The endpoint of the worker metrics port: its address, the registry that
     /// it serves, the probe state and the state of the endpoint.
     #[cfg(feature = "metrics-endpoint")]
     Listen(Arc<ListenEndpoint>),

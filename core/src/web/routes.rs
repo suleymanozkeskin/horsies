@@ -28,10 +28,12 @@ use crate::broker::schedules::{
     list_schedules, ScheduleError, ScheduleFiringState, ScheduleListCursor,
     ScheduleListPageRequest, ScheduleOwner,
 };
+use crate::broker::workflow_history::read_history_sources;
 use crate::broker::workflow_reads::{
     list_workflow_runs, read_graph_shape, read_workflow_run, read_workflow_steps,
     GraphShapeReadOutcome, WorkflowAbsenceReason, WorkflowListCursor, WorkflowListPageRequest,
-    WorkflowReadError, WorkflowReadOutcome, WorkflowStepsReadOutcome,
+    WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation, WorkflowStepRecord,
+    WorkflowStepsReadOutcome,
 };
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::{
@@ -47,9 +49,9 @@ use super::app::WebState;
 use super::codec::WebPresenceCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::view::{
-    graph_nodes, quarantine_page, task_page, workflow_page, PageView, PublishedValueView,
-    QuarantineEntryView, RunLimitView, ScheduleView, TaskDetailView, TaskRunView,
-    WorkflowDetailView, WorkflowRunView,
+    graph_nodes, quarantine_page, segment_fill_warning, task_page, workflow_page, PageView,
+    PublishedValueView, QuarantineEntryView, RunLimitView, ScheduleView, TaskDetailView,
+    TaskRunView, WakeUpTurnView, WorkflowDetailView, WorkflowRunView, WAKE_UP_TURNS_MAXIMUM,
 };
 use super::worker_facts::list_run_limit_names;
 
@@ -296,6 +298,55 @@ async fn list_workflows(
     Ok(Json(workflow_page(&page, cursor)))
 }
 
+/// The first open child step of `steps` whose child run is quarantined.
+async fn quarantined_child(
+    pool: &crate::db::CorePool,
+    steps: &[WorkflowStepRecord],
+    codec: &WebPresenceCodec,
+) -> Result<Option<Uuid>, ApiError> {
+    for step in steps {
+        if step.state.is_terminal() {
+            continue;
+        }
+        let Some(child_id) = step.child_workflow_run_id else {
+            continue;
+        };
+        let read = read_workflow_run(pool, LOG, child_id, None, Some(codec))
+            .await
+            .map_err(|error| workflow_read_error(&error))?;
+        if let WorkflowReadOutcome::Found(child) = read {
+            if child.run.state.is_quarantined() {
+                return Ok(Some(child_id));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The wake-up turns of a run, at most one page, and whether the page cut.
+async fn wake_up_turns(
+    pool: &crate::db::CorePool,
+    location: WorkflowRunLocation,
+) -> Result<(Vec<WakeUpTurnView>, bool), ApiError> {
+    let rows = read_history_sources(pool, LOG, location, None, WAKE_UP_TURNS_MAXIMUM)
+        .await
+        .map_err(|error| workflow_read_error(&error))?;
+    let rows = match rows {
+        WorkflowReadOutcome::Found(rows) => rows,
+        WorkflowReadOutcome::Absent(reason) => {
+            return Err(workflow_absence(location.workflow_run_id, reason))
+        }
+    };
+    let truncated = rows.wake_ups.len() > WAKE_UP_TURNS_MAXIMUM;
+    let wake_ups = rows
+        .wake_ups
+        .iter()
+        .take(WAKE_UP_TURNS_MAXIMUM)
+        .map(WakeUpTurnView::from)
+        .collect();
+    Ok((wake_ups, truncated))
+}
+
 async fn workflow_detail(
     State(state): State<WebState>,
     Path(raw_id): Path<String>,
@@ -312,11 +363,11 @@ async fn workflow_detail(
         WorkflowReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
     let class = Some(detail.run.retention_class_id);
-    let steps = match read_workflow_steps(pool, LOG, run_id, class, Some(&codec))
+    let step_records = match read_workflow_steps(pool, LOG, run_id, class, Some(&codec))
         .await
         .map_err(|error| workflow_read_error(&error))?
     {
-        WorkflowStepsReadOutcome::Found(steps) => steps.iter().map(Into::into).collect(),
+        WorkflowStepsReadOutcome::Found(steps) => steps,
         WorkflowStepsReadOutcome::GraphNotBuiltYet => Vec::new(),
         WorkflowStepsReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
@@ -328,10 +379,24 @@ async fn workflow_detail(
         GraphShapeReadOutcome::GraphNotBuiltYet | GraphShapeReadOutcome::NotAGraphWorkflow => None,
         GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
+    let (wake_ups, wake_ups_truncated) = wake_up_turns(
+        pool,
+        WorkflowRunLocation {
+            workflow_run_id: run_id,
+            retention_class_id: detail.run.retention_class_id,
+        },
+    )
+    .await?;
+    let child = quarantined_child(pool, &step_records, &codec).await?;
+    let mut run = WorkflowRunView::from(&detail);
+    run.wait_summary = child.map(|id| format!("waiting on a quarantined child run {id}"));
+    run.segment_fill_warning = segment_fill_warning(&detail, &step_records, &state.segment_limits);
     Ok(Json(WorkflowDetailView {
-        run: WorkflowRunView::from(&detail),
-        steps,
+        run,
+        steps: step_records.iter().map(Into::into).collect(),
         graph,
+        wake_ups,
+        wake_ups_truncated,
     }))
 }
 
@@ -459,8 +524,9 @@ pub(crate) fn schedule_error(what: &str, error: &ScheduleError) -> ApiError {
         | ScheduleError::ClusterSettingsNotRegistered
         | ScheduleError::ValueOverRegisteredLimit { .. }
         | ScheduleError::NotAFireTimeOfPattern { .. }
-        | ScheduleError::FireTimeHeldByAnotherRun { .. }
+        | ScheduleError::FireTimeTakenByAnotherRun { .. }
         | ScheduleError::IdRangeClosed { .. }
+        | ScheduleError::IdRangeNotOpen { .. }
         | ScheduleError::RunLimitFull { .. }
         | ScheduleError::QueueNotServedForTaskMode { .. }
         | ScheduleError::InvalidInput { .. }

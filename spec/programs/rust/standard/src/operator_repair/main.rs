@@ -9,7 +9,10 @@ use crate::operator_repair::domain::{RepairAction, RepairRecord};
 const MAX_RUNS: u32 = 100;
 const TARGET_VERSION: u16 = 2;
 
-pub async fn repair_quarantined_runs(app: &Client, workflow_name: &str) -> Result<Vec<RepairRecord>, String> {
+pub async fn repair_quarantined_runs(
+    app: &Client,
+    workflow_name: &str,
+) -> Result<Vec<RepairRecord>, String> {
     let filter = RunFilter::quarantined().name(workflow_name);
     let page_request = PageRequest::first(MAX_RUNS);
     let page = match app.ops().list_runs(filter, page_request).await {
@@ -25,8 +28,12 @@ pub async fn repair_quarantined_runs(app: &Client, workflow_name: &str) -> Resul
                 let state = &row.state;
                 let quarantine = match state {
                     WorkflowRunStatus::Quarantined(quarantined) => Some(&quarantined.quarantine),
-                    WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => Some(&quarantined.quarantine),
-                    WorkflowRunStatus::Open(_) | WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => None,
+                    WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => {
+                        Some(&quarantined.quarantine)
+                    }
+                    WorkflowRunStatus::Open(_)
+                    | WorkflowRunStatus::Paused(_)
+                    | WorkflowRunStatus::Ended(_) => None,
                 };
                 let action = match quarantine {
                     Some(quarantine) => {
@@ -36,7 +43,13 @@ pub async fn repair_quarantined_runs(app: &Client, workflow_name: &str) -> Resul
                         );
                         match quarantine.reason {
                             QuarantineReason::WorkflowCodeRaised => {
-                                unblock_run(app, row.run, &quarantine.id, "workflow code fix deployed").await
+                                unblock_run(
+                                    app,
+                                    row.run,
+                                    &quarantine.id,
+                                    "workflow code fix deployed",
+                                )
+                                .await
                             }
                             QuarantineReason::StepInputChanged => {
                                 move_run_to_version(
@@ -54,7 +67,6 @@ pub async fn repair_quarantined_runs(app: &Client, workflow_name: &str) -> Resul
                             | QuarantineReason::ObservedRunNotInDefinitions
                             | QuarantineReason::SegmentFull
                             | QuarantineReason::RecordUnreadable
-                            | QuarantineReason::GraphBuilderNotOnWorker
                             | QuarantineReason::GraphBuildRefused
                             | QuarantineReason::WakeUpEndNotRecorded
                             | QuarantineReason::EndHookTargetNotInDefinitions
@@ -62,23 +74,37 @@ pub async fn repair_quarantined_runs(app: &Client, workflow_name: &str) -> Resul
                             | QuarantineReason::DurableSuspendSwallowed
                             | QuarantineReason::StepStartDeploymentProblem) => {
                                 println!("leaving run {run_id_text} alone (reason: {reason:?})");
-                                RepairAction::LeftAlone { reason: format!("{reason:?}") }
+                                RepairAction::LeftAlone {
+                                    reason: format!("{reason:?}"),
+                                }
                             }
                         }
                     }
                     None => {
-                        println!("run {run_id_text}: state={state:?}, not quarantined; leaving alone");
-                        RepairAction::LeftAlone { reason: "not quarantined".to_string() }
+                        println!(
+                            "run {run_id_text}: state={state:?}, not quarantined; leaving alone"
+                        );
+                        RepairAction::LeftAlone {
+                            reason: "not quarantined".to_string(),
+                        }
                     }
                 };
-                records.push(RepairRecord { run_id: run_id_text, action });
+                records.push(RepairRecord {
+                    run_id: run_id_text,
+                    action,
+                });
             }
             RunSummary::Task(row) => {
                 let run_id_text = row.run.to_string();
-                println!("run {run_id_text}: state={:?}, not a workflow run; leaving alone", row.state);
+                println!(
+                    "run {run_id_text}: state={:?}, not a workflow run; leaving alone",
+                    row.state
+                );
                 records.push(RepairRecord {
                     run_id: run_id_text,
-                    action: RepairAction::LeftAlone { reason: "task run".to_string() },
+                    action: RepairAction::LeftAlone {
+                        reason: "task run".to_string(),
+                    },
                 });
             }
         }

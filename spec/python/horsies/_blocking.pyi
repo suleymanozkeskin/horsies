@@ -16,7 +16,8 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember, WaitMember,
+    ChildAtParentEnd, ChildPending, NewSegment, Pending, SignalArrival, SignalReceived, TimeReached, WaitAllMember,
+    WaitMember,
 )
 from ._definitions import (
     DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
@@ -297,8 +298,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
 @final
 class Schedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
-    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. The name acts as the key of a
-    write, so its lost reply says `SAME_CALL_AGAIN`."""
+    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
+    reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
+    safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
@@ -583,7 +585,8 @@ class Horsies(NoWaitApp):
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
         """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
-        `give_up_after`: 5 s by default. `refuse_sends_and_starts=True` refuses every call that makes a run
+        `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
+        call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
     def __enter__(self) -> Self: ...
     def __exit__(
@@ -873,7 +876,7 @@ class Attempt:
         """What made this task run."""
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
     def stop_request(self) -> StopRequested | NoStopRequest:
         """A stop request that reached this attempt; a `LEAVE_TO_BODY` task checks it."""
     def publish[V](self, published: PublishedValue[V], value: V) -> None:
@@ -918,12 +921,12 @@ class WorkflowContext:
     def start_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[ChildOutcome[T, E]]: ...
+    ) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
     @overload
     def start_child[In, T](
         self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None, end_hooks: Sequence[EndHook] = (),
-    ) -> Pending[GraphChildOutcome[T]]: ...
+    ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -1109,7 +1112,7 @@ class WorkflowContext:
     def origin(self) -> Origin:
         """What made this workflow run."""
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
     @overload
     def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> RecordedTaskCancelOutcome: ...
     @overload

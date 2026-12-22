@@ -24,8 +24,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::definitions::HorsiesError;
 use crate::code_sets::*;
+use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
     DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
@@ -275,7 +275,10 @@ pub enum SignaledOrStarted<W, R> {
 }
 
 /// `signal_or_start` may have committed. `run`: the run that a start would make. `reason` follows the dedup key of
-/// the signal (`SameCallAgain` with a dedup key, `OnlyAsRepeat` without).
+/// the signal (`SameCallAgain` with a dedup key, `OnlyAsRepeat` without). With a dedup key the same call again is
+/// safe: a signal that was written answers `SignalDelivery::Duplicate`. With no dedup key no call can repair it:
+/// `app.repeat` does not take it, and the same call again signals the open run of the key once more, so the run can
+/// get the signal twice. Give a dedup key to make the call repairable.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
@@ -345,8 +348,10 @@ pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
 /// answers with the flat outcome of its call: a repeat of a `MaybeSent` answers `SendOutcome::{Sent, NotSent,
 /// MaybeSent}`.
 ///
-/// `repeat` is the repair of a write with no key (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a
-/// dedup key, a schedule name, a command) is repaired by the same call again.
+/// `repeat` is the repair of a send, a batch send, a start, a batch start, a signal and a rerun with no key
+/// (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a dedup key, a feed reader name) is repaired by the
+/// same call again. `MaybeApplied`, `MaybeCreated`, `MaybeFired` and `MaybeSignaledOrStarted` are not `Repeatable`:
+/// each type states its repair.
 pub trait Repeatable: Sealed {
     type Outcome;
 }
@@ -387,7 +392,14 @@ macro_rules! lost_text {
     )*};
 }
 
-lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R>, MaybeSignaled<R>, MaybeRerun<R>);
+lost_text!(
+    MaybeSent<R>,
+    MaybeBatchSent<R>,
+    MaybeStarted<R>,
+    MaybeBatchStarted<R>,
+    MaybeSignaled<R>,
+    MaybeRerun<R>
+);
 
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
@@ -724,15 +736,21 @@ pub struct MaxOpenChanged {
     pub holders_above: u32,
 }
 
-/// A command may have been applied. Only `app.repeat` repairs a lost command: `reason.retry()` is `OnlyAsRepeat`.
+/// A command may have been applied (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. A command
+/// sets a state, so the same command again is safe: after an applied first command it finds the state set and answers
+/// so (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
+/// `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
+/// remove; `EarlierEndRequestKept` for `request_end`; the same `VersionMoveRecorded` or `MaxOpenChanged`; `Applied`
+/// again for a schedule change, which writes the same values); after a first command that wrote nothing it applies
+/// now.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeApplied {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
-/// `N` is the reason set of that command. The command is safe to make again after `MaybeApplied`.
+/// `N` is the reason set of that command. After `MaybeApplied` the same command again is safe (see `MaybeApplied`).
 #[derive(Debug, Clone)]
 #[must_use = "a command answers Applied, AlreadyInTargetState, NotApplied or MaybeApplied"]
 pub enum CommandOutcome<N> {
@@ -823,7 +841,10 @@ impl<T, E, N> From<Result<T, StepError<E, N>>> for NodeOutcome<T, E, N> {
 impl<N: serde::Serialize> serde::Serialize for NotCompleted<N> {}
 impl<'de, N: serde::Deserialize<'de>> serde::Deserialize<'de> for NotCompleted<N> {}
 impl<E: serde::Serialize, N: serde::Serialize> serde::Serialize for StepError<E, N> {}
-impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deserialize<'de> for StepError<E, N> {}
+impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deserialize<'de>
+    for StepError<E, N>
+{
+}
 
 failure_display!(StepError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
 
@@ -877,9 +898,17 @@ pub enum PublishedWaitAnswer<V, S> {
 #[derive(Debug, Clone)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
-    OutputRead { attempt: u32, chunks: Vec<OutputChunk>, end_marker: Option<u32> },
-    OutputDone { end: RunEndKind },
-    NoOutputYet { state: TaskRunStateCode },
+    OutputRead {
+        attempt: u32,
+        chunks: Vec<OutputChunk>,
+        end_marker: Option<u32>,
+    },
+    OutputDone {
+        end: RunEndKind,
+    },
+    NoOutputYet {
+        state: TaskRunStateCode,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -998,15 +1027,17 @@ pub struct ScheduleCreated {
     pub first_fire_at: Timestamp,
 }
 
-/// A create may have committed. Only `app.repeat` repairs a lost create: `reason.retry()` is `OnlyAsRepeat`.
+/// A create may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call
+/// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
+/// the same), and `Created` when it did not.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeCreated {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
-/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (the name acts
-/// as the key of the call), nothing was created, or the create may have committed.
+/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
+/// one schedule), nothing was created, or the create may have committed.
 #[derive(Debug, Clone)]
 #[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
 pub enum ScheduleCreateOutcome {
@@ -1016,11 +1047,14 @@ pub enum ScheduleCreateOutcome {
     MaybeCreated(MaybeCreated),
 }
 
-/// A fire may have committed. Only `app.repeat` repairs a lost fire: `reason.retry()` is `OnlyAsRepeat`.
+/// A fire may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call again
+/// is safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
+/// the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule, a
+/// fired time answers `NotFired` (`FireTimeTakenByAnotherRun`) with that run.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeFired {
-    pub reason: LostReply<RepairByRepeat>,
+    pub reason: LostReply<RepairByCallingAgain>,
 }
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was
@@ -1028,8 +1062,15 @@ pub struct MaybeFired {
 #[derive(Debug, Clone)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
 pub enum FireOutcome {
-    Fired { fire_time: Timestamp, run: AnyRunRef, skipped_before: u32 },
-    AlreadyFired { fire_time: Timestamp, run: AnyRunRef },
+    Fired {
+        fire_time: Timestamp,
+        run: AnyRunRef,
+        skipped_before: u32,
+    },
+    AlreadyFired {
+        fire_time: Timestamp,
+        run: AnyRunRef,
+    },
     NotFired(ScheduleFireReason),
     MaybeFired(MaybeFired),
 }
@@ -1088,8 +1129,13 @@ pub struct MaybeRead {
 #[derive(Debug, Clone)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
 pub enum FeedReadOutcome {
-    FeedWindow { events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>, last_position: crate::runs::FeedPosition },
-    FeedEmpty { position: crate::runs::FeedPosition },
+    FeedWindow {
+        events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
+        last_position: crate::runs::FeedPosition,
+    },
+    FeedEmpty {
+        position: crate::runs::FeedPosition,
+    },
     NotRead(FeedReadReason),
     MaybeRead(MaybeRead),
 }

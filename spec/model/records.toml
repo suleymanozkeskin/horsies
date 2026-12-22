@@ -231,10 +231,31 @@ fields = ["text"]
 meaning = "What a problem or a finding of create, check or the live check is about (a task, a workflow version, a schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`, `schedule nightly`. 1..1,024 bytes; a longer text is cut and ends with the truncation mark (core/src/check/types.rs CheckText)."
 decision = "ConfigProblem carries its CheckSubject, the same subject as a check finding. A program reads the rendered text of every subject. The core's typed CheckSubject (core/src/check/client_problem.rs: Task, WorkflowVersion, CheckInput, Schedule, AppModule, Program, one rendering) is what a client sends for a client problem; the core's static and live rules write text subjects only, so a typed public subject waits for the core to type those too."
 
+[record.SourceLocation]
+fields = ["file", "line", "column"]
+types = { file = "text", line = "positive integer", column = "positive integer" }
+meaning = "A place in a source file of the user's program. `file` is the path as the language reports it, made relative to the working directory when it is absolute and inside it, with `/` separators and never a URL. `line` and `column` count from 1."
+
+[record.NoSourceLocation]
+fields = ["cause"]
+types = { cause = "NoSourceCause" }
+meaning = "A problem with no place in the user's source; `cause` says why. The subject names what the problem is about."
+
+[union.ProblemLocation]
+variants = [
+  { name = "SourceLocation", kind = "AT_SOURCE" },
+  { name = "NoSourceLocation", kind = "NO_SOURCE" },
+]
+meaning = "Where a problem is in the user's source (`SourceLocation`), or why it has no source location (`NoSourceLocation`)."
+
+[enum.NoSourceCause]
+members = ["SERVER_SETTING", "RUNTIME_STATE", "REMOVED_FROM_THIS_BUILD", "BUILD_SETTING", "NOT_CAPTURED"]
+meaning = "SERVER_SETTING: a setting of the database server. RUNTIME_STATE: a fact of live workers or runs. REMOVED_FROM_THIS_BUILD: a definition that this build no longer declares. BUILD_SETTING: a setting of the build (the Cargo panic strategy). NOT_CAPTURED: the client could not read the site (a definition made by generated code, a body with no source, a runtime with no call sites)."
+
 [record.ConfigProblem]
-fields = ["code", "severity", "subject", "detail"]
-types = { subject = "CheckSubject" }
-meaning = "One problem or finding of create, check or ops.check_live."
+fields = ["code", "severity", "subject", "detail", "location"]
+types = { subject = "CheckSubject", location = "ProblemLocation" }
+meaning = "One problem or finding of create, check or ops.check_live. `remedy` is the suggested fix of the problem, derived from `code` (the remedy text of that code in the check catalog); it is not a stored field."
 
 [enum.DefaultedOption]
 members = ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]

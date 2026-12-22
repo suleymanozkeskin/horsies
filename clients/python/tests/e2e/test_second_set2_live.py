@@ -27,8 +27,10 @@ def _lines(path: pathlib.Path) -> list[list[str]]:
 
 async def _attempt_times(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[datetime, datetime]:
     found = await app.attempts(run)
+    # guarantee: X9
     assert isinstance(found, horsies.Found) and found.value, found
     attempt = found.value[-1]
+    # guarantee: X12
     assert isinstance(attempt, horsies.AttemptEnded) and attempt.began_at is not None, attempt
     return attempt.began_at, attempt.end.ended_at
 
@@ -50,8 +52,11 @@ async def test_the_seats_of_a_thread_child_run_at_once_each_on_its_own_thread_an
             states = [await app.state(run) for run in runs]
             outs = [await _end(app, run, seconds=30) for run in runs]
     names = {row[2] for row in _lines(path) if row[1] == 'start'}
+    # guarantee: C16
     assert len(names) == 3, f'the three bodies did not run on three threads: {names}'
+    # guarantee: C17
     assert all(isinstance(s, horsies.Found) and isinstance(s.value.state, horsies.TaskRunOpen) for s in states), states
+    # guarantee: X8
     assert sorted(out.value for out in outs if isinstance(out, horsies.Completed)) == sorted(names), outs
     print(sorted(names))
 

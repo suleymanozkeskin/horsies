@@ -40,6 +40,7 @@ async def check_all_completed(app: horsies.AsyncHorsies, runs: dict[str, Any]) -
     read: list[tuple[Any, object]] = []
     for key, run in runs.items():
         end = await wait_for_end(app, run, bound=DEATH_BOUND)
+        # guarantee: L14
         assert end == horsies.Completed(Done(key=key)), f'{key}: {end}'
         read.append((run, end))
     return read
@@ -60,6 +61,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         # 1. Isolated-only worker: every family completes, the shared families on isolated seats.
         worker = scenario.workers.start(f'{LOCATOR}isolated_only', name='isolated-only')
         await live_worker_id(app, worker.pid)
+        # guarantee: X2
         assert await children_modes(app, worker.pid) == {horsies.ExecutionKind.ISOLATED}
         runs = await send_family(app, family, 'a', hold=False)
         outcomes += await check_all_completed(app, runs)
@@ -69,6 +71,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         # 2. Shared-only worker: the shared families complete; the isolated family waits on a route that no live worker serves.
         worker = scenario.workers.start(f'{LOCATOR}shared_only', name='shared-only')
         await live_worker_id(app, worker.pid)
+        # guarantee: B10
         assert await children_modes(app, worker.pid) == {
             horsies.ExecutionKind.SHARED_ASYNC, horsies.ExecutionKind.SHARED_THREAD
         }
@@ -80,6 +83,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 expected_effects[body_name(mode)] |= set(runs)
                 live = await app.ops.check_live()
                 found = {p.code for p in live.problems} if isinstance(live, horsies.LiveCheckFoundProblems) else set()
+                # guarantee: C4
                 assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE not in found, live
             case Mode.ISOLATED:
                 # A shared job sent after the isolated ones completes: the worker has claimed again since, and it left them.

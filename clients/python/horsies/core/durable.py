@@ -293,6 +293,36 @@ def _decoded_or_defect(decoded: Ok[object] | Err[DecodeFailure], subject: str, w
     return decoded.value
 
 
+class _UnreadableRecord(BaseException):
+    """A recorded value that does not decode into its declared type. The wake-up ends as
+    `RECORD_UNREADABLE` with the record, the declared type and the decode cause."""
+
+    def __init__(self, record: str, declared_type: str, cause: str) -> None:
+        self.record = record
+        self.declared_type = declared_type
+        self.cause = cause
+        super().__init__(f'{record} ({declared_type}): {cause}')
+
+
+def _type_text(tp: object) -> str:
+    """The name of a declared Python type for the subject of an unreadable record."""
+    for attr in ('__qualname__', '__name__'):
+        value = getattr(tp, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return str(tp)
+
+
+def _decoded_or_unreadable(
+    decoded: Ok[object] | Err[DecodeFailure], record: str, declared_type: object, what: str
+) -> object:
+    """The decoded value. A recorded value that does not decode into its declared type ends the
+    wake-up as an unreadable record; it is never the code raise of the body."""
+    if isinstance(decoded, Err):
+        raise _UnreadableRecord(record, _type_text(declared_type), f'{what}: {decoded.error.message}')
+    return decoded.value
+
+
 def _declared_signal_name(signal_cls: type[object] | None, subject: str) -> str:
     """The name that `@horsies.signal` set on `signal_cls`. A class without it is a defect of the program: the call
     cannot name the signal. Effects: none."""
@@ -485,7 +515,12 @@ def decode_step_outcome_fields(
         ),
     ):
         return Completed(
-            _decoded_or_defect(decode_bytes(ans.output, ok_type, error_map=error_map), 'ctx.step_outcome', 'the stored output of a step')
+            _decoded_or_unreadable(
+                decode_bytes(ans.output, ok_type, error_map=error_map),
+                'STEP_OUTCOME',
+                ok_type,
+                'the stored output of a step does not decode into its declared type',
+            )
         )
     if isinstance(
         ans,
@@ -551,10 +586,13 @@ def _decode_failed_step_outcome(
         return deadline_passed_end(
             DeadlineCause(deadline_cause), require_ended_at(ended_at, 'ctx.step_outcome', error_code)
         )
-    return _decoded_or_defect(
+    declared = error_map.get(error_code)
+    declared_type: object = error_code if declared is None else declared
+    return _decoded_or_unreadable(
         decode_error_outcome(error_code, error_message, error_data, error_map, ended_at=ended_at),
-        'ctx.step_outcome',
-        'the stored error data of a step',
+        'STEP_OUTCOME',
+        declared_type,
+        f'the stored error data of a step ({error_code}) does not decode into its declared type',
     )
 
 
@@ -567,8 +605,11 @@ def _decode_wait_step_outcome(
 ) -> object:
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded)):
         return Completed(
-            _decoded_or_defect(
-                decode_bytes(outcome.output, ok_type, error_map=error_map), 'ctx.wait_step_outcome', 'the stored output of a step'
+            _decoded_or_unreadable(
+                decode_bytes(outcome.output, ok_type, error_map=error_map),
+                'STEP_OUTCOME',
+                ok_type,
+                'the stored output of a step does not decode into its declared type',
             )
         )
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeFailed, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed)):
@@ -706,10 +747,14 @@ def _decode_change_answer(
         )
         if isinstance(plain, ValueErased):
             return NotRead(plain)
-        reply = decode_bytes(plain, cm._value_type)
-        if isinstance(reply, Err):
-            return value_unreadable(CallName.WAIT_REPLY, reply.error)
-        return Replied(reply.value)
+        return Replied(
+            _decoded_or_unreadable(
+                decode_bytes(plain, cm._value_type),
+                'WAIT_ANSWER',
+                cm._value_type,
+                'the stored reply does not decode into its declared type',
+            )
+        )
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, CallName.WAIT)
@@ -1850,8 +1895,11 @@ class DurableContextEngine:
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
                 arr = _signal_arrival_member(members[idx])
                 answer = SignalReceived(
-                    payload=_decoded_or_defect(
-                        decode_bytes(sig.payload, arr._signal_cls), 'ctx.wait', 'the stored payload of a signal'
+                    payload=_decoded_or_unreadable(
+                        decode_bytes(sig.payload, arr._signal_cls),
+                        'WAIT_ANSWER',
+                        arr._signal_cls,
+                        'the stored payload of a signal does not decode into its declared type',
                     ),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
@@ -1886,8 +1934,11 @@ class DurableContextEngine:
             case wc.CtxWaitAllAnsEarlySignal(member=idx, signal=sig):
                 arr = early[idx]
                 return SignalReceived(
-                    payload=_decoded_or_defect(
-                        decode_bytes(sig.payload, arr._signal_cls), 'ctx.wait', 'the stored payload of a signal'
+                    payload=_decoded_or_unreadable(
+                        decode_bytes(sig.payload, arr._signal_cls),
+                        'WAIT_ANSWER',
+                        arr._signal_cls,
+                        'the stored payload of a signal does not decode into its declared type',
                     ),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
@@ -1920,12 +1971,20 @@ class DurableContextEngine:
 
     @overload
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: Literal[CallName.UNBLOCK_WORKFLOW_RUN]
+        self,
+        ans: wc.CtxCommandWorkflowRunAns,
+        call: Literal[CallName.UNBLOCK_WORKFLOW_RUN],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedUnblockOutcome: ...
 
     @overload
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: Literal[CallName.MOVE_WORKFLOW_TO_VERSION]
+        self,
+        ans: wc.CtxCommandWorkflowRunAns,
+        call: Literal[CallName.MOVE_WORKFLOW_TO_VERSION],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedMoveToVersionOutcome: ...
 
     @overload
@@ -1938,13 +1997,17 @@ class DurableContextEngine:
             CallName.FAIL_WORKFLOW_RUN,
             CallName.CANCEL_RUN,
         ],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedWorkflowCommandOutcome: ...
 
     @overload
-    def decode_command_wf_answer(self, ans: wc.CtxCommandWorkflowRunAns, call: CallName) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome: ...
+    def decode_command_wf_answer(
+        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName, *, target_run: WorkflowRunId | None = None
+    ) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome: ...
 
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName
+        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName, *, target_run: WorkflowRunId | None = None
     ) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome:
         """`Applied`, `AlreadyInTargetState`, `VersionMoveRecorded` or `NotApplied` of a workflow command."""
         subj = _subject(call)
@@ -1965,7 +2028,7 @@ class DurableContextEngine:
                 # SAFETY: the core refusal profile of the workflow command names only its recorded command reasons.
                 return cast(
                     'RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome',
-                    NotApplied(_decode_ctx_cmd_wf_refusal(ref, subj)),
+                    NotApplied(_decode_ctx_cmd_wf_refusal(ref, subj, target_run)),
                 )
             case _:
                 assert_never(ans)
@@ -2193,7 +2256,11 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             assert_never(ref)
 
 
-def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, subj: ReasonSubject) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
+def _decode_ctx_cmd_wf_refusal(
+    ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal,
+    subj: ReasonSubject,
+    target_run: WorkflowRunId | None = None,
+) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
     """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
@@ -2203,7 +2270,11 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined():
             return NotQuarantined(subject=subj, detail='not quarantined')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(current=cur):
-            return QuarantineNotCurrent(current=QuarantineId._from_parts(cur, None), subject=subj, detail='quarantine not current')
+            return QuarantineNotCurrent(
+                current=QuarantineId._from_parts(cur, None if target_run is None else target_run._uuid),
+                subject=subj,
+                detail='quarantine not current',
+            )
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun():
             return CommandOnOwnRun(subject=subj, detail='command on own run')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention():
@@ -2305,6 +2376,8 @@ def wrap_async_durable_body(
             )
             res = await wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)
+        except _UnreadableRecord as exc:
+            return {'kind': 'RECORD_UNREADABLE', 'record': exc.record, 'declared_type': exc.declared_type, 'cause': exc.cause}
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt) as exc:
@@ -2330,6 +2403,8 @@ def wrap_blocking_durable_body(
             )
             res = wf._body(ctx, decoded_in)
             return encode_durable_end(res, ledger)
+        except _UnreadableRecord as exc:
+            return {'kind': 'RECORD_UNREADABLE', 'record': exc.record, 'declared_type': exc.declared_type, 'cause': exc.cause}
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt) as exc:

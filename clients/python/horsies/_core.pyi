@@ -171,14 +171,14 @@ def render_static_check_report(
     ok: bool,
     definitions: int,
     builders_run: int,
-    problems: list[dict[str, str]],
+    problems: list[dict[str, object]],
     defaults: list[dict[str, object]],
 ) -> dict[str, object]: ...
 def render_live_check_report(
     kind: str,
     installation: str | None,
-    static_findings: list[dict[str, str]],
-    live_problems: list[dict[str, str]],
+    static_findings: list[dict[str, object]],
+    live_problems: list[dict[str, object]],
     error_code: str | None = None,
     error_detail: str | None = None,
 ) -> dict[str, object]: ...
@@ -215,6 +215,7 @@ class CoreClient:
         host_loop_running: bool,
     ) -> tuple[bool, bytes, bytes]: ...
     def register_notice_handler(self, name: str, handler: Callable[[object], None]) -> None: ...
+    def log_format(self) -> Literal['TEXT', 'JSON']: ...
     def serve_async(self, stop_signal: CoreStopSignal) -> asyncio.Future[dict[str, object]]: ...
     def serve_blocking(
         self, stop_signal: CoreStopSignal, host_loop_running: bool
@@ -302,6 +303,7 @@ def serve_child_blocking(
     code: dict[str, object],
     notice_handlers: list[tuple[str, Callable[[object], None]]],
     host_loop: CoreHostLoop,
+    log_format: Literal['TEXT', 'JSON'],
     hostname: str | None = None,
 ) -> int: ...
 
@@ -433,7 +435,7 @@ class WebResponse:
 
 @final
 class WebHandler:
-    def __init__(self, client: CoreClient, *, allow_commands: bool) -> None: ...
+    def __init__(self, client: CoreClient, *, allow_commands: bool, segment_limits: list[tuple[str, int, int]] | None = None) -> None: ...
     @property
     def max_request_body_bytes(self) -> int: ...
     def route_access(self, method: str, path: str) -> RouteAccess: ...

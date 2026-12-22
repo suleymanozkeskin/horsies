@@ -25,9 +25,11 @@ use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
+/// The series of the counter `metric` that counted something, with their
+/// counts.
 fn counters(watched: &WatchedTelemetry, metric: MetricId) -> Vec<(Vec<String>, u64)> {
     watched
-        .series(metric)
+        .counted_series(metric)
         .into_iter()
         .map(|(labels, value)| match value {
             SampleValue::Counter(count) => (labels, count),

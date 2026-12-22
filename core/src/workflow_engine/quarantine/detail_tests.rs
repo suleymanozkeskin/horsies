@@ -32,10 +32,6 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         QuarantineReason::RecordUnreadable => {
             QuarantineDetail::record_unreadable(UnreadableRecord::StepOutcome, "bad codec header")
         }
-        QuarantineReason::GraphBuilderNotOnWorker => QuarantineDetail::GraphBuilderNotOnWorker {
-            workflow: DetailText::cut("wf.orders"),
-            version: 2,
-        },
         QuarantineReason::WakeUpEndNotRecorded => QuarantineDetail::WakeUpEndNotRecorded {
             wake_up_generation: 77,
         },
@@ -100,7 +96,6 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::StepNotInDefinitions
         | QuarantineReason::SegmentFull
         | QuarantineReason::RecordUnreadable
-        | QuarantineReason::GraphBuilderNotOnWorker
         | QuarantineReason::WakeUpEndNotRecorded
         | QuarantineReason::NewSegmentVersionNotRegistered) => {
             panic!("{earlier:?} is one of the reasons 1 to 10")
@@ -201,15 +196,6 @@ fn reason_7_stores_its_record_kind_and_cause_and_its_event_holds_the_record_code
         &sample_detail(QuarantineReason::RecordUnreadable),
         &[3],
         "the outcome of a recorded step did not read: bad codec header",
-    );
-}
-
-#[test]
-fn reason_8_stores_its_workflow_and_version_and_its_event_holds_the_version() {
-    assert_three_forms(
-        &sample_detail(QuarantineReason::GraphBuilderNotOnWorker),
-        &[0, 2],
-        "the graph builder of the workflow \"wf.orders\" version 2 is not on the worker",
     );
 }
 

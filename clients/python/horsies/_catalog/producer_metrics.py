@@ -38,7 +38,7 @@ TASK_SENT_NAME: Final = 'horsies.task.sent'
 TASK_SENT_UNIT: Final = '1'
 """The unit of the counter of task sends."""
 
-TASK_SENT_DESCRIPTION: Final = 'Sends of tasks from this producer, by result.'
+TASK_SENT_DESCRIPTION: Final = 'Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.'
 """The description of the counter of task sends."""
 
 TASK_SEND_DURATION_NAME: Final = 'horsies.task.send.duration'
@@ -59,7 +59,7 @@ WORKFLOW_STARTED_NAME: Final = 'horsies.workflow.started'
 WORKFLOW_STARTED_UNIT: Final = '1'
 """The unit of the counter of workflow starts."""
 
-WORKFLOW_STARTED_DESCRIPTION: Final = 'Starts of workflow runs from this producer, by workflow and result.'
+WORKFLOW_STARTED_DESCRIPTION: Final = 'Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.'
 """The description of the counter of workflow starts."""
 
 WORKFLOW_START_DURATION_NAME: Final = 'horsies.workflow.start.duration'

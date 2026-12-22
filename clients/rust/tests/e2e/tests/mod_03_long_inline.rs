@@ -58,6 +58,7 @@ async fn scenario(mode: Mode) {
             .text()
             .to_owned(),
     };
+    // guarantee: D68p
     assert_eq!(end, expected);
 
     // outcome_everywhere
@@ -92,6 +93,7 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .filter(|code| !is_clean_wake_up_end(*code))
         .collect();
+    // guarantee: D06p
     assert_eq!(
         hurt,
         vec![expected_wake_up_end(mode)],

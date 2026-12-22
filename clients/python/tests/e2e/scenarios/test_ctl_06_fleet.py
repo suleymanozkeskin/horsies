@@ -61,10 +61,14 @@ async def check_cancelled_by_reads(app: horsies.AsyncHorsies, listener: horsies.
     """outcome_everywhere for a run that the supervisor commanded, by the reads that do not need its history: `app.wait`
     and `app.state`."""
     waited = await app.wait(listener, max_wait=timedelta(0))
+    # guarantee: P8-6
     assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+    # guarantee: B62
     assert waited.reason.code is cause, waited
     state = await app.state(listener)
+    # guarantee: D04p
     assert isinstance(state, horsies.Found), state
+    # guarantee: R41p
     assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
 
 

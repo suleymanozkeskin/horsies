@@ -12,16 +12,23 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::Duration;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
+use crate::check::DEFAULT_DEFINITION_RETENTION_DAYS;
 use crate::core::defaults::{
     CLUSTER_WINDOW_MAX_DAYS, DEFAULT_INCIDENT_RECORD_DAYS, DEFAULT_REQUEST_RECORD_DAYS,
     DEFAULT_WORKER_SNAPSHOT_DAYS,
 };
-use crate::core::history::ddl::classes::{
-    DEFAULT_RETENTION_CLASS_KEY, DEFAULT_RETENTION_DAYS, FOREVER_CLASS_KEY,
-};
+use crate::core::history::ddl::classes::FOREVER_CLASS_KEY;
 use crate::core::history::periods::{
     PeriodRefused, RetentionDays, MAX_RETENTION_DAYS, MIN_RETENTION_DAYS, PERIOD_CLASS_PREFIX,
 };
+
+fn default_retention_days() -> RetentionDays {
+    validated_days(Duration::days(DEFAULT_DEFINITION_RETENTION_DAYS))
+}
+
+fn default_retention_class_key() -> String {
+    default_retention_days().class_key()
+}
 
 /// Minimum allowed cluster operational retention window in days.
 pub const CLUSTER_WINDOW_MIN_DAYS: u16 = 1;
@@ -42,10 +49,10 @@ impl RetentionChoice {
 }
 
 /// The retention class of one enqueue (a call that names no class stores the
-/// default class `standard_30d`; an explicit `None` stores forever).
+/// default class from `DEFAULT_DEFINITION_RETENTION_DAYS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnqueueRetention {
-    /// The call names no class: the default class, `standard_30d`.
+    /// The call names no class: the default class (`DEFAULT_DEFINITION_RETENTION_DAYS`).
     Default,
     /// The record is kept forever.
     Forever,
@@ -57,7 +64,7 @@ impl EnqueueRetention {
     /// The class key that the task row stores.
     pub fn class_key(self) -> String {
         match self {
-            Self::Default => DEFAULT_RETENTION_CLASS_KEY.to_owned(),
+            Self::Default => default_retention_class_key(),
             Self::Forever => FOREVER_CLASS_KEY.to_owned(),
             Self::Period(days) => days.class_key(),
         }
@@ -66,8 +73,7 @@ impl EnqueueRetention {
     /// The retention of a class key, by the rule that derives each key
     /// ([`EnqueueRetention::class_key`]): `forever`, or `standard_<days>d` of
     /// a period of whole days within the period bounds, written as
-    /// [`RetentionDays::class_key`] writes it (no sign, no leading zero).
-    /// `standard_30d` is the period of the default class. Pure.
+    /// [`RetentionDays::class_key`] writes it (no sign, no leading zero). Pure.
     ///
     /// Errors: [`RetentionClassKeyRefused`] for any other text.
     pub fn from_class_key(key: &str) -> Result<Self, RetentionClassKeyRefused> {
@@ -106,7 +112,7 @@ pub struct RetentionConfig {
     pub incident_record_days: u16,
     /// Days to keep caller and operator request records (1..=1,825, default 1).
     pub request_record_days: u16,
-    /// Finite periods a send may choose besides the 30-day default and the
+    /// Finite periods a send may choose besides the default period and the
     /// mapped periods. Whole days, 1 to 18,250.
     pub retention_periods: Vec<Duration>,
     /// Per-queue retention: a period in whole days, 1 to 18,250, or `None` to
@@ -337,7 +343,7 @@ impl RetentionConfig {
     /// class for an unmapped queue.
     pub fn resolve_queue_retention_class(&self, queue: &str) -> Option<String> {
         match self.queue_retention.get(queue) {
-            None => Some(DEFAULT_RETENTION_CLASS_KEY.to_owned()),
+            None => Some(default_retention_class_key()),
             Some(None) => None,
             Some(Some(period)) => Some(validated_days(*period).class_key()),
         }
@@ -381,7 +387,7 @@ impl RetentionConfig {
     /// mapped period, and `retention_periods`.
     pub fn sendable_periods(&self) -> BTreeSet<RetentionDays> {
         let mut periods = self.mapped_and_listed_periods();
-        periods.insert(DEFAULT_RETENTION_DAYS);
+        periods.insert(default_retention_days());
         periods
     }
 
@@ -389,9 +395,10 @@ impl RetentionConfig {
     /// default, which the library registers: the distinct mapped and listed
     /// periods, in day order. Queues with the same period share one class.
     pub fn registrable_periods(&self) -> Vec<RetentionDays> {
+        let default = default_retention_days();
         self.mapped_and_listed_periods()
             .into_iter()
-            .filter(|days| *days != DEFAULT_RETENTION_DAYS)
+            .filter(|days| *days != default)
             .collect()
     }
 
@@ -446,7 +453,7 @@ mod tests {
             assert_eq!(retention.class_key(), key);
         }
         assert_eq!(
-            EnqueueRetention::from_class_key("standard_30d").map(EnqueueRetention::class_key),
+            EnqueueRetention::from_class_key("standard_7d").map(EnqueueRetention::class_key),
             Ok(EnqueueRetention::Default.class_key())
         );
     }
@@ -579,8 +586,9 @@ mod tests {
 
     #[test]
     fn precedence_sendable_and_registrable_periods_are_exact() {
+        let default_key = default_retention_class_key();
         let config = RetentionConfig {
-            retention_periods: vec![Duration::days(7)],
+            retention_periods: vec![Duration::days(14)],
             queue_retention: HashMap::from([
                 ("bulk".to_owned(), Some(Duration::days(2))),
                 ("shared".to_owned(), Some(Duration::days(2))),
@@ -591,7 +599,7 @@ mod tests {
         assert!(config.validate().is_empty());
         assert_eq!(
             config.resolve_choice("default", None).unwrap().as_deref(),
-            Some(DEFAULT_RETENTION_CLASS_KEY)
+            Some(default_key.as_str())
         );
         assert_eq!(
             config.resolve_choice("bulk", None).unwrap().as_deref(),
@@ -600,10 +608,10 @@ mod tests {
         assert_eq!(config.resolve_choice("audit", None).unwrap(), None);
         assert_eq!(
             config
-                .resolve_choice("bulk", Some(&RetentionChoice::Period(days(30))))
+                .resolve_choice("bulk", Some(&RetentionChoice::Period(days(7))))
                 .unwrap()
                 .as_deref(),
-            Some(DEFAULT_RETENTION_CLASS_KEY)
+            Some(default_key.as_str())
         );
         assert_eq!(
             config
@@ -611,7 +619,7 @@ mod tests {
                 .unwrap(),
             None
         );
-        for (period, key) in [(7, "standard_7d"), (2, "standard_2d")] {
+        for (period, key) in [(14, "standard_14d"), (2, "standard_2d")] {
             assert_eq!(
                 config
                     .resolve_choice("default", Some(&RetentionChoice::Period(days(period))))
@@ -624,7 +632,7 @@ mod tests {
             config.resolve_choice("default", Some(&RetentionChoice::Period(days(9)))),
             Err(RetentionConfigError::UnregisteredPeriod {
                 days: 9,
-                allowed: vec![2, 7, 30],
+                allowed: vec![2, 7, 14],
             })
         );
         assert_eq!(
@@ -639,9 +647,9 @@ mod tests {
                 .into_iter()
                 .map(RetentionDays::get)
                 .collect::<Vec<_>>(),
-            vec![2, 7, 30]
+            vec![2, 7, 14]
         );
-        assert_eq!(config.registrable_periods(), vec![days(2), days(7)]);
+        assert_eq!(config.registrable_periods(), vec![days(2), days(14)]);
     }
 
     #[test]

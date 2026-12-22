@@ -38,8 +38,8 @@ use horsies_core::host::{
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
     TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode,
-    WorkflowCodeKey, WorkflowVersionNumber,
+    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
@@ -456,6 +456,16 @@ fn value_owner(d: &Bound<'_, PyDict>) -> PyResult<Option<StoredValueOwner>> {
         "WORKFLOW_INPUT" => name
             .zip(registrable_version(&req_number(d, "version")?))
             .map(|(name, version)| StoredValueOwner::WorkflowInput { name, version }),
+        "DURABLE_STEP_OUTCOME" => name
+            .zip(registrable_version(&req_number(d, "version")?))
+            .zip(RegisteredName::new(req_str(d, "step")?).ok())
+            .map(
+                |((function, version), step)| StoredValueOwner::DurableStepOutcome {
+                    function,
+                    version,
+                    step,
+                },
+            ),
         other => {
             return Err(PyValueError::new_err(format!(
                 "unknown value_type kind {other:?}"
@@ -1426,6 +1436,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
                 ),
             }
         }
+        "STOP_REQUESTED" => RawTaskResult::StopRequested,
         "UNHANDLED" => {
             let msg = unhandled_message(d, "task runner result UNHANDLED");
             task_unhandled(&msg)
@@ -1615,6 +1626,30 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
             )),
             message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
+        "RECORD_UNREADABLE" => {
+            let record_text = required_text(d, "record", "durable body result RECORD_UNREADABLE");
+            let Some(record) = UnreadableRecord::from_name(&record_text) else {
+                return HostBodyEnd::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new(&format!(
+                        "durable body result RECORD_UNREADABLE names an unknown record {record_text:?}"
+                    )),
+                };
+            };
+            HostBodyEnd::RecordUnreadable {
+                record,
+                declared_type: BoundedText::new(&required_text(
+                    d,
+                    "declared_type",
+                    "durable body result RECORD_UNREADABLE",
+                )),
+                cause: BoundedText::new(&required_text(
+                    d,
+                    "cause",
+                    "durable body result RECORD_UNREADABLE",
+                )),
+            }
+        }
         other => decode_durable_returned(other, d),
     }
 }
@@ -1713,6 +1748,23 @@ mod tests {
                 "unexpected formatted exception: {formatted}"
             );
             assert!(formatted.contains("boom"), "{formatted}");
+        });
+    }
+
+    #[test]
+    fn a_task_stop_requested_result_decodes_to_raw_stop_requested() {
+        Python::initialize();
+        Python::attach(|py| {
+            let dict = PyDict::new(py);
+            dict.set_item("kind", "STOP_REQUESTED").expect("set kind");
+            let obj: Py<PyAny> = dict.into_any().unbind();
+            assert!(
+                matches!(
+                    decode_raw_task_result(py, &obj),
+                    RawTaskResult::StopRequested
+                ),
+                "expected RawTaskResult::StopRequested"
+            );
         });
     }
 }

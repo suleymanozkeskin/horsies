@@ -25,7 +25,7 @@ A send makes a **task run**. A run has one state at a time. A run goes through o
 |----------|---------|
 | `COMPLETED` | An attempt returned `Ok(value)`. |
 | `FAILED` | The last attempt ended with an error that no retry covers: a declared error that the task returned, or a built-in code (a timeout, an unhandled exception, the loss of the child process). |
-| `CANCELLED` | An operator cancelled the run. |
+| `CANCELLED` | An operator cancelled the run, or the cancel came from a workflow: `CANCELLED_BY_WORKFLOW_ENDING`, `STOPPED_BY_WORKFLOW_CODE`. A delayed run that arrived at a full run limit with `WhenFull.REFUSE` also ends `CANCELLED`, with `REFUSED_BY_RUN_LIMIT`. |
 | `DEADLINE_PASSED` | The deadline passed before an attempt began. |
 
 `ENDED` is final. A run never leaves it. A rerun makes a new run whose origin names the source run.
@@ -35,20 +35,24 @@ A send makes a **task run**. A run has one state at a time. A run goes through o
 | Call | Gives |
 |------|-------|
 | `app.state(run)` | `Found(TaskRunState)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the deadline, the keys, the priority and the place under a run limit. |
-| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a system failure, a cancel or a passed deadline, or `StillOpen(state)`. |
+| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a system failure, a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
 
 ## Attempts
 
 An attempt is one execution of the body. `attempt.number` counts from 1. A run has at most `max_attempts` attempts, up to 32,767.
 
-An attempt ends in one of four ways:
+`app.attempts` gives one record for each attempt. A record that ended has one of four end types:
 
-| Attempt outcome | Cause |
-|-----------------|-------|
-| `COMPLETED` | The body returned `Ok(value)`. |
-| `FAILED` | The body returned `Err(error)` or raised, or a library check failed. |
-| `WORKER_FAILURE` | The process that ran the body was lost with no result. |
-| `CANCELLED` | An operator cancelled the run while the attempt ran. A cancel never retries. |
+| End type | Cause |
+|----------|-------|
+| `AttemptCompleted` | The body returned `Ok(value)`. |
+| `AttemptFailed` | The body returned a declared error. |
+| `AttemptEndedByHorsies` | horsies ended the attempt with a built-in code (for example `TASK_TIMEOUT`, or the loss of the process that ran the body), or with the deadline cause of the run. |
+| `AttemptCancelled` | An operator cancelled the run while the attempt ran. A cancel never retries. |
+
+An attempt that its worker released at a drain (`AttemptReleasedAtDrain`) has not ended. Its number appears again when a worker claims it again.
+
+The metrics label the outcome of an attempt with the values `COMPLETED`, `FAILED`, `WORKER_FAILURE` and `CANCELLED`.
 
 After a failed attempt, the retry policy of the task decides. The default is `Retry.none()`: the first failed attempt ends the run.
 
@@ -198,7 +202,7 @@ state: ENDED FAILED
 
 - `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
 - A `Deadline` is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
-- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds.
+- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds. A blocking SHARED task takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). An ISOLATED task is killed after the grace unless it sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`.
 
 ## Workflow Runs
 

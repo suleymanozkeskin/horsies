@@ -1236,3 +1236,61 @@ def test_codec_refuses_a_missing_returned_cause_data_as_a_decode_failure() -> No
         ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
     )
     assert isinstance(result, Err), result
+
+
+def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form() -> None:
+    from horsies import ChildStepReleased, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
+
+    ended = datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    child_id = WorkflowRunId(uuid.UUID(int=0x5EED))
+    subject = ReasonSubject(call=horsies.CallName.WAIT, target=None)
+    err_map = extract_error_classes(_PaymentDeclined)
+    tp = NodeOutcome[int, _PaymentDeclined] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+
+    encoded_ok = encode_value(Completed(7))
+    assert isinstance(encoded_ok, Ok), encoded_ok
+    assert json.loads(encoded_ok.value.decode('utf-8')) == {'kind': 'ok', 'value': 7}
+    decoded_ok = decode_bytes(encoded_ok.value, tp, error_map=err_map)
+    assert decoded_ok == Ok(Completed(7)), decoded_ok
+
+    encoded_not_ended = encode_value(NodeNotEnded(node='slow'))
+    assert isinstance(encoded_not_ended, Ok), encoded_not_ended
+    assert json.loads(encoded_not_ended.value.decode('utf-8')) == {'kind': 'not_ended', 'node_id': 'slow'}
+    decoded_not_ended = decode_bytes(encoded_not_ended.value, tp, error_map=err_map)
+    assert decoded_not_ended == Ok(NodeNotEnded(node='slow')), decoded_not_ended
+
+    samples: tuple[tuple[str, object], ...] = (
+        ('skipped', NotCompleted(NodeSkipped(node='n1', subject=subject, detail='skipped'))),
+        ('cancelled', NotCompleted(Cancelled(code=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended, subject=subject, detail='op'))),
+        ('deadline', NotCompleted(DeadlinePassed(code=DeadlineCause.DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE, ended_at=ended, subject=subject, detail='dl'))),
+        ('released', NotCompleted(ChildStepReleased(child=child_id, released_at=ended, subject=subject, detail='rel'))),
+        ('system', NotCompleted(SystemFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, ended_at=ended, subject=subject, detail='boom'))),
+        ('end_join', NotCompleted(EndJoinNotMet(not_completed=('a',), total=1, ended_at=ended, subject=subject, detail='unmet'))),
+        (
+            'returned',
+            NotCompleted(
+                FailedOutcomeReturned(
+                    cause=horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='inner'),
+                    ended_at=ended,
+                    subject=subject,
+                    detail='outer',
+                )
+            ),
+        ),
+    )
+    for label, sample in samples:
+        encoded = encode_value(sample)
+        assert isinstance(encoded, Ok), (label, encoded)
+        decoded = decode_bytes(encoded.value, tp, error_map=err_map)
+        assert isinstance(decoded, Ok), (label, decoded)
+        assert isinstance(decoded.value, NotCompleted), (label, decoded.value)
+        assert type(cast('NotCompleted[object]', decoded.value).reason) is type(cast('NotCompleted[object]', sample).reason), label
+
+    wrong_inner = encode_value(Completed('not-an-int'))
+    assert isinstance(wrong_inner, Ok), wrong_inner
+    assert isinstance(decode_bytes(wrong_inner.value, tp, error_map=err_map), Err)
+
+    wrong_standalone = encode_value(Completed('not-an-int'))
+    assert isinstance(wrong_standalone, Ok), wrong_standalone
+    assert isinstance(decode_bytes(wrong_standalone.value, Completed[int]), Err)
+    assert decode_bytes(encoded_ok.value, Completed[int]) == Ok(Completed(7))

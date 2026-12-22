@@ -38,6 +38,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunId,
 )
+from horsies._sites import SourceSite, caller_site, class_site, function_site
 from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     extract_callable_types,
@@ -139,7 +140,7 @@ def _format_iso_interval(every: timedelta) -> str:
 # --- Values that definitions use
 
 
-DEFAULT_RETENTION_DAYS: Final[int] = 7
+from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAYS
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
@@ -176,10 +177,11 @@ Cap.UNLIMITED = Cap(None)
 class Queue:
     """A queue where runs wait to be claimed. `priority` 1 is the highest (1 to 100)."""
 
-    __slots__ = ('_name', '_priority', '_cap')
+    __slots__ = ('_name', '_priority', '_cap', '_site')
     _name: str
     _priority: int
     _cap: Cap
+    _site: SourceSite | None
     DEFAULT: ClassVar[Queue]
 
     def __init__(self, name: str, *, priority: int, cap: Cap = Cap.UNLIMITED) -> None:
@@ -187,6 +189,7 @@ class Queue:
         self._name = name
         self._priority = priority
         self._cap = cap
+        self._site = caller_site()
 
     @property
     def name(self) -> str:
@@ -197,6 +200,7 @@ class Queue:
 
 
 Queue.DEFAULT = Queue('default', priority=QUEUE_DEFAULT_PRIORITY)
+Queue.DEFAULT._site = None
 """The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
 
 
@@ -204,11 +208,13 @@ Queue.DEFAULT = Queue('default', priority=QUEUE_DEFAULT_PRIORITY)
 class Retention:
     """How long the record of an ended run is kept: whole days, or forever."""
 
-    __slots__ = ('_days',)
+    __slots__ = ('_days', '_site')
     _days: int | None
+    _site: SourceSite | None
 
     def __init__(self, _days: int | None) -> None:
         self._days = _days
+        self._site = caller_site()
 
     @staticmethod
     def days(count: int) -> Retention:
@@ -513,14 +519,16 @@ class Once:
 class AnyPublishedValue:
     """Base of every published value declaration (for `published=` lists)."""
 
-    __slots__ = ('_name', '_value_type')
+    __slots__ = ('_name', '_value_type', '_site')
     _name: str
     _value_type: object
+    _site: SourceSite | None
 
     # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
     def __init__(self, name: str, value_type: object) -> None:
         self._name = name
         self._value_type = value_type
+        self._site = caller_site()
 
     @property
     def name(self) -> str:
@@ -568,11 +576,12 @@ class KeyedRunLimit:
 class RunLimit:
     """Bound on open runs naming this limit."""
 
-    __slots__ = ('_name', '_initial_max_open', '_when_full', '_place_reuse_delay')
+    __slots__ = ('_name', '_initial_max_open', '_when_full', '_place_reuse_delay', '_site')
     _name: str
     _initial_max_open: int
     _when_full: WhenFull
     _place_reuse_delay: timedelta | None
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -586,6 +595,7 @@ class RunLimit:
         self._initial_max_open = initial_max_open
         self._when_full = when_full
         self._place_reuse_delay = place_reuse_delay
+        self._site = caller_site()
 
     def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
         """Applies per key computed from the run's input."""
@@ -621,7 +631,7 @@ def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]],
     """Declares a signal name and its buffer limit (1 to 10,000)."""
 
     def _decorate(cls: type[S]) -> type[S]:
-        mark_signal(cls, name, buffer_limit)
+        mark_signal(cls, name, buffer_limit, class_site(cls))
         return cls
 
     return _decorate
@@ -642,11 +652,13 @@ class EndRequest:
 class Patch:
     """Named code change in a durable function."""
 
-    __slots__ = ('_name',)
+    __slots__ = ('_name', '_site')
     _name: str
+    _site: SourceSite | None
 
     def __init__(self, name: str) -> None:
         self._name = name
+        self._site = caller_site()
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Patch) and self._name == other._name
@@ -724,6 +736,7 @@ class Task[In, T, E](AnyTask):
         '_err_type',
         '_error_map',
         '_is_async',
+        '_site',
     )
     _body: Callable[..., Any]
     _execution: ResolvedExecution
@@ -738,6 +751,7 @@ class Task[In, T, E](AnyTask):
     _err_type: object
     _error_map: dict[str, type]
     _is_async: bool
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -768,6 +782,7 @@ class Task[In, T, E](AnyTask):
         self._err_type = err_tp
         self._error_map = extract_error_classes(err_tp)
         self._is_async = is_async
+        self._site = function_site(body)
 
     def ref(self, id: TaskRunId) -> TaskRunRef[In, T, E]:
         return TaskRunRef(id, self._name, self)
@@ -821,6 +836,7 @@ class _WorkflowBase(AnyWorkflow):
         '_ok_type',
         '_err_type',
         '_error_map',
+        '_site',
     )
     _execution: ResolvedWorkflowExecution
     _deadline: timedelta | None
@@ -834,6 +850,7 @@ class _WorkflowBase(AnyWorkflow):
     _ok_type: object
     _err_type: object
     _error_map: dict[str, type]
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -918,6 +935,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         self._patches = tuple(patches)
         self._max_steps_per_segment = max_steps_per_segment
         self._is_async = is_async
+        self._site = function_site(body)
 
     def ref(self, id: WorkflowRunId) -> DurableRunRef[In, T, E]:
         return DurableRunRef(id, self._name, self._version, self)
@@ -978,6 +996,7 @@ class Graph[In, T](_WorkflowBase):
         )
         self._builder = builder
         self._check_inputs = tuple(check_inputs)
+        self._site = function_site(builder)
 
     def ref(self, id: WorkflowRunId) -> GraphRunRef[In, T]:
         return GraphRunRef(id, self._name, self._version, self)
@@ -1317,6 +1336,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
         '_err_type',
         '_error_map',
         '_is_async',
+        '_site',
     )
     _body: Callable[..., Any]
     _timeout: timedelta
@@ -1327,6 +1347,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
     _err_type: object
     _error_map: dict[str, type]
     _is_async: bool
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -1349,6 +1370,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
         self._err_type = err_tp
         self._error_map = extract_error_classes(err_tp)
         self._is_async = is_async
+        self._site = function_site(body)
 
     def _types(self, input: In) -> tuple[In, T, E]:
         _ = input
@@ -1688,6 +1710,7 @@ class Schedule:
         '_retention',
         '_priority',
         '_deadline_after',
+        '_site',
     )
     _name: str
     _target: Task[Any, Any, Any] | WorkflowDefinition
@@ -1698,6 +1721,7 @@ class Schedule:
     _retention: Retention | None
     _priority: int | None
     _deadline_after: timedelta | None
+    _site: SourceSite | None
 
     @overload
     def __init__[In, T, E](
@@ -1767,6 +1791,7 @@ class Schedule:
         self._retention = retention
         self._priority = priority
         self._deadline_after = deadline_after
+        self._site = caller_site()
 
 
 class Definitions:
@@ -1774,11 +1799,12 @@ class Definitions:
     with no database. Queues, run limits, signals and published values come from the definitions that name them.
     `default_retention` (7 days by default) is the retention of a definition that names none."""
 
-    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention')
+    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention', '_site')
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
     _schedules: tuple[Schedule, ...]
     _default_retention: DeclaredRetention
+    _site: SourceSite | None
 
     def __init__(
         self,
@@ -1791,6 +1817,7 @@ class Definitions:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
         self._schedules = tuple(schedules)
+        self._site = caller_site()
         self._default_retention = (
             _DefaultRetention(Retention.days(DEFAULT_RETENTION_DAYS))
             if isinstance(default_retention, _NotSetType)

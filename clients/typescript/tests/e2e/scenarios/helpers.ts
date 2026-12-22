@@ -11,29 +11,74 @@ import {
   STEP_BOUND,
   durationMs,
   openApp,
+  parseProcessTable,
   waitUntil,
 } from "./harness.ts";
+import { microsOf, type Micros } from "./time.ts";
 
 export { RECOVERY_BOUND, STEP_BOUND } from "./harness.ts";
 
-/** True while the process `pid` exists and is not a zombie. */
+/** True while the process `pid` exists and is not a zombie. A failure of `ps` is an error, not "process gone". */
 export function processAlive(pid: number): boolean {
-  const listing = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  const listing = spawnSync("ps", ["-ax", "-o", "pid=,ppid=,stat="], { encoding: "utf8" });
+  const table = parseProcessTable(listing);
+  const row = table.get(pid);
 
-  if (listing.status !== 0) {
-    return false;
+  return row !== undefined && !row.stat.startsWith("Z");
+}
+
+/** Check that a run id that a step made has the kind of `definition`: a task id for a task, a workflow id for a
+ * durable function or a graph. */
+export function assertRunKind(
+  definition: { readonly kind?: string },
+  made: { readonly kind: string },
+  subject: string,
+): void {
+  const expected = definition.kind === "TASK"
+    ? "TASK_RUN_ID"
+    : definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH"
+      ? "WORKFLOW_RUN_ID"
+      : undefined;
+
+  assert.ok(expected !== undefined, `${subject}: definition ${JSON.stringify(definition.kind)} makes no run`);
+  assert.equal(made.kind, expected, `${subject}: run id ${JSON.stringify(made)} is not of kind ${expected}`);
+}
+
+/** The ref of `definition` for the run id `made`, once the step made it; the id must have the kind of the
+ * definition (a task run id for a task, a workflow run id for a durable function or a graph). */
+export type AnyRunDefinition<T> =
+  | { readonly kind?: string; ref(id: H.TaskRunId): T }
+  | { readonly kind?: string; ref(id: H.WorkflowRunId): T };
+
+export function refOfDefinition<T>(
+  definition: AnyRunDefinition<T>,
+  made: H.TaskRunId | H.WorkflowRunId,
+  subject: string,
+): T {
+  assertRunKind(definition, made, subject);
+
+  switch (definition.kind) {
+    case "TASK":
+      assert.equal(made.kind, "TASK_RUN_ID", `${subject}: ${JSON.stringify(made)} is not a task run id`);
+
+      return (definition as { ref(id: H.TaskRunId): T }).ref(made as H.TaskRunId);
+    case "DURABLE_FUNCTION":
+    case "GRAPH":
+      assert.equal(made.kind, "WORKFLOW_RUN_ID", `${subject}: ${JSON.stringify(made)} is not a workflow run id`);
+
+      return (definition as { ref(id: H.WorkflowRunId): T }).ref(made as H.WorkflowRunId);
+    case undefined:
+      assert.fail(`${subject}: definition without a kind makes no run`);
+    default:
+      assert.fail(`${subject}: definition ${JSON.stringify(definition.kind)} makes no run`);
   }
-
-  const stat = listing.stdout.trim();
-
-  return stat.length > 0 && !stat.startsWith("Z");
 }
 
 export async function childRun<T>(
   app: H.Horsies,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
-  definition: { ref(id: never): T },
+  definition: AnyRunDefinition<T>,
   options: { readonly what: string },
 ): Promise<T> {
   const made = await waitUntil(
@@ -41,7 +86,7 @@ export async function childRun<T>(
     { bound: STEP_BOUND, what: options.what },
   );
 
-  return definition.ref(made as never);
+  return refOfDefinition(definition, made, options.what);
 }
 
 export async function waitBodyKeys(
@@ -114,7 +159,7 @@ export async function lastWakeUpSuspended(app: H.Horsies, run: invariants.AnyWor
   const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
   const last = wakeUps[wakeUps.length - 1];
 
-  return last !== undefined && last.endedHow === "SUSPENDED";
+  return last !== undefined && last.endedHow === "SUSPENDED" && await invariants.openWakeUpCount(app) === 0;
 }
 
 export async function suspendedInStepOfKind(
@@ -129,13 +174,13 @@ export async function stepRecordTimes(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
-): Promise<[Date, H.StepStateCode][]> {
+): Promise<[Micros, H.StepStateCode][]> {
   return (await invariants.history(app, run))
     .filter(
       (entry): entry is invariants.HistoryEntry & { readonly event: H.StepRecordedEvent } =>
         entry.event.kind === "STEP_RECORDED_EVENT" && entry.event.stepKind === kind,
     )
-    .map((entry) => [entry.at, entry.event.state]);
+    .map((entry) => [microsOf(entry.at), entry.event.state]);
 }
 
 export async function stepNumbersOfKind(
@@ -177,7 +222,7 @@ export async function checkAttemptsMatchLedger(
     ? attemptRunMap(expectedRuns as readonly ExpectedAttemptRun[])
     : expectedRuns as ReadonlyMap<string, invariants.AnyTaskRunRef>;
 
-  const effects = new Set((await ledger.effects(url)).map((effect) => invariants.pairKey(effect.effect, effect.key)));
+  const effects = new Map((await ledger.effects(url)).map((effect) => [invariants.pairKey(effect.effect, effect.key), effect]));
   const allStarts = await ledger.bodyStarts(url);
   const starts = new Map<string, number>();
 
@@ -203,13 +248,26 @@ export async function checkAttemptsMatchLedger(
     );
 
     const completed = facts.filter(
-      (attempt) => attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
-    ).length;
+      (attempt): attempt is Extract<H.AttemptFacts, { readonly kind: "ENDED" }> =>
+        attempt.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
+    );
 
     const effect = effectOfBody?.get(body) ?? body;
-    const applied = effects.has(invariants.pairKey(effect, key)) ? 1 : 0;
+    const applied = effects.get(invariants.pairKey(effect, key));
 
-    assert.equal(completed, applied, `${body} ${key}: ${String(completed)} completed attempts, ${String(applied)} effects applied`);
+    assert.equal(
+      completed.length,
+      applied === undefined ? 0 : 1,
+      `${body} ${key}: ${String(completed.length)} completed attempts, ${applied === undefined ? 0 : 1} effects applied`,
+    );
+
+    if (applied !== undefined) {
+      assert.deepEqual(
+        completed.map((attempt) => attempt.number),
+        [applied.attempt],
+        `${body} ${key}: completed attempts ${JSON.stringify(completed.map((attempt) => attempt.number))}, but the effect was applied by attempt ${String(applied.attempt)}`,
+      );
+    }
   }
 }
 

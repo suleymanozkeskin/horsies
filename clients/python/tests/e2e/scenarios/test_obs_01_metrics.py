@@ -1,0 +1,167 @@
+"""Scenario OBS-01: the worker metrics endpoint compared with the history of one composed CMP-01 run."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import timedelta
+from typing import Final
+
+import psycopg
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
+from tests.e2e.scenarios.programs import observed_metrics
+from tests.e2e.scenarios.programs.fulfilment import (
+    PACK_GATE,
+    Approved,
+    Batch,
+    BatchReport,
+    Order,
+    program,
+)
+from tests.e2e.scenarios.test_composition import wait_open
+from tests.e2e.test_telemetry_and_health_live import HttpAnswered, _free_port, _http_get
+
+LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_metrics:app_shared_async'
+APPROVER: Final = 'obs01metricsapprover'
+ORDER_ID: Final = 'o1'
+BATCH: Final = Batch(batch_id='obs01m-batch', orders=(Order(order_id=ORDER_ID, items=('a',), damaged_item=None),))
+REPORT: Final = BatchReport(batch_id=BATCH.batch_id, shipped=(ORDER_ID,), failed=())
+LABEL_RE: Final = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')
+
+
+def parse_metrics(text: str) -> dict[str, list[tuple[dict[str, str], float]]]:
+    series: dict[str, list[tuple[dict[str, str], float]]] = {}
+    for line in text.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        name_part, _, value_text = line.rpartition(' ')
+        if not name_part:
+            continue
+        value = float(value_text)
+        labels: dict[str, str] = {}
+        if '{' in name_part:
+            name, rest = name_part.split('{', 1)
+            labels = dict(LABEL_RE.findall(rest.rstrip('}')))
+        else:
+            name = name_part
+        series.setdefault(name, []).append((labels, value))
+    return series
+
+
+def metric_total(series: dict[str, list[tuple[dict[str, str], float]]], name: str, **wanted: str) -> float:
+    return sum(
+        value
+        for labels, value in series.get(name, [])
+        if all(labels.get(key) == expected for key, expected in wanted.items())
+    )
+
+
+async def scrape(port: int) -> dict[str, list[tuple[dict[str, str], float]]]:
+    async def read() -> dict[str, list[tuple[dict[str, str], float]]] | None:
+        answer = await asyncio.to_thread(_http_get, port, '/metrics')
+        if not isinstance(answer, HttpAnswered) or answer.status != 200:
+            return None
+        parsed = parse_metrics(answer.body.decode())
+        return parsed if 'horsies_worker_info' in parsed else None
+
+    parsed = await wait_until(read, bound=STEP_BOUND, what='the worker metrics endpoint serving')
+    assert parsed is not None
+    return parsed
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(scenario: Scenario) -> None:
+    prog = program(observed_metrics.PLAN)
+    url = scenario.url
+    port = _free_port()
+    worker = scenario.workers.start(LOCATOR, name='w1', env={observed_metrics.METRICS_PORT_VARIABLE: str(port)})
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        ledger.open_gate(url, PACK_GATE)
+        started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+
+        async def order_run() -> horsies.AnyDurableRunRef | None:
+            run_id = await inv.step_run_id(app, root, f'order_{ORDER_ID}', prog.fulfil_order)
+            return None if run_id is None else prog.fulfil_order.ref(run_id)
+
+        order = await wait_until(order_run, bound=STEP_BOUND, what='the order durable run')
+        await wait_until(lambda: wait_open(app, order), bound=STEP_BOUND, what='the approval wait open')
+        sent = await app.signal(order, Approved(approver=APPROVER), match_key=ORDER_ID)
+        assert isinstance(sent, horsies.Signaled), sent
+        end = await wait_for_end(app, root, bound=STEP_BOUND + timedelta(seconds=10))
+        assert end == horsies.Completed(REPORT), end
+
+        # Wait for the feed sequencer and the metrics endpoint to reflect every ended run.
+        async def counters_ready() -> bool | None:
+            parsed = await scrape(port)
+            ready = (
+                metric_total(parsed, 'horsies_runs_ended_total') >= 9
+                and metric_total(parsed, 'horsies_feed_pending_groups') == 0
+            )
+            return True if ready else None
+
+        await wait_until(counters_ready, bound=STEP_BOUND, what='the metrics counters of the run')
+        metrics = await scrape(port)
+
+        # Task attempts: price failed once with PRICING_BUSY and completed once; the five other task bodies completed.
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_task_attempts_total', task='cmp01_price_batch', outcome='FAILED', error_code='PRICING_BUSY') == 1, metrics.get('horsies_task_attempts_total')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_task_attempts_total', task='cmp01_price_batch', outcome='COMPLETED') == 1, metrics.get('horsies_task_attempts_total')
+        for task_name, count in (
+            ('cmp01_reserve_stock', 1), ('cmp01_pack_item', 1), ('cmp01_seal_box', 1), ('cmp01_ship_order', 1),
+            ('cmp01_summarize', 1),
+        ):
+            # guarantee: E10p
+            assert metric_total(metrics, 'horsies_task_attempts_total', task=task_name, outcome='COMPLETED') == count, (task_name, metrics.get('horsies_task_attempts_total'))
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_task_retries_total', task='cmp01_price_batch', error_code='PRICING_BUSY') == 1, metrics.get('horsies_task_retries_total')
+
+        # Runs ended: three workflow runs (root, order, pack) and six task runs, all COMPLETED.
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_runs_ended_total', family='workflow', end='COMPLETED') == 3, metrics.get('horsies_runs_ended_total')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_runs_ended_total', family='task', end='COMPLETED') == 6, metrics.get('horsies_runs_ended_total')
+
+        # Wake-up, step and feed counters equal the rows that the history holds.
+        with psycopg.connect(url, autocommit=True) as connection:
+            wake_ups = connection.execute(
+                'SELECT count(*), coalesce(sum(steps_recorded), 0) FROM horsies.horsies_workflow_run_wake_ups'
+            ).fetchone()
+            feed_events = connection.execute('SELECT count(*) FROM horsies.horsies_feed_events').fetchone()
+        assert wake_ups is not None and feed_events is not None
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_workflow_wake_ups_total') == wake_ups[0], (metric_total(metrics, 'horsies_workflow_wake_ups_total'), wake_ups[0])
+        # guarantee: E10p
+        assert 0 < metric_total(metrics, 'horsies_workflow_steps_recorded_total') <= wake_ups[1], (metric_total(metrics, 'horsies_workflow_steps_recorded_total'), wake_ups[1])
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_workflow_wake_up_duration_seconds_count') >= 1, metrics.get('horsies_workflow_wake_up_duration_seconds_count')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_feed_events_total') == feed_events[0], (metric_total(metrics, 'horsies_feed_events_total'), feed_events[0])
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_workflow_quarantines_total') == 0, metrics.get('horsies_workflow_quarantines_total')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_workflow_hooks_not_started_total') == 0, metrics.get('horsies_workflow_hooks_not_started_total')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_feed_pending_groups') == 0, metrics.get('horsies_feed_pending_groups')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_retention_pinned_ranges') == 0, metrics.get('horsies_retention_pinned_ranges')
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_worker_info') == 1, metrics.get('horsies_worker_info')
+        # The task duration and wake-up duration histograms have samples for the ended runs.
+        # guarantee: E10p
+        assert metric_total(metrics, 'horsies_task_run_duration_seconds_count', task='cmp01_summarize') == 1, metrics.get('horsies_task_run_duration_seconds_count')
+
+        exit_code = worker.terminate()
+        assert exit_code == 0, (exit_code, worker.log_tail())
+        assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'

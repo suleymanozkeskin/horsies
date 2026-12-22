@@ -12,6 +12,7 @@ import {
   Queue,
   Retry,
   defineDurableFunction,
+  definePublishedValue,
   defineTask,
   h,
   implement,
@@ -19,6 +20,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  type PublishedValue,
   type RunEndHookInput,
   type TaskDefinition,
   type TaskImplementation,
@@ -61,6 +63,12 @@ export interface Archived {
   readonly label: string;
 }
 
+export const ABANDONED_GRACE = Duration.seconds(1);
+export const ABANDONED_PUB: PublishedValue<string> = definePublishedValue({
+  name: "ctl04_abandoned_pub",
+  value: h.string(),
+});
+
 export interface Program {
   readonly mode: Mode;
   readonly definitions: DefinitionsType;
@@ -70,6 +78,7 @@ export interface Program {
   readonly archiveCase: TaskDefinition<RunEndHookInput<Label, Reviewed, never>, Archived, never>;
   readonly holdKilled: TaskDefinition<Label, Done, never> | undefined;
   readonly holdLeft: TaskDefinition<Label, Done, never> | undefined;
+  readonly abandonedWriter: TaskDefinition<Label, Done, never> | undefined;
   /** The number of the step `score` of a run: after the sends (one send on shared seats, three on isolated). */
   readonly scoreStep: number;
 }
@@ -287,6 +296,63 @@ export function program(mode: Mode): Program {
   }
 
   const tasks: TaskImplementation[] = [score.body, notifyBody, archiveBody];
+  let abandonedWriter: TaskDefinition<Label, Done, never> | undefined;
+
+  if (mode === "shared_async") {
+    const writer = defineTask({
+      name: "ctl04_abandoned_writer",
+      input: labelSchema,
+      output: doneSchema,
+      execution: "SHARED_ASYNC",
+      timeout: GATED_BODY_TIMEOUT,
+      retry: Retry.none(),
+      retention: RETENTION,
+      cancelGrace: ABANDONED_GRACE,
+      published: [ABANDONED_PUB],
+    });
+
+    abandonedWriter = writer;
+    const writerBody = implement(writer, async (attempt: Attempt, value) => {
+      const facts = factsOf(attempt);
+
+      await ledger.recordStart("abandoned_writer", value.label, facts);
+      const closed = await ledger.waitGate(`abandoned_writer:${value.label}`);
+
+      if (closed !== undefined) {
+        throw new Error(`abandoned_writer ${value.label}: the gate ${closed.gate} was never opened`);
+      }
+
+      // After cancelGrace on a shared async seat, the body was abandoned and keeps running on the event loop.
+      // Its later horsies writes must be fenced and change nothing.
+      try {
+        await attempt.publish(ABANDONED_PUB, "late");
+        await ledger.recordStart("abandoned_publish_ok", value.label, facts);
+      } catch (err) {
+        await ledger.recordStart(`abandoned_publish_err_${err instanceof Error ? err.name : "unknown"}`, value.label, facts);
+      }
+
+      try {
+        await attempt.output.write("late");
+        await ledger.recordStart("abandoned_output_ok", value.label, facts);
+      } catch (err) {
+        await ledger.recordStart(`abandoned_output_err_${err instanceof Error ? err.name : "unknown"}`, value.label, facts);
+      }
+
+      try {
+        const sentLate = await attempt.app.send(score.definition, { label: `${value.label}-late-send` });
+
+        await ledger.recordStart(`abandoned_send_${sentLate.kind}`, value.label, facts);
+      } catch (err) {
+        await ledger.recordStart(`abandoned_send_err_${err instanceof Error ? err.name : "unknown"}`, value.label, facts);
+      }
+
+      await ledger.recordStart("abandoned_late_done", value.label, facts);
+
+      return ok({ stage: "abandoned_writer", label: value.label });
+    });
+
+    tasks.push(writerBody);
+  }
 
   if (holdKilledBody !== undefined) {
     tasks.push(holdKilledBody);
@@ -305,6 +371,7 @@ export function program(mode: Mode): Program {
     archiveCase,
     holdKilled,
     holdLeft,
+    abandonedWriter,
     scoreStep: mode === "isolated" ? 4 : 2,
   };
 

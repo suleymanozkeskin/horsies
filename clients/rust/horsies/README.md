@@ -10,112 +10,133 @@
 
 ---
 
-The crate runs on `horsies-core`, the engine of three clients: the Python package `horsies`, this crate and the npm package `horsies` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker profiles, monitoring reads and the CLI runner.
+The crate runs on `horsies-core`, the engine of three clients: the Python package `horsies`, this crate and the npm package `horsies` run on one core, with one schema, one set of SQL functions, one worker parent and one scheduler. A database belongs to one client: there is no shared database between clients. The crate holds the typed API: tasks, sends and result reads, workflows, schedules, worker settings, monitoring reads and the command line runner.
 
-- Task bodies never run in the worker process. The worker starts the app's own binary again as a child process, for each of the three execution classes (`isolated`, `shared_async`, `shared_thread`).
-- One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `horsies::cli::run`.
+- Task bodies never run in the worker process. The worker starts the app's own binary again as a child process. A worker has up to three groups of child processes: async seats (`Execution::Shared` with `Task`), thread seats (`Execution::Shared` with `BlockingTask`) and isolated child processes (`Execution::Isolated`).
+- One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `horsies::cli::run`, or calls `serve` itself.
 - The core refuses a database that another client installed, and a database of `0.1.0-alpha`.
 - Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
-From 0.8.0, `horsies`, `horsies-macros`, `horsies-core`, `horsies-core-derive` and the Python package carry one version number.
+`horsies`, `horsies-derive`, `horsies-core`, `horsies-core-derive` and the Python package carry one version number.
 
 ## Quick Start
 
 ```bash
 cargo add horsies
+cargo add serde --features derive
 cargo add tokio --features rt-multi-thread,macros
 ```
 
+A task is a type with `#[horsies::task]` on `impl Task`. `Definitions` lists it. `Config` and `Client::create` make the app:
+
 ```rust
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, KeyHorizon, OutageTolerance, Horsies, IsolatedChildren, TaskError, TaskOutcome, WaitLimit,
-    WorkerProfile,
+    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, InvalidConfig, NoError,
+    SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec, Worker,
 };
+use serde::{Deserialize, Serialize};
 
-const DATABASE_URL: &str = "postgresql://postgres:postgres@localhost:5432/horsies";
-
-#[task("greet")]
-async fn greet(name: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("hello, {name}"))
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Greeting {
+    pub name: String,
 }
 
-/// Every process builds the same app: the producer, the worker and each child.
-fn build_app() -> Result<Horsies, Box<dyn std::error::Error>> {
-    let profile = WorkerProfile {
-        isolated: IsolatedChildren::new(2).into(),
-        ..WorkerProfile::default()
-    };
-    let config = AppConfig {
-        worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    let mut app = Horsies::new(config)?;
-    let _greet = greet::register(&mut app)?;
-    Ok(app)
-}
+pub struct Greet;
 
-async fn send_greeting(app: &Horsies) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = greet::send(app, "world".to_owned()).await?;
-    match handle.get(WaitLimit::Within(Duration::from_secs(30))).await? {
-        TaskOutcome::Succeeded(greeting) => println!("{greeting}"),
-        TaskOutcome::Failed(error) => println!("greet failed: {}", error.code().as_str()),
+#[horsies::task]
+impl Task for Greet {
+    const NAME: &'static str = "greet";
+    type Input = Greeting;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
     }
-    Ok(())
-}
 
-fn run_send(app: Horsies) -> ExitCode {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("the runtime did not start: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match runtime.block_on(send_greeting(&app)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
+    async fn run(_attempt: Attempt, input: Greeting) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("hello {}", input.name))
     }
 }
+
+pub fn definitions() -> Definitions {
+    Definitions::new().task::<Greet>()
+}
+
+pub fn config(database_url: &str) -> Config {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process: 16,
+        max_drain_time: Duration::from_secs(30),
+    });
+    Config::new(Database::new(database_url)).worker(Worker::new("main-worker").shared_async(processes))
+}
+
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    Client::create(definitions(), config(database_url))
+}
+```
+
+`Client::create` does no I/O. The worker installs the schema when it starts, so start a worker before the first send.
+Every call gives its outcome as a value. A send gives `Sent`, `NotSent` or `MaybeSent`. A wait gives a `WaitAnswer` or a `WaitError`:
+
+```rust
+use horsies::{Reason, SendOutcome, WaitAnswer, WaitError};
+
+pub async fn greet_and_wait(app: &Client) -> String {
+    let run = match app.send(Greet::call(Greeting { name: "Ada".to_owned() })).await {
+        SendOutcome::Sent(sent) => sent.run,
+        SendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
+        SendOutcome::MaybeSent(maybe) => return format!("reply lost: repair with app.repeat ({})", maybe.reason),
+    };
+    match app.wait(&run, Duration::from_secs(10)).await {
+        Ok(WaitAnswer::Completed(text)) => text,
+        Ok(WaitAnswer::StillOpen(open)) => format!("still {}", open.state),
+        Err(WaitError::NotCompleted(failure)) => format!("ended without a value: {}", failure.reason),
+        Err(WaitError::NotRead(reason)) => format!("not read: {}", reason.code()),
+    }
+}
+```
+
+The worker is your own binary. `horsies::cli::run(client)` gives it the commands `worker`, `check` and `check --live`. It also serves the child processes of the worker. Call it from a plain `fn main` with the blocking client:
+
+```rust
+use std::process::ExitCode;
+
+use horsies::WorkerExitCode;
 
 fn main() -> ExitCode {
-    let app = match build_app() {
-        Ok(app) => app,
-        Err(refused) => {
-            eprintln!("{refused}");
-            return ExitCode::FAILURE;
-        }
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set");
+        return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
-    match std::env::args_os().nth(1) {
-        Some(command) if command == "send" => run_send(app),
-        Some(_) | None => horsies::cli::run(app),
+    match horsies::blocking::Client::create(definitions(), config(&database_url)) {
+        Ok(client) => horsies::cli::run(client),
+        Err(invalid) => {
+            eprintln!("invalid config: {:?}", invalid.problems);
+            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
+        }
     }
 }
 ```
 
 ```bash
-cargo run -- worker --profile default   # the worker
-cargo run -- send                       # in a second terminal: prints "hello, world"
-cargo run -- check                      # checks the app without a database
+cargo run -- worker   # the worker; it takes no flag
+cargo run -- check    # checks the definitions without a database
 ```
 
-`Horsies::new` does no I/O: the app connects at its first operation and installs the schema there. The worker starts this binary again for each child, and `horsies::cli::run` serves the child; build the app there and start nothing else before it.
+`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). `check` exits 0 for no finding, 1 for findings only and 2 for a problem. A wrong command line exits 64.
 
 ## Cargo Features
 
-| Feature | Default | Content |
-| --- | --- | --- |
-| `cli` | on | `horsies::cli::run` (worker, scheduler and check from the app's binary) and the `horsies` binary (`web`, `get-docs`, `skills install`). |
-| `web` | off | `horsies::web`: the axum mount of the core's monitoring handler and web UI. |
-| `tokio-postgres` | off | Rerun of a task in the caller's `tokio_postgres::Transaction`. |
-| `sqlx` | off | Rerun of a task in the caller's `sqlx::Transaction<'_, Postgres>`. |
+No feature is on by default.
+
+| Feature | Content |
+| --- | --- |
+| `tokio-postgres` | The `CallerConnection` adapter for a `tokio_postgres::Transaction`: a send or a rerun in the caller's transaction. |
+| `sqlx` | The `CallerConnection` adapter for a `sqlx::Transaction<'_, Postgres>`. |
 
 Minimum Rust version: 1.95.
 

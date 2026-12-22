@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::{bound, LiveCheckInputs, LiveFinding};
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::registries::{WaitTarget, WorkflowVersionBody};
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::value_codec::{
@@ -45,6 +46,32 @@ static TASK_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
          ORDER BY e.task_run_id DESC LIMIT $2::bigint"
     ),
     &[ParameterType::Text, ParameterType::Int8],
+);
+
+static DURABLE_STEP_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
+    "check_live_durable_step_outcome_sample",
+    "SELECT r.id, r.root_workflow_run_id, o.envelope \
+     FROM horsies.horsies_workflow_run_step_outcomes o \
+     JOIN horsies.horsies_workflow_run_steps s \
+       ON s.workflow_run_id = o.workflow_run_id AND s.step_seq = o.step_seq \
+       AND s.retention_class_id = o.retention_class_id \
+     JOIN horsies.horsies_task_runs t \
+       ON t.id = s.task_run_id AND t.retention_class_id = s.retention_class_id \
+     JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id \
+     JOIN horsies.horsies_workflow_runs r \
+       ON r.id = o.workflow_run_id AND r.retention_class_id = o.retention_class_id \
+     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+     WHERE f.name = $1 AND v.version = $2 AND f.form = 2 \
+       AND s.kind IN (1, 2, 3) AND n.name = $3 \
+       AND o.outcome_kind = 1 AND o.envelope IS NOT NULL \
+     ORDER BY r.id DESC LIMIT $4::bigint",
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Text,
+        ParameterType::Int8,
+    ],
 );
 
 static WORKFLOW_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
@@ -138,6 +165,19 @@ async fn outcome_findings(
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let sample = bound(inputs.sample.values());
+    let mut findings = task_outcome_findings(conn, log, inputs, sample, deadline).await?;
+    findings.extend(workflow_outcome_findings(conn, log, inputs, sample, deadline).await?);
+    findings.extend(durable_step_outcome_findings(conn, log, inputs, sample, deadline).await?);
+    Ok(findings)
+}
+
+async fn task_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
     let mut findings = Vec::new();
     for task in &inputs.declared.tasks {
         let owner = StoredValueOwner::TaskOutcome(registered(&task.name)?);
@@ -168,6 +208,17 @@ async fn outcome_findings(
             ));
         }
     }
+    Ok(findings)
+}
+
+async fn workflow_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let mut findings = Vec::new();
     for version in &inputs.declared.workflow_versions {
         let Ok(number) = WorkflowVersionNumber::new(version.version) else {
             continue;
@@ -198,6 +249,59 @@ async fn outcome_findings(
                 &stored,
                 &context,
             ));
+        }
+    }
+    Ok(findings)
+}
+
+async fn durable_step_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let mut findings = Vec::new();
+    for version in &inputs.declared.workflow_versions {
+        if !matches!(version.body, WorkflowVersionBody::DurableFunction { .. }) {
+            continue;
+        }
+        let Ok(number) = WorkflowVersionNumber::new(version.version) else {
+            continue;
+        };
+        for target in &version.step_definitions {
+            let WaitTarget::Task(step) = target else {
+                continue;
+            };
+            let owner = StoredValueOwner::DurableStepOutcome {
+                function: registered(&version.workflow_name)?,
+                version: number,
+                step: registered(step)?,
+            };
+            let Some(check) = inputs.host.value_type_check(&owner) else {
+                continue;
+            };
+            let read = DURABLE_STEP_OUTCOME_SAMPLE
+                .bind()
+                .value(&version.workflow_name)
+                .value(&version.version)
+                .value(step)
+                .value(&sample)
+                .finish();
+            for row in &query_on(conn, log, &read, deadline).await? {
+                let run_id: Uuid = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "id")?;
+                let root: Uuid = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "root_workflow_run_id")?;
+                let stored: Vec<u8> = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "envelope")?;
+                let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(root));
+                findings.extend(mismatch_finding(
+                    inputs,
+                    &*check,
+                    owner.clone(),
+                    run_id,
+                    &stored,
+                    &context,
+                ));
+            }
         }
     }
     Ok(findings)

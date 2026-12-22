@@ -125,7 +125,7 @@ impl DurableFunction for OrderFlow {
 
 - A durable function body is `async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>`. `BlockingDurableFunction` is its blocking twin with `blocking::WorkflowContext`.
 - `ctx.run_step(call).await` returns a `StepOutcome`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. `?` works on a step with no declared error.
-- Other calls on `ctx`: `start_step`, `run_inline_step`, `run_database_step`, `run_child`, `start_child`, `wait_first`, `wait_all`, `wait_all_until`, `wait_all_list`, `sleep`, `now`, `new_id`, `record`, `patch_applies` and `new_segment`.
+- Other calls on `ctx`: `start_step`, `run_inline_step`, `run_database_step`, `run_child`, `start_child`, `wait_first`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `sleep`, `now`, `new_id`, `record`, `patch_applies`, `segment_steps_left` and `new_segment`.
 - `#[horsies::workflow]` scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). The body is deterministic; put side effects in tasks. A replay returns the recorded answer of each call.
 - `DurableFunctionSpec::new(execution, deadline)` takes options `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` and `.waits_on`.
 
@@ -152,8 +152,8 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 ```
 
 `app.start(call)` answers `StartOutcome::Started(started)`, `NotStarted(reason)` or `MaybeStarted(maybe)`. The
-`StartOutcome` rules are the `SendOutcome` rules of a task: a lost reply is repaired with `app.repeat(maybe)` (a
-durable function) or by the same call again (a keyed start). List every workflow in `Definitions` with
+`StartOutcome` rules are the `SendOutcome` rules of a task: a lost reply is repaired with `app.repeat(maybe)` (an
+unkeyed start of a graph or a durable function) or by the same call again (a keyed start). List every workflow in `Definitions` with
 `.graph::<FulfilOrder>()` or `.durable_function::<OrderFlow>()`; a worker that serves it needs
 `.workflows(WorkflowPolicy::new(..))`.
 

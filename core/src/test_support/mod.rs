@@ -21,9 +21,10 @@ pub(crate) mod task_send_fixture;
 pub(crate) mod telemetry;
 
 pub(crate) use database::{
-    connect, database_name_prefix, database_of_this_test, is_generated_name, is_valid_prefix,
-    new_test_database_name, proxied_url, resolve_server_url, server_url, with_database,
-    TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
+    drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
+    resolve_server_url, server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE,
+    DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 

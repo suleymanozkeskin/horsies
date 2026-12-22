@@ -110,7 +110,12 @@ async fn the_task_list_read_lists_a_sent_run_with_its_state() {
     let (status, body) = get(&handler, "/api/tasks?size=10").await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["entries"][0]["task_run_id"], id.to_string());
+    assert_eq!(
+        body["entries"][0]["task_run_id"],
+        crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("the API text")
+    );
 }
 
 #[tokio::test]
@@ -127,7 +132,12 @@ async fn the_task_detail_read_answers_a_sent_run_and_404_for_an_unknown_id() {
     .await;
 
     assert_eq!(status, StatusCode::OK, "{detail}");
-    assert_eq!(detail["run"]["task_run_id"], id.to_string());
+    assert_eq!(
+        detail["run"]["task_run_id"],
+        crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("the API text")
+    );
     assert_eq!(missing, StatusCode::NOT_FOUND);
 }
 
@@ -356,7 +366,12 @@ async fn the_task_run_list_shows_a_sent_run_by_its_name_and_state() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let run = &body["entries"][0];
-    assert_eq!(run["run_id"], id.to_string());
+    assert_eq!(
+        run["run_id"],
+        crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("the API text")
+    );
     assert_eq!(run["kind"], "TASK_RUN");
     assert_eq!(run["name"], "plain_task");
     assert_eq!(run["state"], "WAITING");
@@ -475,13 +490,17 @@ async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field()
     assert_eq!(text["entries"].as_array().map(Vec::len), Some(1), "{text}");
     assert_eq!(
         text["entries"][0]["run"]["run_id"],
-        acme.to_string(),
+        crate::text_forms::TaskRunIdText(acme)
+            .to_text()
+            .expect("the API text"),
         "{text}"
     );
     assert_eq!(int_status, StatusCode::OK, "{int}");
     assert_eq!(
         int["entries"][0]["run"]["run_id"],
-        number.to_string(),
+        crate::text_forms::TaskRunIdText(number)
+            .to_text()
+            .expect("the API text"),
         "{int}"
     );
     assert_eq!(absent_status, StatusCode::OK, "{absent}");

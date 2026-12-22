@@ -1077,12 +1077,12 @@ pub async fn execute_graph_wake_up(
 
         // Run the registered GraphBuilder OUTSIDE any database transaction!
         let Some(builder) = builders.get(&version_meta.workflow_name, version_meta.version) else {
-            drop(conn);
-            let detail = QuarantineDetail::GraphBuilderNotOnWorker {
-                workflow: DetailText::cut(&version_meta.workflow_name),
-                version: version_meta.version,
-            };
-            return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+            panic!(
+                "the graph engine has no builder for graph '{}' version {}, which the worker \
+                 registered: the app gives the worker definitions and the child builders that \
+                 differ",
+                version_meta.workflow_name, version_meta.version
+            );
         };
 
         let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)
@@ -4202,6 +4202,28 @@ async fn quarantine_run(
             })
         }
         QuarantineWrite::AlreadyEnded(state) => Ok(GraphWakeUpOutcome::AlreadyEnded { state }),
+        QuarantineWrite::StateKept(_state) => {
+            // An active-run reason met a paused or ending run: nothing was
+            // quarantined. Release the wake-up; the run's policy goes on
+            // (a paused run suspends its next wake-up, an ending run drains).
+            let rel = yield_wake_up(
+                pool,
+                log,
+                &YieldWakeUpRequest {
+                    workflow_run_id: begun.workflow_run_id,
+                    retention_class_id: begun.retention_class_id,
+                    worker_id: begun.worker_id,
+                    claim_generation: begun.claim_generation,
+                    steps_recorded,
+                    next_route_id: None,
+                },
+            )
+            .await?;
+            if let Some(open_pools) = notice_pump {
+                NoticePump::poke(open_pools);
+            }
+            outcome_of_release(begun, rel, GraphWakeUpOutcome::Yielded)
+        }
         QuarantineWrite::LostClaim => Ok(GraphWakeUpOutcome::LostClaim),
         QuarantineWrite::RunAbsent => Ok(GraphWakeUpOutcome::RunAbsent),
     }

@@ -155,6 +155,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::ProcessConnectError;
+use crate::broker::installation::InstallationId;
+use crate::broker::outbox::AppDatabaseInstallationCheck;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::{
@@ -400,6 +402,14 @@ pub enum WorkerStartRefused {
     /// The relay of a separate app database did not start.
     #[error("{0}")]
     AppOutboxRelays(StartRelaysRefused),
+    /// A separate app database of the manifest is the horsies database itself.
+    #[error(
+        "separate app database {database} is the horsies database itself (installation {installation_id})"
+    )]
+    SeparateAppDatabaseIsHorsiesDatabase {
+        database: crate::core::config::app_databases::AppDatabaseName,
+        installation_id: InstallationId,
+    },
     /// The listener refused the subscription of one of its channels: a
     /// doorbell of a served route, the queue pause notice, the stop notices
     /// or the relay notice.
@@ -414,6 +424,13 @@ pub enum WorkerStartRefused {
     /// The first generation of the children did not start.
     #[error("{0}")]
     ChildrenStart(ChildrenStartFailed),
+}
+
+/// The boot report of a worker: the installation-id check of each separate
+/// app database at boot, in name order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WorkerBootReport {
+    pub(crate) app_databases: Vec<AppDatabaseInstallationCheck>,
 }
 
 /// The step during which a stop ended the boot.
@@ -552,4 +569,33 @@ async fn run_worker_with(
 /// Logs that the boot reached `step`.
 fn log_boot_step(step: BootStep) {
     tracing::info!(target: WORKER_BOOT, step = step.as_str(), "worker boot: {}", step.as_str());
+}
+
+/// Logs the boot report: one record for each separate app database whose
+/// installation id the boot checked, with its named outcome.
+pub(crate) fn log_boot_report(report: &WorkerBootReport) {
+    for check in &report.app_databases {
+        let outcome = check.outcome.as_str();
+        match &check.outcome {
+            crate::broker::outbox::AppDatabaseInstallationOutcome::Unreachable { cause } => {
+                tracing::warn!(
+                    target: WORKER_BOOT,
+                    database = %check.database,
+                    outcome,
+                    cause = %cause,
+                    "worker boot: app database installation-id check: {outcome}"
+                );
+            }
+            crate::broker::outbox::AppDatabaseInstallationOutcome::Distinct
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
+                tracing::info!(
+                    target: WORKER_BOOT,
+                    database = %check.database,
+                    outcome,
+                    "worker boot: app database installation-id check: {outcome}"
+                );
+            }
+        }
+    }
 }

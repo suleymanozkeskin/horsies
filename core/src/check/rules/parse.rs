@@ -37,7 +37,7 @@ use crate::check::declared::{
     DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::defaults::effective_default_retention;
-use crate::check::CheckProblemCode;
+use crate::check::{CheckProblemCode, DefinitionSite};
 use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
 use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
@@ -67,11 +67,13 @@ const DEADLINE_LENGTH_BOUND: (i64, i64) = (1, DEADLINE_LENGTH_MAXIMUM.as_micros(
 fn deadline_length(
     found: &mut Found,
     (owner, field): (&str, &str),
+    site: &DefinitionSite,
     micros: &DeclaredNumber,
 ) -> Option<Duration> {
     bounded_duration(
         found,
         (owner, field),
+        site,
         micros,
         DurationUnit::Microseconds,
         DEADLINE_LENGTH_BOUND,
@@ -99,6 +101,7 @@ pub(crate) fn deadline_length_micros(micros: &DeclaredNumber) -> Option<i64> {
 pub(super) fn bounded<T: TryFrom<i64>>(
     found: &mut Found,
     (owner, field): (&str, &str),
+    site: &DefinitionSite,
     number: &DeclaredNumber,
     (minimum, maximum): (i64, i64),
 ) -> Option<T> {
@@ -110,6 +113,7 @@ pub(super) fn bounded<T: TryFrom<i64>>(
             CheckProblemCode::ValueOutOfBound,
             owner,
             &format!("`{field}` is {number}; the bound is {minimum}..={maximum}"),
+            site.location(),
         );
         return None;
     };
@@ -179,6 +183,7 @@ fn duration_refusal(
 pub(super) fn bounded_duration<T: TryFrom<i64>>(
     found: &mut Found,
     (owner, field): (&str, &str),
+    site: &DefinitionSite,
     number: &DeclaredNumber,
     unit: DurationUnit,
     bound: (i64, i64),
@@ -188,7 +193,7 @@ pub(super) fn bounded_duration<T: TryFrom<i64>>(
         "the bound of the duration `{field}` starts above zero"
     );
     let Some(refusal) = duration_refusal(number, unit, bound) else {
-        return bounded(found, (owner, field), number, bound);
+        return bounded(found, (owner, field), site, number, bound);
     };
     let (code, rule) = match refusal {
         DurationRefusal::NotAboveZero => (
@@ -208,7 +213,12 @@ pub(super) fn bounded_duration<T: TryFrom<i64>>(
             format!("the bound is {}..={}", bound.0, bound.1),
         ),
     };
-    found.add(code, owner, &format!("`{field}` is {number}; {rule}"));
+    found.add(
+        code,
+        owner,
+        &format!("`{field}` is {number}; {rule}"),
+        site.location(),
+    );
     None
 }
 
@@ -240,7 +250,12 @@ fn checked_default_retention(
         Some(explicit) => explicit,
         None => &effective_default_retention(declared),
     };
-    checked_retention(found, "definitions default_retention", retention)
+    checked_retention(
+        found,
+        "definitions default_retention",
+        &declared.site,
+        retention,
+    )
 }
 
 fn checked_task_entry(
@@ -259,6 +274,7 @@ fn checked_task_entry(
     let resolved_retention = checked_definition_retention(
         found,
         &format!("task {}", task.name),
+        &task.site,
         RetentionFamily::Task,
         retention,
         default_retention,
@@ -288,6 +304,7 @@ fn checked_version_entry(
     let retention = checked_definition_retention(
         found,
         &owner,
+        &version.site,
         RetentionFamily::Workflow,
         Some(version.retention.as_ref()),
         default_retention,
@@ -309,7 +326,7 @@ pub(crate) fn checked_definitions(
 ) -> Option<AppDefinitions> {
     let queues = checked_queues(&declared.queues, found);
     let retention_classes = all(declared.retention_classes.iter().map(|class| {
-        checked_retention(found, "retention classes", &class.retention).map(|kind| {
+        checked_retention(found, "retention classes", &class.site, &class.retention).map(|kind| {
             RetentionClassDeclaration {
                 family: class.family,
                 kind,
@@ -353,7 +370,11 @@ pub(crate) fn checked_definitions(
     Some(AppDefinitions {
         queues: queues?,
         retention_classes: retention_classes?,
-        error_codes: declared.error_codes.clone(),
+        error_codes: declared
+            .error_codes
+            .iter()
+            .map(|code| code.code.clone())
+            .collect(),
         run_limits: run_limits?,
         tasks: tasks?,
         workflows: workflows?,
@@ -381,8 +402,19 @@ pub(crate) fn checked_queues(
 
 fn checked_queue(queue: &DeclaredQueue, found: &mut Found) -> Option<QueueDeclaration> {
     let owner = format!("queue {}", queue.name);
-    let priority = bounded(found, (&owner, "priority"), &queue.priority, PRIORITY_BOUND);
-    let cap = checked_cap(found, (&owner, "cap"), &queue_cap_as_cluster(&queue.cap));
+    let priority = bounded(
+        found,
+        (&owner, "priority"),
+        &queue.site,
+        &queue.priority,
+        PRIORITY_BOUND,
+    );
+    let cap = checked_cap(
+        found,
+        (&owner, "cap"),
+        &queue.site,
+        &queue_cap_as_cluster(&queue.cap),
+    );
     let (permit_limit, stripe_count) = match cap? {
         None => (None, None),
         Some(cap) => (Some(cap.limit), cap.stripes),
@@ -413,13 +445,14 @@ fn queue_cap_as_cluster(cap: &DeclaredQueueCap) -> DeclaredClusterCap {
 fn checked_cap(
     found: &mut Found,
     (owner, field): (&str, &str),
+    site: &DefinitionSite,
     cap: &DeclaredClusterCap,
 ) -> Option<Option<ClusterCapDeclaration>> {
     let (limit, stripes) = match cap {
         DeclaredClusterCap::Unlimited => return Some(None),
         DeclaredClusterCap::AtMost { limit, stripes } => (limit, stripes),
     };
-    let limit: Option<i32> = bounded(found, (owner, field), limit, CAP_BOUND);
+    let limit: Option<i32> = bounded(found, (owner, field), site, limit, CAP_BOUND);
     // The stripes are judged also when the limit is refused: their bound
     // 1..=64 does not depend on it; with a limit, the top is
     // `min(64, limit)`.
@@ -430,7 +463,7 @@ fn checked_cap(
         DeclaredStripes::Default => Some(None),
         DeclaredStripes::Count(count) => {
             let field = format!("{field}_stripes");
-            bounded(found, (owner, &field), count, (1, top)).map(Some)
+            bounded(found, (owner, &field), site, count, (1, top)).map(Some)
         }
     };
     Some(Some(ClusterCapDeclaration {
@@ -442,6 +475,7 @@ fn checked_cap(
 fn checked_retention(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     retention: &DeclaredRetention,
 ) -> Option<RetentionKind> {
     match retention {
@@ -451,6 +485,7 @@ fn checked_retention(
             bounded_duration(
                 found,
                 (owner, "retention days"),
+                site,
                 days,
                 DurationUnit::Days,
                 bound,
@@ -466,12 +501,15 @@ fn checked_run_limit(limit: &DeclaredRunLimit, found: &mut Found) -> Option<RunL
     let initial_max_open = bounded(
         found,
         (&owner, "initial_max_open"),
+        &limit.site,
         &limit.initial_max_open,
         bound,
     );
     let place_reuse_after = match &limit.place_reuse_after_micros {
         None => Some(None),
-        Some(micros) => deadline_length(found, (&owner, "place_reuse_after"), micros).map(Some),
+        Some(micros) => {
+            deadline_length(found, (&owner, "place_reuse_after"), &limit.site, micros).map(Some)
+        }
     };
     Some(RunLimitDeclaration {
         name: limit.name.clone(),
@@ -493,7 +531,11 @@ fn checked_workflow(workflow: &DeclaredWorkflow, found: &mut Found) -> Option<Wo
         name: workflow.name.clone(),
         form: workflow.form,
         signals: signals?,
-        published_value_names: workflow.published_value_names.clone(),
+        published_value_names: workflow
+            .published_values
+            .iter()
+            .map(|value| value.name.clone())
+            .collect(),
     })
 }
 
@@ -504,7 +546,13 @@ fn checked_signal(
 ) -> Option<SignalDeclaration> {
     let field = format!("signal {} buffer_limit", signal.name);
     let bound = (1, i64::from(MAX_SIGNAL_BUFFER_LIMIT));
-    let buffer_limit = bounded(found, (owner, &field), &signal.buffer_limit, bound)?;
+    let buffer_limit = bounded(
+        found,
+        (owner, &field),
+        &signal.site,
+        &signal.buffer_limit,
+        bound,
+    )?;
     Some(SignalDeclaration {
         name: signal.name.clone(),
         buffer_limit,
@@ -514,6 +562,7 @@ fn checked_signal(
 fn checked_definition_retention(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     family: RetentionFamily,
     declared: Option<Option<&DeclaredRetention>>,
     default_retention: Option<RetentionKind>,
@@ -528,7 +577,7 @@ fn checked_definition_retention(
         return None;
     }
     let kind = match declared_opt {
-        Some(retention) => checked_retention(found, owner, retention),
+        Some(retention) => checked_retention(found, owner, site, retention),
         None => default_retention,
     }?;
     if !classes
@@ -543,6 +592,7 @@ fn checked_definition_retention(
             CheckProblemCode::DefinitionReferencedNotListed,
             owner,
             &format!("retention `{text}` is not in the declared retention classes"),
+            site.location(),
         );
     }
     Some(kind)
@@ -556,29 +606,36 @@ fn checked_version(
         "workflow {} version {}",
         version.workflow_name, version.version
     );
-    let number = bounded(found, (&owner, "version"), &version.version, VERSION_BOUND);
+    let number = bounded(
+        found,
+        (&owner, "version"),
+        &version.site,
+        &version.version,
+        VERSION_BOUND,
+    );
     let default_priority = DeclaredNumber::from(DEFAULT_QUEUE_PRIORITY);
     let priority = bounded(
         found,
         (&owner, "wake_up_priority"),
+        &version.site,
         version
             .wake_up_priority
             .as_ref()
             .unwrap_or(&default_priority),
         PRIORITY_BOUND,
     );
-    let body = checked_body(found, &owner, &version.body);
+    let body = checked_body(found, &owner, &version.site, &version.body);
     let run_deadline = match &version.run_deadline {
         DeclaredRunDeadline::NoDeadline => Some(WorkflowRunDeadline::NoDeadline),
         DeclaredRunDeadline::AfterDueMicros(micros) => {
-            deadline_length(found, (&owner, "run_deadline"), micros)
+            deadline_length(found, (&owner, "run_deadline"), &version.site, micros)
                 .map(WorkflowRunDeadline::AfterDue)
         }
     };
     let hooks = all(version
         .run_hooks
         .iter()
-        .map(|hook| checked_hook(found, &owner, hook)));
+        .map(|hook| checked_hook(found, &owner, &version.site, hook)));
     Some(WorkflowVersionDeclaration {
         workflow_name: version.workflow_name.clone(),
         version: number?,
@@ -601,6 +658,7 @@ fn checked_version(
 fn checked_body(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     body: &DeclaredVersionBody,
 ) -> Option<WorkflowVersionBody> {
     match body {
@@ -614,6 +672,7 @@ fn checked_body(
             let limit: u32 = bounded(
                 found,
                 (owner, "max_steps_per_segment"),
+                site,
                 segment_limit,
                 bound,
             )?;
@@ -635,6 +694,7 @@ fn checked_body(
 fn checked_hook(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     hook: &DeclaredHookTarget,
 ) -> Option<HookTargetSpec> {
     match hook {
@@ -646,7 +706,8 @@ fn checked_hook(
                 DeclaredHookDeadline::NoDeadline => Some(EndHookDeadline::NoDeadline),
                 DeclaredHookDeadline::AfterEndMicros(micros) => {
                     let field = format!("hook {task_name} deadline");
-                    deadline_length(found, (owner, &field), micros).map(EndHookDeadline::AfterEnd)
+                    deadline_length(found, (owner, &field), site, micros)
+                        .map(EndHookDeadline::AfterEnd)
                 }
             };
             Some(HookTargetSpec::Task {
@@ -659,7 +720,7 @@ fn checked_hook(
             version,
         } => {
             let field = format!("hook {workflow_name} version");
-            let version = bounded(found, (owner, &field), version, VERSION_BOUND)?;
+            let version = bounded(found, (owner, &field), site, version, VERSION_BOUND)?;
             Some(HookTargetSpec::WorkflowVersion {
                 workflow_name: workflow_name.clone(),
                 version,
@@ -676,16 +737,22 @@ fn checked_schedule(
     let catch_up = bounded(
         found,
         (&owner, "catch_up"),
+        &schedule.site,
         &schedule.catch_up,
         CATCH_UP_BOUND,
     );
-    let target = checked_schedule_target(found, &owner, &schedule.target);
+    let target = checked_schedule_target(found, &owner, &schedule.site, &schedule.target);
     let pattern = match crate::worker::scheduler::calculator::parse_schedule_pattern(
         &schedule.pattern_text,
     ) {
         Ok(pattern) => Some(pattern),
         Err(cause) => {
-            found.add(cause.check_code(), &owner, &cause.to_string());
+            found.add(
+                cause.check_code(),
+                &owner,
+                &cause.to_string(),
+                schedule.site.location(),
+            );
             None
         }
     };
@@ -702,6 +769,7 @@ fn checked_schedule(
 fn checked_schedule_target(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     target: &DeclaredScheduleTarget,
 ) -> Option<ScheduleTargetSpec> {
     match target {
@@ -714,16 +782,18 @@ fn checked_schedule_target(
             let priority = match priority {
                 None => Some(None),
                 Some(priority) => {
-                    bounded(found, (owner, "priority"), priority, PRIORITY_BOUND).map(Some)
+                    bounded(found, (owner, "priority"), site, priority, PRIORITY_BOUND).map(Some)
                 }
             };
             let deadline_after = match deadline_after_micros {
                 None => Some(None),
-                Some(micros) => deadline_length(found, (owner, "deadline_after"), micros).map(Some),
+                Some(micros) => {
+                    deadline_length(found, (owner, "deadline_after"), site, micros).map(Some)
+                }
             };
             let retention = match retention {
                 DeclaredTargetRetention::Resolved(retention) => {
-                    checked_retention(found, owner, retention)
+                    checked_retention(found, owner, site, retention)
                 }
                 DeclaredTargetRetention::TargetNotListed => None,
             };
@@ -739,10 +809,10 @@ fn checked_schedule_target(
             version,
             retention,
         } => {
-            let version = bounded(found, (owner, "version"), version, VERSION_BOUND);
+            let version = bounded(found, (owner, "version"), site, version, VERSION_BOUND);
             let retention = match retention {
                 DeclaredTargetRetention::Resolved(retention) => {
-                    checked_retention(found, owner, retention)
+                    checked_retention(found, owner, site, retention)
                 }
                 DeclaredTargetRetention::TargetNotListed => None,
             };
@@ -765,12 +835,20 @@ pub(crate) fn checked_cluster_settings(
     let stored_value_limit = bounded(
         found,
         (owner, "stored_value_limit"),
+        &cluster.site,
         &cluster.stored_value_limit,
         (STORED_VALUE_MIN_BYTES, STORED_VALUE_MAXIMUM as i64),
     );
     let days = (1, i64::from(MAX_CLUSTER_WINDOW_DAYS));
     let window = |found: &mut Found, field: &str, number: &DeclaredNumber| {
-        bounded_duration(found, (owner, field), number, DurationUnit::Days, days)
+        bounded_duration(
+            found,
+            (owner, field),
+            &cluster.site,
+            number,
+            DurationUnit::Days,
+            days,
+        )
     };
     let snapshot = window(found, "worker_snapshot_days", &cluster.worker_snapshot_days);
     let incident = window(found, "incident_record_days", &cluster.incident_record_days);
@@ -779,6 +857,7 @@ pub(crate) fn checked_cluster_settings(
     let batches = bounded(
         found,
         (owner, "batches_at_once"),
+        &cluster.site,
         &cluster.batches_at_once,
         batches_bound,
     );
@@ -788,10 +867,16 @@ pub(crate) fn checked_cluster_settings(
     let entries = bounded(
         found,
         (owner, "lock_entries_for_other_apps"),
+        &cluster.site,
         &cluster.lock_entries_for_other_apps,
         entries_bound,
     );
-    let cap = checked_cap(found, (owner, "cluster_cap"), &cluster.cluster_cap);
+    let cap = checked_cap(
+        found,
+        (owner, "cluster_cap"),
+        &cluster.site,
+        &cluster.cluster_cap,
+    );
     Some(ClusterSettingsDeclaration {
         stored_value_limit: stored_value_limit?,
         cluster_cap: cap?,

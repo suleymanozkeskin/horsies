@@ -100,6 +100,7 @@ async fn run_sources(
         };
         match wait_task_end(app, &ref_run).await {
             Err(WaitError::Failed(RefundDeclined::RefundDeclined { label })) => {
+                // guarantee: E11
                 assert_eq!(label, TASK)
             }
             other => panic!("refund task source end: {other:?}"),
@@ -140,20 +141,26 @@ async fn run_sources(
         }
         let graph_end = wait_for_end(app, &graph_run, STEP_BOUND).await;
         match graph_end {
-            Err(WaitError::NotCompleted(not_completed)) => assert!(
-                matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
-                "graph source end: {:?}",
-                not_completed.reason
-            ),
+            Err(WaitError::NotCompleted(not_completed)) => {
+                // guarantee: E12
+                assert!(
+                    matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_)),
+                    "graph source end: {:?}",
+                    not_completed.reason
+                )
+            }
             other => panic!("graph source end: {other:?}"),
         }
         let flow_end = wait_for_end(app, &flow_run, STEP_BOUND).await;
         match flow_end {
-            Err(WaitError::NotCompleted(not_completed)) => assert!(
-                matches!(&not_completed.reason, DurableRunEndReason::Cancelled(_)),
-                "flow source end: {:?}",
-                not_completed.reason
-            ),
+            Err(WaitError::NotCompleted(not_completed)) => {
+                // guarantee: T08p
+                assert!(
+                    matches!(&not_completed.reason, DurableRunEndReason::Cancelled(_)),
+                    "flow source end: {:?}",
+                    not_completed.reason
+                )
+            }
             other => panic!("flow source end: {other:?}"),
         }
         ledger::open_gate(url, &program::gate_name("flow", FLOW))
@@ -172,6 +179,7 @@ async fn check_ended<W: WorkflowRef>(app: &horsies::Client, run: &W, end: RunEnd
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
         WorkflowRunStatus::Ended(ref ended) => {
+            // guarantee: S4
             assert_eq!(ended.end, end, "{}: state {}", run.id(), state.state)
         }
         other => panic!("{}: state {other}", run.id()),
@@ -335,12 +343,38 @@ async fn ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run() {
         .collect();
     origins.sort();
     assert_eq!(origins.len(), 3, "origin keys: {origins:?}");
-    for key in &origins {
-        let suffix = key.split_once('|').map(|(_, suffix)| suffix).unwrap_or("");
-        assert!(
-            suffix.contains("SentByCaller") || key.contains("RerunOf"),
-            "origin key {key}"
-        );
+    let expected_roots = [
+        (format!("{GRAPH}:0:"), format!("{:?}", Origin::SentByCaller)),
+        (
+            format!("{GRAPH}:1:"),
+            format!(
+                "{:?}",
+                Origin::RerunOf {
+                    source: RunId::Workflow(graph_source.id().clone()),
+                }
+            ),
+        ),
+        (
+            format!("{GRAPH}:2:"),
+            format!(
+                "{:?}",
+                Origin::RerunOf {
+                    source: RunId::Workflow(graph_rerun1.id().clone()),
+                }
+            ),
+        ),
+    ];
+    for (prefix, expected_root) in &expected_roots {
+        let matched: Vec<&String> = origins
+            .iter()
+            .filter(|key| key.starts_with(prefix))
+            .collect();
+        assert_eq!(matched.len(), 1, "{prefix}: {origins:?}");
+        let suffix = matched[0]
+            .split_once('|')
+            .map(|(_, suffix)| suffix)
+            .unwrap_or("");
+        assert_eq!(suffix, expected_root, "origin key {}", matched[0]);
     }
 
     let origin_keys: BTreeSet<String> = effects

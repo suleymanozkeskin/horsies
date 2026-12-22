@@ -19,7 +19,7 @@ use crate::telemetry::registry::{
 };
 use crate::telemetry::worker::{Emitted, Offer, SentEventTypes, TelemetryOn};
 use crate::test_support::notices::{numbered_notice, numbers_of};
-use crate::test_support::telemetry::series_of;
+use crate::test_support::telemetry::{counted_series_of, series_of};
 use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
     encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerCounts,
@@ -239,7 +239,7 @@ async fn a_handler_child_boots_and_takes_the_events_in_order() {
         .iter()
         .all(|offer| *offer == Emitted::Offered(Offer::Queued)));
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2]);
-    assert!(series_of(&child.registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&child.registry, MetricId::EventsDropped).is_empty());
     let (stopped, took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(3), "{took:?}");
@@ -342,7 +342,7 @@ async fn a_child_not_ready_in_time_stays_down_and_the_worker_goes_on() {
         Emitted::Offered(Offer::Dropped(EventDropCause::ChildDown))
     );
     assert_eq!(
-        series_of(&child.registry, MetricId::EventsDropped),
+        counted_series_of(&child.registry, MetricId::EventsDropped),
         vec![(vec!["child_down".to_owned()], SampleValue::Counter(1))]
     );
     let (stopped, _took) = child.stop().await;
@@ -445,7 +445,7 @@ async fn a_full_queue_drops_and_counts_queue_full() {
     );
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2, 3]);
     assert_eq!(
-        series_of(&child.registry, MetricId::EventsDropped),
+        counted_series_of(&child.registry, MetricId::EventsDropped),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(2))]
     );
     let (stopped, _took) = child.stop().await;
@@ -464,7 +464,7 @@ async fn an_event_of_a_type_that_no_handler_takes_does_not_reach_the_child() {
 
     assert_eq!(offered, Emitted::TypeNotSent);
     assert!(recorded(&dir).is_empty());
-    assert!(series_of(&child.registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&child.registry, MetricId::EventsDropped).is_empty());
     let (stopped, _took) = child.stop().await;
     assert_eq!(stopped, HandlerChildStopped::Ended);
 }
@@ -493,7 +493,7 @@ async fn the_stop_writes_the_waiting_events_then_the_stop_frame() {
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(4), "{took:?}");
     assert_eq!(recovered_slots(&recorded(&dir)), vec![0, 1, 2, 3, 4]);
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 /// A child that does not exit after the stop frame is killed after the
@@ -518,7 +518,7 @@ async fn a_child_that_does_not_exit_is_killed_after_the_stop_exit_bound() {
 
     assert_eq!(stopped, HandlerChildStopped::Ended);
     assert!(took < Duration::from_secs(3), "{took:?}");
-    assert!(series_of(&registry, MetricId::EventsDropped).is_empty());
+    assert!(counted_series_of(&registry, MetricId::EventsDropped).is_empty());
 }
 
 // ---------------------------------------------------------------------------

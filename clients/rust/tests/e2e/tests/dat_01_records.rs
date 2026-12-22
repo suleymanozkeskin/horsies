@@ -351,6 +351,7 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
         Ok(WaitAnswer::Completed(report)) => report,
         other => panic!("the customer_import end: {other:?}"),
     };
+    // guarantee: K4
     assert_eq!(report, expected_report());
     check_echo_types(&report.echoed);
     invariants::check_workflow_end(
@@ -361,6 +362,7 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
     )
     .await;
     let read_input = app.input(&started).await.expect("the input read");
+    // guarantee: T03p
     assert_eq!(read_input, import_in());
 
     // The same records at each level that carries them: the graph node, the child run, the step's task run.
@@ -369,7 +371,10 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
         .await
         .expect("node echo");
     match echo_node.outcome {
-        Some(Ok(value)) => assert_eq!(value, expected_echo()),
+        Some(Ok(value)) => {
+            // guarantee: W2
+            assert_eq!(value, expected_echo())
+        }
         other => panic!("node echo outcome: {other:?}"),
     }
     let reject_node = app
@@ -381,7 +386,10 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
         .await
         .expect("node reject");
     match reject_node.outcome {
-        Some(Err(StepError::Failed(value))) => assert_eq!(value, expected_rejection()),
+        Some(Err(StepError::Failed(value))) => {
+            // guarantee: E5
+            assert_eq!(value, expected_rejection())
+        }
         other => panic!("node reject outcome: {other:?}"),
     }
     let reject_run_id = invariants::workflow_id(
@@ -390,7 +398,10 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
     );
     let reject_run = program::reject_flow_ref(reject_run_id);
     match app.wait(&reject_run, RUN_BOUND).await {
-        Err(WaitError::Failed(value)) => assert_eq!(value, expected_rejection()),
+        Err(WaitError::Failed(value)) => {
+            // guarantee: G23
+            assert_eq!(value, expected_rejection())
+        }
         other => panic!("the reject_flow end: {other:?}"),
     }
     let step_task_id = invariants::task_id(
@@ -399,7 +410,10 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
     );
     let reject_customer = program::reject_customer_ref(step_task_id);
     match app.wait(&reject_customer, RUN_BOUND).await {
-        Err(WaitError::Failed(value)) => assert_eq!(value, expected_rejection()),
+        Err(WaitError::Failed(value)) => {
+            // guarantee: SC15
+            assert_eq!(value, expected_rejection())
+        }
         other => panic!("the reject_customer end: {other:?}"),
     }
     invariants::check_workflow_end(
@@ -426,6 +440,7 @@ async fn dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_limit_is
         Ok(WaitAnswer::Completed(value)) => value,
         other => panic!("a value {NEAR_LIMIT_MARGIN_BYTES} bytes under the limit: {other:?}"),
     };
+    // guarantee: W9
     assert_eq!(blob_end.blob.len(), near.len(), "the relayed blob length");
     assert_eq!(blob_end.blob, near);
     invariants::check_workflow_end(

@@ -154,8 +154,16 @@ impl WorkerCoordinator {
             } => WakeUpSettlement::KeptForFreshConfirmation {
                 new_claim_generation,
             },
+            FreshConfirmationOutcome::LostClaim => {
+                // The keep statement changes the claim generation; a lost
+                // commit reply makes its resend answer LOST_CLAIM while the
+                // entry stays claimed by this worker under the new
+                // generation. The reconcile after the run is forgotten
+                // releases it back to its ISOLATED route.
+                self.note_wake_up_held_error(wake_up.workflow_run_id);
+                WakeUpSettlement::NotKept(FreshConfirmationOutcome::LostClaim)
+            }
             not_kept @ (FreshConfirmationOutcome::AlreadyEnded
-            | FreshConfirmationOutcome::LostClaim
             | FreshConfirmationOutcome::RunAbsent) => WakeUpSettlement::NotKept(not_kept),
         })
     }
@@ -218,6 +226,7 @@ impl WorkerCoordinator {
         match write_held_wake_up_end(&self.held_ends, workflow_run_id, send).await {
             HeldWakeUpEndWrite::Written(answer) => Ok(answer),
             HeldWakeUpEndWrite::Refused { error, sends } => {
+                self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndRefused {
                     workflow_run_id,
                     error,
@@ -225,6 +234,7 @@ impl WorkerCoordinator {
                 })
             }
             HeldWakeUpEndWrite::ReachedSelfStop { stop, sends } => {
+                self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndHeldPastSelfStop {
                     workflow_run_id,
                     stop,
@@ -232,6 +242,7 @@ impl WorkerCoordinator {
                 })
             }
             HeldWakeUpEndWrite::StoreAtBound(stop) => {
+                self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndNotHeld {
                     workflow_run_id,
                     stop,

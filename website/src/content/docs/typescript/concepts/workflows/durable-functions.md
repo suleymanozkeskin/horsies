@@ -215,7 +215,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (3 definitions, 0 builders run)
+check passed: 3 definitions, 0 builders
 receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```
@@ -230,6 +230,10 @@ declared error OUT_OF_STOCK for xylophone
 The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waitsOn`. `waitsOn: [taskOrWorkflow, ...]` on `defineDurableFunction` (and `defineGraph`) declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function.
 
 `horsies check` and `Horsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waitsOn`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waitsOn`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+`horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waitsOn` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
+
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 <!-- ts-check: skip partial -- shows waitsOn with a step chosen by a helper -->
 ```ts
@@ -256,7 +260,7 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 
 A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process. A run that waits for a signal goes on after every worker stopped. A signal that is sent while no worker runs is stored until a worker starts. See [a signal across a worker restart](/horsies/typescript/concepts/workflows/signals/#a-signal-across-a-worker-restart).
 
-A run whose wake-ups crash `workflows.wakeUpCrashLimit` times (a field of the `Worker`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
+A run whose wake-ups crash `workflows.wakeUpCrashLimit` times in a row (a field of the `Worker`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
 
 A step that the record holds is not run again. A step that started before a crash and has not ended is claimed by a worker like any task run. The retry policy of the task applies.
 
@@ -265,10 +269,13 @@ A step that the record holds is not run again. A step that started before a cras
 Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
 
 - reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.newId()`, and puts every other effect in a task. `await ctx.record(schema, compute)` runs a pure function once and records its value.
+- starts no concurrency of its own: no `Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`, timer (`setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`) and no `new Worker()`. Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 - does not catch the suspend of a `ctx` call and go on. A `try` around a `ctx` call that swallows the suspend quarantines the run with `DURABLE_SUSPEND_SWALLOWED`: the state of the run is `QUARANTINED` and the quarantine reason names the code.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 
-`Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT` and `DURABLE_BODY_READS_FILE`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+`Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE` and `DURABLE_BODY_CONCURRENCY_PRIMITIVE`. The compute of `ctx.record` is scanned too: a call on the context or on horsies gives `RECORD_FUNCTION_CALLS_HORSIES`, and file, network or database work gives `RECORD_FUNCTION_DOES_IO`. A body whose source is not available gives `BODY_SOURCE_NOT_AVAILABLE`, and a body over a bound of the scan gives `BODY_SCAN_BOUND_REACHED`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+
+The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `waitsOn`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 
 ## The Calls of the Context
 
@@ -277,7 +284,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 | `ctx.runStep(task, input)` | Sends a task run as a step and waits for its end. The answer is `COMPLETED` with a `value`, a declared error of the task as itself, or `NOT_COMPLETED` with a `reason`. |
 | `ctx.startStep(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `waitFirst`, `waitAll` or `stopSteps`. |
 | `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. |
-| `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task in the transaction of the wake-up, once. |
+| `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task in the transaction of the wake-up. The `retry` of the task applies. |
 | `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |
 | `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. |
@@ -286,7 +293,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 | `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
-| `ctx.sleep(until)` | Suspends for a `Duration` or until a `Date`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
+| `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a `Date`. A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
 | `ctx.now()`, `ctx.newId()`, `ctx.record(schema, compute)` | Recorded values. |
 | `ctx.patchApplies(patch)` | Recorded: true in runs that reached this point after the patch was deployed. |
 | `ctx.newSegment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
@@ -454,7 +461,7 @@ After a move, make the typed ref from the definition of the target version: `che
 | Members of one `waitFirst` or `waitAll` | 1 to 8 |
 | Members of `waitAllList` | 1 to 10,000 |
 | Calls in one segment | `maxStepsPerSegment`, 1 to 10,000, default 1,000 |
-| `endHooks` of a definition | 0 to 8 |
+| `endHooks` of a definition | 0 to 8 (see [End Hooks](/horsies/typescript/concepts/workflows/workflow-api/#end-hooks)) |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A definition with a `WAIT` run limit needs a finite deadline. |
 
 ## Next Steps

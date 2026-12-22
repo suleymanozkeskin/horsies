@@ -2,8 +2,8 @@
 //! value that its points record in, its metrics endpoint, and the inputs of
 //! its handler child.
 //!
-//! A worker whose manifest names a metrics address (`--metrics-listen`)
-//! records its metrics and serves them. A worker whose app has an event
+//! A worker whose manifest names a metrics address (the `Telemetry` metrics
+//! port of its Worker) records its metrics and serves them. A worker whose app has an event
 //! handler, or that asks for worker-ended spans, also records its metrics and
 //! offers its events to an event queue for the handler child, with or
 //! without an address. A worker with neither records nothing: each point is

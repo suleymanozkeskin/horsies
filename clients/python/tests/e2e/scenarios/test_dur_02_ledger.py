@@ -86,11 +86,15 @@ async def kill_and_replace(
 
 def check_attempt_end(attempt: horsies.AttemptFacts, expected_code: str | None, subject: str) -> None:
     """One attempt that the body ended with a declared error (`expected_code` is its code) or completed (None)."""
+    # guarantee: D06p
     assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
     if expected_code is None:
+        # guarantee: D07p
         assert isinstance(attempt.end, horsies.AttemptCompleted), f'{subject}: {attempt}'
         return
+    # guarantee: D08p
     assert isinstance(attempt.end, horsies.AttemptFailed), f'{subject}: {attempt}'
+    # guarantee: D11p
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
@@ -119,11 +123,13 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
     async with open_app(prog.definitions, scenario.url) as app:
         id_w1 = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
+        # guarantee: O05p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
         sign_starts = await wait_for_body(app, run, scenario.url, 'sign', count=1, what='sign standing at its gate')
         w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
+        # guarantee: O06p
         assert sign_starts[0].pid in pids_w1
         id_w2 = await live_worker_id(app, w2.pid)
         ledger.open_gate(scenario.url, lp.GATE_SIGN)
@@ -131,8 +137,10 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         # stamp starts in a wake-up after the recovery of kill 1: the lost wake-up of w1 is in the history from then on.
         stamp_starts = await wait_for_body(app, run, scenario.url, 'stamp', count=1, what='stamp standing at its gate')
         lost_wake_ups_w1 = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)
+        # guarantee: O07p
         assert lost_wake_ups_w1 == 1, f'kill 1 lost {lost_wake_ups_w1} wake-ups of the run, expected 1'
         w3, pids_w2 = await kill_and_replace(scenario, app, w2, locator, 'w3')
+        # guarantee: O08p
         assert stamp_starts[0].pid in pids_w2
         await live_worker_id(app, w3.pid)
         ledger.open_gate(scenario.url, lp.GATE_STAMP)
@@ -146,9 +154,11 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         outcome = await wait_until(
             stamp_second_start_or_end, bound=RECOVERY_BOUND, what='the lost attempt of stamp retried'
         )
+        # guarantee: O11p
         assert outcome == 'retried', outcome
 
         inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        # guarantee: B49
         assert len(inline_numbers) == len(INLINE_DEFINITIONS), inline_numbers
         definitions = {
             'compute_fee': prog.compute_fee, 'quote_fx': prog.quote_fx, 'check_limits': prog.check_limits,
@@ -158,6 +168,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         attempts: dict[str, tuple[Any, ...]] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for number, (name, definition) in zip(inline_numbers, definitions.items(), strict=True):
             made = await inv.step_run_id(app, run, number, definition)
+            # guarantee: RR4
             assert made is not None, f'step {number} ({name}) made no run'
             ref = horsies.TaskRunRef.of_id(made)
             task_runs[(name, ENTRY)] = ref
@@ -173,6 +184,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
 
         for name, facts in attempts.items():
             for attempt in facts:
+                # guarantee: E16p
                 assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
                 assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
                 assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at, (
@@ -233,6 +245,9 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             assert len(starts) == count, f'{body}: {len(starts)} starts, expected {count}: {starts}'
         for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
             inv.check_tokens_grow(scenario.url, body)
+        for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
+            # guarantee: D10p
+            assert inv.check_operation_key_stable(scenario.url, body, ENTRY), body
         # compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
         await check_attempts_match_ledger(app, scenario.url, task_runs, {'compute_fee': 'fee', 'quote_fx': 'fx'})
 
@@ -284,6 +299,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert len(open_starts) == 1, open_starts
         _w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
         assert open_starts[0].pid in pids_w1
+        # guarantee: D02p
         assert lp.ledger_rows(scenario.url) == [], 'the killed transaction left a row'
         ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
 
@@ -439,5 +455,6 @@ async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(s
                 assert made is not None, f'step {number} ({kind}) made no run'
                 state = await app.state(horsies.TaskRunRef.of_id(made))
                 assert isinstance(state, horsies.Found), f'step {number} ({kind}): {state}'
+                # guarantee: D02p
                 assert state.value.queue == expected_queue[kind], f'step {number} ({kind}): {state.value}'
                 assert isinstance(state.value.state, horsies.RunEnded), f'step {number} ({kind}): {state.value}'

@@ -12,7 +12,16 @@ from typing import Final, assert_never, cast
 
 import horsies
 import horsies._core as _core
-from horsies._app import AsyncHorsies, CheckPassed, ConfigProblem, InvalidConfig, WorkerStopped, check
+from horsies._app import (
+    AsyncHorsies,
+    CheckPassed,
+    ConfigProblem,
+    InvalidConfig,
+    NoSourceLocation,
+    SourceLocation,
+    WorkerStopped,
+    check,
+)
 from horsies._blocking import Horsies
 from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
@@ -54,16 +63,24 @@ WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerEx
 type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
 
 
-def _problem_dicts(problems: tuple[ConfigProblem, ...]) -> list[dict[str, str]]:
-    return [
-        {
-            'code': p.code.value,
-            'severity': p.severity,
-            'subject': p.subject.text,
-            'detail': p.detail,
-        }
-        for p in problems
-    ]
+def _problem_dicts(problems: tuple[ConfigProblem, ...]) -> list[BridgeDict]:
+    out: list[BridgeDict] = []
+    for p in problems:
+        match p.location:
+            case SourceLocation(file=file, line=line, column=column):
+                loc: BridgeDict = {'file': file, 'line': line, 'column': column}
+            case NoSourceLocation(cause=cause):
+                loc = {'cause': cause.value}
+        out.append(
+            {
+                'code': p.code.value,
+                'severity': p.severity,
+                'subject': p.subject.text,
+                'detail': p.detail,
+                'location': loc,
+            }
+        )
+    return out
 
 
 def _default_dicts(passed: CheckPassed) -> list[BridgeDict]:

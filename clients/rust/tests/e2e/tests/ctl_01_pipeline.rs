@@ -182,7 +182,9 @@ async fn check_publish_never_ran(app: &Client, tree: &Tree) {
         .into_iter()
         .filter(|step| step.node() == Some("publish"))
         .collect();
+    // guarantee: W3
     assert_eq!(found.len(), 1, "{}: publish node {found:?}", tree.label);
+    // guarantee: W4
     assert!(
         matches!(found[0], StepFacts::Skipped(_)),
         "{}: publish node {found:?}",
@@ -428,6 +430,7 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
         .state(&tree.root)
         .await
         .unwrap_or_else(|reason| panic!("{label}: state: {reason}"));
+    // guarantee: G6
     assert!(
         matches!(
             &state.state,
@@ -440,15 +443,18 @@ async fn paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) ->
         .into_iter()
         .filter(|step| step.node() == Some("publish"))
         .collect();
+    // guarantee: G7
     assert_eq!(
         publish.len(),
         1,
         "{label}: publish while paused: {publish:?}"
     );
+    // guarantee: G9
     assert!(
         !matches!(publish[0], StepFacts::Ended(_)),
         "{label}: publish while paused: {publish:?}"
     );
+    // guarantee: G20
     assert!(
         !invariants::ledger_starts(url, None)
             .await
@@ -486,7 +492,10 @@ async fn scenario(mode: Mode) {
         label: P1.to_owned(),
     };
     match end {
-        Ok(actual) => assert_eq!(actual, expected_end, "the P1 end"),
+        Ok(actual) => {
+            // guarantee: G21
+            assert_eq!(actual, expected_end, "the P1 end")
+        }
         Err(failure) => panic!("the P1 end: {failure}"),
     }
 
@@ -500,14 +509,18 @@ async fn scenario(mode: Mode) {
     .await;
     match app.wait(&p1.transform, Duration::ZERO).await {
         Ok(WaitAnswer::Completed(Done { stage, label })) => {
+            // guarantee: R31p
             assert_eq!(stage, "clean");
+            // guarantee: R42p
             assert_eq!(label, P1);
         }
         other => panic!("P1 transform end: {other:?}"),
     }
     match app.wait(&p1.load, Duration::ZERO).await {
         Ok(WaitAnswer::Completed(Done { stage, label })) => {
+            // guarantee: R36p
             assert_eq!(stage, "load");
+            // guarantee: G4
             assert_eq!(label, P1);
         }
         other => panic!("P1 load end: {other:?}"),
@@ -578,6 +591,7 @@ async fn scenario(mode: Mode) {
         .copied()
         .filter(|cause| pause_cycle.contains(cause))
         .collect();
+    // guarantee: G8
     assert_eq!(kept, pause_cycle, "P1 root state changes: {causes:?}");
     let wanted = [
         StateChangeCause::PausedByParent,
@@ -589,6 +603,7 @@ async fn scenario(mode: Mode) {
         .copied()
         .filter(|cause| wanted.contains(cause) || pause_cycle.contains(cause))
         .collect();
+    // guarantee: R38p
     assert_eq!(
         kept, wanted,
         "P1 child transform state changes: {transform_causes:?}"
@@ -599,9 +614,11 @@ async fn scenario(mode: Mode) {
         .copied()
         .filter(|cause| wanted.contains(cause) || pause_cycle.contains(cause))
         .collect();
+    // guarantee: X01p
     assert_eq!(kept, wanted, "P1 child load state changes: {load_causes:?}");
     for tree in [&p2, &p3, &p4, &p5] {
         let causes = invariants::state_causes(&app, &tree.root).await;
+        // guarantee: X06p
         assert!(
             !causes.iter().any(|cause| pause_cycle.contains(cause)),
             "{}: paused without a command: {causes:?}",

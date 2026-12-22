@@ -116,13 +116,11 @@ class WorkerProcess:
         return ''
 
     def kill_tree(self) -> None:
-        """SIGKILL the worker and every process of its tree at once: no drain, no release of any claim."""
-        members = self.descendants()
+        """SIGKILL the worker alone: no drain, no release of any claim. The children of the worker must stop by the
+        product's parent-death watch; the leak check of the scenario proves it."""
+        self.descendants()
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.pid, signal.SIGKILL)
-        for member in members:
-            with contextlib.suppress(psutil.NoSuchProcess):
-                member.kill()
+            os.kill(self.pid, signal.SIGKILL)
         self.process.wait(timeout=WORKER_STOP_BOUND.total_seconds())
 
     def stop_signal(self, number: signal.Signals) -> None:
@@ -137,6 +135,7 @@ class WorkerProcess:
     def terminate(self) -> int:
         """SIGTERM the worker (a drain) and wait for its exit; SIGKILL after `WORKER_STOP_BOUND`. Gives the exit code."""
         if self.alive():
+            self.descendants()
             self.process.send_signal(signal.SIGTERM)
             try:
                 return self.process.wait(timeout=WORKER_STOP_BOUND.total_seconds())
@@ -146,14 +145,24 @@ class WorkerProcess:
         assert code is not None
         return code
 
+    def _tree_members(self) -> set[int]:
+        """The pids seen in this tree and every process that still belongs to the worker's process group."""
+        members = set(self.children_seen)
+        for process in psutil.process_iter():
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                if process.pid != self.pid and os.getpgid(process.pid) == self.pid:
+                    members.add(process.pid)
+        return members
+
     def leaked_children(self) -> list[int]:
-        """Pids of child processes seen in this tree that still run after the worker ended."""
+        """Pids of child processes of this worker that still run after the worker ended: the pids seen while it ran
+        and the processes that still belong to its process group."""
         deadline = time.monotonic() + CHILD_EXIT_BOUND.total_seconds()
         alive: list[int] = []
         while time.monotonic() < deadline:
             alive = []
-            for pid in sorted(self.children_seen):
-                with contextlib.suppress(psutil.NoSuchProcess):
+            for pid in sorted(self._tree_members()):
+                with contextlib.suppress(psutil.NoSuchProcess, OSError):
                     if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
                         alive.append(pid)
             if not alive:

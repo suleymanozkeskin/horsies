@@ -9,11 +9,13 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
 import {
   CHILD_STEP_NUMBER,
+  Nudge,
   ROLES,
   childLabel,
   program,
@@ -44,7 +46,8 @@ async function startWorkflow(
 ): Promise<any> {
   const started = await harness.whenRangeOpen(() => (app.start as any).call(app, workflow, input) as Promise<any>);
 
-  assert.equal(started.kind, "STARTED", JSON.stringify(started));
+  // guarantee: P8-7
+  assert.equal(started.kind, "STARTED", String(started.kind));
 
   return started.run;
 }
@@ -61,6 +64,7 @@ async function childrenOf(
   for (const role of ROLES) {
     const number = CHILD_STEP_NUMBER[role];
 
+    // guarantee: D36p
     assert.ok(number !== undefined, `no step number of ${role}`);
     found[role] = await helpers.childRun(app, root, number, definition as { ref(id: never): any }, {
       what: `the run of ${job}:${role}`,
@@ -102,6 +106,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
           for (const [job, root] of roots) {
             const requested = await app.requestEnd(root, { window: WINDOW, reason: `${job}: shut down` });
 
+            // guarantee: R32p
             assert.equal(requested.kind, "END_REQUEST_RECORDED", JSON.stringify(requested));
 
             if (requested.kind === "END_REQUEST_RECORDED") {
@@ -111,6 +116,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           const jdRoot = roots.get("JD");
 
+          // guarantee: D18p
           assert.ok(jdRoot !== undefined, "no JD root");
 
           const again = await app.requestEnd(jdRoot, {
@@ -120,9 +126,11 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
 
           const firstWindow = windows.get("JD");
 
+          // guarantee: D16p
           assert.equal(again.kind, "EARLIER_END_REQUEST_KEPT", JSON.stringify(again));
 
           if (again.kind === "EARLIER_END_REQUEST_KEPT") {
+            // guarantee: X07p
             assert.ok(
               firstWindow !== undefined && again.windowEndsAt.getTime() === firstWindow.getTime(),
               JSON.stringify(again),
@@ -215,7 +223,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               assert.ok(
                 flushEffectAt !== undefined
                   && ledgerEnd !== undefined
-                  && ledgerEnd.getTime() <= flushEffectAt.getTime(),
+                  && ledgerEnd <= microsOf(flushEffectAt),
                 JSON.stringify([ledgerEnd, flushEffectAt]),
               );
 
@@ -409,4 +417,45 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
       });
     });
   }, 120_000);
+
+  for (const mode of MODES) {
+    test(`sig_05_a_parent_signals_its_own_child_through_its_run_ref_and_never_routes_its_signal_to_it [${mode}]`, async () => {
+      await harness.withScenario("sig05_signal", async ({ url, workers }) => {
+        const prog = program(mode);
+
+        workers.start(`imports:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.waitForWorkers(app, 1);
+          const root = await startWorkflow(app, prog.signalParent, { label: "SP" });
+
+          const child = await helpers.childRun(app, root, 1, prog.signalChild, {
+            what: "the child run of the signal parent",
+          });
+
+          const sent = await app.signal(root, Nudge, { note: "for-parent" });
+
+          assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+          await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+          await helpers.waitForEnd(app, child, { bound: harness.STEP_BOUND });
+          const expected = { kind: "COMPLETED", value: { note: "forwarded:for-parent" } };
+
+          // guarantee: R16p
+          assert.deepEqual(await invariants.waitWorkflow(app, root, H.Duration.microseconds(0)), expected);
+          // guarantee: R16b
+          assert.deepEqual(await invariants.waitWorkflow(app, child, H.Duration.microseconds(0)), expected);
+          const parentEvents = await invariants.history(app, root);
+          const childEvents = await invariants.history(app, child);
+
+          // guarantee: R16p
+          assert.equal(invariants.eventsOf(parentEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          // guarantee: R16p
+          assert.equal(invariants.eventsOf(childEvents, "SIGNAL_ACCEPTED_EVENT").length, 1);
+          // guarantee: R16p
+          assert.equal(invariants.eventsOf(childEvents, "SIGNAL_CONSUMED_EVENT").length, 1);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 120_000);
+  }
 });

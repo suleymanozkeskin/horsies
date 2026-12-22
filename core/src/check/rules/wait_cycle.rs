@@ -243,6 +243,9 @@ pub(crate) fn run_limit_wait_cycle_problems(defs: &DeclaredDefinitions, found: &
         waited_for.entry(from).or_default().push(to);
     }
     for (from, to) in waited_for {
+        let site = defs
+            .run_limit(&from)
+            .map_or(&defs.site, |limit| &limit.site);
         found.add(
             CheckProblemCode::RunLimitWaitCycle,
             &format!("run limit {from}"),
@@ -250,6 +253,7 @@ pub(crate) fn run_limit_wait_cycle_problems(defs: &DeclaredDefinitions, found: &
                 "a run that holds it waits for a run that holds {}, which leads back to it",
                 to.join(", ")
             ),
+            site.location(),
         );
     }
 }

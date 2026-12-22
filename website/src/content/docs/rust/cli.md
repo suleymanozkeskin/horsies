@@ -17,14 +17,18 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 fn main() -> ExitCode {
-    let client = horsies::blocking::Client::create(definitions(), config()).expect("a valid config");
+    let client = match horsies::blocking::Client::create(definitions(), config()) {
+        Ok(client) => client,
+        Err(_invalid) => return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number()),
+    };
     horsies::cli::run(client)
 }
 ```
 
 `horsies::cli::run` closes the client before it returns. Call it from a plain `fn main`, not from an async runtime:
-the blocking client does not run on a runtime thread. The child processes of a worker start the same binary; the core
-takes them inside `Client::create`, so `run` never sees them.
+the blocking client does not run on a runtime thread. The child processes of a worker start the same binary with the
+argument `--horsies-child`. `run` hands a process that starts in this child mode to the child host before it reads the
+command line, so a `cli::run` binary is a complete worker.
 
 ## Commands
 
@@ -47,8 +51,9 @@ the live check is the same as `app.ops().check_live().await`.
 | `worker`: the worker stopped | 0 |
 | `worker`: refused config | 1 |
 | `worker`: the worker config is missing | 2 |
-| `worker`: a deployment problem | 3 |
+| `worker`: a deployment problem, or a stored schema that serves only newer builds (at start, or while the worker runs) | 3 |
 | `worker`: the database is unreachable | 4 |
+| `worker`: self-stopped by liveness | 5 |
 | `check`: no problem and no finding | 0 |
 | `check`: findings only | 1 |
 | `check`: at least one problem | 2 |
@@ -56,9 +61,13 @@ the live check is the same as `app.ops().check_live().await`.
 | `check --live`: deployment refused the live check | 2 |
 | Wrong command line | 64 |
 
+`Client::create` refuses an invalid config before `run` starts. The `main` above returns `WorkerExitCode::ConfigInvalid`
+(exit 1) for it. `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
+`ServeReason` to its code.
+
 A `worker` exits when it receives a stop signal or a drain request from `app.ops().drain_worker(..)`. Its result is the
 `WorkerStopped` or `ServeReason` of `app.serve().await`. A worker with no group for a task mode, or a definition that a
-served definition uses but does not list, is a refused config whose problem list is printed with its code and subject.
+served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code and the subject of each problem.
 See [App Config](/horsies/rust/configuration/app-config/) and [Worker Setup](/horsies/rust/workers/worker-setup/).
 
 ## Check Without the Command Line

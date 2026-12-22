@@ -10,6 +10,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
 import { MODES } from "./programs/common.ts";
@@ -82,6 +83,7 @@ function textOf(outcome: unknown): string {
     return "DECLARED LINT_FAILED";
   }
 
+  // guarantee: W6
   assert.fail(`an outcome that no node of the train has: ${JSON.stringify(outcome)}`);
 }
 
@@ -91,6 +93,7 @@ function childOf(
 ): invariants.AnyWorkflowRunRef {
   const child = children.get(node);
 
+  // guarantee: W7
   assert.ok(child !== undefined, `missing child ${node}`);
 
   return child;
@@ -121,6 +124,7 @@ function endedTaskRun(
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
+  // guarantee: W9
   assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
 
   if (value.kind !== "FOUND" || value.value?.facts === undefined) {
@@ -129,12 +133,14 @@ function endedTaskRun(
 
   const facts = value.value.facts;
 
+  // guarantee: G1
   assert.equal(facts.state, "ENDED", `${subject}: ${JSON.stringify(facts)}`);
 
   if (facts.state !== "ENDED") {
     throw new Error(`${subject}: ${JSON.stringify(facts)}`);
   }
 
+  // guarantee: G2
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts)}`);
 
   if (facts.run.kind !== "RUN") {
@@ -159,6 +165,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
             app.start(prog.releaseTrain, { trainId: TRAIN_ID })
           );
 
+          // guarantee: G3
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -213,9 +220,11 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           await ledger.openGate(url, TRAIN_GATE);
           const sent = await app.signal(childOf(children, "build_b"), Go, { build: "b" });
 
+          // guarantee: G11
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
           const end = await helpers.waitForEnd(app, root, { bound: END_BOUND });
 
+          // guarantee: B12
           assert.deepEqual(end, EXPECTED_END);
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
@@ -223,6 +232,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           for (const node of ["docs", "announce_docs"]) {
             const read = await app.step(root, node, definitionOf(prog, node));
 
+            // guarantee: W8
             assert.equal(read.kind, "FOUND", JSON.stringify(read));
 
             if (read.kind === "FOUND") {
@@ -322,7 +332,7 @@ describe("CMP-08 release train joins skips and nested failures through a worker 
           const bEvents = await invariants.history(app, childOf(children, "build_b"));
 
           assert.ok(
-            (await mix.effectTime(url, "note", TRAIN_ID)).getTime() < mix.endEventTime(bEvents).getTime(),
+            await mix.effectTime(url, "note", TRAIN_ID) < microsOf(mix.endEventTime(bEvents)),
             "the note effect was not applied before build_b ended",
           );
           const audit = await app.step(root, "audit", prog.auditTask);

@@ -17,16 +17,18 @@ use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
 use crate::client::CallerTransaction;
+use crate::code_sets::*;
 use crate::context::{
-    AttemptStop,
-    Attempt, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop, SignalReceived, WaitMember,
-    WorkflowContext,
+    Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
+    SignalReceived, WaitMember, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
-use crate::code_sets::*;
 use crate::reasons::*;
-use crate::runs::{DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId};
+use crate::runs::{
+    DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
+    WorkflowRunId,
+};
 use crate::sealed::Sealed;
 
 /// A value that crosses the wire: an input, an output, a payload, a reply, a published value.
@@ -57,10 +59,18 @@ pub struct Queue {
 
 impl Queue {
     /// The queue of a definition that names none: name `default`, priority 50, no cap.
-    pub const DEFAULT: Queue = Queue { name: "default", priority: 50, cap: Cap::Unlimited };
+    pub const DEFAULT: Queue = Queue {
+        name: "default",
+        priority: 50,
+        cap: Cap::Unlimited,
+    };
 
     pub const fn new(name: &'static str, priority: u8) -> Queue {
-        Queue { name, priority, cap: Cap::Unlimited }
+        Queue {
+            name,
+            priority,
+            cap: Cap::Unlimited,
+        }
     }
     pub const fn cap(self, cap: Cap) -> Queue {
         Queue { cap, ..self }
@@ -84,10 +94,14 @@ enum RetentionLength {
 
 impl Retention {
     pub const fn days(count: u32) -> Retention {
-        Retention { kept: RetentionLength::Days(count) }
+        Retention {
+            kept: RetentionLength::Days(count),
+        }
     }
     pub const fn forever() -> Retention {
-        Retention { kept: RetentionLength::Forever }
+        Retention {
+            kept: RetentionLength::Forever,
+        }
     }
 }
 
@@ -110,8 +124,11 @@ pub enum ExecutionKind {
 }
 
 /// The execution modes that the Rust client runs.
-pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] =
-    &[ExecutionKind::Isolated, ExecutionKind::SharedAsync, ExecutionKind::SharedThread];
+pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
+    ExecutionKind::Isolated,
+    ExecutionKind::SharedAsync,
+    ExecutionKind::SharedThread,
+];
 
 /// What an isolated task body does at a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -170,7 +187,10 @@ impl<E> ErrorCode<E> {
     /// Used by `#[derive(HorsiesError)]`.
     #[doc(hidden)]
     pub const fn declared(text: &'static str) -> ErrorCode<E> {
-        ErrorCode { text, error: PhantomData }
+        ErrorCode {
+            text,
+            error: PhantomData,
+        }
     }
     pub fn text(&self) -> &'static str {
         self.text
@@ -372,7 +392,10 @@ pub struct PublishedValue<V> {
 
 impl<V> PublishedValue<V> {
     pub const fn new(name: &'static str) -> PublishedValue<V> {
-        PublishedValue { name, value: PhantomData }
+        PublishedValue {
+            name,
+            value: PhantomData,
+        }
     }
     pub fn name(&self) -> &'static str {
         self.name
@@ -410,11 +433,19 @@ pub struct RunLimit {
 
 impl RunLimit {
     pub const fn new(name: &'static str, initial_max_open: u32, when_full: WhenFull) -> RunLimit {
-        RunLimit { name, initial_max_open, when_full, place_reuse_delay: None }
+        RunLimit {
+            name,
+            initial_max_open,
+            when_full,
+            place_reuse_delay: None,
+        }
     }
     /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
     pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
-        RunLimit { place_reuse_delay: Some(delay), ..self }
+        RunLimit {
+            place_reuse_delay: Some(delay),
+            ..self
+        }
     }
     pub fn name(&self) -> &'static str {
         self.name
@@ -473,7 +504,11 @@ pub struct Signal<P, R> {
 
 impl<P, R> Signal<P, R> {
     pub const fn new(name: &'static str, buffer_limit: u32) -> Signal<P, R> {
-        Signal { name, buffer_limit, types: PhantomData }
+        Signal {
+            name,
+            buffer_limit,
+            types: PhantomData,
+        }
     }
     pub fn name(&self) -> &'static str {
         self.name
@@ -590,7 +625,9 @@ pub struct BodyFacts {
 impl BodyFacts {
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute() -> BodyFacts {
-        BodyFacts { _written_by_the_attribute: () }
+        BodyFacts {
+            _written_by_the_attribute: (),
+        }
     }
 }
 
@@ -630,7 +667,12 @@ pub trait Task: Sized + Send + Sync + 'static {
         unimplemented!("API design crate")
     }
     /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
-    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+    fn parse_lost_send(
+        text: &str,
+    ) -> Result<
+        MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
         unimplemented!("API design crate")
     }
 }
@@ -646,7 +688,10 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     #[doc(hidden)]
     const TASK_ATTRIBUTE: ();
     fn spec() -> BlockingTaskSpec<Self>;
-    fn run(attempt: blocking_forms::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>;
+    fn run(
+        attempt: blocking_forms::Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
@@ -659,7 +704,12 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         unimplemented!("API design crate")
     }
-    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+    fn parse_lost_send(
+        text: &str,
+    ) -> Result<
+        MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
         unimplemented!("API design crate")
     }
 }
@@ -904,7 +954,10 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
     fn parse_lost_start(
         text: &str,
-    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+    ) -> Result<
+        MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
         unimplemented!("API design crate")
     }
 }
@@ -920,7 +973,10 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     #[doc(hidden)]
     const BODY_FACTS: BodyFacts;
     fn spec() -> BlockingDurableFunctionSpec<Self>;
-    fn run(ctx: blocking_forms::WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>;
+    fn run(
+        ctx: blocking_forms::WorkflowContext,
+        input: Self::Input,
+    ) -> Result<Self::Output, RunStop<Self::Error>>;
     fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
         unimplemented!("API design crate")
     }
@@ -932,7 +988,10 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     }
     fn parse_lost_start(
         text: &str,
-    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
+    ) -> Result<
+        MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
         unimplemented!("API design crate")
     }
 }
@@ -1026,7 +1085,10 @@ pub struct EndHook<I> {
 
 impl<I> EndHook<I> {
     /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
-    pub fn task<T, E>(target: DefinitionRef<TaskRunRef<I, T, E>>, deadline: Option<Duration>) -> EndHook<I> {
+    pub fn task<T, E>(
+        target: DefinitionRef<TaskRunRef<I, T, E>>,
+        deadline: Option<Duration>,
+    ) -> EndHook<I> {
         unimplemented!("API design crate")
     }
     /// A workflow end hook: a durable function or a graph (bounded by its own run deadline; no hook deadline).
@@ -1069,7 +1131,10 @@ macro_rules! durable_function_spec {
             pub fn publish<V: Value>(self, value: PublishedValue<V>) -> $spec<D> {
                 unimplemented!("API design crate")
             }
-            pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>) -> $spec<D> {
+            pub fn end_hook(
+                self,
+                hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>,
+            ) -> $spec<D> {
                 unimplemented!("API design crate")
             }
             pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
@@ -1120,7 +1185,10 @@ pub trait Graph: Sized + Send + Sync + 'static {
         unimplemented!("API design crate")
     }
     /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
-    fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>> {
+    fn parse_lost_start(
+        text: &str,
+    ) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>>
+    {
         unimplemented!("API design crate")
     }
 }
@@ -1133,7 +1201,11 @@ pub struct GraphSpec<D> {
 }
 
 impl<D: Graph> GraphSpec<D> {
-    pub fn new(execution: Execution, deadline: impl Into<RunDeadline>, check_input: D::Input) -> GraphSpec<D> {
+    pub fn new(
+        execution: Execution,
+        deadline: impl Into<RunDeadline>,
+        check_input: D::Input,
+    ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     pub fn queue(self, queue: Queue) -> GraphSpec<D> {
@@ -1153,7 +1225,10 @@ impl<D: Graph> GraphSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    pub fn end_hook(self, hook: EndHook<GraphRunEndHookInput<D::Input, D::Output>>) -> GraphSpec<D> {
+    pub fn end_hook(
+        self,
+        hook: EndHook<GraphRunEndHookInput<D::Input, D::Output>>,
+    ) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {

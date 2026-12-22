@@ -1,6 +1,6 @@
 ---
 title: Worker Architecture
-section: python
+section: shared
 summary: The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker.
 related: [execution-modes, concurrency, heartbeats-recovery, child-process-hooks, ../quick-start/running-a-worker]
 tags: [workers, architecture, children, seats, claim, health]
@@ -9,6 +9,22 @@ tags: [workers, architecture, children, seats, claim, health]
 # Worker Architecture
 
 A worker is one operating system process, `horsies worker <app>`, and the child processes that it starts. The `Worker` value of the app describes the child processes. The worker process claims runs from the database and writes their ends. The child processes run user code.
+
+## Client Forms
+
+The worker has the same parts in each client. Only the way to write them differs.
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Run a worker | `horsies worker <module:app>` | `horsies worker ./setup.ts` | the binary of the app, which calls `horsies::cli::run(client)`: `<binary> worker` |
+| Describe the worker | `Worker("name", ...)` | `worker: { name: "name", ... }` in the options of `Horsies.create` | `Worker::new("name")`, set with `Config::worker` |
+| Shared async group | `shared_async=SharedAsyncProcesses(count=, seats_per_process=, max_drain_time=)` | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` | `.shared_async(SharedAsyncProcesses::new(SharedProcessSpec { count, seats_per_process, max_drain_time }))` |
+| Shared thread group | `shared_thread=SharedThreadProcesses(...)` | `sharedThread: { ... }` | `.shared_thread(SharedThreadProcesses::new(...))` |
+| Isolated group | `isolated=IsolatedProcesses(count=)` | `isolated: { count }` | `.isolated(IsolatedProcesses::new(count))` |
+| Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
+| Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
+
+The code examples on this page are Python.
 
 ## The Process Tree
 
@@ -60,9 +76,36 @@ A task-only child holds no database connection. A child that serves workflow wak
 | `liveness_margin` | 30 s | The reaper waits this extra time before it declares a worker dead. |
 | `shutdown_wait_limit` | 300 s | The longest wait of a stopping worker for its running work. |
 
+| Python | TypeScript (key of `worker`) | Rust (method of `Worker`) |
+|--------|------------------------------|---------------------------|
+| `claim_lease` | `claimLease` | `claim_lease` |
+| `beat_interval` | `beatInterval` | `beat_interval` |
+| `self_stop_after` | `selfStopAfter` | `self_stop_after` |
+| `liveness_margin` | `livenessMargin` | `liveness_margin` |
+| `shutdown_wait_limit` | `shutdownWaitLimit` | `shutdown_wait_limit` |
+
 See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do.
 
-Workflows also have a wake-up time limit (`WorkflowPolicy::wake_up_time_limit`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
+## Other Settings of the Worker
+
+| Setting | Default | Bound | Meaning |
+|---------|---------|-------|---------|
+| `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
+| `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
+| `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
+| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | The idle wait of a wake-up for quick completions before it releases its seat. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
+| `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
+| `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
+| `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
+
+| Python | TypeScript | Rust |
+|--------|------------|------|
+| `Worker(parent_cpu=ParentCpu.OWN_CORE)` | `worker: { parentCpu: "OWN_CORE" }` | `Worker::new(name).parent_cpu(ParentCpu::OwnCore)` |
+| `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
+| `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `worker: { cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } }` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
+
+Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
 
 ## Stop the Worker
 
@@ -71,6 +114,8 @@ Workflows also have a wake-up time limit (`WorkflowPolicy::wake_up_time_limit`, 
 ## Read the State of a Worker
 
 `app.ops.health()` returns `Found(HealthReport)`. The report lists each worker with its facts, and the checks of the cluster. A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per 30 seconds by default. Its heartbeat beats continue while the coverage pass runs.
+
+The fields of `WorkerFacts` have the same names in each client. TypeScript writes them in camelCase (`seatsBusy`). Rust writes them in snake_case, as Python does. The call gives `Found(HealthReport)` in Python and TypeScript, and `Result<HealthReport, OpsReadReason>` in Rust.
 
 `app.py`, `tasks.py`:
 
@@ -212,7 +257,7 @@ check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
 ```
 
-A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
+A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.
 
 ## Next Steps
 

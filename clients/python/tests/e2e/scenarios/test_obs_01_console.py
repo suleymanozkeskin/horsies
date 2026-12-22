@@ -54,6 +54,7 @@ async def read_all(
         window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return events
+        # guarantee: O1
         assert isinstance(window, horsies.FeedWindow), window
         events.extend(window.events)
         after = window.last_position
@@ -71,6 +72,7 @@ def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:  # 
     """Whether a text or a whole number of `value` holds one of `texts`. Typed ids and positions (`to_text`) are skipped:
     their text is random and may hold any two letters; so are the members of the closed code sets (`Enum`), which hold no
     payload. Walks dataclass fields, sequences and mappings."""
+    # guarantee: O2
     assert depth >= 0, f'the event nests deeper than {EVENT_DEPTH_BOUND} levels: {value!r}'
     match value:
         case str():
@@ -108,9 +110,11 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         starts: dict[str, horsies.FeedPosition] = {}
         for name in ('paged', 'whole'):
             registered = await app.feed.register(name, start=horsies.FeedStart.NOW, max_lag=READER_LAG)
+            # guarantee: O3
             assert isinstance(registered, horsies.ReaderRegistered), registered
             starts[name] = registered.position
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
+        # guarantee: E11p
         assert isinstance(started, horsies.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)
@@ -123,6 +127,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         await wait_until(o1_waits, bound=END_BOUND, what='o1 waiting for its approval')
         await signal(app, orders['o1'], 'o1')
         end = await app.wait(root, max_wait=END_BOUND)
+        # guarantee: E13
         assert end == horsies.Completed(expected_report(BATCH)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         packs = await pack_task_runs(app, prog, orders)
@@ -131,11 +136,13 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         # text reads the same events at the same positions as a reader that reads the whole feed at once.
         whole = await read_all(app, 'whole', starts['whole'])
         paged = await read_in_pages(app, 'paged', starts['paged'])
+        # guarantee: E01p
         assert [(e.position.to_text(), repr(e.event)) for e in paged] == [(e.position.to_text(), repr(e.event)) for e in whole], (
             'the paged reader differs from the whole read'
         )
         check_positions_dense(whole)
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
+        # guarantee: E10
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
         forbidden_payload_fields = {
             'input', 'output', 'payload', 'value', 'text', 'data', 'error_data', 'result', 'args', 'details',

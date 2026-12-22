@@ -7,7 +7,7 @@ use serde_json::value::RawValue;
 
 use super::error::{StoredErrorRefused, TaskError, TaskErrorCode};
 use crate::core::codec::user_value::{check_user_value_text, MAX_VALUE_JSON_DEPTH};
-use crate::core::codec::{JsonText, StrictJsonError};
+use crate::core::codec::{object_members, JsonText, StrictJsonError};
 
 /// The stored result of a task: its value or its error.
 ///
@@ -84,7 +84,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for TaskResult<T> {
 /// [`TaskError`].
 #[derive(Debug)]
 pub enum TaskResultText<'a> {
-    Ok(&'a RawValue),
+    Ok(&'a str),
     Err(TaskError),
 }
 
@@ -99,10 +99,6 @@ pub enum TaskResultTextRefused {
     NotStrictJson(#[from] StrictJsonError),
     #[error("TaskResult envelope must be a JSON object")]
     NotAnObject,
-    /// Strict JSON that serde_json does not decode as an object of raw
-    /// values: the two readers disagree on the text.
-    #[error("TaskResult envelope does not decode: {0}")]
-    Undecodable(serde_json::Error),
     #[error("TaskResult envelope missing \"__h_task_result__\" marker (or marker is not true)")]
     MarkerMissing,
     #[error("unexpected key {key:?} in TaskResult envelope")]
@@ -124,8 +120,8 @@ pub fn read_task_result_text(text: &str) -> Result<TaskResultText<'_>, TaskResul
     if !text.trim_start().starts_with('{') {
         return Err(TaskResultTextRefused::NotAnObject);
     }
-    let mut slots = envelope_slots(text).map_err(TaskResultTextRefused::Undecodable)?;
-    match slots.remove(TASK_RESULT_ENVELOPE_KEY).map(RawValue::get) {
+    let mut slots = envelope_slots(text)?;
+    match slots.remove(TASK_RESULT_ENVELOPE_KEY) {
         Some("true") => {}
         Some(_) | None => return Err(TaskResultTextRefused::MarkerMissing),
     }
@@ -138,22 +134,19 @@ pub fn read_task_result_text(text: &str) -> Result<TaskResultText<'_>, TaskResul
     let (Some(ok_slot), Some(err_slot)) = (slots.remove(OK_SLOT), slots.remove(ERR_SLOT)) else {
         return Err(TaskResultTextRefused::MissingSlot);
     };
-    match (ok_slot.get(), err_slot.get()) {
+    match (ok_slot, err_slot) {
         (_, "null") => Ok(TaskResultText::Ok(ok_slot)),
         ("null", err_text) => Ok(TaskResultText::Err(TaskError::from_stored_text(err_text)?)),
         (_, _) => Err(TaskResultTextRefused::BothSlotsSet),
     }
 }
 
-/// The keys of an envelope object and the raw text of each value. The
-/// strict reader has bounded the depth, so serde_json's own recursion limit
-/// is off, as in `crate::core::codec::from_json_str`.
-fn envelope_slots(text: &str) -> Result<BTreeMap<String, &RawValue>, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    deserializer.disable_recursion_limit();
-    let slots = BTreeMap::<String, &RawValue>::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(slots)
+/// The keys of an envelope object and the text of each value, from the one
+/// strict reader.
+fn envelope_slots(text: &str) -> Result<BTreeMap<String, &str>, TaskResultTextRefused> {
+    let members =
+        object_members(text).map_err(|_not_an_object| TaskResultTextRefused::NotAnObject)?;
+    Ok(members.into_iter().collect())
 }
 
 impl<T> TaskResult<T> {
@@ -502,11 +495,11 @@ mod tests {
     fn the_text_reader_keeps_the_text_of_the_value() {
         match read_task_result_text(r#"{"__h_task_result__":true,"ok":{"b":1,"a":[2]},"err":null}"#)
         {
-            Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), r#"{"b":1,"a":[2]}"#),
+            Ok(TaskResultText::Ok(value)) => assert_eq!(value, r#"{"b":1,"a":[2]}"#),
             other => panic!("expected a value, got {other:?}"),
         }
         match read_task_result_text(r#"{"__h_task_result__":true,"ok":null,"err":null}"#) {
-            Ok(TaskResultText::Ok(value)) => assert_eq!(value.get(), "null"),
+            Ok(TaskResultText::Ok(value)) => assert_eq!(value, "null"),
             other => panic!("expected the null value, got {other:?}"),
         }
     }
@@ -530,8 +523,7 @@ mod tests {
         }
     }
 
-    /// One text per refusal of the text reader. `Undecodable` has no text:
-    /// strict JSON always decodes.
+    /// One text per refusal of the text reader.
     #[test]
     fn the_text_reader_refuses_what_the_value_reader_refuses() {
         let refusal = |text: &str| match read_task_result_text(text) {

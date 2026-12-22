@@ -357,7 +357,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the key of the call. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_AGAIN`, and the same call again is safe.
+Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -370,7 +370,7 @@ Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the
 - `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
 - `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
 - The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
-- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`, and `TransientError` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 
 ## Closed Codes
 
@@ -380,9 +380,15 @@ Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the target's `InputField` run-limit key field, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `horsies check`, `AsyncHorsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
+| `horsies check`, `AsyncHorsies.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
+| `horsies check`, `AsyncHorsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
+| `horsies check`, `AsyncHorsies.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron number outside its range. |
+| `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |
+| `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |

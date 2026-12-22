@@ -219,6 +219,7 @@ mod definitions;
 mod durable_calls;
 mod error_codec;
 mod events_map;
+mod generated_defaults;
 mod graph;
 mod graph_build;
 mod held_apply;
@@ -242,6 +243,8 @@ mod wire;
 extern crate self as horsies;
 #[cfg(test)]
 mod golden_vector_tests;
+#[cfg(test)]
+mod panic_strategy_tests;
 #[cfg(test)]
 mod wait_edges_tests;
 #[cfg(test)]

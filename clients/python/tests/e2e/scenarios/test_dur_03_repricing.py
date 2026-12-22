@@ -56,6 +56,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
     async with open_app(prog.definitions, scenario.url) as app:
         worker_ids = {'w1': await live_worker_id(app, workers[0].pid)}
         started = await when_range_open(lambda: app.start(prog.reprice, RepriceIn(skus=SKU_COUNT, gated=GATED_SKUS)))
+        # guarantee: D15p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
@@ -77,6 +78,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
             waiting = await app.limits.list_runs(
                 LIMIT_NAME, role=horsies.LimitPlace.WAITS_FOR_PLACE, key=run.id, page_size=inv.PAGE_SIZE
             )
+            # guarantee: D17p
             assert isinstance(held, horsies.Found) and isinstance(waiting, horsies.Found), (held, waiting)
             stands = len(ledger.body_starts(scenario.url, 'price'))
             if len(held.value.items) == LIMIT_MAX_OPEN and len(waiting.value.items) == SKU_COUNT - LIMIT_MAX_OPEN:
@@ -84,13 +86,16 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
             return None
 
         stands = await wait_until(four_stand_at_gate, bound=STEP_BOUND, what='four places held, thirty-six runs waiting')
+        # guarantee: D57p
         assert stands == LIMIT_MAX_OPEN, f'{stands} price bodies started under a limit of {LIMIT_MAX_OPEN}'
         at_gate = ledger.body_starts(scenario.url, 'price')
+        # guarantee: D13p
         assert {s.key for s in at_gate} == {'0', '1', '2', '3'}, f'places go in arrival order: {at_gate}'
 
         # Kill W1: the bodies that it held at the kill retry on W2 or W3.
         victim = workers[0]
         lost_skus = {s.key for s in at_gate if s.pid in pids_of(victim)}
+        # guarantee: D16p
         assert lost_skus, f'W1 holds no price body at the kill: {at_gate}'
         killed_worker = worker_ids['w1']
         victim.kill_tree()
@@ -99,6 +104,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         ledger.open_gate(scenario.url, PRICE_GATE)
 
         end = await app.wait(run, max_wait=RECOVERY_BOUND)
+        # guarantee: D05p
         assert end == horsies.Completed(Repriced(count=SKU_COUNT, probes=PROBES_NEEDED, stopped=PROBE_REGIONS - PROBES_NEEDED)), end
 
         # outcome_everywhere.
@@ -108,6 +114,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         # The steps: forty price steps and five probe steps, in program order.
         steps = await inv.steps(app, run)
         task_numbers = [s.number for s in steps if s.kind is horsies.StepKind.TASK]
+        # guarantee: R2
         assert len(task_numbers) == SKU_COUNT + PROBE_REGIONS, task_numbers
         price_refs = await task_run_refs(app, run, prog.price_sku, task_numbers[:SKU_COUNT])
         probe_refs = await task_run_refs(app, run, prog.probe, task_numbers[SKU_COUNT:])
@@ -136,6 +143,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         applied = ledger.effect_times(scenario.url, 'price')
         assert set(starts) == ALL_SKUS and set(applied) == ALL_SKUS
         open_spans = [(starts[sku][0], applied[sku]) for sku in ALL_SKUS]
+        # guarantee: D20p
         assert max_overlap(open_spans) == LIMIT_MAX_OPEN, f'{max_overlap(open_spans)} price runs open at once'
         for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
             left = await app.limits.list_runs(LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)

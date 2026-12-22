@@ -30,12 +30,11 @@ kind = "DEFAULT"
 status = "reasoned"
 reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
 reason_source = "spec/model/definitions.toml (decision: retention default 7 days on Definitions)"
-conflict = "core core/src/core/history/periods.rs `RetentionDays::DEFAULT` is 30 days (the retention of an enqueue that names `EnqueueRetention::Default`); the Rust client sends `Retention::Forever` for a run ref that names none (clients/rust/horsies/src/calls.rs:401); Python and TypeScript sent 30 days for a ref that names none and now send this default."
 uses = [
-  { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
-  { language = "typescript", file = "clients/typescript/horsies/src/engine/definitions.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
-  { language = "rust", file = "clients/rust/horsies/src/registry.rs", name = "default_retention", expr = "Retention::days(7)" },
-  { language = "core", file = "core/src/core/history/periods.rs", name = "DEFAULT", expr = "Self(30)", unit = "days" },
+  { language = "core", file = "core/src/check/generated_defaults.rs", name = "DEFAULT_DEFINITION_RETENTION_DAYS", expr = "7" },
+  { language = "python", file = "clients/python/horsies/_generated_defaults.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/generated_defaults.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "rust", file = "clients/rust/horsies/src/generated_defaults.rs", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
 ]
 
 [[bound]]
@@ -877,6 +876,13 @@ uses = [
 # ---------------------------------------------------------------------------------------------------------------------
 
 [[structural]]
+language = "python"
+file = "clients/python/horsies/_sites.py"
+scopes = ["caller_site"]
+values = [2]
+reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
+
+[[structural]]
 language = "typescript"
 file = "clients/typescript/horsies/src/engine/body_end.ts"
 scopes = ["reasonExtraDataText", "endedAtMicros"]
@@ -922,8 +928,8 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/horsies/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5, 6, 7, 64]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 7, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
+values = [2, 3, 4, 5, 6, 64]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
 
 [[structural]]
 language = "python"

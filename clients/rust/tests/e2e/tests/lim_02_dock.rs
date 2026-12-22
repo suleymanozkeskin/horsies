@@ -132,11 +132,14 @@ where
     R::EndReason: Reason,
 {
     match outcome {
-        Err(WaitError::NotCompleted(failure)) => assert_eq!(
-            Reason::code(&failure.reason),
-            code,
-            "{subject}: deadline reason"
-        ),
+        Err(WaitError::NotCompleted(failure)) => {
+            // guarantee: R08p
+            assert_eq!(
+                Reason::code(&failure.reason),
+                code,
+                "{subject}: deadline reason"
+            )
+        }
         other => panic!(
             "{subject}: not NotCompleted {code}: {}",
             match other {
@@ -208,12 +211,15 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .map(|start| start.key)
         .collect();
+    // guarantee: R09p
     assert_eq!(
         keys,
         ["u1".to_owned(), "u2".to_owned()].into_iter().collect(),
         "the unload bodies at their gates"
     );
+    // guarantee: R10p
     assert_eq!(place_of(&app, &unloads[0]).await, LimitPlace::HoldsPlace);
+    // guarantee: R12p
     assert_eq!(place_of(&app, &unloads[2]).await, LimitPlace::WaitsForPlace);
 
     // limit_where set_max_open|caller_send: a live bound of three lets the next waiting unload begin at once.
@@ -223,7 +229,9 @@ async fn scenario(mode: Mode) {
         .await;
     match raised {
         SetMaxOpenOutcome::MaxOpenChanged(changed) => {
+            // guarantee: C11
             assert_eq!(changed.max_open, DOCK_RAISED_MAX_OPEN);
+            // guarantee: R33p
             assert_eq!(changed.holders_above, 0);
         }
         other => panic!("set_max_open: {other:?}"),
@@ -351,6 +359,7 @@ async fn scenario(mode: Mode) {
     let waiting = holders(&app, DOCK_NAME, LimitRole::WaitsForPlace, None).await;
     let first_two: Vec<String> = waiting[..2].iter().map(ToString::to_string).collect();
     let expected_first: Vec<String> = unload_ids[3..].iter().map(ToString::to_string).collect();
+    // guarantee: G08p
     assert_eq!(
         first_two, expected_first,
         "the waiting unloads are first, in arrival order"
@@ -372,6 +381,7 @@ async fn scenario(mode: Mode) {
         "u5 begins when u2 ends",
     )
     .await;
+    // guarantee: G08p
     assert!(!began(&url, "session", "pd").await && !began(&url, "session", "pg").await);
     open_gate(&url, &dock_gate("u3")).await;
     wait_until(

@@ -34,12 +34,38 @@ interface Placed {
   readonly keyed: Extract<RawPlaced["keyed"], { readonly kind: "SEND_HELD" }>;
 }
 
+interface TaskRefFields {
+  readonly id: H.TaskRunId;
+  readonly taskName: string | H.NotKnown;
+}
+
+interface WorkflowRefFields {
+  readonly form: string;
+  readonly id: H.WorkflowRunId;
+  readonly workflowName: string | H.NotKnown;
+  readonly workflowVersion: number | H.NotKnown;
+}
+
+/** Ref equality of a task run, as the Python client compares two task refs: id and task name. */
+function sameTaskRunRef(left: TaskRefFields, right: TaskRefFields): boolean {
+  return invariants.isSameId(left.id, right.id) && left.taskName === right.taskName;
+}
+
+/** Ref equality of a workflow run, as the Python client compares two workflow refs: class, id, name and version. */
+function sameWorkflowRunRef(left: WorkflowRefFields, right: WorkflowRefFields): boolean {
+  return left.form === right.form
+    && invariants.isSameId(left.id, right.id)
+    && left.workflowName === right.workflowName
+    && left.workflowVersion === right.workflowVersion;
+}
+
 function requireKind<O extends { readonly kind: string }, K extends O["kind"]>(
   outcome: O,
   kind: K,
   subject: string,
 ): Extract<O, { readonly kind: K }> {
   if (outcome.kind !== kind) {
+    // guarantee: R07p
     assert.fail(`${subject}: ${JSON.stringify(outcome)}`);
   }
 
@@ -99,6 +125,7 @@ async function placeOrder(
         return undefined;
       });
 
+      // guarantee: O15p
       assert.equal(outcome.kind, "COMMITTED", JSON.stringify(outcome));
     } else {
       const rollback = new Error("rollback the order transaction");
@@ -118,9 +145,11 @@ async function placeOrder(
         rolledBack = error === rollback;
       }
 
+      // guarantee: O16p
       assert.ok(rolledBack, `o2: the transaction rollback did not happen: ${String(caught)}`);
     }
 
+    // guarantee: O22p
     assert.ok(raw !== undefined, `${orderId}: the transaction body made no calls`);
 
     if (raw === undefined) {
@@ -155,6 +184,7 @@ async function assertRolledBackCall(
 ): Promise<void> {
   const answer = await read();
 
+  // guarantee: P8-3
   assert.equal(answer.kind, "CALL_NOT_COMMITTED", `o2: a held call of the rolled back transaction (${label}): ${JSON.stringify(answer)}`);
 }
 
@@ -162,6 +192,7 @@ async function assertNoRun(app: H.Horsies, run: unknown, subject: string): Promi
   const readState = app.state as unknown as (run: unknown) => Promise<{ readonly kind: string }>;
   const state = await readState.call(app, run);
 
+  // guarantee: S21
   assert.notEqual(state.kind, "FOUND", `${subject}: a run exists after the rollback: ${JSON.stringify(state)}`);
 }
 
@@ -238,7 +269,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(started.run.id, committed.started.run.id) && !started.alreadyStarted,
+          sameWorkflowRunRef(started.run, committed.started.run) && !started.alreadyStarted,
           JSON.stringify(started),
         );
 
@@ -257,7 +288,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(invoiced.run.id, committed.invoiced.run.id) && !invoiced.alreadyStarted,
+          sameWorkflowRunRef(invoiced.run, committed.invoiced.run) && !invoiced.alreadyStarted,
           JSON.stringify(invoiced),
         );
 
@@ -268,7 +299,7 @@ describe("TXN-01 order intake in the application's own transaction", () => {
         );
 
         assert.ok(
-          invariants.isSameId(keyed.run.id, committed.keyed.run.id) && !keyed.alreadySent,
+          sameTaskRunRef(keyed.run, committed.keyed.run) && !keyed.alreadySent,
           JSON.stringify(keyed),
         );
 

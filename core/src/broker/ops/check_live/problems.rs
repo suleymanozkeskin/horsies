@@ -14,25 +14,129 @@
 )]
 
 use super::{LiveFinding, RegistryConflict, SynchronousReplicationGap, TaskReference};
-use crate::check::{CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, ProblemList};
+use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
+use crate::check::{
+    CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
+    ProblemLocation,
+};
+use crate::client::ConfigSites;
 use crate::host::StoredValueOwner;
+
+/// The current build's declared definitions and configuration sites, used to
+/// place a live finding at the site of its subject. An absent part is not
+/// captured.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveSites<'a> {
+    definitions: Option<&'a DeclaredDefinitions>,
+    config: Option<&'a ConfigSites>,
+}
+
+impl<'a> LiveSites<'a> {
+    /// Sites with no definitions and no configuration.
+    pub const fn empty() -> Self {
+        Self {
+            definitions: None,
+            config: None,
+        }
+    }
+
+    /// The sites of `definitions` and `config`. Pure.
+    pub const fn of(definitions: &'a DeclaredDefinitions, config: &'a ConfigSites) -> Self {
+        Self {
+            definitions: Some(definitions),
+            config: Some(config),
+        }
+    }
+
+    fn not_captured() -> ProblemLocation {
+        ProblemLocation::no_source(NoSourceCause::NotCaptured)
+    }
+
+    fn definitions_list(&self) -> ProblemLocation {
+        self.definitions
+            .map_or_else(Self::not_captured, |defs| defs.site.location())
+    }
+
+    fn task(&self, name: &str) -> ProblemLocation {
+        self.definitions
+            .and_then(|defs| defs.task(name))
+            .map_or_else(Self::not_captured, |task| task.site.location())
+    }
+
+    fn version(&self, workflow: &str, version: i16) -> ProblemLocation {
+        let version = DeclaredNumber::Whole(i64::from(version));
+        self.definitions
+            .and_then(|defs| defs.workflow_version(workflow, &version))
+            .map_or_else(Self::not_captured, |entry| entry.site.location())
+    }
+
+    fn run_limit(&self, name: &str) -> ProblemLocation {
+        self.definitions
+            .and_then(|defs| defs.run_limit(name))
+            .map_or_else(Self::not_captured, |limit| limit.site.location())
+    }
+
+    fn schedule(&self, name: &str) -> ProblemLocation {
+        self.definitions
+            .and_then(|defs| defs.code_schedule(name))
+            .map_or_else(Self::not_captured, |schedule| schedule.site.location())
+    }
+
+    fn cluster_settings(&self) -> ProblemLocation {
+        self.definitions.map_or_else(Self::not_captured, |defs| {
+            defs.cluster_settings.site.location()
+        })
+    }
+
+    fn worker(&self) -> ProblemLocation {
+        self.config
+            .map_or_else(Self::not_captured, |config| config.worker.location())
+    }
+
+    fn codec(&self) -> ProblemLocation {
+        self.config
+            .map_or_else(Self::not_captured, |config| config.codec.location())
+    }
+
+    fn app_database(&self, name: &str) -> ProblemLocation {
+        self.config.map_or_else(Self::not_captured, |config| {
+            config.app_database(name).location()
+        })
+    }
+}
 
 /// The check problems of `findings`, in the order of the findings; none when
 /// there is no finding. A list above the bound of a check keeps its first
 /// problems. Pure.
-pub fn live_problems_of_all(findings: &[LiveFinding]) -> Option<LiveCheckProblems> {
-    let problems: Vec<CheckProblem> = findings.iter().map(live_problems_of).collect();
+pub fn live_problems_of_all(
+    findings: &[LiveFinding],
+    sites: &LiveSites<'_>,
+) -> Option<LiveCheckProblems> {
+    let problems: Vec<CheckProblem> = findings
+        .iter()
+        .map(|finding| live_problems_of(finding, sites))
+        .collect();
     ProblemList::first_of(problems)
         .ok()
         .map(|(list, _omitted)| LiveCheckProblems { problems: list })
 }
 
-fn problem(code: CheckProblemCode, subject: &str, detail: &str) -> CheckProblem {
-    CheckProblem::new(code, CheckSeverity::Problem, subject, detail)
+fn problem(
+    code: CheckProblemCode,
+    subject: &str,
+    detail: &str,
+    location: ProblemLocation,
+) -> CheckProblem {
+    CheckProblem::new(code, CheckSeverity::Problem, subject, detail, location)
 }
 
-fn advice(code: CheckProblemCode, subject: &str, detail: &str) -> CheckProblem {
-    CheckProblem::new(code, CheckSeverity::Finding, subject, detail)
+fn advice(
+    code: CheckProblemCode,
+    subject: &str,
+    detail: &str,
+    location: ProblemLocation,
+) -> CheckProblem {
+    CheckProblem::new(code, CheckSeverity::Finding, subject, detail, location)
 }
 
 fn owner_subject(owner: &StoredValueOwner) -> String {
@@ -45,10 +149,35 @@ fn owner_subject(owner: &StoredValueOwner) -> String {
         StoredValueOwner::WorkflowInput { name, version } => {
             format!("workflow {} version {} input", name.as_str(), version.get())
         }
+        StoredValueOwner::DurableStepOutcome {
+            function,
+            version,
+            step,
+        } => format!(
+            "workflow {} version {} step {}",
+            function.as_str(),
+            version.get(),
+            step.as_str()
+        ),
     }
 }
 
-fn conflict_problem(conflict: &RegistryConflict) -> CheckProblem {
+fn owner_location(owner: &StoredValueOwner, sites: &LiveSites<'_>) -> ProblemLocation {
+    match owner {
+        StoredValueOwner::TaskOutcome(name) | StoredValueOwner::TaskInput(name) => {
+            sites.task(name.as_str())
+        }
+        StoredValueOwner::WorkflowOutcome { name, version }
+        | StoredValueOwner::WorkflowInput { name, version } => {
+            sites.version(name.as_str(), version.get())
+        }
+        StoredValueOwner::DurableStepOutcome {
+            function, version, ..
+        } => sites.version(function.as_str(), version.get()),
+    }
+}
+
+fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> CheckProblem {
     match conflict {
         RegistryConflict::RunLimitDefinition {
             limit,
@@ -59,14 +188,19 @@ fn conflict_problem(conflict: &RegistryConflict) -> CheckProblem {
             CheckProblemCode::RunLimitDefinitionConflict,
             limit,
             &format!("`{field}`: stored {stored}, declared {declared}"),
+            sites.run_limit(limit),
         ),
-        RegistryConflict::TaskRunLimit { task, detail } => {
-            problem(CheckProblemCode::TaskRunLimitConflict, task, detail)
-        }
+        RegistryConflict::TaskRunLimit { task, detail } => problem(
+            CheckProblemCode::TaskRunLimitConflict,
+            task,
+            detail,
+            sites.task(task),
+        ),
         RegistryConflict::ScheduleNameOwnedByData { schedule } => problem(
             CheckProblemCode::ScheduleNameOwnedByData,
             schedule,
             "the name belongs to a schedule that an operator made",
+            sites.schedule(schedule),
         ),
         RegistryConflict::VersionDefinition {
             workflow,
@@ -77,11 +211,13 @@ fn conflict_problem(conflict: &RegistryConflict) -> CheckProblem {
             CheckProblemCode::VersionDefinitionConflict,
             &format!("workflow {workflow} version {version}"),
             &format!("`{field}`: {detail}"),
+            sites.version(workflow, *version),
         ),
         RegistryConflict::EndHookTargetMaximum { rows } => problem(
             CheckProblemCode::EndHookTargetMaximumReached,
             "end hook targets",
             &format!("the run hooks of this build make {rows} target rows"),
+            sites.definitions_list(),
         ),
     }
 }
@@ -89,9 +225,12 @@ fn conflict_problem(conflict: &RegistryConflict) -> CheckProblem {
 /// The check problem of one finding. Pure.
 #[expect(
     clippy::too_many_lines,
-    reason = "one arm for each finding of the closed list; each arm only names its code, subject and detail"
+    reason = "one arm for each finding of the closed list; each arm only names its code, subject, detail and location"
 )]
-pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
+pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckProblem {
+    let removed = || ProblemLocation::no_source(NoSourceCause::RemovedFromThisBuild);
+    let server_setting = || ProblemLocation::no_source(NoSourceCause::ServerSetting);
+    let runtime_state = || ProblemLocation::no_source(NoSourceCause::RuntimeState);
     match finding {
         LiveFinding::VersionDroppedWithOpenRuns {
             workflow,
@@ -101,6 +240,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::VersionWithOpenRunsRemoved,
             &format!("workflow {workflow} version {version}"),
             &format!("{open_runs} open runs; this build does not declare the version"),
+            removed(),
         ),
         LiveFinding::SignalRemovedWhileAwaited {
             workflow,
@@ -110,6 +250,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::AwaitedSignalRemoved,
             &format!("workflow {workflow} signal {signal}"),
             &format!("{awaiting_runs} runs await it; this build does not declare it"),
+            removed(),
         ),
         LiveFinding::TaskRemovedWhileReferenced {
             task,
@@ -126,6 +267,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                     TaskReference::Hook => "hooks",
                 }
             ),
+            removed(),
         ),
         LiveFinding::GraphBuilderRemoved {
             workflow,
@@ -135,6 +277,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns,
             &format!("workflow {workflow} version {version}"),
             &format!("{unbuilt_runs} runs wait to be built; this build has no builder"),
+            removed(),
         ),
         LiveFinding::RunLimitMaxOpenDiffersFromSeed {
             limit,
@@ -144,6 +287,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial,
             limit,
             &format!("live max_open {live_max_open}, seed of this build {seed_max_open}"),
+            sites.run_limit(limit),
         ),
         LiveFinding::ValueCodecCannotDecode {
             task_run_id, cause, ..
@@ -151,21 +295,25 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::ValueCodecCannotDecode,
             &format!("task run {task_run_id}"),
             &cause.to_string(),
+            sites.codec(),
         ),
         LiveFinding::SeparateDatabaseIsHorsiesDatabase { database } => problem(
             CheckProblemCode::AppDatabaseIsHorsiesDatabase,
             database.as_str(),
             "the app database is the horsies database itself",
+            sites.app_database(database.as_str()),
         ),
         LiveFinding::AppOutboxTableMissing { database } => problem(
             CheckProblemCode::AppDatabaseOutboxMissing,
             database.as_str(),
             "the database has no outbox table",
+            sites.app_database(database.as_str()),
         ),
         LiveFinding::AppDatabaseUnreadable { database, cause } => problem(
             CheckProblemCode::AppDatabaseUnreadable,
             database.as_str(),
             cause,
+            sites.app_database(database.as_str()),
         ),
         LiveFinding::ConnectionBudgetExceeded {
             profile,
@@ -177,11 +325,13 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::ConnectionsAboveServerLimit,
             &format!("profile {profile} on {server}"),
             &format!("needs {needed} connections; the server allows {usable}; {formula}"),
+            sites.worker(),
         ),
         LiveFinding::ConnectionLimitUnreadable { server, cause } => advice(
             CheckProblemCode::ServerConnectionLimitUnreadable,
             server,
             cause,
+            server_setting(),
         ),
         LiveFinding::SharedLockTableSmallForBatches {
             needed,
@@ -194,11 +344,13 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "needs {needed} entries; the table has {table_entries}; margin for other apps \
                  {other_apps_margin}"
             ),
+            sites.cluster_settings(),
         ),
         LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } => advice(
             CheckProblemCode::WaitingWorkOnUnservedRoute,
             &format!("queue {queue} {execution}"),
             "work waits and no live worker serves the route",
+            runtime_state(),
         ),
         LiveFinding::WaitingWorkOnRouteWithNoCapacity {
             queue,
@@ -211,6 +363,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "work waits and {workers} live worker(s) serve the route, but none has serving \
                  capacity (all seats are down)"
             ),
+            runtime_state(),
         ),
         LiveFinding::SynchronousReplicationOff { cause } => advice(
             CheckProblemCode::SynchronousReplicationOff,
@@ -223,11 +376,13 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                     "synchronous_commit is {commit:?}: a commit does not wait for the standby"
                 ),
             },
+            server_setting(),
         ),
         LiveFinding::IdleTransactionTimeoutOff => problem(
             CheckProblemCode::IdleTransactionTimeoutOff,
             "server",
             "idle_in_transaction_session_timeout is 0: a frozen client holds its locks",
+            server_setting(),
         ),
         LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
             idle_timeout,
@@ -239,11 +394,13 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "idle_in_transaction_session_timeout is {idle_timeout:?}; the wake-up time \
                  limit is {wake_up_time_limit:?}"
             ),
+            server_setting(),
         ),
         LiveFinding::AutovacuumNaptimeAboveOneSecond { naptime } => advice(
             CheckProblemCode::AutovacuumNaptimeAboveOneSecond,
             "server",
             &format!("autovacuum_naptime is {naptime:?}; the limit is 1 s"),
+            server_setting(),
         ),
         LiveFinding::WorkersDisagreeOnTaskMode {
             task,
@@ -257,6 +414,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "live worker {registered_by} registered mode code {registered_mode_code:?}; \
                  this build declares {declared_mode:?}"
             ),
+            sites.task(task),
         ),
         LiveFinding::WorkersDisagreeOnTaskQueueOrOptions {
             task,
@@ -270,6 +428,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "live worker {registered_by} registered another queue ({queue_differs}) or other \
                  options ({options_differ})"
             ),
+            sites.task(task),
         ),
         LiveFinding::WorkersDisagreeOnClusterSettings {
             fields,
@@ -281,6 +440,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
                 "live worker {registered_by} registered other values of {}",
                 fields.join(", ")
             ),
+            sites.cluster_settings(),
         ),
         LiveFinding::ChildProcessExitNotSeen {
             worker_id,
@@ -289,17 +449,20 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::ChildProcessExitNotSeen,
             &format!("worker {worker_id}"),
             &format!("child process {child_pid} was killed and its exit was not seen"),
+            runtime_state(),
         ),
         LiveFinding::TaskRunsWithoutLiveWorker { task, task_runs } => advice(
             CheckProblemCode::TaskRunsWithoutLiveWorker,
             task,
             &format!("{task_runs} task runs wait, and the worker that registered the task is dead"),
+            runtime_state(),
         ),
-        LiveFinding::RegistryConflict(conflict) => conflict_problem(conflict),
+        LiveFinding::RegistryConflict(conflict) => conflict_problem(conflict, sites),
         LiveFinding::AppOutboxSchemaOld { database, detail } => problem(
             CheckProblemCode::AppDatabaseOutboxSchemaOld,
             database.as_str(),
             detail,
+            sites.app_database(database.as_str()),
         ),
         LiveFinding::StoredOutcomeTypeChanged {
             owner,
@@ -309,11 +472,13 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::StoredOutcomeTypeChanged,
             &owner_subject(owner),
             &format!("run {run_id}: {}", detail.as_str()),
+            owner_location(owner, sites),
         ),
         LiveFinding::ScheduleStoredInputDoesNotFit { schedule, detail } => problem(
             CheckProblemCode::ScheduleStoredInputDoesNotFit,
             schedule,
             detail.as_str(),
+            sites.schedule(schedule),
         ),
         LiveFinding::BuilderWithPendingChildChanged {
             workflow,
@@ -323,6 +488,7 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             CheckProblemCode::BuilderWithPendingChildChanged,
             &format!("workflow {workflow} version {version}"),
             &format!("run {workflow_run_id} has a pending child and another graph shape"),
+            sites.version(workflow, *version),
         ),
     }
 }

@@ -110,6 +110,7 @@ async fn scenario(mode: Mode) {
         Err(failure) => panic!("the chain did not complete: {failure}"),
     };
     let expected = expected_f();
+    // guarantee: G4
     assert_eq!(end, expected, "the chain value");
     let expected_text = completed_text(&expected);
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &expected_text).await;
@@ -131,14 +132,17 @@ async fn scenario(mode: Mode) {
         ),
     ] {
         match state.outcome {
-            Some(Ok(value)) => assert_eq!(
-                value,
-                StepOut {
-                    chain_id: CHAIN.to_owned(),
-                    name: name.to_owned(),
-                },
-                "node {node}"
-            ),
+            Some(Ok(value)) => {
+                // guarantee: G2
+                assert_eq!(
+                    value,
+                    StepOut {
+                        chain_id: CHAIN.to_owned(),
+                        name: name.to_owned(),
+                    },
+                    "node {node}"
+                )
+            }
             other => panic!("node {node}: outcome {other:?}"),
         }
     }
@@ -147,7 +151,10 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node E");
     match e_state.outcome {
-        Some(Ok(value)) => assert_eq!(value, expected_e(), "node E"),
+        Some(Ok(value)) => {
+            // guarantee: R10
+            assert_eq!(value, expected_e(), "node E")
+        }
         other => panic!("node E: outcome {other:?}"),
     }
     let f_state = app
@@ -155,7 +162,10 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node F");
     match f_state.outcome {
-        Some(Ok(value)) => assert_eq!(value, expected_f(), "node F"),
+        Some(Ok(value)) => {
+            // guarantee: RR4
+            assert_eq!(value, expected_f(), "node F")
+        }
         other => panic!("node F: outcome {other:?}"),
     }
     for node_id in ["C", "D"] {
@@ -164,18 +174,24 @@ async fn scenario(mode: Mode) {
             .await
             .expect("a slow node");
         match &state.outcome {
-            Some(outcome) => assert!(
-                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
-                "{node_id}: {outcome:?}"
-            ),
+            Some(outcome) => {
+                // guarantee: C4
+                assert!(
+                    is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                    "{node_id}: {outcome:?}"
+                )
+            }
             None => panic!("node {node_id} has no outcome"),
         }
         match &state.facts {
-            StepFacts::Ended(ended) => assert_eq!(
-                ended.end,
-                RunEndKind::Failed,
-                "node {node_id} facts {ended:?}"
-            ),
+            StepFacts::Ended(ended) => {
+                // guarantee: L2
+                assert_eq!(
+                    ended.end,
+                    RunEndKind::Failed,
+                    "node {node_id} facts {ended:?}"
+                )
+            }
             other => panic!("node {node_id}: {other}"),
         }
     }
@@ -238,7 +254,13 @@ async fn scenario(mode: Mode) {
         },
     ];
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
-    let _lost_wake_ups = invariants::check_lost_wake_ups(&app, &root, &killed).await;
+    let _lost_wake_ups = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
 
     for (name, state) in [
         (

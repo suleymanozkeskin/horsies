@@ -6,10 +6,11 @@ import dataclasses
 import datetime
 import json
 import pathlib
+from typing import get_args
 
 import pytest
-from tests.e2e.generated.case import CancelRun, MoveToVersion, PauseRun, RepeatStart, ResumeRun, SendSignal, canonical_json, parse_case
-from tests.e2e.generated.checks import Finding
+from tests.e2e.generated.case import CancelRun, Mode, MoveToVersion, PauseRun, RepeatStart, ResumeRun, SendSignal, canonical_json, parse_case
+from tests.e2e.generated.checks import CheckReport, Finding
 from tests.e2e.generated.corpus import (
     CorpusEntry,
     CorpusFileError,
@@ -19,10 +20,14 @@ from tests.e2e.generated.corpus import (
     parse_entry,
     save_entry,
 )
+from tests.e2e.generated.failure import draft_entry, format_failure, report_failure_sync
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
+from tests.e2e.generated.live_pins import LivePinsError, read_pinned_seeds
+from tests.e2e.generated.moves import case_size
 from tests.e2e.generated.runner import KnownFindings, NewFindings, classify
 from tests.e2e.generated.selection import CorpusItem, FileItem, RepeatItem, SeedItem, item_id, select_items
+from tests.e2e.generated.shrink import Shrunk
 from tests.e2e.generated.signature import Signature, difference_path, signature_of, subject_kind_of
 from tests.e2e.generated.sets import (
     FRESH_SEED_BLOCK,
@@ -250,3 +255,72 @@ def test_the_corpus_of_the_repository_holds_valid_cases_and_its_entries_name_the
         assert parse_case(canonical_json(saved.case)) == saved.case
         assert dataclasses.replace(saved.case) == saved.case
     assert len({s.name for s in corpus}) == len(corpus)
+
+
+# --- live pins and the failure report ------------------------------------------------------------------------------
+
+
+def test_the_live_pins_are_read_from_the_test_live_assignment(tmp_path: pathlib.Path) -> None:
+    source = tmp_path / 'test_live.py'
+    source.write_text("LIVE_SEEDS: Final[dict[str, tuple[int, ...]]] = {'isolated': (4, 5), 'mixed': (9,)}\n", encoding='utf-8')
+    assert read_pinned_seeds(source) == (('isolated', 4), ('isolated', 5), ('mixed', 9))
+    source.write_text('LIVE_SEEDS = {}\n', encoding='utf-8')
+    assert read_pinned_seeds(source) == ()
+    source.write_text('LIVE_SEEDS = 3\n', encoding='utf-8')
+    with pytest.raises(LivePinsError, match='table'):
+        read_pinned_seeds(source)
+    source.write_text("LIVE_SEEDS = {'other': (1,)}\n", encoding='utf-8')
+    with pytest.raises(LivePinsError, match='unknown mode'):
+        read_pinned_seeds(source)
+    source.write_text('OTHER = 1\n', encoding='utf-8')
+    with pytest.raises(LivePinsError, match='no LIVE_SEEDS'):
+        read_pinned_seeds(source)
+    pinned = read_pinned_seeds()
+    assert {mode for mode, _ in pinned} == set(get_args(Mode))
+    assert len(pinned) == 12
+    assert all(len(seeds) == 3 for seeds in ([seed for mode_, seed in pinned if mode_ == mode] for mode in get_args(Mode)))
+
+
+def test_a_model_disagreement_report_prints_the_seed_the_shrunk_case_and_the_corpus_entry() -> None:
+    case = generate(7)
+    small = generate(11)
+    target = Signature('model_end', 'PATH', None, '/end')
+    report = CheckReport(
+        seed=case.seed,
+        mode=case.mode,
+        case_text=canonical_json(case),
+        findings=(Finding('model_end', 'r', {'end': 'COMPLETED'}, {'end': 'FAILED'}, 0),),
+        faults_not_reached=(),
+        unchecked=(),
+        choice_points=(),
+        assumptions=frozenset(),
+    )
+    result = Shrunk(case=small, size_before=case_size(case), size_after=case_size(small), runs=2, rounds=1, stop='fixed_point')
+    entry = draft_entry(small, target, (target,), datetime.date(2026, 12, 22))
+    text = format_failure(case, report, result, target, entry)
+    assert f'seed {int(case.seed, 16)} ({case.seed})' in text
+    assert listing(small) in text
+    assert f'corpus entry to add: {entry.name}.json' in text
+    assert entry_text(entry).rstrip('\n') in text
+
+
+def test_report_failure_shrinks_inside_the_report_bound_and_gives_an_open_entry() -> None:
+    case = generate(7)
+    target = Signature('model_end', 'PATH', None, '/end')
+    report = CheckReport(
+        seed=case.seed,
+        mode=case.mode,
+        case_text=canonical_json(case),
+        findings=(Finding('model_end', 'r', {'end': 'COMPLETED'}, {'end': 'FAILED'}, 0),),
+        faults_not_reached=(),
+        unchecked=(),
+        choice_points=(),
+        assumptions=frozenset(),
+    )
+    draft = report_failure_sync(case, report, target, lambda candidate: (target,), datetime.date(2026, 12, 22))
+    assert draft.target == target
+    assert draft.entry.status == 'open'
+    assert draft.entry.target == target
+    assert 'shrunk case:' in draft.text
+    assert 'corpus entry to add:' in draft.text
+    assert case_size(draft.entry.case) <= case_size(case)

@@ -1,7 +1,7 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The dashboard, the alert rules and the promtool cases of `deploy/` against the metric catalog: every series, label,
-label value, legend, variable and annotation that a query names is in the catalog, and every alert has a case that
-fires and a case that stays quiet.
+label value, legend, variable and annotation that a query names is in the catalog, every promtool input series and
+expected alert label holds values of the catalog, and every alert has a case that fires and a case that stays quiet.
 
 The core test `deploy_names_tests.rs` checks the names and the labels and leaves the values to these tests.
 """
@@ -16,6 +16,7 @@ import yaml
 
 from tests.deploy_checks import (
     DEPLOY_ROOT,
+    ClosedValues,
     annotation_problems,
     legend_problems,
     grouping_labels_in,
@@ -153,6 +154,53 @@ def test_every_alert_of_the_promtool_file_is_a_rule_of_the_alert_file() -> None:
     assert tested <= set(ALERT_NAMES)
 
 
+def test_every_promtool_input_series_names_catalog_series_labels_and_values() -> None:
+    inputs = [(case['name'], series['series']) for case in PROMTOOL['tests'] for series in case['input_series']]
+    assert inputs, 'the promtool file has input series'
+    problems = [(case, problem) for case, series in inputs for problem in query_problems(series, CATALOG)]
+    assert problems == []
+
+
+def _expected_label_problems(expression: str, labels: dict[str, str]) -> list[str]:
+    """The expected alert labels whose value the closed set of that label refuses, for each catalog series of the
+    alert expression. A rule label (`severity`), a scrape label and a label with declared names are not checked."""
+    problems: list[str] = []
+    for name in names_in(expression):
+        series = CATALOG.get(name)
+        if series is None:
+            continue
+        for label, value in labels.items():
+            values = series.labels.get(label)
+            if isinstance(values, ClosedValues) and str(value) not in values.values:
+                problems.append(f'{name}: {label} has no value {value!r}')
+    return problems
+
+
+def test_every_expected_alert_label_of_the_promtool_file_holds_a_catalog_value() -> None:
+    expressions = {rule['alert']: rule['expr'] for rule in _rules()}
+    expected = [
+        (check['alertname'], alert.get('exp_labels', {}))
+        for case in PROMTOOL['tests']
+        for check in case.get('alert_rule_test', [])
+        for alert in check['exp_alerts']
+    ]
+    assert expected, 'the promtool file has expected alerts'
+    problems = [
+        (alert, problem) for alert, labels in expected for problem in _expected_label_problems(expressions[alert], labels)
+    ]
+    assert problems == []
+
+
+def test_the_expected_label_check_refuses_a_value_outside_the_catalog_and_skips_rule_and_scrape_labels() -> None:
+    expression = 'sum by (schedule, cause) (increase(horsies_schedule_fires_refused_total[10m])) > 0'
+    accepted = {'severity': 'warning', 'instance': 'worker-1:9464', 'schedule': 'nightly', 'cause': 'RUN_LIMIT_FULL'}
+    refused = {**accepted, 'cause': 'TARGET_NOT_REGISTERED'}
+    assert _expected_label_problems(expression, accepted) == []
+    assert _expected_label_problems(expression, refused) == [
+        "horsies_schedule_fires_refused_total: cause has no value 'TARGET_NOT_REGISTERED'"
+    ]
+
+
 # --- the check itself --------------------------------------------------------------------------------------------
 
 
@@ -174,6 +222,11 @@ def test_every_alert_of_the_promtool_file_is_a_rule_of_the_alert_file() -> None:
         ),
         pytest.param(
             'horsies_task_attempts_total{outcome=~"FAILED|DONE"}', "outcome has no value 'DONE'", id='bad-value-in-a-list'
+        ),
+        pytest.param(
+            'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="lost_attempts"}',
+            "step has no value 'lost_attempts'",
+            id='promtool-input-series-value-not-in-the-catalog',
         ),
     ],
 )
@@ -205,3 +258,9 @@ def test_the_check_refuses_a_legend_and_an_annotation_that_name_a_label_that_the
 def test_the_labels_of_by_and_without_clauses_are_the_grouping_labels_of_a_query() -> None:
     query = 'sum by (a, b) (x) / max without (c) (y) + sum by (d) (z)'
     assert grouping_labels_in(query) == ['a', 'b', 'c', 'd']
+
+
+def test_the_otel_collector_kubernetes_receiver_has_no_worker_scrape_job() -> None:
+    collector = yaml.safe_load((DEPLOY_ROOT / 'otel-collector' / 'collector.yaml').read_text())
+    receiver = collector['receivers']['prometheus/kubernetes']['config']
+    assert [job['job_name'] for job in receiver['scrape_configs']] == ['horsies-fleet']

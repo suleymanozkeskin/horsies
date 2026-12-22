@@ -6,4 +6,5 @@ RUN apt-get update \
     && if [ -z "${FAKETIME_LIB}" ]; then FAKETIME_LIB="$(find /usr/lib -name 'libfaketime.so.1' -print -quit)"; fi \
     && test -n "${FAKETIME_LIB}" \
     && ln -sf "${FAKETIME_LIB}" /usr/local/lib/libfaketime.so.1
+RUN rm -rf /workspace/faults
 COPY . /workspace/faults

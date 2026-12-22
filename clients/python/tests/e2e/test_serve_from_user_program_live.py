@@ -192,3 +192,8 @@ async def helpers_wait_for_exit(proc: subprocess.Popen[str]) -> int:
     await helpers._until(lambda: proc.poll() is not None, seconds=_BOOT_REFUSAL_SECONDS, what='the program ended')
     assert proc.returncode is not None
     return proc.returncode
+
+
+# Public names of the shared live-worker helpers: other test modules import these.
+facts_of_each_seat = _facts_of_each_seat
+program_worker = _program_worker

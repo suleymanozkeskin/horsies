@@ -39,6 +39,7 @@ async function waitEnding(app: H.Horsies, run: invariants.AnyWorkflowRunRef, sub
     async () => {
       const state = await app.state(run);
 
+      // guarantee: G9
       assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
       if (state.kind !== "FOUND") {
@@ -58,6 +59,7 @@ async function nodeRunId(
 ): Promise<H.TaskRunId> {
   const made = await invariants.stepRunId(app, run, "node", definition);
 
+  // guarantee: G4
   assert.ok(made !== undefined, `${run.id.toText()}: the node made no run`);
 
   if (made === undefined) {
@@ -90,6 +92,7 @@ describe("FLT-02 draining nodes", () => {
               reason: "flt02: let the node finish",
             });
 
+            // guarantee: R10
             assert.equal(applied.kind, "APPLIED", JSON.stringify(applied));
           }
 
@@ -105,6 +108,7 @@ describe("FLT-02 draining nodes", () => {
             drain_default: await helpersH.waitForEnd(app, fallback, { bound: helpersI.RECOVERED_WORK_BOUND }),
           };
 
+          // guarantee: R31p
           assert.ok(
             isCancelledByOperator(ends.drain_retried),
             `drain_retried: ${JSON.stringify(ends.drain_retried)}: ${await helpers.describeRun(app, retried)}`,
@@ -119,6 +123,7 @@ describe("FLT-02 draining nodes", () => {
           const retriedRead = await helpersI.nodeRead(app, retried, "node", prog.retriedNode);
           const defaultRead = await helpersI.nodeRead(app, fallback, "node", prog.defaultNode);
 
+          // guarantee: R32p
           assert.ok(isCancelledByEnding(retriedRead.outcome), JSON.stringify(retriedRead));
           assert.equal(retriedRead.facts.state, "ENDED", JSON.stringify(retriedRead.facts));
 

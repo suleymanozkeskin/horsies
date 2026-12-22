@@ -2,7 +2,7 @@
 title: Migrating to 0.8.0
 section: site
 summary: What to change to upgrade from 0.7.x to 0.8.0, in upgrade order - the database URL without a driver, the connection settings that the core reads, the native extension, a new database in place of the 0.7 database, task ids as uuid.UUID, the class of a database failure, the errors after a fork or a core panic, removed and changed members, new config bounds, web API clients, and the worker liveness lock.
-related: [../changelog, ../configuration/broker-config, ../configuration/broker-connections, ../tasks/error-types, ../workers/heartbeats-recovery, ../rust/migrations/switching-to-0-8-0, migration-to-0-7-0]
+related: [../changelog, ../configuration/broker-config, ../configuration/broker-connections, ../workers/heartbeats-recovery, ../rust/migrations/switching-to-0-8-0, migration-to-0-7-0]
 tags: [migration, 0.8.0, breaking-changes, database-url, native-extension, schema, liveness-lock, fork]
 ---
 
@@ -83,7 +83,7 @@ The core refuses these settings when it opens its first pool, not when the confi
 
 - A wheel contains the compiled module. The module uses the stable ABI of CPython 3.13 (`abi3`), so one wheel of a platform serves the standard builds of CPython 3.13 and later.
 - When no wheel fits the platform, pip and uv build the module from the source distribution.
-- A build from the source distribution or from a clone needs a Rust toolchain and a C compiler. The repository pins Rust 1.91.1 in `rust-toolchain.toml`. The C compiler builds the TLS library `ring`. The installer gets the build backend, maturin, itself.
+- A build from the source distribution or from a clone needs a Rust toolchain and a C compiler. The repository of 0.8.0 pinned Rust 1.91.1 in `rust-toolchain.toml`. The C compiler builds the TLS library `ring`. The installer gets the build backend, maturin, itself.
 - `import horsies` fails with `ImportError` when `horsies._core` is missing.
 
 ## Start on a new database
@@ -169,7 +169,7 @@ def server_sqlstate(error: BrokerOperationFailed) -> str | None:
             return None
 ```
 
-The fields of each class are in [Calls That Run on the Core](/horsies/tasks/errors/#reasons-of-calls). These classes, and the errors of the next section, are defined in the extension `horsies._core`, and its type stubs are generated from the core. Import them from `horsies`.
+These classes belong to 0.8.x. 0.9.0 has no `CoreServerError`. These classes, and the errors of the next section, are defined in the extension `horsies._core`, and its type stubs are generated from the core. Import them from `horsies`.
 
 The code enums `BrokerErrorCode`, `TaskSendErrorCode`, `WorkflowStartErrorCode`, `HandleErrorCode`, `OperationalErrorCode`, `ContractCode`, `RetrievalCode`, `OutcomeCode`, `TaskStatus`, `TaskAttemptOutcome`, `WorkflowStatus`, `WorkflowTaskStatus`, `TaskAbsenceReason`, `MonitoringQueryErrorCode` and `TaskActionErrorCode` are also generated, into `horsies._catalog`. `horsies` and `horsies.monitoring` export them with the same names, and their 0.7 module paths still import them. Their members change only as [Removed and changed members](#removed-and-changed-members) states.
 
@@ -181,7 +181,7 @@ The code enums `BrokerErrorCode`, `TaskSendErrorCode`, `WorkflowStartErrorCode`,
 - This covers the sends and their retry methods, `PostgresBroker.enqueue()`, the task, result and health reads, `ensure_schema_initialized()`, `check(live=True)`, the workflow start, the methods of `WorkflowHandle`, `pause_workflow()`, `resume_workflow()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`.
 - Code that handles only the `Err` of a call does not see them.
 
-See [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls).
+0.9.0 has no `ForkedAfterCoreStart` and no `CoreStopped`.
 
 ### `ForkedAfterCoreStart`
 

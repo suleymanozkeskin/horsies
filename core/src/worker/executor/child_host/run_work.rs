@@ -421,6 +421,12 @@ pub enum CancelCause {
     /// An operator cancelled the task with the policy `INCLUDE_RUNNING`.
     /// The task is `CANCELLED` already; what the body returns is dropped.
     Operator,
+    /// The parent workflow run is ending and stopped its running step task.
+    WorkflowEnding,
+    /// Workflow code stopped its running step tasks.
+    WorkflowStopSteps,
+    /// Another run cancelled this task run.
+    RunCancel,
     /// The claim of the run is lost: recovery or another claim took the
     /// task while the run held it. What the body returns is dropped, and
     /// the writes of the run are refused. An `ISOLATED` run is killed after
@@ -553,6 +559,12 @@ const SIGNAL_END_PATH: u64 = 4;
 const SIGNAL_WAKE_UP_TIME_LIMIT: u64 = 5;
 /// The stored state of a signal fired when the worker begins draining.
 const SIGNAL_WORKER_DRAINING: u64 = 6;
+/// The stored state of a signal fired because the workflow run is ending.
+const SIGNAL_WORKFLOW_ENDING: u64 = 7;
+/// The stored state of a signal fired because workflow code stopped steps.
+const SIGNAL_WORKFLOW_STOP_STEPS: u64 = 8;
+/// The stored state of a signal fired because another run cancelled the task.
+const SIGNAL_RUN_CANCEL: u64 = 9;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -635,6 +647,15 @@ fn signal_state_of(word: u64) -> SignalState {
         },
         SIGNAL_OPERATOR => SignalState::Fired {
             cause: CancelCause::Operator,
+        },
+        SIGNAL_WORKFLOW_ENDING => SignalState::Fired {
+            cause: CancelCause::WorkflowEnding,
+        },
+        SIGNAL_WORKFLOW_STOP_STEPS => SignalState::Fired {
+            cause: CancelCause::WorkflowStopSteps,
+        },
+        SIGNAL_RUN_CANCEL => SignalState::Fired {
+            cause: CancelCause::RunCancel,
         },
         SIGNAL_CLAIM_LOST => SignalState::Fired {
             cause: CancelCause::ClaimLost,
@@ -807,6 +828,9 @@ impl RunCancelSignal {
             | match cause {
                 CancelCause::Deadline => SIGNAL_DEADLINE,
                 CancelCause::Operator => SIGNAL_OPERATOR,
+                CancelCause::WorkflowEnding => SIGNAL_WORKFLOW_ENDING,
+                CancelCause::WorkflowStopSteps => SIGNAL_WORKFLOW_STOP_STEPS,
+                CancelCause::RunCancel => SIGNAL_RUN_CANCEL,
                 CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
                 CancelCause::WakeUpTimeLimit => SIGNAL_WAKE_UP_TIME_LIMIT,
                 CancelCause::WorkerDraining => SIGNAL_WORKER_DRAINING,
@@ -820,6 +844,9 @@ impl RunCancelSignal {
                     // Cancelling stops supersede the end path and an advisory worker drain.
                     (
                         CancelCause::Operator
+                        | CancelCause::WorkflowEnding
+                        | CancelCause::WorkflowStopSteps
+                        | CancelCause::RunCancel
                         | CancelCause::ClaimLost
                         | CancelCause::WakeUpTimeLimit,
                         SIGNAL_END_PATH | SIGNAL_WORKER_DRAINING,

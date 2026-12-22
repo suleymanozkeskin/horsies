@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use horsies::{AttemptFacts, Client, RunEndKind, RunId, WorkerEntry, WorkflowRef};
+use horsies::{
+    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunStatus, WorkerEntry,
+    WorkflowRef,
+};
 use horsies_e2e::flt_helpers::{
     DatabaseOutage, RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run,
     wait_body_starts,
@@ -96,6 +99,28 @@ struct Runs {
     g_in_d_task: program::SyncTaskRef,
 }
 
+fn step_has_run(step: &StepFacts) -> bool {
+    match step {
+        StepFacts::Open(open) => matches!(open.run, horsies::OpenStepRun::StepHasRun(_)),
+        StepFacts::Ended(ended) => matches!(ended.run, horsies::StepRun::StepHasRun(_)),
+        StepFacts::Skipped(_) | StepFacts::Released(_) => false,
+    }
+}
+
+fn step_run(step: &StepFacts) -> RunId {
+    match step {
+        StepFacts::Open(open) => match &open.run {
+            horsies::OpenStepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("step run: {other:?}"),
+        },
+        StepFacts::Ended(ended) => match &ended.run {
+            horsies::StepRun::StepHasRun(made) => made.run.clone(),
+            other => panic!("step run: {other:?}"),
+        },
+        other => panic!("step has no run: {other:?}"),
+    }
+}
+
 async fn region_runs(app: &Client, root: &program::RegionSyncRef) -> Runs {
     let root_id = task_id(
         wait_made(app, root, StepAddress::Node("root_sync"), "root_sync run").await,
@@ -115,18 +140,38 @@ async fn region_runs(app: &Client, root: &program::RegionSyncRef) -> Runs {
         wait_made(app, root, StepAddress::Node("d_child"), "d_child run").await,
         "d_child",
     ));
-    let region_a = program::sync_ref(task_id(
-        wait_made(app, &d_child, StepAddress::Number(1), "region-a run").await,
-        "region-a",
-    ));
-    let d_leaf = program::leaf_durable_ref(workflow_id(
-        wait_made(app, &d_child, StepAddress::Number(2), "d_leaf run").await,
-        "d_leaf",
-    ));
-    let g_in_d = program::leaf_graph_ref(workflow_id(
-        wait_made(app, &d_child, StepAddress::Number(3), "g_in_d run").await,
-        "g_in_d",
-    ));
+    wait_until(
+        async || {
+            let facts = invariants::steps(app, &d_child).await;
+            let region: Vec<StepFacts> = facts
+                .into_iter()
+                .filter(|step| matches!(step.kind(), StepKind::Task | StepKind::Child))
+                .collect();
+            (region.len() >= 3 && region.iter().all(step_has_run)).then_some(())
+        },
+        STEP_BOUND,
+        "the task step and the two child steps of the region",
+    )
+    .await;
+    let facts = invariants::steps(app, &d_child).await;
+    let tasks: Vec<StepFacts> = facts
+        .iter()
+        .filter(|step| step.kind() == StepKind::Task)
+        .cloned()
+        .collect();
+    let children: Vec<StepFacts> = facts
+        .iter()
+        .filter(|step| step.kind() == StepKind::Child)
+        .cloned()
+        .collect();
+    // guarantee: L4
+    assert!(
+        tasks.len() == 1 && children.len() == 2,
+        "region steps: {facts:?}"
+    );
+    let region_a = program::sync_ref(task_id(step_run(&tasks[0]), "region-a"));
+    let d_leaf = program::leaf_durable_ref(workflow_id(step_run(&children[0]), "d_leaf"));
+    let g_in_d = program::leaf_graph_ref(workflow_id(step_run(&children[1]), "g_in_d"));
     let d_leaf_task = program::sync_ref(task_id(
         wait_made(app, &d_leaf, StepAddress::Number(1), "d-leaf sync run").await,
         "d-leaf",
@@ -192,16 +237,28 @@ async fn scenario(mode: Mode) {
     tokio::time::sleep(SHORT_OUTAGE).await;
     outage.end().await;
     wait_for_beat_after(&app, first_pid, Utc::now()).await;
+    // guarantee: L4
     assert!(
         scenario.workers.get(first).alive().expect("poll worker"),
         "the worker stopped in a short outage"
     );
     for (key, run) in &first_wave {
         let facts: Vec<AttemptFacts> = invariants::attempts(&app, run).await;
+        // guarantee: L5
         assert_eq!(facts.len(), 1, "{key} after the short outage: {facts:?}");
+        // guarantee: RR5
         assert!(
             matches!(facts[0], AttemptFacts::Open(_)),
             "{key} after the short outage: {facts:?}"
+        );
+        let state = app
+            .state(run)
+            .await
+            .unwrap_or_else(|reason| panic!("{key} after the short outage: {reason}"));
+        // guarantee: W8
+        assert!(
+            matches!(state.state, TaskRunStatus::Open(_)),
+            "{key} after the short outage: {state:?}"
         );
     }
     let one_each: BTreeMap<invariants::BodyKey, usize> = FIRST_WAVE_KEYS
@@ -228,10 +285,13 @@ async fn scenario(mode: Mode) {
         .terminate()
         .expect("the exit status of the stopped worker");
     match exit {
-        WorkerExit::Code(code) => assert_eq!(
-            code, SELF_STOPPED_BY_LIVENESS_EXIT,
-            "worker exit code {code}"
-        ),
+        WorkerExit::Code(code) => {
+            // guarantee: W8
+            assert_eq!(
+                code, SELF_STOPPED_BY_LIVENESS_EXIT,
+                "worker exit code {code}"
+            )
+        }
         other => panic!("worker exit {other:?}, expected code {SELF_STOPPED_BY_LIVENESS_EXIT}"),
     }
     let elapsed = began.elapsed();
@@ -244,6 +304,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .leaked_children()
         .expect("the leaked children");
+    // guarantee: D01p
     assert!(leaked.is_empty(), "child processes still run: {leaked:?}");
     let second = scenario
         .workers
@@ -261,6 +322,7 @@ async fn scenario(mode: Mode) {
         Ok(end) => end,
         Err(failure) => panic!("the region did not complete: {failure}"),
     };
+    // guarantee: C21
     assert_eq!(end, expected_region(), "the region value");
     let expected_text = completed_text(&expected_region());
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &expected_text).await;
@@ -355,7 +417,7 @@ async fn scenario(mode: Mode) {
     for (key, run) in &first_wave {
         let facts = invariants::attempts(&app, run).await;
         assert_eq!(
-            invariants::check_lost_then_retried(&facts, &killed, key),
+            invariants::check_lost_then_retried(&facts, &killed, key, true),
             1,
             "{key}: {facts:?}"
         );
@@ -381,11 +443,41 @@ async fn scenario(mode: Mode) {
     });
     invariants::check_tokens_grow(&url, "sync", &[]).await;
     check_attempts_match_ledger(&url, &ledger_runs, &[]).await;
-    let _ = invariants::check_lost_wake_ups(&app, &runs.g_child, &killed).await;
-    let _ = invariants::check_lost_wake_ups(&app, &runs.d_child, &killed).await;
-    let _ = invariants::check_lost_wake_ups(&app, &runs.d_leaf, &killed).await;
-    let _ = invariants::check_lost_wake_ups(&app, &runs.g_in_d, &killed).await;
-    let _root_lost = invariants::check_lost_wake_ups(&app, &root, &killed).await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.g_child,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.d_child,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.d_leaf,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _ = invariants::check_lost_wake_ups_with(
+        &app,
+        &runs.g_in_d,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
+    let _root_lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
     check_fresh_read(program::definitions(mode), &url, &root, &expected_text).await;
     check_fresh_read(

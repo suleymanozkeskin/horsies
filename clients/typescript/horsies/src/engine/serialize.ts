@@ -26,6 +26,7 @@ import { HorsiesDefect } from "../defect.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
+import { siteDto } from "./caller_site.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -232,18 +233,43 @@ function declarationKey(dto: unknown): string {
 /** Appends to `merged` each published value name of one workflow version, in its order, until `merged` holds the name
  * as many times as the version lists it: two versions that list a name once give one entry, and a version that lists a
  * name twice gives two (the check refuses that version: `PUBLISHED_VALUE_NAME_REPEATED`). */
-function mergePublishedNames(merged: string[], version: readonly string[]): void {
+function mergePublishedNames(
+  merged: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
+  version: readonly { readonly name: string; readonly site: ReturnType<typeof siteDto> }[],
+): void {
   const listed = new Map<string, number>();
 
-  for (const name of version) {
-    listed.set(name, (listed.get(name) ?? 0) + 1);
+  for (const entry of version) {
+    listed.set(entry.name, (listed.get(entry.name) ?? 0) + 1);
   }
 
-  for (const name of version) {
-    if (merged.filter((held) => held === name).length < (listed.get(name) ?? 0)) {
-      merged.push(name);
+  for (const entry of version) {
+    if (merged.filter((held) => held.name === entry.name).length < (listed.get(entry.name) ?? 0)) {
+      merged.push(entry);
     }
   }
+}
+
+function siteOfObject(value: object): ReturnType<typeof siteDto> {
+  const site: unknown = Reflect.get(value, "_site");
+
+  if (typeof site !== "object" || site === null) {
+    return null;
+  }
+
+  const file: unknown = Reflect.get(site, "file");
+  const line: unknown = Reflect.get(site, "line");
+  const column: unknown = Reflect.get(site, "column");
+
+  if (typeof file !== "string" || typeof line !== "number" || typeof column !== "number") {
+    return null;
+  }
+
+  return siteDto({ file, line, column });
+}
+
+function errorSiteOf(definition: AnyErrorDefinition): ReturnType<typeof siteDto> {
+  return siteOfObject(definition);
 }
 
 function serializeRunLimitBinding(
@@ -429,6 +455,7 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
       cluster?.lockEntriesForOtherApps ?? CLIENT_DEFAULTS.cluster.lockEntriesForOtherApps,
+    site: null,
   };
 }
 
@@ -445,7 +472,7 @@ export function serializeDefinitions(
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
   const retentionMap = new Map<string, { readonly family: string; readonly retention: RetentionDto }>();
-  const errorCodes = new Set<string>();
+  const errorCodes = new Map<string, ReturnType<typeof siteDto>>();
   // One entry for each distinct declaration, keyed by its JSON text: two declarations of one name with different
   // settings are two entries, and the check refuses the name (`RUN_LIMIT_NAME_REPEATED`, `QUEUE_NAME_REPEATED`).
   const runLimitMap = new Map<string, unknown>();
@@ -460,8 +487,12 @@ export function serializeDefinitions(
     {
       readonly name: string;
       readonly form: string;
-      readonly signals: Map<string, { readonly name: string; readonly buffer_limit: number }>;
-      readonly published: string[];
+      readonly site: ReturnType<typeof siteDto>;
+      readonly signals: Map<
+        string,
+        { readonly name: string; readonly buffer_limit: number; readonly site: ReturnType<typeof siteDto> }
+      >;
+      readonly published: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[];
     }
   >();
 
@@ -500,7 +531,7 @@ export function serializeDefinitions(
       return;
     }
 
-    const dto = {
+    const base = {
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
       place_reuse_after_us:
@@ -510,7 +541,8 @@ export function serializeDefinitions(
       scope: limit._scope,
     };
 
-    const key = declarationKey(dto);
+    const dto = { ...base, site: siteDto(limit._site) };
+    const key = declarationKey(base);
 
     if (!runLimitMap.has(key)) {
       runLimitMap.set(key, dto);
@@ -518,8 +550,9 @@ export function serializeDefinitions(
   };
 
   const addQueue = (queue: QueueInternal): void => {
-    const dto = { name: queue.name, priority: queue._priority, cap: serializeCap(queue._cap) };
-    const key = declarationKey(dto);
+    const base = { name: queue.name, priority: queue._priority, cap: serializeCap(queue._cap) };
+    const dto = { ...base, site: siteDto(queue._site) };
+    const key = declarationKey(base);
 
     if (!queueMap.has(key)) {
       queueMap.set(key, dto);
@@ -575,10 +608,14 @@ export function serializeDefinitions(
       addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
 
-      const declaredErrors = (def._signature.errors ?? []).map((e) => e.code);
+      const errorDefs = def._signature.errors ?? [];
+      const declaredErrors = errorDefs.map((e) => e.code);
+      const declaredErrorSites = errorDefs.map(errorSiteOf);
 
-      for (const code of declaredErrors) {
-        errorCodes.add(code);
+      for (const errorDef of errorDefs) {
+        if (!errorCodes.has(errorDef.code)) {
+          errorCodes.set(errorDef.code, errorSiteOf(errorDef));
+        }
       }
 
       const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
@@ -602,7 +639,10 @@ export function serializeDefinitions(
         timeout_micros: declaredMicros(def._timeout, "timeout"),
         retry: serializeDeclaredRetry(def._retry, def._retryIsSet === true),
         declared_error_codes: declaredErrors,
+        declared_error_code_sites: declaredErrorSites,
         published_value_names: def._published.map((p) => p.name),
+        published_value_sites: def._published.map((p) => siteOfObject(p)),
+        site: siteDto(def._site),
       });
 
       valueTypeOwners.push(
@@ -620,10 +660,13 @@ export function serializeDefinitions(
 
     registeredDbStepNames.push(def.name);
 
-    const declaredErrors = (def._signature.errors ?? []).map((e) => e.code);
+    const errorDefs = def._signature.errors ?? [];
+    const declaredErrors = errorDefs.map((e) => e.code);
 
-    for (const code of declaredErrors) {
-      errorCodes.add(code);
+    for (const errorDef of errorDefs) {
+      if (!errorCodes.has(errorDef.code)) {
+        errorCodes.set(errorDef.code, errorSiteOf(errorDef));
+      }
     }
 
     tasksDto.push({
@@ -632,7 +675,10 @@ export function serializeDefinitions(
       timeout_micros: declaredMicros(def._timeout, "timeout"),
       retry: serializeDeclaredRetry(def._retry, def._retryIsSet === true),
       declared_error_codes: declaredErrors,
+      declared_error_code_sites: errorDefs.map(errorSiteOf),
       published_value_names: [],
+      published_value_sites: [],
+      site: siteDto(def._site),
     });
   }
 
@@ -687,6 +733,7 @@ export function serializeDefinitions(
       wfAgg = {
         name: def.name,
         form: impl._kind,
+        site: siteDto(def._site),
         signals: new Map(),
         published: [],
       };
@@ -696,15 +743,24 @@ export function serializeDefinitions(
     for (const sig of def._signals) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
-      const signal = { name: s.name, buffer_limit: s._bufferLimit };
-      const key = declarationKey(signal);
+      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit });
 
       if (!wfAgg.signals.has(key)) {
-        wfAgg.signals.set(key, signal);
+        wfAgg.signals.set(key, {
+          name: s.name,
+          buffer_limit: s._bufferLimit,
+          site: siteDto(s._site),
+        });
       }
     }
 
-    mergePublishedNames(wfAgg.published, def._published.map((pub) => pub.name));
+    mergePublishedNames(
+      wfAgg.published,
+      def._published.map((pub) => ({
+        name: pub.name,
+        site: siteOfObject(pub),
+      })),
+    );
 
     if (impl._kind === "DURABLE_FUNCTION") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -718,7 +774,9 @@ export function serializeDefinitions(
       );
 
       for (const errDef of durDef._signature.errors ?? []) {
-        errorCodes.add(errDef.code);
+        if (!errorCodes.has(errDef.code)) {
+          errorCodes.set(errDef.code, errorSiteOf(errDef));
+        }
       }
 
       registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
@@ -818,6 +876,7 @@ export function serializeDefinitions(
         run_hooks: durDef._endHooks.map(serializeHookTarget),
         step_definitions: stepDefs,
         signals: durDef._signals.map((s) => s.name),
+        site: siteDto(durDef._site),
       });
 
       bodyScansDto.push({
@@ -829,6 +888,18 @@ export function serializeDefinitions(
         sent_calls: [],
         inline_step_tasks: [...new Set(scannedInlineTasks)],
       });
+
+      for (const target of stepDefs) {
+        if (target.kind === "TASK") {
+          valueTypeOwners.push({
+            kind: "DURABLE_STEP_OUTCOME",
+            owner_key: `durable_step_outcome:${JSON.stringify([durDef.name, durDef.version, target.name])}`,
+            name: durDef.name,
+            version: durDef.version,
+            step: target.name,
+          });
+        }
+      }
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
@@ -958,6 +1029,7 @@ export function serializeDefinitions(
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),
+        site: siteDto(graphDef._site),
       });
     }
 
@@ -1025,15 +1097,22 @@ export function serializeDefinitions(
       time_zone: sched._timeZone,
       catch_up: sched._catchUp,
       input_utf8: inputUtf8,
+      site: siteDto(sched._site),
     });
   }
 
-  const workflowsDto = [...workflowsMap.values()].map((wf) => ({
+  const workflowEntries = [...workflowsMap.values()];
+
+  const workflowsDto = workflowEntries.map((wf) => ({
     name: wf.name,
     form: wf.form,
-    signals: [...wf.signals.values()],
-    published_value_names: [...wf.published],
+    signals: [...wf.signals.values()].map((signal) => ({ name: signal.name, buffer_limit: signal.buffer_limit })),
+    published_value_names: wf.published.map((entry) => entry.name),
   }));
+
+  const workflowSites = workflowEntries.map((wf) => wf.site);
+  const workflowSignalSites = workflowEntries.map((wf) => [...wf.signals.values()].map((signal) => signal.site));
+  const workflowPublishedSites = workflowEntries.map((wf) => wf.published.map((entry) => entry.site));
 
   const queuesDto = [...queueMap.values()];
 
@@ -1042,13 +1121,18 @@ export function serializeDefinitions(
       queues: queuesDto,
       retention_classes: [...retentionMap.values()],
       default_retention: defs._defaultRetentionIsSet ? serializeRetention(defs._defaultRetention) : null,
-      error_codes: [...errorCodes],
+      error_codes: [...errorCodes.keys()],
+      error_code_sites: [...errorCodes.values()],
       run_limits: [...runLimitMap.values()],
       tasks: tasksDto,
       workflows: workflowsDto,
+      workflow_sites: workflowSites,
+      workflow_signal_sites: workflowSignalSites,
+      workflow_published_value_sites: workflowPublishedSites,
       workflow_versions: workflowVersionsDto,
       code_schedules: codeSchedulesDto,
       cluster_settings: serializeClusterSettings(options?.cluster),
+      site: siteDto(defs._site),
     },
     body_scans: bodyScansDto,
     record_unions: recordUnionsDto,

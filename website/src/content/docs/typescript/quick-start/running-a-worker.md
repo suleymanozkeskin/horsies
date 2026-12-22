@@ -95,10 +95,12 @@ export const app = created.value;
 
 This worker starts one shared child with 16 async seats and 2 isolated children. `fetch_title` runs on an async seat. `render_report` runs alone in an isolated child.
 
-`Horsies.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code. A worker with only `sharedAsync` and the task `render_report`:
+`Horsies.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code. `created.error.problems` lists them. A worker named `two-groups-worker` with only `sharedAsync` and the task `render_report` has one problem:
 
 ```text
-PROBLEM WORKER_HAS_NO_SEAT_FOR_TASK_MODE worker profile w the profile runs no child for the mode ISOLATED, and no isolated child serves it; 1 definition(s) need it: task render_report
+code: WORKER_HAS_NO_SEAT_FOR_TASK_MODE
+subject: worker profile two-groups-worker
+detail: the profile runs no child for the mode ISOLATED, and no isolated child serves it; 1 definition(s) need it: task render_report
 ```
 
 ## Timing Settings
@@ -131,13 +133,25 @@ horsies worker app.ts
 | `horsies check <module> --live` | Also reads the database and its server settings. |
 | `horsies worker <module>` | Runs `app.serve()` of the exported `app` until a stop. |
 
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | `check` passed, or the worker stopped. |
-| 1 | `check` found a problem, or `worker` was refused for its configuration. |
-| 2 | The command line is wrong, or the module has no `definitions` or no `app`. |
-| 3 | `worker` was refused for its deployment, for example a missing database. |
-| 4 | `worker` could not reach the database. |
+| `horsies check` exit code | Meaning |
+|---------------------------|---------|
+| 0 | The check listed nothing. |
+| 1 | The check listed findings only. |
+| 2 | The check listed a problem, or the live check was refused by the deployment. |
+| 3 | The live check did not run for a transient cause. |
+| 5 | Importing the module raised, or the module has no `definitions`. |
+| 64 | The command line is wrong. |
+
+| `horsies worker` exit code | Meaning |
+|----------------------------|---------|
+| 0 | The worker stopped. |
+| 1 | The worker was refused for its configuration. |
+| 2 | The module has no `app`, or the app has no `worker`. |
+| 3 | The worker was refused for its deployment, for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs. |
+| 4 | The worker could not reach the database. |
+| 5 | The worker stopped itself because its liveness check failed. |
+| 6 | Importing the module raised. |
+| 64 | The command line is wrong. |
 
 A refusal of a worker is written to stderr with its code:
 
@@ -149,9 +163,9 @@ Each child process starts the same command again with the child marker after its
 
 ## The Entry of a Worker
 
-`horsies worker <module>` is the entry of a worker. It calls `app.serve()` and it handles the child marker that each child process gets. Start every worker with this command.
+`horsies worker <module>` is the entry of a worker. It calls `app.serve()` and it handles the child marker that each child process gets. Start every worker with this command, or call `app.serve()` from a script that a child process can run again.
 
-`serve` returns `{ kind: "OK", value }` after a stop, with the cause of the stop (`STOP_SIGNAL`) and the time. It returns `{ kind: "ERR", error }` for a refusal, and the command writes the refusal and sets the exit code.
+`serve` returns `{ kind: "OK", value }` after a stop, with the cause of the stop (`STOP_SIGNAL` or `DRAIN_REQUEST`) and the time. It returns `{ kind: "ERR", error }` for a refusal, and the command writes the refusal and sets the exit code.
 
 ## Stop the Worker
 

@@ -70,6 +70,7 @@ const TYPE_STEPS = ["wrong_type", "unencodable", "returns_none", "too_large"] as
 function expectedEnd(name: string): string {
   const expected = EXPECTED_ENDS[name];
 
+  // guarantee: B07
   assert.ok(expected !== undefined, `no expected end for ${name}`);
 
   return expected;
@@ -85,6 +86,7 @@ async function runNames(
     app.start(prog.failureCatalogue, { names })
   );
 
+  // guarantee: RR2
   assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
   if (started.kind !== "STARTED") {
@@ -107,6 +109,7 @@ async function checkSteps(
     .filter((step) => step.kind === "TASK")
     .map((step) => step.number);
 
+  // guarantee: E5
   assert.equal(taskNumbers.length, names.length, JSON.stringify(taskNumbers));
 
   const starts: Record<string, number> = {};
@@ -115,17 +118,23 @@ async function checkSteps(
     const name = names[index];
     const number = taskNumbers[index];
 
+    // guarantee: E6
     assert.ok(name !== undefined, `missing name at ${String(index)}`);
+    // guarantee: K1
     assert.ok(number !== undefined, `missing step number at ${String(index)}`);
     const definition = prog.tasks[name];
 
+    // guarantee: T04p
     assert.ok(definition !== undefined, `missing task definition of ${name}`);
     const ref = await mix.taskStepRun(app, run, number, definition);
     const attempts = await invariants.attempts(app, ref);
     const expectedAttempts = EXPECTED_ATTEMPTS[name];
 
+    // guarantee: D35p
     assert.ok(expectedAttempts !== undefined, `missing expected attempts of ${name}`);
+    // guarantee: C13
     assert.equal(attempts.length, expectedAttempts, `${name}: ${JSON.stringify(attempts)}`);
+    // guarantee: R1
     assert.ok(attempts.every((attempt) => attempt.kind === "ENDED"), `${name}: ${JSON.stringify(attempts)}`);
     const endCode = expectedEnd(name);
 
@@ -146,6 +155,7 @@ async function checkSteps(
         assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
 
         if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+          // guarantee: R16
           assert.equal(attempt.end.code, endCode, `${name}: ${JSON.stringify(attempt)}`);
         }
       }

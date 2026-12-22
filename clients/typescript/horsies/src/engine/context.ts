@@ -128,6 +128,8 @@ import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, makeValueUnreadabl
 import {
   decodeEncodedValue,
   decodeSchemaBytes,
+  replySchemaTypeText,
+  schemaTypeText,
   encodeSchemaBytes,
   reviveCancelledStep,
   reviveDeclaredOrSystemError,
@@ -208,6 +210,7 @@ import type {
   ChangeOfApi,
   ChangeToken,
   ChildAtParentEnd,
+  ChildPending,
   ChildStepReleased,
   CommandNotAllowedInState,
   CommandOnOwnRun,
@@ -306,6 +309,21 @@ export class HorsiesSuspendSignal extends Error {
   }
 }
 
+/** A recorded value that does not decode into its declared type: the wake-up ends as `RECORD_UNREADABLE`. */
+export class UnreadableRecordSignal extends Error {
+  readonly record: string;
+  readonly declaredType: string;
+  override readonly cause: string;
+
+  constructor(record: string, declaredType: string, cause: string) {
+    super(`${record} (${declaredType}): ${cause}`);
+    this.name = "UnreadableRecordSignal";
+    this.record = record;
+    this.declaredType = declaredType;
+    this.cause = cause;
+  }
+}
+
 /** Internal metadata carried by a branded `NewSegment` return value. */
 export interface NewSegmentInternal extends NewSegment {
   readonly _carry: Uint8Array;
@@ -329,6 +347,9 @@ export interface PendingInternal<A> extends Pending<A> {
   readonly _outputSchema: Schema<unknown>;
   readonly _declaredErrors: readonly AnyErrorDefinition[];
 }
+
+/** Internal metadata carried by a `ChildPending` child handle: the pending of the child, with its run ref. */
+export interface ChildPendingInternal<A, R> extends ChildPending<A, R>, PendingInternal<A> {}
 
 interface SignalArrivalInternal {
   readonly _waitKind: "SIGNAL" | "END_REQUEST";
@@ -695,6 +716,24 @@ function decodedOrDefect<T>(decoded: SchemaResult<T>, subject: string, what: str
   return decoded.value;
 }
 
+/** The decoded recorded value. A value that does not decode into its declared type ends the wake-up as an
+ * unreadable record; it is never the code raise of the body. */
+function decodedOrUnreadable<T>(decoded: SchemaResult<T>, record: string, declaredType: string): T {
+  if (!decoded.ok) {
+    throw new UnreadableRecordSignal(record, declaredType, decoded.error.message);
+  }
+
+  return decoded.value;
+}
+
+function errorDataTypeText(code: string, declaredErrors: readonly AnyErrorDefinition[]): string {
+  const matched = declaredErrors.find((errDef) => errDef.code === code) as
+    | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
+    | undefined;
+
+  return matched?._dataSchema !== undefined ? schemaTypeText(matched._dataSchema) : `declared error ${code}`;
+}
+
 /** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
 /** The retry of an inline or a database step: by the stored options of its task, none when the task has no policy. */
 function stepRetryOfTask(task: {
@@ -883,7 +922,7 @@ export function decodeStepOutcome<O, E>(
         throw new HorsiesDefect("ctx.step", "step output was erased by value codec");
       }
 
-      return completed(decodedOrDefect(decodeSchemaBytes(outputSchema, raw.bytes), "ctx.step", "the stored output of a step"));
+      return completed(decodedOrUnreadable(decodeSchemaBytes(outputSchema, raw.bytes), "STEP_OUTCOME", schemaTypeText(outputSchema)));
     }
 
     case "failed": {
@@ -899,7 +938,7 @@ export function decodeStepOutcome<O, E>(
           const parsed = parseErrorData(plainData.bytes);
 
           if (!parsed.ok) {
-            throw new HorsiesDefect("ctx.step", `the stored error data of a step does not decode: ${parsed.error.message}`);
+            throw new UnreadableRecordSignal("STEP_OUTCOME", errorDataTypeText(ans.errorCode, declaredErrors), parsed.error.message);
           }
 
           parsedData = parsed.value;
@@ -907,10 +946,10 @@ export function decodeStepOutcome<O, E>(
       }
 
       // SAFETY: declared/system error union matches the validated error payload.
-      return decodedOrDefect(
+      return decodedOrUnreadable(
         reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? undefined, parsedData, declaredErrors, endedFactsOf(ans), ledger),
-        "ctx.step",
-        "the stored error data of a step",
+        "STEP_OUTCOME",
+        errorDataTypeText(ans.errorCode, declaredErrors),
       ) as StepOutcome<O, E>;
     }
 
@@ -1049,13 +1088,11 @@ function decodeChangeAnswer(
         return unwrapped.outcome;
       }
 
+      const declaredType = replySchemaTypeText(cm._schema);
       const reply = cm._schema === undefined ? decodeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes);
+      const value = decodedOrUnreadable(reply, "WAIT_ANSWER", declaredType);
 
-      if (!reply.ok) {
-        return notReadOf(makeValueUnreadable("WAIT_REPLY", reply.error), ledger, "ChangeOf.reply");
-      }
-
-      return makeOutcome("REPLIED", { value: reply.value }, undefined, "ChangeOf.reply");
+      return makeOutcome("REPLIED", { value }, undefined, "ChangeOf.reply");
     }
 
     case "observed":
@@ -1493,7 +1530,7 @@ function decodeSignalReceived(
   }
 
   const plainPayload = stripPlainHeader(sig.payload);
-  const decodedPayload = decodedOrDefect(decodeSchemaBytes(sigDef._payloadSchema, plainPayload), "ctx.wait", "the stored payload of a signal");
+  const decodedPayload = decodedOrUnreadable(decodeSchemaBytes(sigDef._payloadSchema, plainPayload), "WAIT_ANSWER", schemaTypeText(sigDef._payloadSchema));
 
   return Object.freeze({
     kind: "SIGNAL_RECEIVED" as const,
@@ -1704,6 +1741,7 @@ function decodeCtxSignalOrStartRefusal(
 function decodeCtxWorkflowCommandRefusal(
   ref: CtxCommandWorkflowRunAnsRefusedRefusal,
   call: CallName,
+  workflowRunUuid?: string,
 ):
   | CommandNotAllowedInState
   | RunAlreadyEnded
@@ -1751,7 +1789,7 @@ function decodeCtxWorkflowCommandRefusal(
         retry: "NEVER",
         subject,
         detail: "quarantine id is not current",
-        current: makeQuarantineIdFromParts(ref.current),
+        current: makeQuarantineIdFromParts(ref.current, workflowRunUuid),
       };
     case "command_on_own_run":
       return {
@@ -2186,12 +2224,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<DurableChildOutcome<O, E>>>;
+  ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<GraphChildOutcome<O>>>;
+  ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   async startChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -2201,7 +2239,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly priority?: number | undefined;
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     },
-  ): Promise<Pending<unknown>> {
+  ): Promise<ChildPending<unknown, unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2221,13 +2259,25 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     });
 
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
+    const childId = ans.childWorkflowRunId;
 
-    return this.#makePending<unknown>(
-      ans,
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      def._signature.output as Schema<unknown>,
-      def._signature.errors ?? [],
-    );
+    if (childId === null) {
+      throw new HorsiesDefect("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
+    }
+
+    const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
+
+    const pending: ChildPendingInternal<unknown, unknown> = {
+      ...this.#makePending<unknown>(
+        ans,
+        // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+        def._signature.output as Schema<unknown>,
+        def._signature.errors ?? [],
+      ),
+      run,
+    };
+
+    return Object.freeze(pending);
   }
 
   // ---- Recorded writes: a recorded call answers no passing fault and no lost reply (a replay handles them) ----
@@ -3331,7 +3381,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "absent":
         return this.#notApplied(makeAbsentRefusal(typedAns.reason, callName), subject);
       case "refused":
-        return this.#notApplied(decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName), subject);
+        return this.#notApplied(
+          decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName, workflowRunIdToUuid(run.id)),
+          subject,
+        );
     }
   }
 

@@ -11,7 +11,7 @@ A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error en
 
 ## The Code Type
 
-Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
+Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
 
 ```rust
 use horsies::HorsiesError;
@@ -30,8 +30,9 @@ These are compile errors:
 
 - a variant without `#[horsies(code = "CODE")]`;
 - a code that is not `A-Z` first, then `A-Z`, `0-9` or `_`, or a code longer than 64 bytes;
-- two variants with one code;
-- a code with the name of an outcome or a reason of horsies.
+- two variants with one code.
+
+A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`.
 
 For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `HorsiesError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
 
@@ -46,18 +47,23 @@ The `HorsiesError` derive and the required `#[horsies::task]` attribute are sepa
 - `#[horsies::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
 - A declared error converts into `AttemptStop<E>`, not into a `Maybe...` reason. The compiler checks the error type of each call against the body's error type.
 
-A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
+A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 
 ## Reading Failures and Reasons
 
 `reason.code()` returns the closed code of a reason; `reason.retry()` returns a `RetryCondition` that says what must change before a second try works; `reason.subject()` and `reason.detail()` give the subject and optional detail. Import the `Reason` trait to call them.
 
 - `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again.
-- `RetryCondition::OnlyAsRepeat`: the call had no key; call `app.repeat(maybe)`.
-- `RetryCondition::Later`: the condition may clear; a retry may work.
-- `RetryCondition::Never`: a retry of the same call does not work.
+- `RetryCondition::OnlyAsRepeat`: the call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. After a command, a schedule write or a schedule fire, `app.repeat` does not take the maybe: make the same call again. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+- `RetryCondition::Later`: nothing was written; the same call later can work with no other change.
+- `RetryCondition::Never`: the target is gone for good or the run ended; a retry never helps.
+- `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.
+- `RetryCondition::AfterDeploymentChange`: the same call can work after a deployment change (registration, grant, schema, setting or build).
+- `RetryCondition::AfterTargetStateChange`: nothing was written; the state of the target refuses the call now, and the same call can work after the state changes.
+- `RetryCondition::ReconcileByIds`: no call can tell whether the first call committed; reconcile by the run ids that the reason holds.
+- `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
-Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `TASK_TIMEOUT`, `WORKER_CRASHED`, `TASK_CANCELLED`, `TASK_EXPIRED`, `TASK_NOT_FOUND` and `RUN_LIMIT_FULL`. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
+Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `TASK_TIMEOUT`, `WORKER_CRASHED`, `TASK_CANCELLED`, `TASK_EXPIRED`, `UNHANDLED_EXCEPTION` and `RUN_LIMIT_FULL`. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
 
 A read or a wait gives `Result<answer, reason>` or a reason set:
 
@@ -70,8 +76,8 @@ A read or a wait gives `Result<answer, reason>` or a reason set:
 
 ## Programmer Defects
 
-No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (`TaskException` or a worker failure code according to where it happened). Return `Err(error.into())` for an expected failure; do not use a panic for it.
+No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 
-A read returns the task's error inside `WaitError::Failed`; see [Retrieving Results](/horsies/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name cannot be read as the task's error type; the read fails with a reason whose code is `UNKNOWN_CUSTOM_CODE`, and the reason carries the stored code text.
+A read returns the task's error inside `WaitError::Failed`; see [Retrieving Results](/horsies/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name cannot be read as the task's error type; the read fails with a `DeployError` whose code is `RUN_ERROR_CODE_UNKNOWN`, and the reason carries the stored code text.

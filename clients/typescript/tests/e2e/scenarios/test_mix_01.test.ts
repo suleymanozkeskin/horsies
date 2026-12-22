@@ -100,8 +100,10 @@ async function runBlockedLoopEvent(
     const end = await helpersH.waitForEnd(app, root, { bound: mix.LOOP_BLOCK_BOUND });
     const culpritEnd = await helpersH.waitForEnd(app, culprit, { bound: mix.LOOP_BLOCK_BOUND });
 
+    // guarantee: X1
     assert.deepEqual(end, { kind: "COMPLETED", value: expectedRecorded(claimId) }, JSON.stringify(end));
     await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+    // guarantee: X2
     assert.deepEqual(culpritEnd, { kind: "COMPLETED", value: { claimId } }, JSON.stringify(culpritEnd));
 
     const culpritAttempts = await invariants.attempts(app, culprit);
@@ -111,10 +113,12 @@ async function runBlockedLoopEvent(
       ["culprit", culpritAttempts],
       ["record", recordAttempts],
     ] as const) {
+      // guarantee: X5
       assert.equal(attempts.length, 2, `${name}: ${JSON.stringify(attempts)}`);
       helpersM.endedAttempt(attempts, 0, `${name} first`);
       const second = helpersM.endedAttempt(attempts, 1, `${name} second`);
 
+      // guarantee: X7
       assert.equal(second.end.kind, "ATTEMPT_COMPLETED", JSON.stringify(second));
     }
 
@@ -137,6 +141,7 @@ async function runBlockedLoopEvent(
       ["scan", scanRun],
       ["score", scoreRun],
     ] as const) {
+      // guarantee: C16
       assert.equal((await invariants.attempts(app, run)).length, 1, `${name} of another mode lost an attempt`);
     }
 
@@ -169,6 +174,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         await ledger.openGate(url, SCORE_GATE);
         const end = await helpersH.waitForEnd(app, root, { bound: mix.RECOVERY_BOUND });
 
+        // guarantee: R31p
         assert.deepEqual(end, { kind: "COMPLETED", value: expectedRecorded(claimId) }, JSON.stringify(end));
         await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
         await invariants.checkEffectsOnce(url, {
@@ -193,6 +199,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
             subject: name,
           });
 
+          // guarantee: D60p
           assert.equal(lost, 1, `${name} stood at its gate at the kill and lost ${String(lost)} attempts`);
         }
 
@@ -214,6 +221,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         const scanPid = await helpersM.startPid(url, "scan", claimId, 1);
         const scorePid = await helpersM.startPid(url, "score", claimId, 1);
 
+        // guarantee: R14
         assert.notEqual(scanPid, scorePid, "the isolated scan and the other step ran in one process");
         mix.killChild(worker, scanPid);
         await mix.waitBodyStarts(url, "scan", claimId, 2); // the retry stands at the gate again
@@ -221,6 +229,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         await ledger.openGate(url, SCORE_GATE);
         const end = await helpersH.waitForEnd(app, root, { bound: harness.STEP_BOUND });
 
+        // guarantee: RR4
         assert.deepEqual(end, { kind: "COMPLETED", value: expectedRecorded(claimId) }, JSON.stringify(end));
         await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
         await invariants.checkEffectsOnce(url, {
@@ -236,6 +245,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         await invariants.checkTokensGrow(url, "scan");
         const scanAttempts = await invariants.attempts(app, scanRun);
 
+        // guarantee: RR5
         assert.equal(scanAttempts.length, 2, JSON.stringify(scanAttempts));
         const lost = helpersM.endedAttempt(scanAttempts, 0, "scan");
 
@@ -295,6 +305,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         };
 
         await invariants.checkEndReads(app, root, "CANCELLED", cancelledByOperator, { subject: root.id.toText() });
+        // guarantee: R32p
         assert.ok(cancelledByOperator(end), JSON.stringify(end));
         await mix.checkThreadStepEndedBetween(app, url, root, scoreRun, "score", claimId, endingAt);
         await invariants.checkEffectsOnce(url, {

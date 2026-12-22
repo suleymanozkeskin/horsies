@@ -1,7 +1,7 @@
 # Monitoring and operations
 
 Every read and every command gives its outcome as a value. A read gives `Found(value)` or `NotRead(reason)` (or a call-specific word such as `Published`).
-A command gives `Applied`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied`.
+A command gives `Applied`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied`. A command sets a state: after `MaybeApplied`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`.
 No call raises. Only a defect of the program raises `HorsiesDefect`.
 
 All names import from the top level: `from horsies import ...`.
@@ -47,8 +47,8 @@ async def describe(app: AsyncHorsies, run: TaskRunRef[Job, int, Rejected]) -> st
 | `app.input(run)` | `Found(input)`, typed from the ref. |
 | `app.attempts(task_run)` | `Found(tuple[AttemptFacts])`: `AttemptOpen`, `AttemptReleasedAtDrain` or `AttemptEnded` (`end`, `ended_how`, exit facts). |
 | `app.steps(workflow_run, page_size=n)` | `Found(Page)` of step facts: `StepOpen`, `StepEnded`, `StepSkipped`, `StepReleased`. |
-| `app.step(workflow_run, step=1)` / `step='node_id'` | One step of a durable function by number, or one node of a graph by id. |
-| `app.history(run, page_size=n)` | The events of the run with UTC times, in order. |
+| `app.step(durable_run, 1, task)` / `app.step(graph_run, 'node_id', task)` | One step of a durable function by number, or one node of a graph by id. The third argument is the definition of the step or node. |
+| `app.history(workflow_run, page_size=n)` | The events of a workflow run with UTC times, in order. It takes no task run. |
 | `app.end_hooks(workflow_run)` | The runs that the end hooks started. |
 | `app.published(run, value_decl)` | `Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(run_id)` | The ref of a workflow run from its id alone (a log line, an event). Match `DurableRunRef` or `GraphRunRef`. |
@@ -58,7 +58,7 @@ States: a task run is `TaskRunOpen(code)` with code `WAITING`, `WAITS_FOR_WORKFL
 A workflow run is `WorkflowRunOpen` (`ACTIVE`, `ENDING`), `WorkflowRunPaused`, `WorkflowRunQuarantined`, `WorkflowRunQuarantinedWhilePaused` or `RunEnded`.
 `RunEnded.end` is `COMPLETED`, `FAILED`, `CANCELLED` or `DEADLINE_PASSED`.
 
-Waits that read changes: `app.wait(run, max_wait=)` (the end), `app.wait_change(run, after=token)` (workflow state),
+Waits that read changes: `app.wait(run, max_wait=)` (the end), `app.wait_change(run, after=token, max_wait=)` (workflow state),
 `app.wait_published(...)`, `app.wait_reply(sent, max_wait=)`, `app.wait_output(run, ...)` (live output chunks of a task).
 `max_wait=timedelta(0)` reads the current answer once. A pause never ends a wait.
 
@@ -96,6 +96,7 @@ def run_text(summary: RunSummary) -> str:
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
 A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
+The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `after=` set to `app.feed.current_position()` skips every unread event.
 
 ```python
 from datetime import timedelta
@@ -105,11 +106,11 @@ from horsies import FeedEmpty, FeedPosition, FeedStart, FeedWindow, ReaderAlread
 
 async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPosition | None:
     match await app.feed.register('audit', start=FeedStart.OLDEST, max_lag=timedelta(hours=6)):
-        case ReaderRegistered() | ReaderAlreadyRegistered():
+        case ReaderRegistered(position=start) | ReaderAlreadyRegistered(position=start):
             pass
         case other:
             raise RuntimeError(f'feed reader not registered: {other}')
-    current = position if position is not None else (await _start_position(app))
+    current = position if position is not None else start
     match await app.feed.read('audit', after=current, max_wait=timedelta(seconds=1)):
         case FeedWindow(events=events, last_position=last):
             for item in events:
@@ -121,13 +122,6 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
         case other:
             raise RuntimeError(f'feed read failed: {other}')
 
-
-async def _start_position(app: AsyncHorsies) -> FeedPosition:
-    match await app.feed.current_position():
-        case Found(position):
-            return position
-        case NotRead(reason):
-            raise RuntimeError(f'no feed position: {reason.code}')
 ```
 
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
@@ -201,7 +195,7 @@ def serve_web(app: AsyncHorsies) -> None:
 ## Telemetry
 
 `Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318')` goes in `create(..., telemetry=...)`.
-Logs are text by default. The metrics port binds on localhost. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+Logs are text by default: the core records go to Python `logging`. With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics port binds on localhost. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

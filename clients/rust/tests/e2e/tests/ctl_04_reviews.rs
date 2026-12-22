@@ -89,11 +89,14 @@ async fn wait_cancelled<In, T>(
         }
         Err(WaitError::Failed(never)) => match never {},
         Err(WaitError::NotCompleted(not_completed)) => match &not_completed.reason {
-            TaskRunEndReason::Cancelled(cancelled) => assert_eq!(
-                cancelled.code,
-                TaskRunEndCancel::TaskRunCancelledByOperator,
-                "{subject}: {cancelled:?}"
-            ),
+            TaskRunEndReason::Cancelled(cancelled) => {
+                // guarantee: C15
+                assert_eq!(
+                    cancelled.code,
+                    TaskRunEndCancel::TaskRunCancelledByOperator,
+                    "{subject}: {cancelled:?}"
+                )
+            }
             other => panic!("{subject}: reason {other:?}"),
         },
         Err(WaitError::NotRead(reason)) => panic!("{subject}: wait not read: {reason:?}"),
@@ -104,6 +107,7 @@ async fn wait_cancelled<In, T>(
         .unwrap_or_else(|reason| panic!("{subject}: state: {reason}"));
     match state.state {
         TaskRunStatus::Ended(ended) => {
+            // guarantee: C16
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state end")
         }
         other => panic!("{subject}: state {other}"),
@@ -112,6 +116,7 @@ async fn wait_cancelled<In, T>(
 
 async fn check_one_cancelled_attempt(app: &Client, run: &TaskRef, subject: &str) {
     let facts = invariants::attempts(app, run).await;
+    // guarantee: C18
     assert_eq!(
         facts.len(),
         1,
@@ -120,11 +125,14 @@ async fn check_one_cancelled_attempt(app: &Client, run: &TaskRef, subject: &str)
     );
     match &facts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::Cancelled { cause, .. } => assert_eq!(
-                *cause,
-                CancelCause::TaskRunCancelledByOperator,
-                "{subject}: {ended:?}"
-            ),
+            AttemptEnd::Cancelled { cause, .. } => {
+                // guarantee: E8
+                assert_eq!(
+                    *cause,
+                    CancelCause::TaskRunCancelledByOperator,
+                    "{subject}: {ended:?}"
+                )
+            }
             other => panic!("{subject}: attempt end {other:?}"),
         },
         other => panic!("{subject}: attempt {other:?}"),
@@ -150,6 +158,7 @@ async fn wait_task_completed_done(app: &Client, run: &TaskRef) -> Done {
 fn check_task_state_cancelled(state: &horsies::TaskRunStatus, subject: &str) {
     match state {
         TaskRunStatus::Ended(ended) => {
+            // guarantee: X12
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state {state}")
         }
         other => panic!("{subject}: state {other}"),
@@ -209,6 +218,7 @@ async fn scenario(mode: Mode) {
         .await;
     match refused_step {
         CommandOutcome::NotApplied(TaskCancelReason::TaskRunIsStepOfWorkflowRun(found)) => {
+            // guarantee: P9
             assert_eq!(
                 found.workflow_run,
                 *root.id(),

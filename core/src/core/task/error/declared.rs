@@ -21,7 +21,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{check_error_code_text, BuiltInTaskCode, CodeTextRefusal, TaskErrorCode};
+use super::{
+    check_error_code_text, BuiltInTaskCode, CodeTextRefusal, TaskErrorCode,
+    RESERVED_DECLARED_ERROR_CODES,
+};
 use crate::catalog::CodeEnum;
 use crate::core::error::HorsiesErrorCode;
 
@@ -186,20 +189,26 @@ impl DeclaredErrorCodes {
 
 /// The refusal of the entry `text`, given the entries accepted before it.
 fn refusal_of(text: &str, accepted: &BTreeSet<String>) -> Option<DeclaredCodeRefusal> {
-    match (
-        check_error_code_text(text),
-        BuiltInTaskCode::parse(text),
-        accepted.contains(text),
-    ) {
-        (Err(refusal), _, _) => Some(DeclaredCodeRefusal::Text {
+    if let Err(refusal) = check_error_code_text(text) {
+        return Some(DeclaredCodeRefusal::Text {
             code: text.to_owned(),
             refusal,
-        }),
-        (Ok(()), Some(code), _) => Some(DeclaredCodeRefusal::BuiltInName { code }),
-        (Ok(()), None, true) => Some(DeclaredCodeRefusal::Repeated {
+        });
+    }
+    if let Some(code) = BuiltInTaskCode::parse(text) {
+        return Some(DeclaredCodeRefusal::BuiltInName { code });
+    }
+    if RESERVED_DECLARED_ERROR_CODES.contains(&text) {
+        return Some(DeclaredCodeRefusal::Text {
+            code: text.to_owned(),
+            refusal: CodeTextRefusal::ReservedName,
+        });
+    }
+    match accepted.contains(text) {
+        true => Some(DeclaredCodeRefusal::Repeated {
             code: text.to_owned(),
         }),
-        (Ok(()), None, false) => None,
+        false => None,
     }
 }
 
@@ -340,6 +349,25 @@ mod tests {
                 HorsiesErrorCode::TaskInvalidErrorCode
             );
             assert_eq!(found[0].error_code().as_code_str(), "HRS-112");
+        }
+    }
+
+    #[test]
+    fn an_outcome_or_reason_name_is_refused_as_reserved_with_hrs_212() {
+        for code in ["COMPLETED", "LOST_REPLY", "TRANSIENT_ERROR"] {
+            let found = refusals(&[code]);
+            assert_eq!(
+                found,
+                [DeclaredCodeRefusal::Text {
+                    code: code.to_owned(),
+                    refusal: CodeTextRefusal::ReservedName,
+                }],
+                "{code}"
+            );
+            assert_eq!(
+                found[0].error_code(),
+                HorsiesErrorCode::CheckReservedCodeCollision
+            );
         }
     }
 

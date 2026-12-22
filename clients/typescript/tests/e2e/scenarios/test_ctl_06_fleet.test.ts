@@ -67,11 +67,15 @@ async function checkCancelledByReads(
     readonly reason?: { readonly kind: string; readonly code?: string };
   };
 
+  // guarantee: P8-6
   assert.equal(value.kind, "NOT_COMPLETED", JSON.stringify(waited));
+  // guarantee: B62
   assert.equal(value.reason?.kind, "CANCELLED", JSON.stringify(waited));
+  // guarantee: D04p
   assert.equal(value.reason?.code, cause, JSON.stringify(waited));
   const state = await app.state(run);
 
+  // guarantee: R41p
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
   if (state.kind === "FOUND") {

@@ -9,8 +9,17 @@ import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES, RETRY_DELAY } from "./programs/common.ts";
+import {
+  AFTER_GATE,
+  NODE_VALUE,
+  PUBLISH_GATE,
+  PUBLISHED_VALUE,
+  program as publishNodeProgram,
+  type NodeIn,
+} from "./programs/publish_node.ts";
 import {
   INVOICE_GATE,
   RATE_ATTEMPTS,
@@ -125,6 +134,7 @@ function isEndJoinNotMet(outcome: unknown): boolean {
 async function readNode(app: H.Horsies, run: H.GraphRunRef<InvoiceIn, unknown>, node: string, definition: any): Promise<any> {
   const found = await (app.step as any)(run, node, definition) as { readonly kind: string; readonly value?: any };
 
+  // guarantee: G1
   assert.equal(found.kind, "FOUND", `node ${node}: ${JSON.stringify(found)}`);
 
   if (found.kind !== "FOUND" || found.value === undefined) {
@@ -148,22 +158,28 @@ async function checkOpenGraph(
   // pending without a run (a join does not begin before its parents ended).
   const waited = await invariants.waitWorkflow(app, run, OPEN_PROBE);
 
+  // guarantee: G2
   assert.equal(waited.kind, "STILL_OPEN", `a wait on an open graph read ${JSON.stringify(waited)}`);
+  // guarantee: G3
   assert.equal(waited.state, "ACTIVE", JSON.stringify(waited));
   const state = await app.state(run);
 
+  // guarantee: G4
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
   if (state.kind === "FOUND") {
+    // guarantee: G11
     assert.equal(state.value.state.kind, "OPEN", JSON.stringify(state));
 
     if (state.value.state.kind === "OPEN") {
+      // guarantee: E7
       assert.equal(state.value.state.code, String(waited.state), JSON.stringify(state));
     }
   }
 
   const steps = await invariants.steps(app, run);
 
+  // guarantee: G17
   assert.deepEqual(
     steps.map((step) => step.node ?? "").sort(),
     [...ALL_DAG_NODES].sort(),
@@ -307,15 +323,15 @@ async function checkDagNodes(
   return runs;
 }
 
-async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, applied: Map<string, Date>, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function checkJoinOrder(app: H.Horsies, starts: Map<string, number[]>, applied: Map<string, number>, run: invariants.AnyWorkflowRunRef): Promise<void> {
   // A node began only after every parent that it waits for ended: after the parent step's end time, and after the
   // effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
   // three times, one retry delay apart.
-  const endedSteps = new Map<string, Date>();
+  const endedSteps = new Map<string, number>();
 
   for (const step of await invariants.steps(app, run)) {
     if (step.state === "ENDED" && step.node !== undefined) {
-      endedSteps.set(step.node, step.recordedAt);
+      endedSteps.set(step.node, microsOf(step.recordedAt));
     }
   }
 
@@ -327,13 +343,13 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
       const parentDone = helpersH.must(applied.get(keyOf(DAG, parent)), `no effect of ${parent}`);
 
       assert.ok(
-        firstStart.getTime() >= parentDone.getTime(),
+        firstStart >= parentDone,
         `${node} began before its parent ${parent} completed`,
       );
       const parentStepEnd = helpersH.must(endedSteps.get(parent), `no end time of step ${parent}`);
 
       assert.ok(
-        firstStart.getTime() >= parentStepEnd.getTime(),
+        firstStart >= parentStepEnd,
         `${node} began before its parent ${parent} step ended`,
       );
     }
@@ -342,19 +358,19 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
   const reviewStart = helpersH.must(starts.get(keyOf(DAG, "review"))?.[0], "no start of review");
   const mergeDone = helpersH.must(applied.get(keyOf(DAG, "merge")), "no effect of merge");
 
-  assert.ok(reviewStart.getTime() >= mergeDone.getTime(), "review began before merge completed");
+  assert.ok(reviewStart >= mergeDone, "review began before merge completed");
   const mergeStepEnd = helpersH.must(endedSteps.get("merge"), "no end time of step merge");
 
-  assert.ok(reviewStart.getTime() >= mergeStepEnd.getTime(), "review began before merge step ended");
+  assert.ok(reviewStart >= mergeStepEnd, "review began before merge step ended");
 
   for (const failed of FAILED_NODES) {
     const failedStepEnd = helpersH.must(endedSteps.get(failed), `no end time of step ${failed}`);
 
-    assert.ok(reviewStart.getTime() >= failedStepEnd.getTime(), `review began before ${failed} step ended`);
+    assert.ok(reviewStart >= failedStepEnd, `review began before ${failed} step ended`);
     const times = helpersH.must(starts.get(keyOf(DAG, failed)), `no start of ${failed}`);
     const last = helpersH.must(times[times.length - 1], `no start time of ${failed}`);
 
-    assert.ok(reviewStart.getTime() >= last.getTime(), `review began before ${failed} started its last body`);
+    assert.ok(reviewStart >= last, `review began before ${failed} started its last body`);
   }
 
   const rateStarts = helpersH.must(starts.get(keyOf(DAG, "rate_lookup")), "no starts of rate_lookup");
@@ -364,11 +380,11 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, Date[]>, appli
   for (let index = 1; index < rateStarts.length; index += 1) {
     const earlier = helpersH.must(rateStarts[index - 1], "missing earlier rate_lookup start");
     const later = helpersH.must(rateStarts[index], "missing later rate_lookup start");
-    const gapMs = later.getTime() - earlier.getTime();
+    const gapMicros = later - earlier;
 
     assert.ok(
-      gapMs >= harness.durationMs(RETRY_DELAY),
-      `rate_lookup retried after ${String(gapMs)} ms, the delay is ${String(harness.durationMs(RETRY_DELAY))} ms`,
+      gapMicros >= harness.durationMs(RETRY_DELAY) * 1000,
+      `rate_lookup retried after ${String(gapMicros / 1000)} ms, the delay is ${String(harness.durationMs(RETRY_DELAY))} ms`,
     );
   }
 
@@ -596,6 +612,82 @@ describe("GRF-01 invoice graphs run every shape and every node reads back its sp
             [soloRun, soloEnd],
             [chainRun, chainEnd],
           ]);
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
+  }
+});
+
+describe("GRF-01 publish_as writes the node value with the node completion", () => {
+  for (const mode of MODES) {
+    test(`grf_01_publish_as_writes_the_node_value_with_the_node_completion [${mode}]`, async () => {
+      await harness.withScenario(`grf01_publish_${mode}`, async ({ url, workers }) => {
+        const prog = publishNodeProgram(mode);
+        const locator = `publish_node:${mode}`;
+        const first = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, first.pid);
+
+          const started = await harness.whenRangeOpen(() =>
+            app.start(prog.publishGraph, { label: "P1" } satisfies NodeIn)
+          );
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            throw new Error(JSON.stringify(started));
+          }
+
+          const run = started.run;
+
+          await harness.waitUntil(
+            async () =>
+              (await ledger.bodyStarts(url, "publish_produce")).some((start) => start.key === "P1") ? true : undefined,
+            { bound: STEP_BOUND, what: "the publish node body at its gate" },
+          );
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "NOT_PUBLISHED_YET" });
+          await ledger.openGate(url, PUBLISH_GATE);
+          await harness.waitUntil(
+            async () => {
+              const found = await app.step(run, "publish", prog.produce);
+
+              return found.kind === "FOUND" && found.value.facts.state === "ENDED" ? true : undefined;
+            },
+            { bound: STEP_BOUND, what: "the publish node ended" },
+          );
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+
+          await harness.waitUntil(
+            async () =>
+              (await ledger.bodyStarts(url, "publish_after")).some((start) => start.key === "P1") ? true : undefined,
+            { bound: STEP_BOUND, what: "the next node body at its gate" },
+          );
+          await first.killTree();
+          const second = workers.start(locator, { name: "w2" });
+
+          await helpersH.liveWorkerId(app, second.pid);
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+          await ledger.openGate(url, AFTER_GATE);
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: 0 }, JSON.stringify(end));
+          await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+          // guarantee: G12p
+          assert.deepEqual(await app.published(run, NODE_VALUE), { kind: "PUBLISHED", value: PUBLISHED_VALUE });
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
+          await invariants.checkEffectsOnce(url, {
+            publish_produce: new Set(["P1"]),
+            publish_after: new Set(["P1"]),
+          });
+          await invariants.checkBodyStarts(url, {
+            [invariants.pairKey("publish_produce", "P1")]: 1,
+            [invariants.pairKey("publish_after", "P1")]: 2,
+          });
           await invariants.checkNoStuckRun(app);
         });
       });

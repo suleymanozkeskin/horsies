@@ -470,7 +470,7 @@ mod code_text;
 
 pub use code_text::{
     check_error_code_text, CodeTextRefusal, ErrorCodeText, ErrorCodeTextRefusal,
-    ERROR_CODE_TEXT_MAX_BYTES,
+    ERROR_CODE_TEXT_MAX_BYTES, RESERVED_DECLARED_ERROR_CODES,
 };
 
 // The codes that a task declares and the `error_code` metric label.
@@ -493,15 +493,16 @@ pub struct CustomCode(String);
 /// Why a text cannot be a custom error code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CustomCodeRefused {
-    /// The text is not an [`ErrorCodeText`]: it is empty, over 64 bytes, or has
-    /// a byte outside `A-Z`, `0-9` and `_`.
+    /// The text is not an [`ErrorCodeText`]: it is empty, over 64 bytes, starts
+    /// with no `A-Z`, or has a later byte outside `A-Z`, `0-9` and `_`.
     #[error("not an error code text: {0}")]
     Shape(#[from] ErrorCodeTextRefusal),
     /// The text is the name of a built-in code. Python: "is a reserved built-in error code"
     /// (`core/models/tasks.py:304-311`).
     #[error("'{0}' is a reserved built-in error code; pass the built-in code instead")]
     BuiltInName(BuiltInTaskCode),
-    /// The text is a reserved name that is not a task code ([`RESERVED_NON_TASK_CODES`]).
+    /// The text is a reserved name that is not a task code
+    /// ([`RESERVED_NON_TASK_CODES`] or [`RESERVED_DECLARED_ERROR_CODES`]).
     #[error("'{0}' is a reserved error code name and is not a task code")]
     ReservedName(&'static str),
 }
@@ -517,6 +518,7 @@ impl CustomCode {
         }
         match RESERVED_NON_TASK_CODES
             .into_iter()
+            .chain(RESERVED_DECLARED_ERROR_CODES)
             .find(|reserved| *reserved == text)
         {
             Some(reserved) => Err(CustomCodeRefused::ReservedName(reserved)),
@@ -939,7 +941,7 @@ fn is_stored_error_key(key: &str, is_sub_workflow: bool) -> bool {
 }
 
 /// The text of the member `key` of a stored error, or `None` when it has no such member. Pure.
-fn member<'a>(members: &[(String, &'a RawValue)], key: &str) -> Option<&'a RawValue> {
+fn member<'a>(members: &[(String, &'a str)], key: &str) -> Option<&'a str> {
     members
         .iter()
         .find(|(name, _value)| name.as_str() == key)
@@ -948,7 +950,7 @@ fn member<'a>(members: &[(String, &'a RawValue)], key: &str) -> Option<&'a RawVa
 
 /// A field that a stored error must have, decoded from its text. Pure.
 fn required_field<T: DeserializeOwned>(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
     field: &'static str,
 ) -> Result<T, StoredErrorRefused> {
     let text = member(members, field).ok_or(StoredErrorRefused::MissingField(field))?;
@@ -957,7 +959,7 @@ fn required_field<T: DeserializeOwned>(
 
 /// A field that a stored error may leave out or set to `null`, decoded from its text. Pure.
 fn optional_field<T: DeserializeOwned>(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
     field: &'static str,
 ) -> Result<Option<T>, StoredErrorRefused> {
     match member(members, field) {
@@ -968,10 +970,10 @@ fn optional_field<T: DeserializeOwned>(
 
 /// The value of one field from its text. Pure.
 fn decode_field<T: DeserializeOwned>(
-    text: &RawValue,
+    text: &str,
     field: &'static str,
 ) -> Result<T, StoredErrorRefused> {
-    serde_json::from_str(text.get()).map_err(|error| StoredErrorRefused::FieldInvalid {
+    serde_json::from_str(text).map_err(|error| StoredErrorRefused::FieldInvalid {
         field,
         cause: error.to_string(),
     })
@@ -979,10 +981,10 @@ fn decode_field<T: DeserializeOwned>(
 
 /// The `data` of a stored error as its stored text, `None` when it is missing or `null`. It follows the rules of
 /// a user value with [`ERROR_DATA_DEPTH_LIMIT`] levels. Pure.
-fn stored_data(members: &[(String, &RawValue)]) -> Result<Option<JsonText>, StoredErrorRefused> {
+fn stored_data(members: &[(String, &str)]) -> Result<Option<JsonText>, StoredErrorRefused> {
     let data = match member(members, DATA_KEY) {
         None => return Ok(None),
-        Some(text) if text.get() == "null" => return Ok(None),
+        Some("null") => return Ok(None),
         Some(text) => JsonText::of_checked_part(text),
     };
     check_user_value_text(&data, ERROR_DATA_DEPTH_LIMIT).map_err(|refusal| {
@@ -995,7 +997,7 @@ fn stored_data(members: &[(String, &RawValue)]) -> Result<Option<JsonText>, Stor
 }
 
 fn read_sub_workflow_failure(
-    members: &[(String, &RawValue)],
+    members: &[(String, &str)],
 ) -> Result<SubWorkflowFailure, StoredErrorRefused> {
     let sub_workflow_id: uuid::Uuid = required_field(members, SUB_WORKFLOW_ID_KEY)?;
     let sub_workflow_summary: SubWorkflowSummary =
@@ -1262,7 +1264,11 @@ mod tests {
             ),
             (
                 "rate_limited",
-                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
+                ErrorCodeTextRefusal::FirstCharacterNotLetter,
+            ),
+            (
+                "RATE-LIMITED",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 4 },
             ),
         ];
         for (code, refusal) in cases {

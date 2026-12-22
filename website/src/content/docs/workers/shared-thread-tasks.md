@@ -34,7 +34,7 @@ The worker needs the group `shared_thread=SharedThreadProcesses(count=..., seats
 
 A thread cannot be cancelled.
 
-- A `def` task takes no `cancel_grace`: `horsies check` refuses it with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
+- A shared `def` task takes no `cancel_grace`: `horsies check` refuses it with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
 - A body that runs past its `timeout` is stuck. The child stops taking new runs, and the worker kills it when only stuck runs remain or at `max_drain_time`. The stuck run ends `TASK_STUCK`.
 - A blocking client must have its own time limit below the `timeout` of the task, so that the body ends before the kill.
 

@@ -16,7 +16,7 @@ The core serves its metrics as Prometheus endpoints and pushes nothing. For an O
 
 | Job | Scrapes | Address in the file |
 |-----|---------|---------------------|
-| `horsies-worker` | The metrics endpoint of a worker: `Telemetry(metrics_port=...)` | `127.0.0.1:9464` |
+| `horsies-worker` | The metrics endpoint of a worker: the metrics port of `Telemetry` | `127.0.0.1:9464` |
 | `horsies-fleet` | The fleet metrics: `GET <mount>/metrics` of the web UI | `127.0.0.1:9465` |
 
 Change the targets to fit your deployment:
@@ -50,7 +50,7 @@ docker run --rm --network host \
 | Part | Value |
 |------|-------|
 | Receiver `prometheus` | Static targets, scrape interval 15 s, timeout 10 s |
-| Receiver `prometheus/kubernetes` | Pod discovery by the labels `app.kubernetes.io/component: horsies-worker` and `app.kubernetes.io/component: horsies-metrics`, and by a container port with the name `metrics`. It scrapes the address of the pod. A Python worker binds `localhost` only, so a pod address does not reach it |
+| Receiver `prometheus/kubernetes` | Pod discovery of fleet collector pods by the label `app.kubernetes.io/component: horsies-metrics` and a container port named `metrics`. The worker endpoint binds `localhost`, so the worker is scraped by a Collector in its pod with the static receiver. |
 | Processor `memory_limiter` | Refuses data while the Collector is above its memory limit (`limit_percentage: 80`, `spike_limit_percentage: 20`, checked each second), so a burst does not end the process |
 | Exporter `otlp_grpc` | OTLP over gRPC with TLS, to `${env:OTLP_ENDPOINT}` |
 

@@ -3,17 +3,19 @@
 use horsies_core::check::{
     CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs,
     DefaultedOption as CoreDefaultedOption, DefinitionDefaults as CoreDefinitionDefaults,
-    DefinitionInputs, InvalidConfig as CoreInvalidConfig, check_client, check_definitions,
-    merge_problems,
+    DefinitionInputs, InvalidConfig as CoreInvalidConfig, NoSourceCause as CoreNoSourceCause,
+    ProblemLocation as CoreProblemLocation, SourceLocation as CoreSourceLocation, check_client,
+    check_definitions, merge_problems,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
 
 use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
-    DefaultedOption, DefinitionDefaults, UsedDefault,
+    DefaultedOption, DefinitionDefaults, NoSourceCause, ProblemLocation, SourceLocation,
+    UsedDefault,
 };
-use crate::compile::compile;
+use crate::compile::{PanicStrategy, compile};
 use crate::config_data::client_config_data;
 use crate::reasons::{CallName, InvalidConfig, ReasonSubject};
 use crate::registry::Registry;
@@ -39,6 +41,20 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
             text: problem.subject.as_str().to_owned(),
         },
         detail: problem.detail.as_str().to_owned(),
+        location: match &problem.location {
+            CoreProblemLocation::AtSource(source) => ProblemLocation::AtSource(SourceLocation {
+                file: source.file().to_owned(),
+                line: source.line(),
+                column: source.column(),
+            }),
+            CoreProblemLocation::NoSource(cause) => ProblemLocation::NoSource(match cause {
+                CoreNoSourceCause::ServerSetting => NoSourceCause::ServerSetting,
+                CoreNoSourceCause::RuntimeState => NoSourceCause::RuntimeState,
+                CoreNoSourceCause::RemovedFromThisBuild => NoSourceCause::RemovedFromThisBuild,
+                CoreNoSourceCause::BuildSetting => NoSourceCause::BuildSetting,
+                CoreNoSourceCause::NotCaptured => NoSourceCause::NotCaptured,
+            }),
+        },
     }
 }
 
@@ -57,7 +73,35 @@ pub(crate) fn core_problem_of(problem: &ConfigProblem) -> CheckProblem {
         CheckSeverity::Problem => CoreSeverity::Problem,
         CheckSeverity::Finding => CoreSeverity::Finding,
     };
-    CheckProblem::new(code, severity, &problem.subject.text, &problem.detail)
+    let location = match &problem.location {
+        ProblemLocation::AtSource(source) => {
+            let source = CoreSourceLocation::new(&source.file, source.line, source.column)
+                .unwrap_or_else(|cause| {
+                    crate::link::defect(
+                        "check".to_owned(),
+                        format!(
+                            "the client problem {} has an invalid source location: {cause}",
+                            problem.code.text()
+                        ),
+                    )
+                });
+            CoreProblemLocation::AtSource(source)
+        }
+        ProblemLocation::NoSource(cause) => CoreProblemLocation::NoSource(match cause {
+            NoSourceCause::ServerSetting => CoreNoSourceCause::ServerSetting,
+            NoSourceCause::RuntimeState => CoreNoSourceCause::RuntimeState,
+            NoSourceCause::RemovedFromThisBuild => CoreNoSourceCause::RemovedFromThisBuild,
+            NoSourceCause::BuildSetting => CoreNoSourceCause::BuildSetting,
+            NoSourceCause::NotCaptured => CoreNoSourceCause::NotCaptured,
+        }),
+    };
+    CheckProblem::new(
+        code,
+        severity,
+        &problem.subject.text,
+        &problem.detail,
+        location,
+    )
 }
 
 /// The defaults of one definition, as the core lists them.
@@ -142,15 +186,20 @@ fn child_command() -> Result<ChildCommand, InvalidConfig> {
                     text: "worker".to_owned(),
                 },
                 detail: format!("the path of this program is unreadable: {cause}"),
+                location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
             }],
         )
     })
 }
 
-/// Checks `registry` alone, with no worker and no database (`horsies::check`).
-pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed, InvalidConfig> {
+/// Checks `registry` alone, with no worker and no database (`horsies::check`), for a build with the panic strategy
+/// `panic_strategy`.
+pub(crate) fn check_definitions_only(
+    registry: &Registry,
+    panic_strategy: PanicStrategy,
+) -> Result<CheckPassed, InvalidConfig> {
     let cluster = Cluster::new();
-    let compiled = compile(registry, &cluster, None, None);
+    let compiled = compile(registry, &cluster, None, None, panic_strategy);
     let code = AppCode::new(compiled.parts);
     let inputs = DefinitionInputs {
         family: ClientFamily::Rust,
@@ -175,19 +224,27 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
     })
 }
 
-/// Checks `config` and the definitions of `registry`: the core's check over what this client declares.
+/// Checks `config` and the definitions of `registry`: the core's check over what this client declares, for a build
+/// with the panic strategy `panic_strategy`.
 ///
 /// Errors: every problem of the check, at once.
 pub(crate) fn check_config(
     registry: &Registry,
     config: &Config,
+    panic_strategy: PanicStrategy,
 ) -> Result<CheckedClient, InvalidConfig> {
     let cluster = config.cluster();
     let child_start = config
         .worker
         .as_ref()
         .and_then(|worker| worker.child_process_start.as_ref());
-    let compiled = compile(registry, &cluster, config.value_codec.as_ref(), child_start);
+    let compiled = compile(
+        registry,
+        &cluster,
+        config.value_codec.as_ref(),
+        child_start,
+        panic_strategy,
+    );
     let child = child_command()?;
     let codec = crate::bodies::app_codec_of(config.value_codec.as_ref());
     let data = match client_config_data(config, codec, &child) {
@@ -202,6 +259,7 @@ pub(crate) fn check_config(
                         text: refused.subject,
                     },
                     detail: refused.detail,
+                    location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
                 }],
             ));
         }
@@ -241,12 +299,19 @@ mod tests {
 
     fn union_problems(members: Vec<RecordMemberShape>) -> Vec<CoreCheckCode> {
         let registry = Registry::new();
-        let compiled = compile(&registry, &Cluster::new(), None, None);
+        let compiled = compile(
+            &registry,
+            &Cluster::new(),
+            None,
+            None,
+            PanicStrategy::Unwind,
+        );
         let code = AppCode::new(compiled.parts);
         let record_unions = [RecordUnionDeclaration {
             subject: "task rust_union".to_owned(),
             location: "input".to_owned(),
             members,
+            site: horsies_core::check::DefinitionSite::NotCaptured,
         }];
         let inputs = DefinitionInputs {
             family: ClientFamily::Rust,
@@ -294,5 +359,42 @@ mod tests {
             values: vec!["s:b".to_owned()],
         });
         assert!(union_problems(vec![left, right]).is_empty());
+    }
+
+    const CAPTURED_TASK_LINE: u32 = line!() + 5;
+
+    struct CapturedTimeoutTask;
+
+    #[crate::task]
+    impl crate::Task for CapturedTimeoutTask {
+        const NAME: &'static str = "captured_timeout";
+        type Input = ();
+        type Output = ();
+        type Error = crate::NoError;
+        fn spec() -> crate::TaskSpec<Self> {
+            crate::TaskSpec::new(crate::Execution::Shared, std::time::Duration::from_secs(0))
+        }
+        async fn run(
+            _attempt: crate::Attempt,
+            _input: (),
+        ) -> Result<(), crate::AttemptStop<crate::NoError>> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_definition_problem_carries_the_task_impl_file_and_line() {
+        let definitions = crate::Definitions::new().task::<CapturedTimeoutTask>();
+        let invalid = crate::check(&definitions).expect_err("the timeout is out of bound");
+        let problem = &invalid.problems[0];
+        assert_eq!(problem.code, crate::CheckProblemCode::DurationNotAboveZero);
+        match &problem.location {
+            crate::ProblemLocation::AtSource(source) => {
+                assert_eq!(source.file.as_str(), file!());
+                assert_eq!(source.line, CAPTURED_TASK_LINE);
+                assert!(source.column >= 1);
+            }
+            other => panic!("expected a source location, got {other:?}"),
+        }
     }
 }

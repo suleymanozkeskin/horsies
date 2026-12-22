@@ -121,6 +121,7 @@ async function waitOpen(app: H.Horsies, run: OrderRunRef): Promise<boolean> {
 async function signal(app: H.Horsies, run: OrderRunRef, orderId: string): Promise<void> {
   const sent = await app.signal(run, Approved, { approver: APPROVER }, { matchKey: orderId });
 
+  // guarantee: W2
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
 
@@ -135,6 +136,7 @@ async function packTaskRuns(
     const orderRun = helpersH.must(orders.get(order.orderId), `missing order run ${order.orderId}`);
     const graphId = await invariants.stepRunId(app, orderRun, 2, prog.packOrder);
 
+    // guarantee: W8
     assert.ok(graphId !== undefined, `${order.orderId} made no child graph`);
 
     if (graphId === undefined) {
@@ -146,6 +148,7 @@ async function packTaskRuns(
     for (const item of order.items) {
       const taskId = await invariants.stepRunId(app, graph, `pack_${item}`, prog.packItem);
 
+      // guarantee: D01p
       assert.ok(taskId !== undefined, `pack_${item} of ${order.orderId} made no run`);
 
       if (taskId === undefined) {
@@ -205,6 +208,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           const killedPids = new Set<number>([first.pid, ...first.descendants()]);
           const gatedBeforeKill = (await ledger.bodyStarts(url, "pack")).filter((start) => killedPids.has(start.pid));
 
+          // guarantee: G06p
           assert.ok(
             gatedBeforeKill.length >= GATED_BODIES_AT_KILL,
             `${String(gatedBeforeKill.length)} pack bodies are in the killed tree, expected at least ${String(GATED_BODIES_AT_KILL)}: ${JSON.stringify(gatedBeforeKill)}`,
@@ -225,6 +229,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           const report = expectedReport(BATCH);
 
           // outcome_everywhere: the root, each order, and o3's child graph.
+          // guarantee: G07p
           assert.deepEqual(end, { kind: "COMPLETED", value: report }, JSON.stringify(end));
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
@@ -235,9 +240,11 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             await invariants.checkWorkflowEnd(app, orderRun, "COMPLETED", shipped);
             const node = await app.step(root, `order_${orderId}`, prog.fulfilOrder);
 
+            // guarantee: G17
             assert.equal(node.kind, "FOUND", JSON.stringify(node));
 
             if (node.kind === "FOUND") {
+              // guarantee: W1
               assert.deepEqual(node.value.outcome, shipped, JSON.stringify(node));
             }
           }
@@ -248,9 +255,11 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           await invariants.checkWorkflowEnd(app, o3Run, "FAILED", failed);
           const nodeO3 = await app.step(root, "order_o3", prog.fulfilOrder);
 
+          // guarantee: RR1
           assert.equal(nodeO3.kind, "FOUND", JSON.stringify(nodeO3));
 
           if (nodeO3.kind === "FOUND") {
+            // guarantee: RR4
             assert.deepEqual(nodeO3.value.outcome, failed, JSON.stringify(nodeO3));
           }
 
@@ -260,6 +269,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             const orderRun = helpersH.must(orders.get(order.orderId), `missing order run ${order.orderId}`);
             const graphId = await invariants.stepRunId(app, orderRun, 2, prog.packOrder);
 
+            // guarantee: D62p
             assert.ok(graphId !== undefined, `${order.orderId} made no child graph`);
 
             if (graphId === undefined) {
@@ -304,6 +314,7 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           );
           const o3Event = await invariants.endEvent(app, o3Graph);
 
+          // guarantee: D64p
           assert.equal(
             (o3Event.ended as { readonly cause?: unknown }).cause,
             "END_JOIN_NOT_MET",

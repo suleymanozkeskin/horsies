@@ -1,0 +1,2962 @@
+# The promises of horsies 0.9.0. One source of promise ids, areas and texts.
+# Status is released, planned or retired. A retired promise states its reason.
+
+[[promises]]
+id = "B07"
+area = "Bug seams"
+status = "planned"
+promise = "Every task end code family ends the run."
+
+[[promises]]
+id = "B08"
+area = "Bug seams"
+status = "planned"
+promise = "A blocked shared loop names its culprit."
+
+[[promises]]
+id = "B10"
+area = "Bug seams"
+status = "planned"
+promise = "A task claim takes the free seats of each mode."
+
+[[promises]]
+id = "B12"
+area = "Bug seams"
+status = "planned"
+promise = "An any-of member that has not ended reads NodeNotEnded."
+
+[[promises]]
+id = "B23"
+area = "Bug seams"
+status = "planned"
+promise = "A killed worker's attempt ends within the death span and a few beats."
+
+[[promises]]
+id = "B25"
+area = "Bug seams"
+status = "planned"
+promise = "The parent decodes a child graph's EndJoinNotMet counts."
+
+[[promises]]
+id = "B49"
+area = "Bug seams"
+status = "planned"
+promise = "A completed inline or database step stores its result."
+
+[[promises]]
+id = "B62"
+area = "Bug seams"
+status = "planned"
+promise = "The steps read of a durable run returns its recorded answers."
+
+[[promises]]
+id = "C01p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses, as errors, calls in a durable function body that read the clock, randomness, the environment, files, the network or databases. It checks calls, not imports, and the body only. Logging is allowed. There is no ignore switch."
+
+[[promises]]
+id = "C1"
+area = "Claim and run"
+status = "released"
+promise = "No two workers claim the same attempt."
+
+[[promises]]
+id = "C02p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses iteration over a Python `set` and a Rust `HashMap` or `HashSet` in a durable body."
+
+[[promises]]
+id = "C2"
+area = "Claim and run"
+status = "released"
+promise = "Claim order: queue priority, task priority, due time, id."
+
+[[promises]]
+id = "C03p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` also refuses concurrency primitives in a durable body, and Python handlers that swallow the drop."
+
+[[promises]]
+id = "C3"
+area = "Claim and run"
+status = "released"
+promise = "A claim takes only due PENDING rows and CLAIMED rows whose lease expired. A row not yet due, past its deadline or waiting for a retry is not taken."
+
+[[promises]]
+id = "C04p"
+area = "Check and replay test"
+status = "planned"
+promise = "The docs state what `check` cannot see per client (helpers, type aliases, renamed imports)."
+
+[[promises]]
+id = "C4"
+area = "Claim and run"
+status = "released"
+promise = "Claims obey seat budgets, queue caps and the cluster cap."
+
+[[promises]]
+id = "C05p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses a clock call in a graph builder."
+
+[[promises]]
+id = "C5"
+area = "Claim and run"
+status = "released"
+promise = "A queue cap counts claimed, begun and stopping attempts cluster-wide."
+
+[[promises]]
+id = "C06p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` validates every entry of `uses` and the signal types, status key types and action tasks."
+
+[[promises]]
+id = "C6"
+area = "Claim and run"
+status = "released"
+promise = "Every claim has a lease greater than 0 and a new claim generation. A NULL generation is refused."
+
+[[promises]]
+id = "C07p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses an inline step of a task that is not `async def` with `SHARED_ASYNC`, thread mode on a durable function, and a missing app turn policy or `on_input_change` policy."
+
+[[promises]]
+id = "C7"
+area = "Claim and run"
+status = "released"
+promise = "A task becomes RUNNING only when it is CLAIMED by this worker at this claim generation, its lease and `good_until` have not passed, and, for a workflow task, its workflow is not PAUSED or CANCELLED and its node is linked."
+
+[[promises]]
+id = "C08p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` verifies action and reaction parameter types and child input types."
+
+[[promises]]
+id = "C8"
+area = "Claim and run"
+status = "released"
+promise = "A start that does not apply writes nothing. The miss reason is the first that holds, in a fixed order."
+
+[[promises]]
+id = "C09p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses wrong `AllowFailed.ONLY` use: not on `join=\"all\"`, a node that is not a direct dependency, or an `args_from` edge into a type other than `TaskOutcome[T, TaskError]`. An empty `ONLY([])` is refused."
+
+[[promises]]
+id = "C9"
+area = "Claim and run"
+status = "released"
+promise = "A task whose claim was lost never runs its body."
+
+[[promises]]
+id = "C10"
+area = "Claim and run"
+status = "retired"
+promise = "The start writes no runner heartbeat. A heartbeat of an earlier attempt never counts for a later attempt."
+reason = "Per-task runner heartbeat rows were retired with their table. Worker-level monotonic beat counts and the generation fence replace them."
+
+[[promises]]
+id = "C10p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses a schedule target that is not a registered task, builder or durable function, and inputs that do not fit."
+
+[[promises]]
+id = "C11"
+area = "Claim and run"
+status = "released"
+promise = "A missed deadline ends DeadlinePassed with its split cause; no attempt."
+
+[[promises]]
+id = "C11p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses a `SignalWaitNode` with no declared signal or no timeout, and a sleep that is too short or ends after retention."
+
+[[promises]]
+id = "C12"
+area = "Claim and run"
+status = "released"
+promise = "A begun attempt is not stopped by its deadline."
+
+[[promises]]
+id = "C12p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` refuses a group wait with no `open_members`, one version registered twice, a concurrency policy with no `when_busy`, a bad `ConcurrencyPerKey` field and `max_open` below 1."
+
+[[promises]]
+id = "C13"
+area = "Claim and run"
+status = "released"
+promise = "A retry at or after an every_attempt deadline does not begin."
+
+[[promises]]
+id = "C13p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` verifies app database names and a `poll_only` interval below the derived minimum."
+
+[[promises]]
+id = "C14"
+area = "Claim and run"
+status = "retired"
+promise = "The finalizing marker is written only by the run that holds the claim generation. A stale attempt cannot refresh the marker of a later claim."
+reason = "The finalizing_at marker was retired with its table. The generation fence and the end-write retry buffer replace it."
+
+[[promises]]
+id = "C14p"
+area = "Check and replay test"
+status = "retired"
+promise = "`check` refuses `runtime.stream` in a task with no `streams=` policy, and a rate above the engine maximum."
+reason = "StreamPolicy(max_chunks_per_second) was retired. Live output is built-in ordered history with a 64 KiB per-chunk cap and bigint bytes_through."
+
+[[promises]]
+id = "C15"
+area = "Claim and run"
+status = "released"
+promise = "A cancel of a waiting or claimed task ends it cancelled with no attempt; a claimed attempt that never began is not recorded as an attempt of the end."
+
+[[promises]]
+id = "C15p"
+area = "Check and replay test"
+status = "planned"
+promise = "Each check problem has four fields: code, severity, subject and detail."
+
+[[promises]]
+id = "C16"
+area = "Claim and run"
+status = "released"
+promise = "STOP_IF_RUNNING stops the body and ends the run cancelled."
+
+[[promises]]
+id = "C16p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check` and the type checkers accept builders from a user factory function."
+
+[[promises]]
+id = "C17"
+area = "Claim and run"
+status = "released"
+promise = "A committed `CANCELLED` is final. Claim, finalize, retry and the reaper do nothing to a cancelled row."
+
+[[promises]]
+id = "C17p"
+area = "Check and replay test"
+status = "retired"
+promise = "`check` shows the form-choice rule (graph or durable function)."
+reason = "Form-choice guidance stays in the documentation instead of the check output."
+
+[[promises]]
+id = "C18"
+area = "Claim and run"
+status = "released"
+promise = "A task cancel of a workflow step is refused; hook and durable-sent runs can be cancelled."
+
+[[promises]]
+id = "C18p"
+area = "Check and replay test"
+status = "planned"
+promise = "check_live reports a dropped version with open runs."
+
+[[promises]]
+id = "C19"
+area = "Claim and run"
+status = "released"
+promise = "The fencing token is equal within an attempt and greater for each retry."
+
+[[promises]]
+id = "C19p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check --live` refuses a deploy that changes an output type so that stored outcomes no longer decode. The scan is bounded."
+
+[[promises]]
+id = "C20"
+area = "Claim and run"
+status = "released"
+promise = "Late writes of a stale attempt are fenced."
+
+[[promises]]
+id = "C20p"
+area = "Check and replay test"
+status = "planned"
+promise = "check_live reports a removed signal that an open run awaits."
+
+[[promises]]
+id = "C21"
+area = "Claim and run"
+status = "released"
+promise = "A paused worker can run an attempt next to its retry. horsies refuses its late writes to its own tables, not to your systems."
+
+[[promises]]
+id = "C21p"
+area = "Check and replay test"
+status = "planned"
+promise = "check_live reports a removed task that open runs reference."
+
+[[promises]]
+id = "C22"
+area = "Claim and run"
+status = "released"
+promise = "In DEFAULT queue mode a task cannot name a queue. In CUSTOM mode it must."
+
+[[promises]]
+id = "C22p"
+area = "Check and replay test"
+status = "planned"
+promise = "check_live reports a removed or broken graph builder with unbuilt runs."
+
+[[promises]]
+id = "C23"
+area = "Claim and run"
+status = "released"
+promise = "A task body has no wait; the outer app inside a worker child is a defect."
+
+[[promises]]
+id = "C23p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check --live` refuses a deploy when a separate app database has no outbox table or an old schema."
+
+[[promises]]
+id = "C24p"
+area = "Check and replay test"
+status = "planned"
+promise = "`check --live` counts relay connections per separate app database."
+
+[[promises]]
+id = "C25p"
+area = "Check and replay test"
+status = "planned"
+promise = "replay_test replays live runs with no side effects and groups incompatible runs."
+
+[[promises]]
+id = "C26p"
+area = "Check and replay test"
+status = "planned"
+promise = "The replay test reports input changes apart from kind or name changes, with the effect of `on_input_change`."
+
+[[promises]]
+id = "C27p"
+area = "Check and replay test"
+status = "planned"
+promise = "A deploy that passes replay_test quarantines no run; an unsafe deploy quarantines exactly the reported runs."
+
+[[promises]]
+id = "C28p"
+area = "Check and replay test"
+status = "planned"
+promise = "The replay test runs on a bounded sample or on all live runs, by option."
+
+[[promises]]
+id = "C29p"
+area = "Check and replay test"
+status = "retired"
+promise = "`horsies upgrade` reads the stored builder keys of pending child nodes and tells how to register a builder under the old key."
+reason = "The upgrade command from 0.8.2 was retired. 0.9.0 is a clean break with no migration from 0.8.2."
+
+[[promises]]
+id = "C30p"
+area = "Check and replay test"
+status = "retired"
+promise = "The upgrade stops, with the code text and row count, when a 0.8.2 custom code equals a new built-in code name."
+reason = "The 0.8.2 custom-code upgrade collision scan was retired with the 0.9.0 clean break."
+
+[[promises]]
+id = "D01p"
+area = "Durable functions"
+status = "planned"
+promise = "A durable function resumes after a wait and after a crash."
+
+[[promises]]
+id = "D02p"
+area = "Durable functions"
+status = "planned"
+promise = "Three explicit step kinds: queued, inline, database."
+
+[[promises]]
+id = "D03p"
+area = "Durable functions"
+status = "planned"
+promise = "A queued step is a real task run; its outcome is recorded once."
+
+[[promises]]
+id = "D04p"
+area = "Durable functions"
+status = "planned"
+promise = "Replay returns the stored outcome and writes no duplicate run."
+
+[[promises]]
+id = "D05p"
+area = "Durable functions"
+status = "planned"
+promise = "A queued step follows the task crash rule."
+
+[[promises]]
+id = "D06p"
+area = "Durable functions"
+status = "planned"
+promise = "An inline step runs on the wake-up's seat."
+
+[[promises]]
+id = "D07p"
+area = "Durable functions"
+status = "planned"
+promise = "An inline step runs at most once after a crash unless Retry.on names a loss code."
+
+[[promises]]
+id = "D08p"
+area = "Durable functions"
+status = "planned"
+promise = "An inline retry longer than linger suspends the wake-up."
+
+[[promises]]
+id = "D09p"
+area = "Durable functions"
+status = "planned"
+promise = "A turn that loses its claim stops its inline step at the next await. An outside effect between the last record and the stop can repeat once. The step key lets the outside system drop the repeat."
+
+[[promises]]
+id = "D10p"
+area = "Durable functions"
+status = "planned"
+promise = "The operation key of a step is stable across replays and retries."
+
+[[promises]]
+id = "D11p"
+area = "Durable functions"
+status = "planned"
+promise = "Inline and database step attempts record full facts."
+
+[[promises]]
+id = "D12p"
+area = "Durable functions"
+status = "planned"
+promise = "Per-call step options do not collide with the task input."
+
+[[promises]]
+id = "D13p"
+area = "Durable functions"
+status = "planned"
+promise = "start_step and wait_first / wait_all."
+
+[[promises]]
+id = "D14p"
+area = "Durable functions"
+status = "retired"
+promise = "`open_members` is required on the first-success, k-successes and first-end waits. The values are `CANCEL` and `LET_FINISH`. There is no default."
+reason = "The open_members parameter on group waits was removed; explicit ctx.stop_steps(*steps) is the single mechanism."
+
+[[promises]]
+id = "D15p"
+area = "Durable functions"
+status = "planned"
+promise = "wait_all wakes the run once with the exact count; a descendant's wait resolves before an ancestor wait whose member it is."
+
+[[promises]]
+id = "D16p"
+area = "Durable functions"
+status = "retired"
+promise = "Open steps at return are stopped, a member that lost wait_first included; sent runs are untouched; LET_FINISH members and KEEP_RUNNING children go on."
+reason = "The LET_FINISH member policy was removed with D14p; every open step at return is stopped (IncludeRunning), while KEEP_RUNNING children are released and sent runs are untouched."
+
+[[promises]]
+id = "D17p"
+area = "Durable functions"
+status = "planned"
+promise = "per_creating_run bounds open members and orders dispatch; it changes no outcome and adds no wake-up."
+
+[[promises]]
+id = "D18p"
+area = "Durable functions"
+status = "planned"
+promise = "Child workflows with CANCEL or KEEP_RUNNING; a child run cancelled by its parent's end carries CANCELLED_BY_PARENT."
+
+[[promises]]
+id = "D19p"
+area = "Durable functions"
+status = "planned"
+promise = "A child id is minted by the engine; replay gives the same child; a repaired lost-reply start returns Started with already_started false."
+
+[[promises]]
+id = "D20p"
+area = "Durable functions"
+status = "planned"
+promise = "A refused child or step start records RUN_LIMIT_FULL and replays it; a retry keeps the place."
+
+[[promises]]
+id = "D21p"
+area = "Durable functions"
+status = "planned"
+promise = "ctx.sleep holds no claim and no seat past linger."
+
+[[promises]]
+id = "D22p"
+area = "Durable functions"
+status = "planned"
+promise = "A timer never fires early or twice."
+
+[[promises]]
+id = "D23p"
+area = "Durable functions"
+status = "retired"
+promise = "A sleep that ends after the run's retention is refused at the call with a named error."
+reason = "The sleep-past-retention refusal was retired; SLEEP_LONGER_THAN_DEADLINE enforces the run deadline instead and open runs pin their ranges."
+
+[[promises]]
+id = "D24p"
+area = "Durable functions"
+status = "planned"
+promise = "Signal waits take buffered signals oldest first by name and exact match key; a member end wins over a signal in the same window and the signal stays buffered; a timer wins a tie and the signal stays buffered (SignalBufferFull if full)."
+
+[[promises]]
+id = "D25p"
+area = "Durable functions"
+status = "planned"
+promise = "The winner of wait_first is recorded and replayed."
+
+[[promises]]
+id = "D26p"
+area = "Durable functions"
+status = "planned"
+promise = "A signal at a suspend boundary is never lost and never consumed twice."
+
+[[promises]]
+id = "D27p"
+area = "Durable functions"
+status = "planned"
+promise = "`timeout=` is required on a durable signal wait."
+
+[[promises]]
+id = "D28p"
+area = "Durable functions"
+status = "planned"
+promise = "ctx.publish is recorded once; replay writes nothing."
+
+[[promises]]
+id = "D29p"
+area = "Durable functions"
+status = "planned"
+promise = "record, now and new_id are recorded and replayed."
+
+[[promises]]
+id = "D30p"
+area = "Durable functions"
+status = "planned"
+promise = "A wake-up replays from line 1."
+
+[[promises]]
+id = "D31p"
+area = "Durable functions"
+status = "planned"
+promise = "A journal mismatch quarantines with position and diff."
+
+[[promises]]
+id = "D32p"
+area = "Durable functions"
+status = "planned"
+promise = "A changed step input quarantines."
+
+[[promises]]
+id = "D33p"
+area = "Durable functions"
+status = "planned"
+promise = "A helper with a side effect that never reaches a step call is not caught. It repeats on every replay. This is stated on the Guarantees page."
+
+[[promises]]
+id = "D34p"
+area = "Durable functions"
+status = "planned"
+promise = "An escaping exception quarantines with WORKFLOW_CODE_RAISED and keeps the frontier: open steps and children keep their state; only a later cancel ends them by its policy."
+
+[[promises]]
+id = "D35p"
+area = "Durable functions"
+status = "planned"
+promise = "A step exception reaches the body as SystemFailure(UNHANDLED_EXCEPTION)."
+
+[[promises]]
+id = "D36p"
+area = "Durable functions"
+status = "planned"
+promise = "Ok completes, Err fails after stopping open steps, end_run_cancelled cancels; run end hooks start at the end."
+
+[[promises]]
+id = "D37p"
+area = "Durable functions"
+status = "planned"
+promise = "A function that returns while recorded steps remain quarantines the run (`JOURNAL_MISMATCH`, \"returned at step p\")."
+
+[[promises]]
+id = "D38p"
+area = "Durable functions"
+status = "planned"
+promise = "Two journal calls at the same time in one body block the run."
+
+[[promises]]
+id = "D39p"
+area = "Durable functions"
+status = "planned"
+promise = "A stored outcome decodes with the current declared type. If it cannot, the run quarantines (`RECORD_UNREADABLE`) at the first wake-up on a worker that serves the run's version."
+
+[[promises]]
+id = "D40p"
+area = "Durable functions"
+status = "planned"
+promise = "Each run keeps its version; an unregistered version is refused."
+
+[[promises]]
+id = "D41p"
+area = "Durable functions"
+status = "planned"
+promise = "A worker claims wake-ups only of registered versions."
+
+[[promises]]
+id = "D42p"
+area = "Durable functions"
+status = "planned"
+promise = "A start runs the version it names, a rerun runs its source's version, and a schedule fire runs its declared version; older versions stay served."
+
+[[promises]]
+id = "D43p"
+area = "Durable functions"
+status = "planned"
+promise = "patch_applies is true for new runs and false on old history."
+
+[[promises]]
+id = "D44p"
+area = "Durable functions"
+status = "planned"
+promise = "An unpatched reorder quarantines old runs at the first difference; no step runs twice."
+
+[[promises]]
+id = "D45p"
+area = "Durable functions"
+status = "planned"
+promise = "new_segment seals the segment and keeps the run id."
+
+[[promises]]
+id = "D46p"
+area = "Durable functions"
+status = "planned"
+promise = "new_segment can move to another registered version."
+
+[[promises]]
+id = "D47p"
+area = "Durable functions"
+status = "planned"
+promise = "Operation keys include the segment."
+
+[[promises]]
+id = "D48p"
+area = "Durable functions"
+status = "planned"
+promise = "Every function declares two segment limits: entries and bytes. Each is at or below an engine maximum. There is no built-in value."
+
+[[promises]]
+id = "D49p"
+area = "Durable functions"
+status = "planned"
+promise = "A step past max_steps_per_segment quarantines SEGMENT_FULL."
+
+[[promises]]
+id = "D50p"
+area = "Durable functions"
+status = "planned"
+promise = "ctx.segment_steps_left() gives the steps left in the segment."
+
+[[promises]]
+id = "D51p"
+area = "Durable functions"
+status = "planned"
+promise = "An operator can fail, cancel or unblock a SEGMENT_FULL run."
+
+[[promises]]
+id = "D52p"
+area = "Durable functions"
+status = "planned"
+promise = "The UI warns when a segment reaches a fill level."
+
+[[promises]]
+id = "D53p"
+area = "Durable functions"
+status = "planned"
+promise = "Sealed segments are read-only. How many are kept is declared in the run's retention settings."
+
+[[promises]]
+id = "D54p"
+area = "Durable functions"
+status = "planned"
+promise = "A wake-up lingers for quick step ends."
+
+[[promises]]
+id = "D55p"
+area = "Durable functions"
+status = "planned"
+promise = "Past the linger a wake-up suspends and releases its seat and claim."
+
+[[promises]]
+id = "D56p"
+area = "Durable functions"
+status = "planned"
+promise = "A step end during suspend re-arms the wake-up; no lost wake."
+
+[[promises]]
+id = "D57p"
+area = "Durable functions"
+status = "planned"
+promise = "Every wake-up replays statelessly on any worker."
+
+[[promises]]
+id = "D58p"
+area = "Durable functions"
+status = "planned"
+promise = "Every wake-up writes an immutable record with its end and exit facts."
+
+[[promises]]
+id = "D59p"
+area = "Durable functions"
+status = "planned"
+promise = "At most one wake-up runs per run."
+
+[[promises]]
+id = "D60p"
+area = "Durable functions"
+status = "planned"
+promise = "Certain-culprit wake-up crashes count to the crash limit; neighbour losses do not."
+
+[[promises]]
+id = "D61p"
+area = "Durable functions"
+status = "planned"
+promise = "The turn policy (crash limit, hold window, segment limits) is required at app level, as a named profile or a value. A function can override it. No number is built in."
+
+[[promises]]
+id = "D62p"
+area = "Durable functions"
+status = "planned"
+promise = "Wake-ups run on the declared queue and mode, under queue permits."
+
+[[promises]]
+id = "D63p"
+area = "Durable functions"
+status = "retired"
+promise = "`execution=` defaults to `SHARED_ASYNC`. Thread mode is refused."
+reason = "The default execution mode SHARED_ASYNC and the blanket thread-mode ban were removed; each client publishes its supported execution kinds and an explicit mode is required."
+
+[[promises]]
+id = "D64p"
+area = "Durable functions"
+status = "planned"
+promise = "Blocking durable bodies run on thread seats."
+
+[[promises]]
+id = "D65p"
+area = "Durable functions"
+status = "planned"
+promise = "A version's step targets are the named call sites plus `waits_on`; a body with an unnameable call site must declare `waits_on` (`WAIT_TARGETS_NOT_DECLARED` at check); a step or child to a target outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`) before any step write."
+
+[[promises]]
+id = "D66p"
+area = "Durable functions"
+status = "planned"
+promise = "Cancel of a durable run with a RunningSteps policy starts run end hooks at the end."
+
+[[promises]]
+id = "D67p"
+area = "Durable functions"
+status = "retired"
+promise = "A cancel that lets the code react first (`ASK_WORKFLOW_FIRST`, `cancel_grace_time`) is not in 1.0."
+reason = "ASK_WORKFLOW_FIRST and cancel_grace_time were retired; app.request_end(ref, window=, reason=) and the built-in EndRequest.arrival() replace them."
+
+[[promises]]
+id = "D68p"
+area = "Durable functions"
+status = "planned"
+promise = "Every wake-up is bounded by wake_up_time_limit."
+
+[[promises]]
+id = "D69p"
+area = "Durable functions"
+status = "planned"
+promise = "Run retention and redaction settings (sealed segments kept, sleep upper bound, personal data) have an API."
+
+[[promises]]
+id = "E01p"
+area = "Events and observability"
+status = "planned"
+promise = "ops.list_runs covers every filter kind."
+
+[[promises]]
+id = "E1"
+area = "End and results"
+status = "released"
+promise = "An end write from a worker that lost its claim changes nothing."
+
+[[promises]]
+id = "E02p"
+area = "Events and observability"
+status = "planned"
+promise = "The run view shows state, version, run key, deadline, status keys, the current wait in words, consumed and buffered signals, the action stack in order, reactions and their outcomes, the children tree, the allowed operator actions and command refusals."
+
+[[promises]]
+id = "E2"
+area = "End and results"
+status = "released"
+promise = "A success is one statement: the fence, the COMPLETED attempt row, the move to history, and the capacity wake."
+
+[[promises]]
+id = "E03p"
+area = "Events and observability"
+status = "planned"
+promise = "A graph run view is drawn before the run. Wait nodes show their wake time or deadline. A durable node opens its child's run view."
+
+[[promises]]
+id = "E3"
+area = "End and results"
+status = "released"
+promise = "A refused end write writes nothing and is classified: `ALREADY_APPLIED`, `LOST_CLAIM`, `SOURCE_STATE_CONFLICT`, `TASK_ABSENT`."
+
+[[promises]]
+id = "E04p"
+area = "Events and observability"
+status = "planned"
+promise = "A durable function run view shows the record as a timeline, the turns with their workers and how each ended, and the diff for `JOURNAL_MISMATCH`."
+
+[[promises]]
+id = "E4"
+area = "End and results"
+status = "released"
+promise = "A batch end keeps each row own fence and outcome. A batch is at most 64 rows."
+
+[[promises]]
+id = "E05p"
+area = "Events and observability"
+status = "planned"
+promise = "The UI says \"code: waiting / queued / running\", \"waiting on a blocked child\" and \"slot held by a blocked run\"."
+
+[[promises]]
+id = "E5"
+area = "End and results"
+status = "released"
+promise = "Ok completes; a declared Err or an exception fails."
+
+[[promises]]
+id = "E06p"
+area = "Events and observability"
+status = "planned"
+promise = "Each signal is visible: arrival, dedup key, delivered or buffered, and which wait it resolved."
+
+[[promises]]
+id = "E6"
+area = "End and results"
+status = "released"
+promise = "A return of the wrong type fails RETURN_TYPE_MISMATCH."
+
+[[promises]]
+id = "E07p"
+area = "Events and observability"
+status = "planned"
+promise = "Status keys answer \"where is this order\" in SQL and in the UI with no worker."
+
+[[promises]]
+id = "E7"
+area = "End and results"
+status = "released"
+promise = "app.wait answers a closed union and never raises."
+
+[[promises]]
+id = "E08p"
+area = "Events and observability"
+status = "planned"
+promise = "The run records its version and each child's version."
+
+[[promises]]
+id = "E8"
+area = "End and results"
+status = "released"
+promise = "A waiting caller reads Cancelled with its split cause."
+
+[[promises]]
+id = "E09p"
+area = "Events and observability"
+status = "planned"
+promise = "The OpenTelemetry trace tree of a run."
+
+[[promises]]
+id = "E9"
+area = "End and results"
+status = "released"
+promise = "A terminal record moves to history in the same statement as the end, and is immutable."
+
+[[promises]]
+id = "E10"
+area = "End and results"
+status = "released"
+promise = "A status event is sent at each status change except the start."
+
+[[promises]]
+id = "E10p"
+area = "Events and observability"
+status = "planned"
+promise = "Metrics cover runs started, ended by state and blocked by reason, step and node duration, attempts and failures, open waits by kind, actions, signals by outcome, input changes, dropped chunks, command refusals and refused schedule slots."
+
+[[promises]]
+id = "E11"
+area = "End and results"
+status = "released"
+promise = "rerun makes a new run with lineage; the source is unchanged."
+
+[[promises]]
+id = "E11p"
+area = "Events and observability"
+status = "planned"
+promise = "The sequenced feed covers every lifecycle event."
+
+[[promises]]
+id = "E12"
+area = "End and results"
+status = "released"
+promise = "The input of a run is kept for its retention; a rerun reads it."
+
+[[promises]]
+id = "E12p"
+area = "Events and observability"
+status = "planned"
+promise = "Every event change bumps `EVENT_CONTRACT_VERSION`."
+
+[[promises]]
+id = "E13"
+area = "End and results"
+status = "released"
+promise = "An absent run reads a typed absence."
+
+[[promises]]
+id = "E13p"
+area = "Events and observability"
+status = "planned"
+promise = "Logs carry the run id, the step position and the turn number next to `task_id` and the attempt."
+
+[[promises]]
+id = "E14"
+area = "End and results"
+status = "released"
+promise = "A read of a finished task falls back to history."
+
+[[promises]]
+id = "E14p"
+area = "Events and observability"
+status = "planned"
+promise = "Step inputs are stored as digests by default. Outputs are shown by policy. Span attributes never carry payloads."
+
+[[promises]]
+id = "E15"
+area = "End and results"
+status = "released"
+promise = "Task results are never stored in the web UI or logs (\"never - by design\")."
+
+[[promises]]
+id = "E15p"
+area = "Events and observability"
+status = "planned"
+promise = "A value that must never be stored runs in one step with its use. There is no \"not stored\" output."
+
+[[promises]]
+id = "E16p"
+area = "Events and observability"
+status = "planned"
+promise = "Every wake-up and step attempt is recorded with full facts."
+
+[[promises]]
+id = "E17p"
+area = "Events and observability"
+status = "planned"
+promise = "The Guarantees page states each guarantee with its conditions and the fault test that proves it. A capability matrix and a fault matrix ship with 1.0."
+
+[[promises]]
+id = "E18p"
+area = "Events and observability"
+status = "planned"
+promise = "A schedule slot refused as busy gives one event per fire call and a metric per slot. The scheduler advances `next_run_at` and does not fire the slot again."
+
+[[promises]]
+id = "E19p"
+area = "Events and observability"
+status = "planned"
+promise = "Live output chunks are ordered history."
+
+[[promises]]
+id = "G01p"
+area = "Graph additions"
+status = "planned"
+promise = "A sleep node holds no seat and no claim."
+
+[[promises]]
+id = "G1"
+area = "Graph workflows"
+status = "released"
+promise = "Joins: AllOf, AnyOf, QuorumOf, node.ended(), g.join. Sibling nodes made ready together dispatch in declaration order across all node kinds; task body start order is not promised."
+
+[[promises]]
+id = "G02p"
+area = "Graph additions"
+status = "planned"
+promise = "A sleep node never fires early and never twice."
+
+[[promises]]
+id = "G2"
+area = "Graph workflows"
+status = "released"
+promise = "A failed or skipped dependency skips dependents; independent branches run."
+
+[[promises]]
+id = "G03p"
+area = "Graph additions"
+status = "planned"
+promise = "A signal wait node delivers the payload or SIGNAL_WAIT_TIMED_OUT; at equal time the timeout wins and the signal stays buffered (SignalBufferFull if full)."
+
+[[promises]]
+id = "G3"
+area = "Graph workflows"
+status = "released"
+promise = "node.outcome() and outcomes_of() deliver the typed node outcome, NodeSkipped included."
+
+[[promises]]
+id = "G04p"
+area = "Graph additions"
+status = "planned"
+promise = "A signal and a timeout at the same moment give exactly one outcome."
+
+[[promises]]
+id = "G4"
+area = "Graph workflows"
+status = "released"
+promise = "A failing graph reaches FAILED only after every open node is terminal."
+
+[[promises]]
+id = "G05p"
+area = "Graph additions"
+status = "planned"
+promise = "A timed-out signal wait node fails; ended() joins go on."
+
+[[promises]]
+id = "G5"
+area = "Graph workflows"
+status = "retired"
+promise = "With `on_error=PAUSE` the workflow becomes PAUSED. No new enqueue happens. Running tasks finish. `resume()` continues it."
+reason = "The on_error pause mode was removed; a graph has no pause-after-node-failure mode."
+
+[[promises]]
+id = "G06p"
+area = "Graph additions"
+status = "planned"
+promise = "A graph child node runs a durable function with a typed outcome."
+
+[[promises]]
+id = "G6"
+area = "Graph workflows"
+status = "released"
+promise = "Pause parks waiting step attempts; resume unparks the same task run."
+
+[[promises]]
+id = "G07p"
+area = "Graph additions"
+status = "planned"
+promise = "A graph child node runs a child graph; EndJoinNotMet included."
+
+[[promises]]
+id = "G7"
+area = "Graph workflows"
+status = "released"
+promise = "pause and resume answer Applied, AlreadyInTargetState or NotApplied with a typed reason; resume of an ENDING run answers NotApplied(CommandNotAllowedInState)."
+
+[[promises]]
+id = "G08p"
+area = "Graph additions"
+status = "planned"
+promise = "A child node at a full REFUSE limit fails RUN_LIMIT_FULL; WAIT waits."
+
+[[promises]]
+id = "G8"
+area = "Graph workflows"
+status = "released"
+promise = "A resume enqueues READY nodes with their dependency results, then runs a recovery pass."
+
+[[promises]]
+id = "G09p"
+area = "Graph additions"
+status = "planned"
+promise = "A child graph is its own run. It freezes at its own start. The builder code that is live when the child node becomes ready builds it."
+
+[[promises]]
+id = "G9"
+area = "Graph workflows"
+status = "released"
+promise = "Workflow cancel skips unstarted nodes and stops steps per RunningSteps."
+
+[[promises]]
+id = "G10"
+area = "Graph workflows"
+status = "retired"
+promise = "A workflow PAUSED longer than `paused_workflow_cancel_after` becomes EXPIRED."
+reason = "The paused workflow cancel-after setting was removed; the workflow deadline bounds every open state including paused."
+
+[[promises]]
+id = "G10p"
+area = "Graph additions"
+status = "planned"
+promise = "A raising or refused builder quarantines the graph run (GRAPH_BUILD_REFUSED, WORKFLOW_CODE_RAISED, RECORD_UNREADABLE); unblock on a fixed build rebuilds it. A build without the builder registers no version and claims no wake-up of its version: the run waits unbuilt, and check --live names GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS."
+
+[[promises]]
+id = "G11"
+area = "Graph workflows"
+status = "released"
+promise = "g.end(output, completes_when): an end join that cannot hold ends EndJoinNotMet."
+
+[[promises]]
+id = "G11p"
+area = "Graph additions"
+status = "planned"
+promise = "A builder failure never fails a node; it quarantines the run before the build."
+
+[[promises]]
+id = "G12"
+area = "Graph workflows"
+status = "released"
+promise = "Under a success policy the workflow result follows the output node. A SKIPPED output node gives `WORKFLOW_OUTPUT_SKIPPED`."
+
+[[promises]]
+id = "G12p"
+area = "Graph additions"
+status = "planned"
+promise = "publish_as writes the published value with the node completion."
+
+[[promises]]
+id = "G13"
+area = "Graph workflows"
+status = "released"
+promise = "A FAILED workflow stores no output. `result_for()` is non-blocking and returns `RESULT_NOT_READY`, `NODE_NOT_FOUND` or `WORKFLOW_NOT_FOUND`."
+
+[[promises]]
+id = "G13p"
+area = "Graph additions"
+status = "planned"
+promise = "`AllowFailed.NONE`, `ALL` and `ONLY([nodes])` set failure tolerance per edge. `ONLY` gives a node that is strict on one input and tolerant on others."
+
+[[promises]]
+id = "G14"
+area = "Graph workflows"
+status = "released"
+promise = "A workflow that wires a mismatched type fails at definition, not during a run."
+
+[[promises]]
+id = "G14p"
+area = "Graph additions"
+status = "planned"
+promise = "Every graph comes from a registered, typed builder (`@app.graph_workflow_builder`). The type checker checks every start and child node. There are no ad-hoc specs."
+
+[[promises]]
+id = "G15"
+area = "Graph workflows"
+status = "released"
+promise = "A workflow spec holds at most 10,000 nodes (`HRS-038`)."
+
+[[promises]]
+id = "G15p"
+area = "Graph additions"
+status = "planned"
+promise = "The one start path is `builder.start(run_key, if_run_key_exists, **inputs)`. `builder.build(...)` never starts anything."
+
+[[promises]]
+id = "G16"
+area = "Graph workflows"
+status = "released"
+promise = "A `join=\"any\"` or `\"quorum\"` node whose `args_from` targets a parameter with no default is rejected (`WORKFLOW_INVALID_JOIN`)."
+
+[[promises]]
+id = "G16p"
+area = "Graph additions"
+status = "planned"
+promise = "A deploy after build does not change the built graph."
+
+[[promises]]
+id = "G17"
+area = "Graph workflows"
+status = "released"
+promise = "A graph step task retries like a standalone task."
+
+[[promises]]
+id = "G17p"
+area = "Graph additions"
+status = "retired"
+promise = "A single-task graph workflow gives a plain task a run key, a concurrency policy and run-level reactions. It costs one run row per call."
+reason = "The single-task graph wrapper was retired; plain tasks support Once keys and run limits directly."
+
+[[promises]]
+id = "G18"
+area = "Graph workflows"
+status = "retired"
+promise = "After a worker crash, a terminal task with a non-terminal node is reconciled. A missing result is synthesized (`WORKER_CRASHED`, `TASK_CANCELLED`, `RESULT_NOT_AVAILABLE`). Dependents resolve in the same pass."
+reason = "Intermediate reconciliation and synthesized results were retired with their tables; the step end writes the inbox item and wake-up atomically in one transaction."
+
+[[promises]]
+id = "G18p"
+area = "Graph additions"
+status = "planned"
+promise = "A user factory function can register builders. `check` and the type checkers accept them."
+
+[[promises]]
+id = "G19"
+area = "Graph workflows"
+status = "released"
+promise = "A wake-up crash loop quarantines at wake_up_crash_limit."
+
+[[promises]]
+id = "G19p"
+area = "Graph additions"
+status = "planned"
+promise = "There is no built-in `chain(...)`."
+
+[[promises]]
+id = "G20"
+area = "Graph workflows"
+status = "released"
+promise = "A paused workflow starts no new step; waits keep resolving; a durable call that would start new work waits for resume."
+
+[[promises]]
+id = "G20p"
+area = "Graph additions"
+status = "retired"
+promise = "Graph runs in flight during an upgrade continue. Today's workflow test suite passes unchanged in meaning."
+reason = "In-flight upgrade continuity from 0.8.2 was retired; 0.9.0 is a complete break with a clean baseline and no migration from 0.8.2."
+
+[[promises]]
+id = "G21"
+area = "Graph workflows"
+status = "released"
+promise = "Pause, resume, quarantine, unblock and cancel write history events."
+
+[[promises]]
+id = "G21p"
+area = "Graph additions"
+status = "planned"
+promise = "A graph child's id is `uuid5(parent run, node id)`. A repeated start returns the same child."
+
+[[promises]]
+id = "G22"
+area = "Graph workflows"
+status = "released"
+promise = "Every node status change for progression holds the workflow row lock first, in a fixed lock order."
+
+[[promises]]
+id = "G23"
+area = "Graph workflows"
+status = "released"
+promise = "The engine copies stored result envelopes byte for byte."
+
+[[promises]]
+id = "G24"
+area = "Graph workflows"
+status = "released"
+promise = "A graph is built once at its first wake-up and frozen."
+
+[[promises]]
+id = "G25"
+area = "Graph workflows"
+status = "released"
+promise = "A workflow node task row has a fixed id minted by the engine, `retain_rerun_input` false and no command fingerprint."
+
+[[promises]]
+id = "H1"
+area = "History and retention"
+status = "released"
+promise = "A terminal task record lives at least its retention class period (7 days by default); once its range closes and the period passes, the range is dropped with its partition, or a leaf pinned by an open run is purged row by row."
+
+[[promises]]
+id = "H2"
+area = "History and retention"
+status = "released"
+promise = "A detach is bounded by a timeout and never stalls a worker. A reader is not blocked."
+
+[[promises]]
+id = "H3"
+area = "History and retention"
+status = "released"
+promise = "A prune that finds recovery evidence pinning a partition skips it, reports the reason on the health surface and retries."
+
+[[promises]]
+id = "H4"
+area = "History and retention"
+status = "released"
+promise = "The class of a record is fixed at enqueue and cannot change. `queue_retention` governs later sends only."
+
+[[promises]]
+id = "H5"
+area = "History and retention"
+status = "released"
+promise = "Retention periods are whole days. A fractional day or an unlisted period is refused, never rounded."
+
+[[promises]]
+id = "H6"
+area = "History and retention"
+status = "retired"
+promise = "The history leaf horizon is 2 to 14 days and the heartbeat leaf horizon is 2 to 48 hours."
+reason = "The history_leaf_horizon_days and heartbeat_leaf_horizon_hours settings were retired; leaf counts and ahead horizons are engine constants."
+
+[[promises]]
+id = "H7"
+area = "History and retention"
+status = "retired"
+promise = "A removed field (`heartbeat_retention_hours`) fails validation naming its successor."
+reason = "The removed-field migration check for heartbeat_retention_hours was retired with the 0.9.0 clean break."
+
+[[promises]]
+id = "H8"
+area = "History and retention"
+status = "released"
+promise = "A reservation for a key lasts while the task is live, and the window after its end."
+
+[[promises]]
+id = "H9"
+area = "History and retention"
+status = "released"
+promise = "A workflow run and every run of its tree live at least the period of the root version's workflow retention class after the range closes (`closed_at + period`); a tree with an open member is neither dropped nor purged."
+
+[[promises]]
+id = "H10"
+area = "History and retention"
+status = "released"
+promise = "A booted worker registers its declared retention classes and keeps partitions ahead of writes."
+
+[[promises]]
+id = "H11"
+area = "History and retention"
+status = "released"
+promise = "Partition coverage health fails before fewer than two future partitions remain."
+
+[[promises]]
+id = "H12"
+area = "History and retention"
+status = "retired"
+promise = "A move to history is one transaction, guarded against a duplicate, with intermediate quarantine for workflow tasks."
+reason = "Move-to-history and intermediate quarantine were retired with their tables; end facts are written once directly."
+
+[[promises]]
+id = "H13"
+area = "History and retention"
+status = "released"
+promise = "The monitoring layer never runs DDL."
+
+[[promises]]
+id = "H14"
+area = "History and retention"
+status = "released"
+promise = "`Retention.forever()` keeps the terminal record forever (never dropped, never purged). An unset retention uses the default class (in Python, `retention=None` means not set)."
+
+[[promises]]
+id = "K1"
+area = "Contracts and check"
+status = "released"
+promise = "A raised exception becomes SystemFailure(UNHANDLED_EXCEPTION)."
+
+[[promises]]
+id = "K2"
+area = "Contracts and check"
+status = "released"
+promise = "A declared error code that is malformed, repeated or built-in is refused at definition (`HRS-102`, `HRS-112`, `HRS-113`, `HRS-212`)."
+
+[[promises]]
+id = "K3"
+area = "Contracts and check"
+status = "released"
+promise = "A type that cannot cross the wire is refused when the task is defined."
+
+[[promises]]
+id = "K4"
+area = "Contracts and check"
+status = "released"
+promise = "Values round-trip; an unreadable value is refused before any write."
+
+[[promises]]
+id = "K5"
+area = "Contracts and check"
+status = "released"
+promise = "The strict JSON codec refuses NaN and infinities."
+
+[[promises]]
+id = "K6"
+area = "Contracts and check"
+status = "released"
+promise = "A wrong value at workflow start is refused at its path."
+
+[[promises]]
+id = "K7"
+area = "Contracts and check"
+status = "released"
+promise = "`horsies check` imports tasks, runs `@app.check_workflow_builder` builders and validates every graph, queue and retry policy. It needs no worker and no database."
+
+[[promises]]
+id = "K8"
+area = "Contracts and check"
+status = "released"
+promise = "Decorated builders get a full check. Undecorated builder detection (`HRS-030`) is best effort."
+
+[[promises]]
+id = "K9"
+area = "Contracts and check"
+status = "released"
+promise = "check_live reports deploy problems with open runs."
+
+[[promises]]
+id = "K10"
+area = "Contracts and check"
+status = "released"
+promise = "A problem is reported with a stable `HRS` code, the source line and a suggested fix."
+
+[[promises]]
+id = "K11"
+area = "Contracts and check"
+status = "released"
+promise = "A worker and a scheduler validate the app before they start."
+
+[[promises]]
+id = "K12"
+area = "Contracts and check"
+status = "released"
+promise = "A bad config is refused at construction: `RecoveryConfig`, queue caps, `ClusterCap` with `prefetch_buffer > 0`, schedule bounds."
+
+[[promises]]
+id = "K13"
+area = "Contracts and check"
+status = "released"
+promise = "The Python, Rust and TypeScript clients write one stored form (task input, options, results, workflow spec)."
+
+[[promises]]
+id = "K14"
+area = "Contracts and check"
+status = "released"
+promise = "A failure is stored with the expected type and the actual type (RETURN_TYPE_MISMATCH); the detail text reads `expected <type>, got <kind>`."
+
+[[promises]]
+id = "K15"
+area = "Contracts and check"
+status = "released"
+promise = "Library errors are sorted into families. Retries and the metrics follow the code."
+
+[[promises]]
+id = "L1"
+area = "Worker liveness"
+status = "released"
+promise = "A recovery pass judges a worker gone only when two reads of one reaper find its liveness lock free at least 75 s apart, at the same generation, with no hold between."
+
+[[promises]]
+id = "L2"
+area = "Worker liveness"
+status = "released"
+promise = "A killed worker is detected and recovered."
+
+[[promises]]
+id = "L3"
+area = "Worker liveness"
+status = "released"
+promise = "A SIGSTOPped worker is recovered after its death span; its children stop."
+
+[[promises]]
+id = "L4"
+area = "Worker liveness"
+status = "released"
+promise = "An outage shorter than self_stop_after causes no recovery."
+
+[[promises]]
+id = "L5"
+area = "Worker liveness"
+status = "released"
+promise = "A worker whose beats cannot land stops itself with a closed exit code."
+
+[[promises]]
+id = "L6"
+area = "Worker liveness"
+status = "released"
+promise = "A worker that cannot write runner heartbeats for half of `running_stale_threshold_ms` kills its children and exits 1. Not stopped after 120 s, it exits 77."
+
+[[promises]]
+id = "L7"
+area = "Worker liveness"
+status = "released"
+promise = "A config whose `running_stale_threshold_ms` is below `2 x (runner_heartbeat_interval_ms + 2 s)` is refused (`HRS-204`) when `fail_stale_running` is on."
+
+[[promises]]
+id = "L8"
+area = "Worker liveness"
+status = "released"
+promise = "A worker id is new at each process start, so a restarted worker never takes the key of its earlier process."
+
+[[promises]]
+id = "L9"
+area = "Worker liveness"
+status = "released"
+promise = "A liveness row is deleted only when its worker owns no CLAIMED or RUNNING row and no session holds its lock. At most `p_batch_size` rows."
+
+[[promises]]
+id = "L10"
+area = "Worker liveness"
+status = "released"
+promise = "The worker parent writes beats on its own, so a GIL-holding body cannot stall them."
+
+[[promises]]
+id = "L11"
+area = "Worker liveness"
+status = "released"
+promise = "When the worker parent dies, every child stops at once."
+
+[[promises]]
+id = "L12"
+area = "Worker liveness"
+status = "released"
+promise = "SIGTERM and drain_worker stop claims and drain within shutdown_wait_limit."
+
+[[promises]]
+id = "L13"
+area = "Worker liveness"
+status = "released"
+promise = "A child start hook that raises or times out ends the child and fails the boot cleanly."
+
+[[promises]]
+id = "L14"
+area = "Worker liveness"
+status = "released"
+promise = "A worker serves only the modes of its child processes."
+
+[[promises]]
+id = "L15"
+area = "Worker liveness"
+status = "released"
+promise = "A worker never holds more tasks than its capacity (seats plus `prefetch_buffer`). Validation refuses a limit above it."
+
+[[promises]]
+id = "L16"
+area = "Worker liveness"
+status = "released"
+promise = "ops.health gives typed worker facts."
+
+[[promises]]
+id = "O01p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The outbox is opt-in. An app that uses none of the transactional features never sees it."
+
+[[promises]]
+id = "O1"
+area = "Observability"
+status = "released"
+promise = "Feed events carry ids, codes and times, never user data."
+
+[[promises]]
+id = "O02p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The app declares each database as `SameAsHorsiesDatabase()` or `SeparateDatabase(url, schema, relay_wake)`."
+
+[[promises]]
+id = "O2"
+area = "Observability"
+status = "released"
+promise = "The feed is densely ordered by commit."
+
+[[promises]]
+id = "O03p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start; an unreachable app database does not refuse the boot. There is no URL comparison."
+
+[[promises]]
+id = "O3"
+area = "Observability"
+status = "released"
+promise = "A notice handler fault never changes a task outcome."
+
+[[promises]]
+id = "O04p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "ops.install_outbox(database) installs the one table horsies_app_outbox and its index in the declared schema of a separate app database; it is idempotent."
+
+[[promises]]
+id = "O4"
+area = "Observability"
+status = "released"
+promise = "The worker builds only the events of the types its handlers take."
+
+[[promises]]
+id = "O05p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "A database step runs inside the engine-owned transaction."
+
+[[promises]]
+id = "O5"
+area = "Observability"
+status = "released"
+promise = "The span of a worker-ended attempt still ends."
+
+[[promises]]
+id = "O06p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "An Ok database step commits user writes and the step record once."
+
+[[promises]]
+id = "O6"
+area = "Observability"
+status = "released"
+promise = "Typed worker facts report child states."
+
+[[promises]]
+id = "O07p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "An Err database step rolls back user writes."
+
+[[promises]]
+id = "O7"
+area = "Observability"
+status = "released"
+promise = "Notices of a write are sent only after its commit."
+
+[[promises]]
+id = "O08p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "Each retry of a database step runs in its own transaction."
+
+[[promises]]
+id = "O8"
+area = "Observability"
+status = "released"
+promise = "A queue wake is sent on enqueue and on capacity change."
+
+[[promises]]
+id = "O09p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "A stale wake-up racing a live one cannot commit a database step twice."
+
+[[promises]]
+id = "O9"
+area = "Observability"
+status = "released"
+promise = "A web action is checked in order: authorization, intent, schema. An action with another intent value is refused."
+
+[[promises]]
+id = "O10"
+area = "Observability"
+status = "released"
+promise = "An unauthorized web read is refused."
+
+[[promises]]
+id = "O10p"
+area = "Outbox and database steps"
+status = "retired"
+promise = "A crash between the app commit and the journal write does not run the body again. The next turn finds the outcome and records it."
+reason = "A database step runs only on the horsies database; its writes and its end commit in one transaction, so there is no separate app-database commit, slot or reconciliation."
+
+[[promises]]
+id = "O11"
+area = "Observability"
+status = "released"
+promise = "The web event stream carries ids, never data."
+
+[[promises]]
+id = "O11p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "A connection error in a database step commits nothing; the next wake-up retries."
+
+[[promises]]
+id = "O12"
+area = "Observability"
+status = "released"
+promise = "A web cancel of a task in a terminal state returns 409 `TASK_NOT_CANCELLABLE` with the current status."
+
+[[promises]]
+id = "O12p"
+area = "Outbox and database steps"
+status = "retired"
+promise = "With a separate app database, a turn frozen for longer than the run's retention can still commit after its slot row is gone. This limit is stated on the Guarantees page."
+reason = "No separate app-database database step or slot table exists; the slot retention limit is retired with them."
+
+[[promises]]
+id = "O13"
+area = "Observability"
+status = "released"
+promise = "An unreachable database is never reported as a known schema state (`UNKNOWN`). A cold failure is not cached."
+
+[[promises]]
+id = "O13p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "With `SameAsHorsiesDatabase()`, the residual limit does not exist. A lost claim rolls back the whole transaction."
+
+[[promises]]
+id = "O14"
+area = "Observability"
+status = "released"
+promise = "One metric catalog; labels are names only."
+
+[[promises]]
+id = "O14p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The full guarantee needs synchronous replication on both databases when they are separate."
+
+[[promises]]
+id = "O15"
+area = "Observability"
+status = "released"
+promise = "Monitoring list reads are bounded. A bound is named, never silently clamped."
+
+[[promises]]
+id = "O15p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "Held calls are written in the caller transaction; rollback writes nothing."
+
+[[promises]]
+id = "O16"
+area = "Observability"
+status = "released"
+promise = "Task runs and workflow runs carry the trace of their caller."
+
+[[promises]]
+id = "O16p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The apply answer of a held call is readable with call_answer."
+
+[[promises]]
+id = "O17"
+area = "Observability"
+status = "released"
+promise = "The web UI reads the same records the workers write. It needs no exporter."
+
+[[promises]]
+id = "O17p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "Sends, starts and reruns go through the outbox of an app database."
+
+[[promises]]
+id = "O18"
+area = "Observability"
+status = "released"
+promise = "An action run by two operators at once corrupts nothing. One compare-and-swap matches and the other returns 409."
+
+[[promises]]
+id = "O18p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The relay applies each row idempotently; a crash between apply and delete replays cleanly."
+
+[[promises]]
+id = "O19p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "The relay wake strategy is explicit."
+
+[[promises]]
+id = "O20p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "A worker refuses LISTEN behind a transaction pooler."
+
+[[promises]]
+id = "O21p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "Outbox calls reach horsies within the relay bound."
+
+[[promises]]
+id = "O22p"
+area = "Outbox and database steps"
+status = "planned"
+promise = "On the horsies database, unkeyed sends are visible at commit and held calls apply after it."
+
+[[promises]]
+id = "P1"
+area = "SQL contracts"
+status = "retired"
+promise = "A start refusal (`START_REFUSED`) charges the claimed row as a failed attempt (retry or terminal)."
+reason = "START_REFUSED that charged an attempt was replaced by STORED_INPUT_UNREADABLE with no body and by a codec refusal that releases the run without an attempt."
+
+[[promises]]
+id = "P2"
+area = "SQL contracts"
+status = "retired"
+promise = "A row released before start gets `next_retry_at` of a reclaim delay, keeps `enqueued_at` and `retry_count`."
+reason = "Pre-start release that returned the entry to the waiting state with a due-time backoff while keeping the attempt was retired."
+
+[[promises]]
+id = "P3"
+area = "SQL contracts"
+status = "retired"
+promise = "A claimed row that no live worker can run goes back to PENDING and is released after a grace (`no_capable_worker_since`)."
+reason = "no_capable_worker_since was replaced by claim routes per queue and execution mode and QUEUE_NOT_SERVED_FOR_TASK_MODE."
+
+[[promises]]
+id = "P4"
+area = "SQL contracts"
+status = "released"
+promise = "A draining worker claims no new row. A worker take writes its capability with the liveness generation."
+
+[[promises]]
+id = "P5"
+area = "SQL contracts"
+status = "retired"
+promise = "A claim pass leaves out the rows of skipped task names and of live tasks."
+reason = "The skipped-task-name claim filter was retired; route claims and app.queues.pause replace it."
+
+[[promises]]
+id = "P6"
+area = "SQL contracts"
+status = "retired"
+promise = "Notices are stored in an outbox and sent after the commit. Channel under 64 bytes, payload under 8000 bytes."
+reason = "The old notice_outbox table was retired; the sequenced feed and change notices replace it."
+
+[[promises]]
+id = "P7"
+area = "SQL contracts"
+status = "retired"
+promise = "A start of a workflow child defers only node rows (status, `started_at`)."
+reason = "Deferred child node rows were retired; every graph builds at its first wake-up."
+
+[[promises]]
+id = "P8"
+area = "SQL contracts"
+status = "retired"
+promise = "Tables and functions named `workflow` are renamed to `run` names."
+reason = "The migration renames for workflow to run were superseded by the clean baseline schema."
+
+[[promises]]
+id = "P8-1"
+area = "Architecture"
+status = "planned"
+promise = "No wait cycle through run limits: create, registration or check refuses each cycle."
+
+[[promises]]
+id = "P8-10"
+area = "Architecture"
+status = "planned"
+promise = "move_to_version switches after a verified replay; a refusal leaves the run intact."
+
+[[promises]]
+id = "P8-11"
+area = "Architecture"
+status = "planned"
+promise = "The test runtime runs the production engine and controls the clock, crash points and lost replies."
+
+[[promises]]
+id = "P8-12"
+area = "Architecture"
+status = "planned"
+promise = "Every stored user value passes through the value codec; the engine never decodes or compares stored value bytes."
+
+[[promises]]
+id = "P8-2"
+area = "Architecture"
+status = "planned"
+promise = "Every outside wait returns at its until bound."
+
+[[promises]]
+id = "P8-3"
+area = "Architecture"
+status = "planned"
+promise = "A caller transaction writes only uncontested rows; contested calls are held."
+
+[[promises]]
+id = "P8-4"
+area = "Architecture"
+status = "planned"
+promise = "Partition maintenance never queues locks behind hot horsies statements."
+
+[[promises]]
+id = "P8-5"
+area = "Architecture"
+status = "planned"
+promise = "Change waiters wake reliably."
+
+[[promises]]
+id = "P8-6"
+area = "Architecture"
+status = "planned"
+promise = "Durable code commands other runs only through recorded calls, applied once."
+
+[[promises]]
+id = "P8-7"
+area = "Architecture"
+status = "planned"
+promise = "A durable run accepts the end request once; the window ends it."
+
+[[promises]]
+id = "P8-8"
+area = "Architecture"
+status = "planned"
+promise = "Every id, ref, lost reply and deferred call has one text form and a typed parse."
+
+[[promises]]
+id = "P8-9"
+area = "Architecture"
+status = "planned"
+promise = "A key answers from its key row alone for its keep window."
+
+[[promises]]
+id = "P9"
+area = "SQL contracts"
+status = "released"
+promise = "A task row has an origin."
+
+[[promises]]
+id = "P10"
+area = "SQL contracts"
+status = "retired"
+promise = "Release-line fencing of the schema (advance, withdraw, self-healing)."
+reason = "Release-line schema fencing was deleted under the 0.9.0 clean break."
+
+[[promises]]
+id = "R01p"
+area = "The shared run"
+status = "planned"
+promise = "A run has eight states: `ACTIVE`, `PAUSED`, `BLOCKED`, `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`. Today's `PENDING` and `RUNNING` become `ACTIVE`."
+
+[[promises]]
+id = "R1"
+area = "Retry and crash"
+status = "released"
+promise = "A failure retries only when its code is in Retry.on and attempts remain."
+
+[[promises]]
+id = "R02p"
+area = "The shared run"
+status = "planned"
+promise = "A run has a run key that the caller chooses. It is unique per workflow. It is at most 1,280 bytes."
+
+[[promises]]
+id = "R2"
+area = "Retry and crash"
+status = "released"
+promise = "A retry keeps the route and the limit place."
+
+[[promises]]
+id = "R03p"
+area = "The shared run"
+status = "planned"
+promise = "Once keep and forever: replay, conflict, key moves after keep; a repaired lost-reply start returns Started with already_started false; a key that names a run answers before the run limit."
+
+[[promises]]
+id = "R3"
+area = "Retry and crash"
+status = "released"
+promise = "Superseded attempts and the final attempt are recorded immutably."
+
+[[promises]]
+id = "R04p"
+area = "The shared run"
+status = "planned"
+promise = "A start is the same start when the workflow and the typed inputs are the same, in both forms."
+
+[[promises]]
+id = "R4"
+area = "Retry and crash"
+status = "released"
+promise = "Backoff: fixed, exponential, jitter, cap."
+
+[[promises]]
+id = "R05p"
+area = "The shared run"
+status = "planned"
+promise = "run_for_key; signal_or_start refuses an ended run inside keep."
+
+[[promises]]
+id = "R5"
+area = "Retry and crash"
+status = "released"
+promise = "A retry joins its queue in the order of a task sent at that moment."
+
+[[promises]]
+id = "R06p"
+area = "The shared run"
+status = "planned"
+promise = "A run key lives as long as the run's retention class, and at least until the run ends."
+
+[[promises]]
+id = "R6"
+area = "Retry and crash"
+status = "released"
+promise = "A retry policy that breaks a field rule is refused when the task is defined: `max_retries` 1 to 20, intervals 1 to 86,400 s, `retry_for` not empty. A misspelled code never registers."
+
+[[promises]]
+id = "R07p"
+area = "The shared run"
+status = "planned"
+promise = "tx.start writes a held call; rollback writes nothing; call_answer reads it."
+
+[[promises]]
+id = "R7"
+area = "Retry and crash"
+status = "released"
+promise = "A claimed attempt of a dead worker returns to waiting with no attempt row."
+
+[[promises]]
+id = "R08p"
+area = "The shared run"
+status = "planned"
+promise = "WAIT and REFUSE limits."
+
+[[promises]]
+id = "R8"
+area = "Retry and crash"
+status = "released"
+promise = "A claimed task that no seat began goes back to WAITING when its worker stops, its lease expires or its worker is declared dead: no end row, no retry, no attempt in the read, and its attempt number does not grow. While claimed, `attempts` shows it open with no begin time. A kill of another child of the worker does not touch it."
+
+[[promises]]
+id = "R09p"
+area = "The shared run"
+status = "planned"
+promise = "Limit scopes; a quarantined or paused run keeps its place."
+
+[[promises]]
+id = "R9"
+area = "Retry and crash"
+status = "released"
+promise = "A release touches only a row CLAIMED by this worker at this claim generation. A re-claimed row is not touched."
+
+[[promises]]
+id = "R10"
+area = "Retry and crash"
+status = "released"
+promise = "Process loss codes are split, never merged."
+
+[[promises]]
+id = "R10p"
+area = "The shared run"
+status = "planned"
+promise = "limits.list_runs lists holders and waiters."
+
+[[promises]]
+id = "R11"
+area = "Retry and crash"
+status = "retired"
+promise = "A heartbeat is counted only from `started_at` of the attempt. A task with no heartbeat counts from `started_at`. The stale test is strict."
+reason = "The per-task heartbeat started_at clock check was retired with its table; worker-level monotonic beat counts replace it."
+
+[[promises]]
+id = "R11p"
+area = "The shared run"
+status = "retired"
+promise = "There is no \"latest wins\" policy and no debounce in 1.0. The docs show a one-run-per-key pattern with signals."
+reason = "The latest-wins and debounce policy was deferred after 0.9.0; signal_or_start covers the one-run-per-key pattern."
+
+[[promises]]
+id = "R12"
+area = "Retry and crash"
+status = "retired"
+promise = "A recent finalizing marker suppresses stale recovery, so a finished child is not failed."
+reason = "finalizing_at suppression was retired with its table; the end-write retry buffer bounded by T_self replaces it."
+
+[[promises]]
+id = "R12p"
+area = "The shared run"
+status = "planned"
+promise = "WhenFull.WAIT and place_reuse_delay ship in 0.9.0."
+
+[[promises]]
+id = "R13"
+area = "Retry and crash"
+status = "released"
+promise = "A task that holds the GIL is not failed as stale."
+
+[[promises]]
+id = "R13p"
+area = "The shared run"
+status = "planned"
+promise = "A signal type has a name, a payload type and a buffer size per run. A workflow lists the signals it accepts. A send or wait of an undeclared signal is refused."
+
+[[promises]]
+id = "R14"
+area = "Retry and crash"
+status = "released"
+promise = "A child crash is seen at once; probation moves shared suspects to isolated."
+
+[[promises]]
+id = "R14p"
+area = "The shared run"
+status = "planned"
+promise = "Atomic signal send: dedup before RunEnded, delivered, buffered, refusals; a refused send records no dedup key; a member end wins over a signal in the same window and the signal stays buffered."
+
+[[promises]]
+id = "R15"
+area = "Retry and crash"
+status = "released"
+promise = "A timeout or crash outcome is written only after the child exits."
+
+[[promises]]
+id = "R15p"
+area = "The shared run"
+status = "planned"
+promise = "Signals are consumed FIFO per name and exact match key; no key matches only no key."
+
+[[promises]]
+id = "R16"
+area = "Retry and crash"
+status = "released"
+promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK."
+
+[[promises]]
+id = "R16b"
+area = "The shared run"
+status = "planned"
+promise = "A parent addresses its own child through the run ref of ChildPending."
+
+[[promises]]
+id = "R16p"
+area = "The shared run"
+status = "released"
+promise = "A signal is never routed to a child on its own."
+
+[[promises]]
+id = "R17"
+area = "Retry and crash"
+status = "released"
+promise = "A stale-recovery pass is bounded: a batch of 1 to 10,000 rows, judged again under the row lock."
+
+[[promises]]
+id = "R17p"
+area = "The shared run"
+status = "planned"
+promise = "Published values are read in one read with no worker."
+
+[[promises]]
+id = "R18"
+area = "Retry and crash"
+status = "retired"
+promise = "A workflow task with no runnable node is never requeued. The orphan sweep cancels it."
+reason = "The orphan workflow task sweep was retired; the workflow ending atomically cancels waiting and parked steps and stops begun steps under the run lock."
+
+[[promises]]
+id = "R18p"
+area = "The shared run"
+status = "planned"
+promise = "Step end hooks start on every step end."
+
+[[promises]]
+id = "R19"
+area = "Retry and crash"
+status = "retired"
+promise = "After a worker stops between a task return and the outcome commit, the row stays RUNNING with its marker. The reaper treats it as a crashed attempt after `finalizing_stale_threshold_ms`."
+reason = "finalizing_stale_threshold_ms was retired with finalizing_at; a parent death between return and commit recovers through the worker reaper."
+
+[[promises]]
+id = "R19p"
+area = "The shared run"
+status = "planned"
+promise = "Each hook is an independent run with its own retry; no workflow code runs to start it."
+
+[[promises]]
+id = "R20"
+area = "Retry and crash"
+status = "retired"
+promise = "Three manual calls (stale read, RUNNING pass, CLAIMED pass) do by hand what the reaper does."
+reason = "Three manual recovery calls were retired; the automatic monotonic reaper, health and drain replace them."
+
+[[promises]]
+id = "R20p"
+area = "The shared run"
+status = "retired"
+promise = "In a graph, actions run in reverse order of node completion. The order is total."
+reason = "LIFO reverse-completion action ordering was retired; hook ordering is not part of the model."
+
+[[promises]]
+id = "R21p"
+area = "The shared run"
+status = "retired"
+promise = "A completed child's actions attach to the parent. If the parent does not complete, they run at that point in the parent's reverse order. A failed child that ran its own actions attaches none."
+reason = "Attaching a child action stack to its parent was retired; child hooks belong to the child run."
+
+[[promises]]
+id = "R22p"
+area = "The shared run"
+status = "retired"
+promise = "An attached action receives the parent's run end. The child run gets an event when its attached actions run. Entering the actions phase cancels the open children of the run."
+reason = "The attached-action parent end receipt was retired; cancellation of children on ending is kept separately."
+
+[[promises]]
+id = "R23p"
+area = "The shared run"
+status = "retired"
+promise = "`ctx.run_if_not_complete_actions_now()` runs the stack so far and clears it. Each action gets `RunEndedEarlyByCode`."
+reason = "ctx.run_if_not_complete_actions_now() was retired; user code calls steps directly."
+
+[[promises]]
+id = "R24p"
+area = "The shared run"
+status = "planned"
+promise = "A hook run whose worker dies recovers by the plain rules."
+
+[[promises]]
+id = "R25p"
+area = "The shared run"
+status = "retired"
+promise = "An action that fails after its retries blocks the run: `BLOCKED(IF_NOT_COMPLETE_ACTION_FAILED)`. The intended end is kept. The operator retries the action, skips it, or stops the rest. The end does not change."
+reason = "The BLOCKED(IF_NOT_COMPLETE_ACTION_FAILED) state was retired; a hook failure never blocks or quarantines its subject run."
+
+[[promises]]
+id = "R26p"
+area = "The shared run"
+status = "retired"
+promise = "An action also has an engine retry layer: cap 5, base 30 s, shown as an \"action retrying\" event."
+reason = "The hidden engine retry layer on actions was retired; hooks use only their declared Retry."
+
+[[promises]]
+id = "R27p"
+area = "The shared run"
+status = "planned"
+promise = "A run end hook starts on every end with typed input."
+
+[[promises]]
+id = "R28p"
+area = "The shared run"
+status = "planned"
+promise = "A hook starts in the end transaction, once; it never changes the subject; a refused hook is an event."
+
+[[promises]]
+id = "R29p"
+area = "The shared run"
+status = "planned"
+promise = "A run blocked during its actions phase has no terminal state. Its reaction waits until the operator resolves the block."
+
+[[promises]]
+id = "R30p"
+area = "The shared run"
+status = "retired"
+promise = "A reaction whose worker crashes is inserted again from an engine-owned crash budget. After the budget, a rerun of its history row may run it."
+reason = "The engine-owned reaction crash budget was retired; hook tasks follow their declared Retry and can be rerun."
+
+[[promises]]
+id = "R31p"
+area = "The shared run"
+status = "planned"
+promise = "A workflow cancel takes a RunningSteps policy; an ended-run cancel answers NotApplied(RunAlreadyEnded) with the end kind and time; with no open attempt both policies give the same result; the run lock orders a signal and a cancel with the first commit winning."
+
+[[promises]]
+id = "R32p"
+area = "The shared run"
+status = "planned"
+promise = "A cancel cascades to CANCEL children; KEEP_RUNNING children go on; child runs cancelled by the parent's end carry CANCELLED_BY_PARENT; steps cancelled by the workflow ending carry CANCELLED_BY_WORKFLOW_ENDING."
+
+[[promises]]
+id = "R33p"
+area = "The shared run"
+status = "planned"
+promise = "A quarantined run can be cancelled."
+
+[[promises]]
+id = "R34p"
+area = "The shared run"
+status = "planned"
+promise = "During PAUSED, timers, signals and change waits resolve; a call that starts new work suspends without starting work; no new work starts; running steps finish."
+
+[[promises]]
+id = "R35p"
+area = "The shared run"
+status = "planned"
+promise = "A step task run that a worker claimed but did not begin when its run paused is parked as `WAITS_FOR_WORKFLOW_RUN` at its begin, with its claim cleared and its attempt number and claim count unchanged; resume unparks it and it starts after resume."
+
+[[promises]]
+id = "R36p"
+area = "The shared run"
+status = "planned"
+promise = "A workflow deadline keeps counting during a pause."
+
+[[promises]]
+id = "R37p"
+area = "The shared run"
+status = "planned"
+promise = "A signal to a paused run is accepted."
+
+[[promises]]
+id = "R38p"
+area = "The shared run"
+status = "planned"
+promise = "`pause` and `resume` answer `Applied`, `AlreadyInTargetState` or `NotApplied` with a typed reason (`CommandNotAllowedInState` for a run whose state forbids the command, including `ENDING`)."
+
+[[promises]]
+id = "R39p"
+area = "The shared run"
+status = "planned"
+promise = "A `QUARANTINED` run carries one closed `QuarantineReason` (see `spec/model/catalog.toml`)."
+
+[[promises]]
+id = "R40p"
+area = "The shared run"
+status = "planned"
+promise = "A quarantined run never fails on its own; its deadline still counts."
+
+[[promises]]
+id = "R41p"
+area = "The shared run"
+status = "planned"
+promise = "unblock moves the run back to the state it was quarantined from."
+
+[[promises]]
+id = "R42p"
+area = "The shared run"
+status = "planned"
+promise = "fail takes a RunningSteps policy; fail is allowed in ACTIVE, PAUSED, QUARANTINED and QUARANTINED_WHILE_PAUSED; an ENDING run answers NotApplied(CommandNotAllowedInState), while a cancel of an ENDING run may widen its running-steps policy."
+
+[[promises]]
+id = "R43p"
+area = "The shared run"
+status = "retired"
+promise = "`skip_failed_action(reason)` records an event and the run goes on with the next action. A third call stops the remaining actions. The end never changes."
+reason = "The skip_failed_action and stop-remaining-actions commands were retired with the action stack."
+
+[[promises]]
+id = "R44p"
+area = "The shared run"
+status = "planned"
+promise = "Bulk repair: list quarantined runs and unblock each."
+
+[[promises]]
+id = "R45p"
+area = "The shared run"
+status = "planned"
+promise = "A deploy bug quarantines runs at one position; fix and unblock restore them with no duplicate step."
+
+[[promises]]
+id = "R46p"
+area = "The shared run"
+status = "planned"
+promise = "There is no fork from a record position."
+
+[[promises]]
+id = "R47p"
+area = "The shared run"
+status = "planned"
+promise = "wait_change wakes at once on QUARANTINED; wait waits through it."
+
+[[promises]]
+id = "R48p"
+area = "The shared run"
+status = "planned"
+promise = "A child end reaches the parent as a typed value."
+
+[[promises]]
+id = "R49p"
+area = "The shared run"
+status = "planned"
+promise = "A quarantined child keeps its parent waiting visibly."
+
+[[promises]]
+id = "R50p"
+area = "The shared run"
+status = "planned"
+promise = "Each run keeps its version; a child starts on the newest."
+
+[[promises]]
+id = "R51p"
+area = "The shared run"
+status = "planned"
+promise = "Run ids and task ids are opaque UUIDs. No bit layout is promised."
+
+[[promises]]
+id = "R52p"
+area = "The shared run"
+status = "planned"
+promise = "A workflow deadline counts from the due time and ends DeadlinePassed; a child that passes its deadline ends DEADLINE_PASSED with cause WORKFLOW_RUN_DEADLINE_PASSED and the parent reads NotCompleted(DeadlinePassed) with that code."
+
+[[promises]]
+id = "R53p"
+area = "The shared run"
+status = "planned"
+promise = "The operator reason is at most 1,024 bytes. The signal dedup key is at most 255 bytes."
+
+[[promises]]
+id = "R54p"
+area = "The shared run"
+status = "planned"
+promise = "One form-neutral run handle by run id works for both forms. A handle of another workflow is refused."
+
+[[promises]]
+id = "R55p"
+area = "The shared run"
+status = "retired"
+promise = "`PAUSED` and `BLOCKED` become one \"held\" state with a reason."
+reason = "A single held state was rejected; distinct PAUSED, QUARANTINED and QUARANTINED_WHILE_PAUSED states are kept."
+
+[[promises]]
+id = "R56p"
+area = "The shared run"
+status = "planned"
+promise = "Actions and reactions become one kind of \"end hook\" with two timings."
+
+[[promises]]
+id = "RR1"
+area = "README rules"
+status = "released"
+promise = "No unclear state: the journal is the one truth."
+
+[[promises]]
+id = "RR2"
+area = "README rules"
+status = "released"
+promise = "One way for a task to fail."
+
+[[promises]]
+id = "RR3"
+area = "README rules"
+status = "released"
+promise = "The check needs no worker and no database."
+
+[[promises]]
+id = "RR4"
+area = "README rules"
+status = "released"
+promise = "Even a crash is traceable."
+
+[[promises]]
+id = "RR5"
+area = "README rules"
+status = "released"
+promise = "No retry while the earlier attempt can still write to horsies."
+
+[[promises]]
+id = "RR6"
+area = "README rules"
+status = "released"
+promise = "A value type that cannot cross the wire is refused when the task is defined."
+
+[[promises]]
+id = "S1"
+area = "Send and keys"
+status = "released"
+promise = "send_batch and start_batch are all-or-none; a REFUSE limit writes nothing."
+
+[[promises]]
+id = "S2"
+area = "Send and keys"
+status = "released"
+promise = "A send with a wrong, missing, unknown or not-readable-back argument is refused and stores nothing (`TaskSendValidationFailed`)."
+
+[[promises]]
+id = "S3"
+area = "Send and keys"
+status = "retired"
+promise = "A positional argument to `.send()` is refused with `VALIDATION_FAILED`."
+reason = "Keyword-only .send(**kwargs) was replaced by the single input record app.send(task, input)."
+
+[[promises]]
+id = "S4"
+area = "Send and keys"
+status = "released"
+promise = "A keyed send replays the first run inside keep."
+
+[[promises]]
+id = "S5"
+area = "Send and keys"
+status = "released"
+promise = "A keyed send of another request gives KeyConflict naming the first run."
+
+[[promises]]
+id = "S6"
+area = "Send and keys"
+status = "released"
+promise = "Concurrent sends of one key commit exactly one run."
+
+[[promises]]
+id = "S7"
+area = "Send and keys"
+status = "released"
+promise = "A key is 1 to 255 UTF-8 bytes. A key outside this is refused."
+
+[[promises]]
+id = "S8"
+area = "Send and keys"
+status = "released"
+promise = "The reservation window is 24 hours by default, more than 0 and at most 30 days, exact to the microsecond."
+
+[[promises]]
+id = "S9"
+area = "Send and keys"
+status = "released"
+promise = "A key replays its task after the task record left history, while the reservation lives."
+
+[[promises]]
+id = "S10"
+area = "Send and keys"
+status = "released"
+promise = "An unkeyed send writes no reservation."
+
+[[promises]]
+id = "S11"
+area = "Send and keys"
+status = "released"
+promise = "A refused or replayed send leaves no reservation of its own."
+
+[[promises]]
+id = "S12"
+area = "Send and keys"
+status = "released"
+promise = "A resend of the same id with another command is `PAYLOAD_MISMATCH`, never a second run."
+
+[[promises]]
+id = "S13"
+area = "Send and keys"
+status = "released"
+promise = "A resend whose task already moved to history answers by comparison and writes no second run."
+
+[[promises]]
+id = "S14"
+area = "Send and keys"
+status = "released"
+promise = "`delay_seconds` is a whole number >= 0. Other values are refused before any write. The task is claimable after the delay."
+
+[[promises]]
+id = "S15"
+area = "Send and keys"
+status = "released"
+promise = "A naive `good_until` is refused (`VALIDATION_FAILED`)."
+
+[[promises]]
+id = "S16"
+area = "Send and keys"
+status = "released"
+promise = "A sync send inside a running event loop returns `Err(TaskSendAsyncContext)` and touches no broker."
+
+[[promises]]
+id = "S17"
+area = "Send and keys"
+status = "released"
+promise = "A send at module level (worker import) returns `Err(TaskSendSuppressed)`."
+
+[[promises]]
+id = "S18"
+area = "Send and keys"
+status = "released"
+promise = "A task send takes its retention class by precedence: the send, then the queue mapping, then the 30-day class. The class is fixed at enqueue."
+
+[[promises]]
+id = "S19"
+area = "Send and keys"
+status = "released"
+promise = "A retention period that this process does not register is refused at the send, with no row."
+
+[[promises]]
+id = "S20"
+area = "Send and keys"
+status = "released"
+promise = "A start with the same workflow id returns the first workflow. A start with another command or name is a conflict."
+
+[[promises]]
+id = "S21"
+area = "Send and keys"
+status = "released"
+promise = "A send never joins the transaction of its caller. Send after the commit."
+
+[[promises]]
+id = "S22"
+area = "Send and keys"
+status = "released"
+promise = "The insert sends the queue wake and the status event."
+
+[[promises]]
+id = "SC1"
+area = "Scheduler"
+status = "released"
+promise = "A fire is one atomic transaction."
+
+[[promises]]
+id = "SC2"
+area = "Scheduler"
+status = "released"
+promise = "Concurrent schedulers never fire one fire time twice."
+
+[[promises]]
+id = "SC3"
+area = "Scheduler"
+status = "released"
+promise = "A slot that committed never fires again, also after its task finished."
+
+[[promises]]
+id = "SC4"
+area = "Scheduler"
+status = "released"
+promise = "Each slot has a fixed task id: a UUIDv7 from the slot time and a hash of the schedule name and slot time."
+
+[[promises]]
+id = "SC5"
+area = "Scheduler"
+status = "released"
+promise = "A slot whose task exists with another command is counted fired, with one warning. The existing task keeps its command."
+
+[[promises]]
+id = "SC6"
+area = "Scheduler"
+status = "released"
+promise = "The scheduler reads the database clock."
+
+[[promises]]
+id = "SC7"
+area = "Scheduler"
+status = "released"
+promise = "A fresh schedule starts after the database time with no backlog."
+
+[[promises]]
+id = "SC8"
+area = "Scheduler"
+status = "released"
+promise = "A refused fire of one schedule does not stop the next schedule. A repeated refusal does not stop its own schedule."
+
+[[promises]]
+id = "SC9"
+area = "Scheduler"
+status = "released"
+promise = "catch_up fires the newest missed fire times oldest first."
+
+[[promises]]
+id = "SC10"
+area = "Scheduler"
+status = "released"
+promise = "A data-owned schedule change recalculates the next fire."
+
+[[promises]]
+id = "SC11"
+area = "Scheduler"
+status = "released"
+promise = "Pause and resume of a schedule; no early fire; restart keeps the state."
+
+[[promises]]
+id = "SC12"
+area = "Scheduler"
+status = "released"
+promise = "A schedule must name a registered target."
+
+[[promises]]
+id = "SC13"
+area = "Scheduler"
+status = "released"
+promise = "Scheduler check_interval is 1 to 60 s."
+
+[[promises]]
+id = "SC14"
+area = "Scheduler"
+status = "released"
+promise = "A tick with no free connection fails at the due read and writes nothing."
+
+[[promises]]
+id = "SC15"
+area = "Scheduler"
+status = "released"
+promise = "An enqueue over `payload.reject_bytes` is refused. A schedule over this size fails scheduler start."
+
+[[promises]]
+id = "T01p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "attempt.output.write chunks, read with wait_output."
+
+[[promises]]
+id = "T02p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "A task publish is fenced, read by the next attempt and by callers."
+
+[[promises]]
+id = "T03p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "stored_value_limit refuses oversized values."
+
+[[promises]]
+id = "T04p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "A result over the limit ends RESULT_TOO_LARGE, never retried."
+
+[[promises]]
+id = "T05p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "A schedule starts a task, a graph or a durable function."
+
+[[promises]]
+id = "T06p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "The scheduler runs no user code; a graph it starts is built by a worker."
+
+[[promises]]
+id = "T07p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "A refused fire at a full REFUSE limit is recorded and never refires."
+
+[[promises]]
+id = "T08p"
+area = "Task additions and schedules"
+status = "planned"
+promise = "`origin` names what made this run (the caller, a schedule fire, a parent run, an end hook, or a rerun source); `root_origin` is the origin of the root run of the attempt's own run tree. A rerun starts a new tree, so every attempt in it has root origin `RerunOf(direct source)`, for a graph, a durable function and a plain task alike."
+
+[[promises]]
+id = "W1"
+area = "Child workflows"
+status = "released"
+promise = "A child graph is built at its own first wake-up from upstream values."
+
+[[promises]]
+id = "W2"
+area = "Child workflows"
+status = "released"
+promise = "A child failure reaches the parent typed."
+
+[[promises]]
+id = "W3"
+area = "Child workflows"
+status = "released"
+promise = "A parent cancel cascades to open children at any depth. A cancel of any ended run returns NotApplied(RunAlreadyEnded) with the end kind and time; it never answers AlreadyInTargetState."
+
+[[promises]]
+id = "W4"
+area = "Child workflows"
+status = "released"
+promise = "A parent pause cascades to open children; resume cascades."
+
+[[promises]]
+id = "W5"
+area = "Child workflows"
+status = "released"
+promise = "The child depth limit is 32 (CHILD_DEPTH_LIMIT_REACHED); it also bounds end-hook chains."
+
+[[promises]]
+id = "W6"
+area = "Child workflows"
+status = "released"
+promise = "Skip propagation crosses task and child boundaries both ways."
+
+[[promises]]
+id = "W7"
+area = "Child workflows"
+status = "released"
+promise = "AnyOf and QuorumOf joins work over child workflow nodes."
+
+[[promises]]
+id = "W8"
+area = "Child workflows"
+status = "released"
+promise = "A child end writes the parent's inbox in the child's end transaction."
+
+[[promises]]
+id = "W9"
+area = "Child workflows"
+status = "released"
+promise = "completes_when can require child workflow nodes."
+
+[[promises]]
+id = "W10"
+area = "Child workflows"
+status = "released"
+promise = "A child whose build fails quarantines while the parent waits."
+
+[[promises]]
+id = "W11"
+area = "Child workflows"
+status = "released"
+promise = "A child records depth, root and parent."
+
+[[promises]]
+id = "W12"
+area = "Child workflows"
+status = "released"
+promise = "A reconstructed handle reports status, nodes and results of a sub-workflow."
+
+[[promises]]
+id = "W13"
+area = "Child workflows"
+status = "released"
+promise = "`horsies check` reports `HRS-036`, `HRS-037` for a nesting that cannot end or a self-nesting with no `waits_for`."
+
+[[promises]]
+id = "X01p"
+area = "Contract contradictions"
+status = "planned"
+promise = "The cancel, fail and let-finish commands take a running-steps policy."
+
+[[promises]]
+id = "X1"
+area = "Execution modes"
+status = "released"
+promise = "An isolated occupant runs alone; its crash affects only it."
+
+[[promises]]
+id = "X02p"
+area = "Contract contradictions"
+status = "planned"
+promise = "Each run has exactly one WorkflowRunStartedEvent in its history."
+
+[[promises]]
+id = "X2"
+area = "Execution modes"
+status = "released"
+promise = "A worker grants equal or stronger isolation, never weaker."
+
+[[promises]]
+id = "X03p"
+area = "Contract contradictions"
+status = "retired"
+promise = "An action has its own retry policy and no engine retry layer or reaction crash budget."
+reason = "The action model with its own retry policy, engine retry layer and reaction crash budget was retired; hooks are independent and use their declared Retry."
+
+[[promises]]
+id = "X3"
+area = "Execution modes"
+status = "released"
+promise = "A `SHARED_ASYNC` or `SHARED_THREAD` task needs a `timeout_ms` (and `cancel_grace_ms` for async). The decorator refuses a break (`HRS-107` to `HRS-111`)."
+
+[[promises]]
+id = "X04p"
+area = "Contract contradictions"
+status = "planned"
+promise = "A greedy run that fills its segment quarantines with SEGMENT_FULL and can be unblocked on a build with a larger limit."
+
+[[promises]]
+id = "X4"
+area = "Execution modes"
+status = "released"
+promise = "A shared row with no usable stored timeout (or grace) fails `WORKER_SERIALIZATION_ERROR`, once, with no task code run."
+
+[[promises]]
+id = "X05p"
+area = "Contract contradictions"
+status = "planned"
+promise = "A durable parent that returns with open children cancels its cancel-on-end children and releases keep-running children."
+
+[[promises]]
+id = "X5"
+area = "Execution modes"
+status = "released"
+promise = "A timeout on a shared occupant lets neighbours finish up to max_drain_time."
+
+[[promises]]
+id = "X06p"
+area = "Contract contradictions"
+status = "planned"
+promise = "Resume of an active run and a second pause answer AlreadyInTargetState."
+
+[[promises]]
+id = "X6"
+area = "Execution modes"
+status = "released"
+promise = "A stuck thread drains its child; neighbours at the bound end NEIGHBOUR_STUCK."
+
+[[promises]]
+id = "X07p"
+area = "Contract contradictions"
+status = "planned"
+promise = "An end request reaches the run once; the end window ends the run."
+
+[[promises]]
+id = "X7"
+area = "Execution modes"
+status = "released"
+promise = "A blocked loop kills the shared async child; the culprit is named, neighbours are not blamed."
+
+[[promises]]
+id = "X08p"
+area = "Contract contradictions"
+status = "planned"
+promise = "A later worker protocol version is refused before its fields are read."
+
+[[promises]]
+id = "X8"
+area = "Execution modes"
+status = "released"
+promise = "The outcome of a shared task is fixed when it returns. A return before the deadline is not turned into `TASK_TIMEOUT` by the marker that follows."
+
+[[promises]]
+id = "X09p"
+area = "Contract contradictions"
+status = "retired"
+promise = "A function declares two segment limits: entries and bytes."
+reason = "The segment byte limit was retired; the API has no segment bytes field and only the step-count limit remains."
+
+[[promises]]
+id = "X9"
+area = "Execution modes"
+status = "released"
+promise = "An async attempt ends only after its left work ends or its grace passes."
+
+[[promises]]
+id = "X10"
+area = "Execution modes"
+status = "released"
+promise = "`seats` is at most 1000 per shared async child."
+
+[[promises]]
+id = "X10p"
+area = "Contract contradictions"
+status = "retired"
+promise = "An action takes its output as the first parameter, and the registration names the output parameter."
+reason = "The action model was retired; the output parameter is declared by the hook registration."
+
+[[promises]]
+id = "X11"
+area = "Execution modes"
+status = "released"
+promise = "A child never changes its mode. A profile sets the number of children of each mode. A claim limit above worker capacity is refused (`HRS-218`)."
+
+[[promises]]
+id = "X11p"
+area = "Contract contradictions"
+status = "retired"
+promise = "Blocked child graphs, cancel modes and nested action stacks are part of the shared run."
+reason = "The contradiction about where child graphs, cancel modes and nested action stacks are built is resolved; the behaviours ship in 0.9.0 and are proven elsewhere."
+
+[[promises]]
+id = "X12"
+area = "Execution modes"
+status = "released"
+promise = "Every body sees a stop request through `attempt.stop_request()`. A body that has not ended when `cancel_grace` passes is stopped: an isolated child is killed (unless `LEAVE_TO_BODY`); on a shared async seat Python raises `CancelledError` at the current await, Rust drops the future, and TypeScript abandons the body (JavaScript cannot stop a running function); a shared thread runs on."
+
+[[promises]]
+id = "X12p"
+area = "Contract contradictions"
+status = "planned"
+promise = "A replayed run whose recorded calls diverge from its code quarantines with JOURNAL_MISMATCH."
+
+[[promises]]
+id = "X13"
+area = "Execution modes"
+status = "released"
+promise = "Child boot failures are reported with their cause."
+
+[[promises]]
+id = "X13p"
+area = "Contract contradictions"
+status = "retired"
+promise = "The task table keeps a driver row; the engine moves to one step table with facts written once and one writer per run."
+reason = "The old driver-row table structure was replaced by one step table with facts written once and one writer per run."
+
+[[promises]]
+id = "X14p"
+area = "Contract contradictions"
+status = "planned"
+promise = "PAUSED and the other run states keep their exact public names."

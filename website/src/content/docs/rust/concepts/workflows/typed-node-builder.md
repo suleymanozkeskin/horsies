@@ -117,13 +117,15 @@ impl Graph for BasketTotals {
 `node.value()` is a `NodeValue<T>` that stands for the output of a node that completes; `node.outcome()` is a
 `NodeOutcomeValue<T, E>` that stands for its `NodeOutcome`. `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a
 vector of those values in order. Use them only inside the input of a later node that waits for the node: a node whose
-input reads `node.value()` must wait for it (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). In the body of the later node,
+input reads `node.value()` or `node.outcome()` must have that node in its `waits_for` (`NODE_INPUT_NOT_A_DEPENDENCY`
+when it does not wait for the node at all), and its `waits_for` must require the node to complete when it reads the value
+(`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). In the body of the later node,
 `value.into_inner()` gives the real value. Any other use of a stand-in is a defect
 (`NODE_VALUE_USED_OUTSIDE_INPUT`).
 
-`NodeOutcome<T, E>` is `Result<T, StepError<E, NodeEndReason>>`: `Ok(value)`, `StepError::Failed(error)` for a
-declared error, or `StepError::NotCompleted(NotCompleted<..>)` with `NodeEndReason::{SystemFailure, Cancelled,
-DeadlinePassed, NodeSkipped}`.
+`NodeOutcome<T, E>` is an enum with four variants: `Completed(value)`, `Failed(error)` for a declared error,
+`NotCompleted(NotCompleted<..>)` and `NodeNotEnded(..)` for a node that had not ended. The reason of `NotCompleted` is a
+`NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
 
 ## Joins
 
@@ -141,8 +143,8 @@ DeadlinePassed, NodeSkipped}`.
 
 - `g.signal_wait(id, SIGNAL.arrival(), until)` waits for the next signal of that name in the run, or for `until`. A graph signal has no reply type (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 - `g.sleep(id, until)` suspends the node until a duration passes or an instant arrives.
-- `g.join(id, join)` adds a join node for nodes that are not task calls.
-- `g.publish_as(&node, VALUE)` publishes the output of a node as the named `PublishedValue<VALUE>`.
+- `g.join(id, join)` names a reusable join as a node. The node runs no work; it completes when the join holds.
+- `g.publish_as(&node, VALUE)` publishes the output of a node as the named published value `VALUE`, a `PublishedValue<T>` of the value type `T` of the node.
 
 ## Durable Context and End Hooks
 
@@ -150,8 +152,8 @@ A graph node takes its typed input directly. A durable function body reads the `
 run:
 
 - `WorkflowContext` calls: `run_step`, `start_step`, `run_inline_step`, `run_database_step`, `run_child`,
-  `start_child`, `wait_first`, `wait_all`, `wait_all_until`, `wait_all_list`, `wait_all_or_signal`, `sleep`, `now`,
-  `new_id`, `record`, `patch_applies`, `publish`, `reply`, `stop_steps`, `stop_steps_list` and `new_segment`.
+  `start_child`, `wait_first`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `wait_all_or_signal`, `sleep`, `now`,
+  `new_id`, `record`, `patch_applies`, `publish`, `reply`, `stop_steps`, `stop_steps_list`, `segment_steps_left` and `new_segment`.
   See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
 - A task hook input is `RunEndHookInput<In, T, E>` or `GraphRunEndHookInput<In, T>`, with `.run`, `.input`, `.end`
   and `.end_kind()`. A step hook input is `StepEndHookInput`, whose fields carry the step call, its input and its end.

@@ -132,6 +132,7 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflo
     signaled: set[str] = set()
     for _ in range(DRIVE_ROUNDS):
         idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
+        # guarantee: P8-11
         assert isinstance(idle, horsies.Ok), idle
         for order in BATCH.orders:
             if order.damaged_item is not None or order.order_id in signaled:
@@ -140,12 +141,14 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflo
             if ref is None:
                 continue
             sent = await rt.app.signal(ref, Approved(approver=APPROVER), match_key=order.order_id)
+            # guarantee: D04p
             assert isinstance(sent, horsies.Signaled), f'signal to {order.order_id}: {sent}'
             signaled.add(order.order_id)
         end = await rt.app.wait(root, max_wait=timedelta(0))
         if not isinstance(end, horsies.StillOpen):
             return end
         advanced = await rt.clock.advance(RECOVERY_ADVANCE)
+        # guarantee: D56p
         assert isinstance(advanced, horsies.Ok), advanced
     raise AssertionError(f'the batch is not ended after {DRIVE_ROUNDS} rounds')
 
@@ -157,6 +160,7 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.A
     async def add(
         label: str, run_id: horsies.TaskRunId | horsies.WorkflowRunId | None, definition: inv.AnyDefinition
     ) -> None:
+        # guarantee: W8
         assert run_id is not None, f'{label}: no run'
         runs[label] = inv.ref_of_definition(definition, run_id)
 
@@ -167,6 +171,7 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.A
         assert ref is not None
         await add(f'reserve:{order.order_id}', await inv.step_run_id(app, ref, ORDER_STEP_RESERVE, prog.reserve_stock), prog.reserve_stock)
         graph_id = await inv.step_run_id(app, ref, ORDER_STEP_PACK_CHILD, prog.pack_order)
+        # guarantee: RR1
         assert graph_id is not None
         graph = prog.pack_order.ref(graph_id)
         for item in order.items:

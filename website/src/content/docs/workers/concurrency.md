@@ -1,6 +1,6 @@
 ---
 title: Concurrency
-section: python
+section: shared
 summary: The four limits on how much work runs at once in horsies 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
 related: [worker-architecture, execution-modes, ../concepts/queue-modes, ../quick-start/running-a-worker]
 tags: [workers, concurrency, queues, cap, run limit, seats, priority]
@@ -14,8 +14,30 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 |-------|-------------|--------|-------|
 | Seats | the child process groups of `Worker` | The runs that one worker executes at once, per mode | One worker |
 | Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | The claimed or running runs of one queue | All workers |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running runs of all capped queues together | All workers |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running task attempts of all queues together, capped or not | All workers |
 | Run limit | `RunLimit(...)` on a task or a workflow | The open runs that name the limit, or the open runs per key | All workers |
+
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Queue | `Queue(name, priority=, cap=Cap.at_most(n))` | `Queue(name, { priority, cap: Cap.atMost(n) })` | `Queue::new(name, priority).cap(Cap::AtMost(n))` |
+| Default queue | `Queue.DEFAULT` | `Queue.DEFAULT` | `Queue::DEFAULT` |
+| No cap | `Cap.UNLIMITED` | `Cap.UNLIMITED` | `Cap::Unlimited` |
+| Name the queue of a definition | `queue=` | `queue:` | `.queue(queue)` |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` | `worker: { cluster: { clusterCap: Cap.atMost(n) } }` | `Cluster::new().cluster_cap(Cap::AtMost(n))` |
+| Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
+| Run limit | `RunLimit(name, initial_max_open=, when_full=WhenFull.WAIT, place_reuse_delay=)` | `RunLimit(name, { initialMaxOpen, whenFull: "WAIT", placeReuseDelay })` | `RunLimit::new(name, initial_max_open, WhenFull::Wait).place_reuse_delay(delay)` |
+| Apply one bound to all runs | `run_limit=limit` | `runLimit: limit` | `.run_limit(limit)` |
+| Apply a bound per key | `limit.per_key(function, field="name")` | `limit.perKey(function, { field: "name" })` | `limit.per_key("name", function)`; `limit.per_key_int("name", function)` for an integer key |
+| Apply a bound per creating run | `limit.per_creating_run()` | `limit.perCreatingRun()` | `limit.per_creating_run()` |
+| Pause a queue | `app.queues.pause(name, reason=)` | `app.queues.pause(name, { reason })` | `app.queues().pause(name, reason)` |
+| Resume a queue | `app.queues.resume(name, reason=)` | `app.queues.resume(name, { reason })` | `app.queues().resume(name, reason)` |
+| Read a queue | `app.queues.state(name)` | `app.queues.state(name)` | `app.queues().state(name)` |
+| Set the live bound | `app.limits.set_max_open(name, max_open=, reason=)` | `app.limits.setMaxOpen(name, { maxOpen, reason })` | `app.limits().set_max_open(name, max_open, reason)` |
+| Read a run limit | `app.limits.state(name)` | `app.limits.state(name)` | `app.limits().state(name)` |
+
+The rest of the page names the Python forms. The code examples are Python.
 
 ## Seats
 
@@ -40,7 +62,7 @@ A `RunLimit` bounds the open runs that name it.
 |-----------|---------|
 | `name` | The name of the limit. |
 | `initial_max_open` | The seed of the live bound, 1 to 10,000. `app.limits.set_max_open` changes the live bound later. |
-| `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its deadline. `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. |
+| `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its deadline. `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. A delayed or caller-transaction run that arrives at a full limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. |
 | `place_reuse_delay` | A place is taken until the run ends, or until this time after it was taken, whichever is later. |
 
 `run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(function, field="name")` applies the bound per key. `function` reads the key (a text or an integer, 1 to 255 bytes) from the input, and `field` names the top-level input field that it reads. `limit.per_creating_run()` applies the bound per creating run.

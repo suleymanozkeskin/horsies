@@ -18,6 +18,7 @@ pub mod client_problem;
 pub mod declared;
 pub mod defaults;
 pub mod exit_code;
+pub(crate) mod generated_defaults;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
@@ -33,12 +34,13 @@ pub use client_problem::{
 };
 pub use declared::{
     stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
-    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
+    DeclaredOnStopRequest, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
 };
 pub use defaults::{
     used_defaults, DefaultedOption, DefinitionDefaults, UsedDefault,
@@ -47,22 +49,26 @@ pub use defaults::{
 pub use exit_code::{CheckExitCode, NotRunCause};
 pub use inputs::{
     BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
-    RetryCodeDeclaration, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES,
-    CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+    RetryCodeDeclaration, ScannedCall, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,
+    BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;
+pub use origin::LocationKind;
 pub use problem_code::CheckProblemCode;
 pub use report::{
-    format_default_line, format_problem_line, render_live_check_found_problems,
-    render_live_check_not_run, render_live_check_passed, render_static_check_passed,
-    render_static_check_refused, CheckReport, CheckReportLine, CheckStream,
+    format_default_line, format_problem_line, format_problem_location_line,
+    format_problem_remedy_line, render_live_check_found_problems, render_live_check_not_run,
+    render_live_check_passed, render_static_check_passed, render_static_check_refused, CheckReport,
+    CheckReportLine, CheckStream,
 };
-pub use rules::schedule_pattern_text_problems;
+pub use rules::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
 pub use types::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
-    InvalidConfig, LiveCheckProblems, OmittedProblems, ProblemList, ProblemListRefused,
-    CHECK_PROBLEM_LIST_MAXIMUM, CHECK_TEXT_MAXIMUM_BYTES,
+    DefinitionSite, InvalidConfig, LiveCheckProblems, NoSourceCause, NoSourceLocation,
+    OmittedProblems, ProblemList, ProblemListRefused, ProblemLocation, SourceLocation,
+    SourceLocationRefused, CHECK_PROBLEM_LIST_MAXIMUM, CHECK_REMEDY_MAXIMUM_BYTES,
+    CHECK_TEXT_MAXIMUM_BYTES,
 };
 
 #[cfg(test)]

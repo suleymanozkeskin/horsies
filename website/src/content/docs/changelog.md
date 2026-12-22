@@ -2,19 +2,21 @@
 title: Changelog
 section: site
 summary: >-
-  Notable changes per release. 0.8.2 adds the TypeScript client (the npm package `horsies`) and the npm package `@horsies/eslint-plugin`, puts the wheel, the four crates and the npm packages on one version, and renames many Python, Rust and CLI names to full words (most changes are breaking). 0.8.1 needs a stop-all upgrade (stop every worker, scheduler and producer, upgrade them all together), moves the schema from the 0.8.0 baseline through migrations 1001 to 1006 (1005 refuses an existing CLAIMED or RUNNING row with no `claimed_at` and stops with a named message), adds the cancel of a running task and a fencing token for task code, records the phase timing of each attempt and workflow run and draws it in the web UI, records the worker profile name, refuses a repeat workflow start with another start command (`WORKFLOW_COMMAND_CONFLICT`), and sends exact monitoring durations. 0.8.0 runs the Python and Rust clients on one core written in Rust, adds opt-in observability (metrics, traces, logs, events, a Grafana dashboard and Prometheus alert rules), takes the `HRS-nnn` error codes of both clients from one list, and starts on a new database with a new baseline schema (the core does not upgrade a 0.7 database). 0.7.0 runs tasks in three execution modes (isolated, shared async and shared thread children), starts each worker with a named profile (`--profile`), and takes fewer round trips per task (schema v61). 0.6.1 identifies a retention class by its period (`standard_<days>d`; queues with one period share one class; `retention_classes` becomes `retention_periods` and `with_options(retention_class_key=...)` becomes `with_options(retention=...)`; a period is whole days from 1 to 1825; no schema change) and makes the windowed monitoring reads take a bounded `MonitoringWindow`; 0.6.0 runs each task in a child process that the worker owns (a crash, an out-of-memory kill or a timeout ends only that task, and on Linux a preload parent forks each child in milliseconds), holds every value to its declared type from definition to read, makes the JSON boundary strict, closes the error types of the public API into unions of frozen variants, bounds `timeout_ms` at 4,294,967,295 ms, gives each startup error a code and a fix, and advances the schema to v52 (stop every process before the upgrade); 0.5.5 gives each open event loop its own broker resource set (at most 5 open loops besides the sync runner loop; a call from one more returns `EVENT_LOOP_LIMIT`), runs sync workflow calls on the broker's own sync runner, and replaces `PostgresBroker.session_factory`, `.async_engine` and `.listener` with `select_resources()`; 0.5.4 advances the schema from v36 to v51 (stop every process before the first 0.5.4 start; v37 refuses unknown workflow node statuses) — a FAILED workflow stores no result, enqueue validates the whole `retry_policy`, `tcp_user_timeout_ms` (default 30 s) bounds writes to a dead connection, partition maintenance works under any session time zone, a pause that races a resume no longer strands a node, worker start no longer fails on uneven child start times, and the claim, recovery, result-read, finalize and history-move paths run fewer and cheaper statements; 0.5.3 uses the session-capable database path for partition maintenance, bounds its lock waits, reduces healthy coverage to at most three statements, verifies exact partition and index conformance, bounds global recovery work with durable cursors and schema v36 indexes, and reduces fresh unkeyed enqueue to one SQL round trip; 0.5.2 requires an OFFLINE schema v35 upgrade for existing 0.5.0/0.5.1 databases (stop every unit; `forever` converts from an unbounded LIST leaf to a RANGE-partitioned parent, and the cutover attestation must commit before restart) — it also sets retention per queue (`AppConfig.retention.queue_retention`, resolved on every enqueue path and snapshotted at send), stops one missing history leaf from failing every finalize, bounds partition detach and finalize, and fixes monitoring pagination, facet totals and nullable sorting; 0.5.1 lets a deployment declare its own finite retention classes (`RecoveryConfig.retention_classes`, key plus duration, registered by the worker maintenance pass, immutable once registered, duration a minimum at daily partition granularity) and widens send-time retention validation to the declared set; 0.5.0 is the live/history split (schema v34) — terminal task records move to a partitioned history archive at terminalization, the live table holds only live rows, retention drops whole partitions driven by the worker maintenance pass, task and workflow identity become native UUIDv7, `retention_class_key` at enqueue chooses the retention class (30-day default; explicit None for forever), manual terminal retry is replaced by the rerun API with recorded lineage, monitoring reads resolve across live and history behind a bounded terminal window, `WorkflowStatus.EXPIRED` and opt-in paused-workflow auto-cancel land, and existing deployments require an offline cutover (or a fresh database); 0.4.7 makes terminal writers own the complete final-attempt summary (schema v26) — a stale `failed_reason` left by automatic retry is no longer carried onto completed, failed, or expired rows, effective fleet-wide once the first upgraded process migrates the schema; 0.4.6 consolidates terminal task transitions behind fifteen typed database functions (schema v25), records the operation that ended each task, enforces terminal timestamps after the required per-deployment 0.4.5 rolling rollout, and honors sub-second staleness thresholds exactly; 0.4.5 is a task lifecycle release (schema v17, additive) — workflow pause and cancellation stop terminalizing a task whose claim has been replaced (the abandon or cancel now applies only to the claim generation it was issued against, fenced per task on batches), and `horsies_tasks.terminal_at` records the canonical terminal instant on every terminal transition from this release forward, with the CHECK constraint tying it to terminal status deferred to 0.4.6 so a rolling restart cannot fail a pre-0.4.5 worker's finalize; 0.4.4 is a workflow-retention performance release — workflow-batched retention deletes with a once-per-statement live-task guard (a full backlog drain drops ~24x), clearer finalize logs, and a typed-path fix in the agent skill; 0.4.3 is a monitoring read-path performance release (schema v16) — task-list sort and facet indexes (`idx_horsies_tasks_enqueued_at`, `idx_horsies_tasks_task_name`), list pages stop fetching task payload columns, the unfiltered list total becomes a planner estimate, and the web UI refreshes aggregates on timers instead of per task event; 0.4.2 is a retention and payload-path performance release (schema v15) — per-queue terminal retention windows (`queue_terminal_record_retention_hours`, validated against declared queues), a payload-size guardrail (`AppConfig.payload`: warn at 1 MiB by default, optional enqueue reject with `PAYLOAD_TOO_LARGE`), configurable retention sweep cadence and batch size (defaults change from hourly/5,000-row to 5-minute/500-row), set-wise `task_attempts` purge replacing the per-row FK cascade in retention, a narrowed result-wait terminal fetch that stops shipping args/kwargs with result polls, and a ~60 s cadence for the scheduler's missing-row existence check; 0.4.1 stops a timeout kill during process-pool warmup from failing the executor restart and exiting the worker (a backlog of timeout-prone tasks could crash-loop it), publishes replacement pools only after they are fully warm, splits ensure-vs-replace so a dispatch request can no longer destroy a freshly built pool, and bounds kill-shaped warmup interruptions with a typed retry; 0.4.0 ships the web monitoring dashboard — the `horsies[web]` extra with a mountable FastAPI app and `horsies web` CLI (bundled SPA, fail-closed auth, no-DDL schema probing, SSE live updates), the typed `horsies.monitoring` query API with registry-free task cancel/retry, the Acme Clothing showcase application, and a codec fix so `args_from` envelopes decode for `TaskResult | None` targets under any/quorum joins; 0.3.1 makes the workflow retention deletes plan onto their index via whole-table expression statistics (schema v14) and raises the documented PostgreSQL floor to 14+; 0.3.0 fails sync send/schedule closed inside a running event loop (`ASYNC_CONTEXT`, payload-carrying, completable via `retry_*_async`), adds `schedule_async`/`retry_schedule_async`, makes service-loop death process-fatal, fixes the TASK_EXPIRED workflow finalize gap and the recycle spawn-failure pool wedge, and adds the workflows retention index (schema v13); 0.2.9 fixes the cancel/completion lock-order deadlock (40P01 under concurrent cancel) and fences finalize/recovery/ownership-confirm statements to the claim generation so a stale attempt cannot clobber a re-claimed one, schema v12 (`horsies_claim` returns `claimed_at`, heartbeat retention index); 0.2.8 replaces the latest-per-worker `DISTINCT ON` scan with a recursive skip-scan, adds retention eligibility indexes (schema v11), batches retention deletes, makes the worker-state snapshot cadence configurable (`worker_state_snapshot_interval_ms`, default 30s, was hardcoded 5s), enforces per-queue `max_concurrency` without `queue_priorities`, and accepts EXPIRED rows in workflow finalization phase-2 replay; 0.2.7 collapses the worker claim critical section into one server-side statement (the `horsies_claim` function, schema v10) so the cap-serialization advisory lock is held only across a single statement plus commit, removing the client-stall-while-holding-lock freeze, and changes the equal-queue-priority tie-break from configured queue order to a priority-then-FIFO band; 0.2.6 binds subworkflow tasks to their queue's configured priority so a parameterized child no longer claims at the default priority 100 on a CUSTOM queue; 0.2.5 adds default-on TCP keepalives for remote/pooled Postgres and gives the workflow reaper a grace window so it stops racing in-flight finalizers; 0.2.4 adds per-child memory recycling (`--max-memory-per-child-mb`, off by default), fixes a latent count-recycle hang (CPython gh-115634), and gates worker log color to TTYs; 0.2.3 recycles worker child processes (`--max-tasks-per-child`, default 100) to bound memory and adds per-child `children_memory_mb` telemetry, schema v9; 0.2.2 enforces keyword-only task parameters and validates producer values before serializing, makes schedules kwargs-only with app.check validation, and self-heals orphaned workflow tasks; 0.2.1 stops a failed outputless subworkflow from wedging its parent and isolates workflow recovery per candidate; 0.2.0 halves the worker hot-path statement budget and fixes the reaper-breaker misclassification; 0.1.10 eliminates round trips across the workflow completion, promotion, and child-start hot paths; 0.1.9 batches workflow start and scopes the claim lock per queue; 0.1.8 brings the workflow-completion performance redesign, supervisor-contract fixes, and scheduler state self-healing.
-related: [./migrations/migration-to-0-8-0, ./migrations/migration-to-0-7-0, ./migrations/migration-to-0-6-0, ./migrations/migration-to-0-5-0, ./monitoring/worker-health, ./migrations/migration-to-0-1-2, ./internals/serialization]
-tags: [changelog, releases, breaking-changes, 0.8.2, 0.8.1, 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.5, 0.5.4, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2, 0.4.1, 0.4.0, 0.3.1, 0.3.0, 0.2.9, 0.2.8, 0.2.7, 0.2.6, 0.2.5, 0.2.4, 0.2.3, 0.2.2, 0.2.1, 0.2.0, 0.1.10, 0.1.9, 0.1.8, 0.1.7, 0.1.6, 0.1.5, 0.1.4, 0.1.3, 0.1.2]
+  Notable changes per release. 0.9.0 (not released) runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. 0.8.2 adds the TypeScript client (the npm package `horsies`) and the npm package `@horsies/eslint-plugin`, puts the wheel, the four crates and the npm packages on one version, and renames many Python, Rust and CLI names to full words (most changes are breaking). 0.8.1 needs a stop-all upgrade (stop every worker, scheduler and producer, upgrade them all together), moves the schema from the 0.8.0 baseline through migrations 1001 to 1006 (1005 refuses an existing CLAIMED or RUNNING row with no `claimed_at` and stops with a named message), adds the cancel of a running task and a fencing token for task code, records the phase timing of each attempt and workflow run and draws it in the web UI, records the worker profile name, refuses a repeat workflow start with another start command (`WORKFLOW_COMMAND_CONFLICT`), and sends exact monitoring durations. 0.8.0 runs the Python and Rust clients on one core written in Rust, adds opt-in observability (metrics, traces, logs, events, a Grafana dashboard and Prometheus alert rules), takes the `HRS-nnn` error codes of both clients from one list, and starts on a new database with a new baseline schema (the core does not upgrade a 0.7 database). 0.7.0 runs tasks in three execution modes (isolated, shared async and shared thread children), starts each worker with a named profile (`--profile`), and takes fewer round trips per task (schema v61). 0.6.1 identifies a retention class by its period (`standard_<days>d`; queues with one period share one class; `retention_classes` becomes `retention_periods` and `with_options(retention_class_key=...)` becomes `with_options(retention=...)`; a period is whole days from 1 to 1825; no schema change) and makes the windowed monitoring reads take a bounded `MonitoringWindow`; 0.6.0 runs each task in a child process that the worker owns (a crash, an out-of-memory kill or a timeout ends only that task, and on Linux a preload parent forks each child in milliseconds), holds every value to its declared type from definition to read, makes the JSON boundary strict, closes the error types of the public API into unions of frozen variants, bounds `timeout_ms` at 4,294,967,295 ms, gives each startup error a code and a fix, and advances the schema to v52 (stop every process before the upgrade); 0.5.5 gives each open event loop its own broker resource set (at most 5 open loops besides the sync runner loop; a call from one more returns `EVENT_LOOP_LIMIT`), runs sync workflow calls on the broker's own sync runner, and replaces `PostgresBroker.session_factory`, `.async_engine` and `.listener` with `select_resources()`; 0.5.4 advances the schema from v36 to v51 (stop every process before the first 0.5.4 start; v37 refuses unknown workflow node statuses) — a FAILED workflow stores no result, enqueue validates the whole `retry_policy`, `tcp_user_timeout_ms` (default 30 s) bounds writes to a dead connection, partition maintenance works under any session time zone, a pause that races a resume no longer strands a node, worker start no longer fails on uneven child start times, and the claim, recovery, result-read, finalize and history-move paths run fewer and cheaper statements; 0.5.3 uses the session-capable database path for partition maintenance, bounds its lock waits, reduces healthy coverage to at most three statements, verifies exact partition and index conformance, bounds global recovery work with durable cursors and schema v36 indexes, and reduces fresh unkeyed enqueue to one SQL round trip; 0.5.2 requires an OFFLINE schema v35 upgrade for existing 0.5.0/0.5.1 databases (stop every unit; `forever` converts from an unbounded LIST leaf to a RANGE-partitioned parent, and the cutover attestation must commit before restart) — it also sets retention per queue (`AppConfig.retention.queue_retention`, resolved on every enqueue path and snapshotted at send), stops one missing history leaf from failing every finalize, bounds partition detach and finalize, and fixes monitoring pagination, facet totals and nullable sorting; 0.5.1 lets a deployment declare its own finite retention classes (`RecoveryConfig.retention_classes`, key plus duration, registered by the worker maintenance pass, immutable once registered, duration a minimum at daily partition granularity) and widens send-time retention validation to the declared set; 0.5.0 is the live/history split (schema v34) — terminal task records move to a partitioned history archive at terminalization, the live table holds only live rows, retention drops whole partitions driven by the worker maintenance pass, task and workflow identity become native UUIDv7, `retention_class_key` at enqueue chooses the retention class (30-day default; explicit None for forever), manual terminal retry is replaced by the rerun API with recorded lineage, monitoring reads resolve across live and history behind a bounded terminal window, `WorkflowStatus.EXPIRED` and opt-in paused-workflow auto-cancel land, and existing deployments require an offline cutover (or a fresh database); 0.4.7 makes terminal writers own the complete final-attempt summary (schema v26) — a stale `failed_reason` left by automatic retry is no longer carried onto completed, failed, or expired rows, effective fleet-wide once the first upgraded process migrates the schema; 0.4.6 consolidates terminal task transitions behind fifteen typed database functions (schema v25), records the operation that ended each task, enforces terminal timestamps after the required per-deployment 0.4.5 rolling rollout, and honors sub-second staleness thresholds exactly; 0.4.5 is a task lifecycle release (schema v17, additive) — workflow pause and cancellation stop terminalizing a task whose claim has been replaced (the abandon or cancel now applies only to the claim generation it was issued against, fenced per task on batches), and `horsies_tasks.terminal_at` records the canonical terminal instant on every terminal transition from this release forward, with the CHECK constraint tying it to terminal status deferred to 0.4.6 so a rolling restart cannot fail a pre-0.4.5 worker's finalize; 0.4.4 is a workflow-retention performance release — workflow-batched retention deletes with a once-per-statement live-task guard (a full backlog drain drops ~24x), clearer finalize logs, and a typed-path fix in the agent skill; 0.4.3 is a monitoring read-path performance release (schema v16) — task-list sort and facet indexes (`idx_horsies_tasks_enqueued_at`, `idx_horsies_tasks_task_name`), list pages stop fetching task payload columns, the unfiltered list total becomes a planner estimate, and the web UI refreshes aggregates on timers instead of per task event; 0.4.2 is a retention and payload-path performance release (schema v15) — per-queue terminal retention windows (`queue_terminal_record_retention_hours`, validated against declared queues), a payload-size guardrail (`AppConfig.payload`: warn at 1 MiB by default, optional enqueue reject with `PAYLOAD_TOO_LARGE`), configurable retention sweep cadence and batch size (defaults change from hourly/5,000-row to 5-minute/500-row), set-wise `task_attempts` purge replacing the per-row FK cascade in retention, a narrowed result-wait terminal fetch that stops shipping args/kwargs with result polls, and a ~60 s cadence for the scheduler's missing-row existence check; 0.4.1 stops a timeout kill during process-pool warmup from failing the executor restart and exiting the worker (a backlog of timeout-prone tasks could crash-loop it), publishes replacement pools only after they are fully warm, splits ensure-vs-replace so a dispatch request can no longer destroy a freshly built pool, and bounds kill-shaped warmup interruptions with a typed retry; 0.4.0 ships the web monitoring dashboard — the `horsies[web]` extra with a mountable FastAPI app and `horsies web` CLI (bundled SPA, fail-closed auth, no-DDL schema probing, SSE live updates), the typed `horsies.monitoring` query API with registry-free task cancel/retry, the Acme Clothing showcase application, and a codec fix so `args_from` envelopes decode for `TaskResult | None` targets under any/quorum joins; 0.3.1 makes the workflow retention deletes plan onto their index via whole-table expression statistics (schema v14) and raises the documented PostgreSQL floor to 14+; 0.3.0 fails sync send/schedule closed inside a running event loop (`ASYNC_CONTEXT`, payload-carrying, completable via `retry_*_async`), adds `schedule_async`/`retry_schedule_async`, makes service-loop death process-fatal, fixes the TASK_EXPIRED workflow finalize gap and the recycle spawn-failure pool wedge, and adds the workflows retention index (schema v13); 0.2.9 fixes the cancel/completion lock-order deadlock (40P01 under concurrent cancel) and fences finalize/recovery/ownership-confirm statements to the claim generation so a stale attempt cannot clobber a re-claimed one, schema v12 (`horsies_claim` returns `claimed_at`, heartbeat retention index); 0.2.8 replaces the latest-per-worker `DISTINCT ON` scan with a recursive skip-scan, adds retention eligibility indexes (schema v11), batches retention deletes, makes the worker-state snapshot cadence configurable (`worker_state_snapshot_interval_ms`, default 30s, was hardcoded 5s), enforces per-queue `max_concurrency` without `queue_priorities`, and accepts EXPIRED rows in workflow finalization phase-2 replay; 0.2.7 collapses the worker claim critical section into one server-side statement (the `horsies_claim` function, schema v10) so the cap-serialization advisory lock is held only across a single statement plus commit, removing the client-stall-while-holding-lock freeze, and changes the equal-queue-priority tie-break from configured queue order to a priority-then-FIFO band; 0.2.6 binds subworkflow tasks to their queue's configured priority so a parameterized child no longer claims at the default priority 100 on a CUSTOM queue; 0.2.5 adds default-on TCP keepalives for remote/pooled Postgres and gives the workflow reaper a grace window so it stops racing in-flight finalizers; 0.2.4 adds per-child memory recycling (`--max-memory-per-child-mb`, off by default), fixes a latent count-recycle hang (CPython gh-115634), and gates worker log color to TTYs; 0.2.3 recycles worker child processes (`--max-tasks-per-child`, default 100) to bound memory and adds per-child `children_memory_mb` telemetry, schema v9; 0.2.2 enforces keyword-only task parameters and validates producer values before serializing, makes schedules kwargs-only with app.check validation, and self-heals orphaned workflow tasks; 0.2.1 stops a failed outputless subworkflow from wedging its parent and isolates workflow recovery per candidate; 0.2.0 halves the worker hot-path statement budget and fixes the reaper-breaker misclassification; 0.1.10 eliminates round trips across the workflow completion, promotion, and child-start hot paths; 0.1.9 batches workflow start and scopes the claim lock per queue; 0.1.8 brings the workflow-completion performance redesign, supervisor-contract fixes, and scheduler state self-healing.
+related: [./migrations/migration-to-0-9-0, ./migrations/migration-to-0-8-2, ./migrations/migration-to-0-8-0, ./migrations/migration-to-0-7-0, ./migrations/migration-to-0-6-0, ./migrations/migration-to-0-5-0, ./monitoring/worker-health, ./migrations/migration-to-0-1-2, ./internals/serialization]
+tags: [changelog, releases, breaking-changes, 0.9.0, 0.8.2, 0.8.1, 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.5, 0.5.4, 0.5.3, 0.5.2, 0.5.1, 0.5.0, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2, 0.4.1, 0.4.0, 0.3.1, 0.3.0, 0.2.9, 0.2.8, 0.2.7, 0.2.6, 0.2.5, 0.2.4, 0.2.3, 0.2.2, 0.2.1, 0.2.0, 0.1.10, 0.1.9, 0.1.8, 0.1.7, 0.1.6, 0.1.5, 0.1.4, 0.1.3, 0.1.2]
 ---
 
+All notable changes to **horsies** are documented in this file.
+
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-horsies is pre-1.0: breaking changes may land in minor or patch releases, and
-there is no migration contract between pre-1.0 versions.
+The project is pre-1.0: breaking changes may land in minor or patch releases,
+and there is no migration contract between pre-1.0 versions.
 
-## 0.9.0 — DRAFT, not released
+## [Unreleased]
 
-> Draft. The entries of `[Unreleased]` below are the detailed list of this
-> release; they fold into this section when the release is cut.
+This section is the record of 0.9.0, which is not released. The release date is
+set when the release is cut.
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in
 the Python, TypeScript and Rust clients. A task runs in one of three
@@ -25,7 +27,6 @@ Read the migration steps of each breaking change before you upgrade a 0.8
 deployment.
 
 ### The model
-
 - **One engine, two workflow forms.** A graph is a DAG of tasks and child
   workflows that a builder makes from the input of a run. A durable function
   is code that calls steps, waits for signals and sleeps; a replay rebuilds
@@ -40,22 +41,28 @@ deployment.
   All three clients run all three modes. In TypeScript a worker-thread seat
   runs a `"SHARED_THREAD"` task body in a `worker_threads` worker on Node or
   a `Worker` on Bun; a TypeScript workflow wake-up on `"SHARED_THREAD"` is
-  refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). A shared child that dies without a known culprit has
-  each attempt that ran in it run again alone in an isolated child.
+  refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). A shared child that dies without a known culprit ends
+  each attempt that ran in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
+  When the retry policy of the task lists that code, the retry runs alone in
+  an isolated child. Otherwise the run ends failed.
 - **Outcomes are facts.** A write gives one of three facts: it happened
   (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen and nothing
   will be written (`NotSent`), or it may have happened because the reply was
   lost (`MaybeSent`). A `Maybe...` outcome is repaired, never repeated
   blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
-  the same call again (`SAME_CALL_AGAIN`); an unkeyed one is repaired only
-  by a repeat with the same run id (`ONLY_AS_REPEAT`).
+  safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
+  rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
+  (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
+  state: the same call again is safe, and its answer shows whether the first
+  call was applied. A `signal_or_start` with no dedup key cannot be
+  repaired: give it a dedup key.
 - **Declared errors.** A task declares its expected failures as error types
   with a code (Python `horsies.Error` with `code=`, TypeScript
   `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
   `Ok(value)` or `Err(declared_error)`. A body that never looks at a failed
-  outcome of a call ends as failed; `ignore(outcome)` is the one deliberate
-  discard.
+  outcome of a call ends as failed; `ignore(outcome)` is the deliberate
+  discard (Python, TypeScript). Rust writes `let _ = ...`.
 - **One registry.** `Definitions` lists every task, workflow and code
   schedule. The same `Definitions` value builds the sender and the worker.
   `horsies check` validates it with no database; `horsies check --live`
@@ -79,26 +86,28 @@ deployment.
 - **End states.** A run, node or step end is one of `COMPLETED`, a declared
   error, or `NOT_COMPLETED` with a run-end reason.
 - **Repeat and call answers after retention.** When retention removed the
-  record of the first call, `app.repeat` and `app.callAnswer` answer a
-  `Maybe` with reason `OUTCOME_UNKNOWABLE`. `runIds` lists the ids that the
-  call may have made. `runIds` is empty for a call that names no run.
+  record of the first call, `app.repeat` and the call answer (Python and
+  Rust `call_answer`, TypeScript `callAnswer`) answer a `Maybe` with reason
+  `OUTCOME_UNKNOWABLE`. The reason lists the ids that the call may have made
+  (Python and Rust `run_ids`, TypeScript `runIds`). The list is empty for a
+  call that names no run.
 
 ### Breaking changes and their migration
-
 - **A new schema; no upgrade from 0.8.** Every 0.9.0 object lives in the
   PostgreSQL schema `horsies`. The core installs it into an empty database or
   an empty schema, and refuses a target that holds horsies objects of
   another build. There is no migration of 0.8 data. Migration: provision a
-  new database, let the 0.8 runs end or cancel them, then start the 0.9.0
-  workers on the new database.
+  new database (or an empty schema), let the 0.8 runs end or cancel them,
+  then start the 0.9.0 workers on the new database.
 - **Results instead of raises, in every client.** A call returns an
   outcome. It does not raise for an expected failure, so a `try` around a
   horsies call catches nothing. Only a defect of the program raises
   `HorsiesDefect`, with subject and cause. Migration:
   replace each `try` or `.catch` around a horsies call with a match on the
   outcome (`Sent`, `NotSent`, `MaybeSent`, `Ok`, `Err`). The TypeScript lint
-  rule `horsies/no-dropped-result` and the Python and Rust type checkers
-  flag a dropped outcome.
+  rule `horsies/no-dropped-result` flags a dropped outcome. In Python, set
+  pyright `reportUnusedCallResult = "error"`. In Rust, an outcome is
+  `#[must_use]`.
 - **One registry and `create`.** The app is built from `Definitions` with
   `AsyncHorsies.create`, `Horsies.create` (Python), `Horsies.create`
   (TypeScript) or `Client::create` (Rust). `create` does no I/O. It checks
@@ -109,21 +118,24 @@ deployment.
   `Definitions`, build the app with `create`, and handle `InvalidConfig`.
   A definition that another one uses (a step, a child, an end hook, a
   schedule target) must be listed.
-- **TypeScript: `h.date()` is removed; new value kinds.** `h.instant()`
-  replaces it and reads and writes an `Instant` with microseconds
+- **TypeScript: the `h` schemas replace zod; new value kinds.** 0.8.2
+  declared TypeScript values with zod. 0.9.0 declares them with the `h`
+  schemas. `h.instant()` reads and writes an `Instant` with microseconds
   (`Instant.fromDate(date)`, `instant.toDate()`). The stored form is
   `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. New kinds: `h.int64()` (`bigint`),
   `h.plainDate()`, `h.plainTime()`, `h.plainDateTime()`, `h.bytes()`
   (`Uint8Array`, base64), `h.uuid()`, `h.decimal()` (the exact text),
   `h.json()`, `h.map(value)` (a `ReadonlyMap`, entry order kept) and
-  `h.intEnumOf([...])`. Migration: replace `h.date()` with `h.instant()` and
-  convert at the boundary with `Instant.fromDate` and `toDate()`. A
-  `Date` is not accepted by `h.instant()`.
+  `h.intEnumOf([...])`. A graph node input is written by the schema of the
+  node, so a static member that is an instant or a `bigint` keeps its form.
+  Migration: rewrite each zod schema with `h`. `z.date()` becomes
+  `h.instant()`; convert at the boundary with `Instant.fromDate` and
+  `toDate()`. A `Date` is not accepted by `h.instant()`.
 - **Stored values are read strictly, in every client.** `h.int()` refuses
   `7.0` and `1e2` (the core refuses a float for an integer). A repeated key
   in stored JSON is refused when the value is read; before, the last one
   won. A value that does not fit its declared type is refused at the call
-  (`INPUT_REFUSED`, `VALUE_DOES_NOT_FIT`). A task whose stored input cannot
+  (`INPUT_REFUSED`). A task whose stored input cannot
   be read ends with `STORED_INPUT_UNREADABLE`. Migration: send the exact
   type that the task declares. Add a field to a stored type with a default
   (Python, Rust) or with `h.optional` (TypeScript). Never rename a stored
@@ -135,16 +147,6 @@ deployment.
   (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). Migration: a body that blocks
   the event loop can use `"SHARED_THREAD"` for a shared seat, or `"ISOLATED"`
   for a child process of its own.
-- **Exit codes of `horsies worker`.** The exit code names the cause. The
-  list of causes is `WorkerExitCode`: 0 stopped
-  after a signal or a drain request, 1 configuration or definition check
-  failed, 2 no worker profile configured, 3 incompatible schema,
-  registration or permissions, 4 database unreachable at startup, 5 the
-  worker stopped itself before its lease expired. The TypeScript command
-  exits 0 stopped, 2 configuration missing, 3 deployment, 4 transient and 1
-  for any other refusal. Migration: a supervisor that restarts on every
-  non-zero code should treat 2 and 3 as "do not restart until the
-  configuration or the schema changes".
 - **Python and TypeScript: a child process re-runs the command line of its
   worker.** A worker child starts with the same interpreter, runtime flags, script and
   arguments as the worker, plus the child marker. `serve()` refuses an entry
@@ -155,21 +157,28 @@ deployment.
 - **Names.** Task, graph and durable-function definitions use the
   decorators and builders of the new model (`@horsies.task`,
   `@horsies.graph`, `@horsies.durable_function` in Python; `defineTask`,
-  `defineError` and the `h` schemas in TypeScript; the `Task`,
-  `DurableFunction` and `Graph` traits in Rust). The 0.8 workflow specs and
+  `defineError`, `defineDurableFunction`, `defineGraph`, `defineSignal` and
+  the `h` schemas in TypeScript; the `Task`, `DurableFunction` and `Graph`
+  traits with `#[horsies::task]` and `#[horsies::workflow]` in Rust). The 0.8 workflow specs and
   read errors are replaced by graphs and outcomes. Migration: the
   docs have the pages of the three clients, and each client ships agent
   skill files with a working example for every call.
-- **`horsies worker` exit codes.** The command also exits 6 when a module
-  fails to import, 7 when it stops itself because the schema is newer than
-  the build, and 64 for a wrong command line. Migration: update a supervisor
-  that reads these exits.
-- **Exit codes of `horsies check`.** Python `horsies check` exits 0 when
-  clean, 1 when it finds only findings, 2 for problems, 3 for a transient
-  failure, 5 when the app import raises, and 64 for bad arguments. The
-  TypeScript command exits 0 when clean, 1 for problems or an app import
-  failure, 3 for a transient live failure, and 64 for bad arguments.
-  Migration: update a script that reads these exit codes.
+- **Exit codes of `horsies worker`.** The exit code names the cause. All
+  three clients use the closed list `WorkerExitCode`: 0 stopped after a
+  signal or a drain request, 1 configuration or definition check failed, 2 the
+  app has no worker configuration, 3 incompatible schema, registration or
+  permissions, 4 database unreachable at startup, 5 the worker stopped itself
+  before its lease expired (`SELF_STOPPED_BY_LIVENESS`), 6 a module failed to
+  import, and 64 a wrong command line. A newer schema that refuses a start or
+  stops a running worker exits 3 (`DEPLOYMENT_PROBLEM`), at start and while it
+  runs. Migration: a supervisor that restarts on every non-zero code should
+  treat 1, 2, 3, 6 and 64 as "do not restart until the configuration, the
+  code, the schema or the build changes". A restart can help after exit 4 and
+  exit 5.
+- **Exit codes of `horsies check`.** Every client exits by the closed
+  `CheckExitCode` of the core: 0 clean, 1 findings only, 2 problems, 3
+  transient failure, 5 the app import raised, and 64 usage. Migration:
+  update a script that reads these exit codes.
 - **Queue priority.** The default queue priority is 50 (was 100). A queue
   priority is 1 to 100. Migration: set an explicit priority where a queue
   used the default.
@@ -191,8 +200,8 @@ deployment.
   are removed. Migration: set a grace in microseconds.
 - **Graph workflow step numbers start at 1.** Migration: a reader that
   expects the first step number to be 0 must start at 1.
-- **Worker-child protocol version 18.** The worker-child protocol is version
-  18. A worker and a child of different versions refuse each other.
+- **Worker-child protocol version 21.** The worker-child protocol is version
+  21. A worker and a child of different versions refuse each other.
   Migration: run the same version in the worker and its children.
 - **Event contract version 24.** The event contract is version 24. Each feed
   event has its own position. Incidents carry suspect groups. Step change
@@ -202,11 +211,12 @@ deployment.
   chunk adds the codec header byte. Migration: a reader of stored output
   accounts for the header byte of each chunk.
 - **Removed commands and flags.** The commands `horsies scheduler`,
-  `horsies web`, `horsies metrics` and `horsies upgrade`, and the flags
-  `--profile` and `--log-level`, are removed. The scheduler runs in the
-  worker. Mount the web UI with `app.ops.web_ui`. Migration: remove these
-  commands and flags from scripts, let the worker run the scheduler, and
-  mount the web UI in your app.
+  `horsies web` and `horsies metrics`, and the flags `--profile` and
+  `--log-level`, are removed. The scheduler runs in the worker. Mount the web
+  UI with `app.ops.web_ui`. Serve metrics with `Telemetry(metrics_port=)`. Set
+  the log level with the Python `logging` module. Migration: remove these
+  commands and flags from scripts, let the worker run the scheduler, mount the
+  web UI in your app, and set `metrics_port` in `Telemetry`.
 - **Child process start hook.** `Worker(child_process_start=ChildProcessStart(function,
   max_duration=))` replaces `@app.on_child_start`. Migration: pass a
   `ChildProcessStart` to `Worker` in place of the decorator.
@@ -236,22 +246,116 @@ deployment.
   (`TIME_ZONE_UNKNOWN`), a malformed five-field cron expression
   (`CRON_EXPRESSION_MALFORMED`), an interval that is not a whole number of
   seconds (`DURATION_NOT_WHOLE_SECONDS`), and a time without a zone
-  (`TIME_ZONE_MISSING`). Migration: correct the time zone, cron expression or
-  interval of each schedule.
+  (`TIME_ZONE_MISSING`). `schedules.create` and `schedules.change` answer
+  `TEXT_FORM_MALFORMED` at run time for a malformed pattern text. Migration:
+  correct the time zone, cron expression or interval of each schedule.
 - **Signal to an ended run.** A signal to an ended run is refused with
   `RUN_ALREADY_ENDED`, with the end and its time.
   `SIGNAL_REFUSED_WORKFLOW_RUN_ENDED` and the refusal run key are removed.
   Migration: stop a signal to a run that ended, and read `RUN_ALREADY_ENDED`
   for the end.
+- **Default retention is 7 days.** 0.8.2 kept records in the class
+  `standard_30d` by default. A definition or a call that names no retention
+  now keeps its records 7 days (`Definitions(default_retention=)`).
+  Migration: to keep 30 days, set
+  `Definitions(default_retention=Retention.days(30))` (TypeScript
+  `defaultRetention`, Rust `default_retention`).
+- **An `ISOLATED` task is killed 5 s after a stop request.** 0.8.2 killed an
+  `ISOLATED` task after a cancel only when the task declared
+  `cancel_grace_ms`. In 0.9.0 the default `cancel_grace` is 5 s, and
+  `on_stop_request` defaults to `KILL_AFTER_GRACE` for an `ISOLATED` task.
+  Migration: to keep the cooperative cancel, set `on_stop_request` to
+  `LEAVE_TO_BODY` (Python `OnStopRequest.LEAVE_TO_BODY`, TypeScript
+  `"LEAVE_TO_BODY"`, Rust `LeaveToBody`) and read the stop request in the
+  body.
+- **Breaking: PostgreSQL 16 to 18 are supported; an older server is refused
+  with `DATABASE_SERVER_VERSION_UNSUPPORTED`.** The install reads
+  `current_setting('server_version_num')::integer` before its first install
+  statement. A server below `160000` (PostgreSQL 16) is refused with the
+  deploy code `DATABASE_SERVER_VERSION_UNSUPPORTED`
+  (`SchemaRefusal::ServerVersionUnsupported`), and nothing is written. There is
+  no upper bound. Migration: upgrade a PostgreSQL 14 or 15 server to version
+  16, 17 or 18 before you install or start a 0.9.0 app on it.
+- **A frozen worker is recovered only when the server ends its idle
+  transaction.** A frozen worker holds its open transaction and its locks.
+  `horsies check --live` reports `IDLE_TRANSACTION_TIMEOUT_OFF` when
+  `idle_in_transaction_session_timeout` is 0 and
+  `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` when it is at or
+  above the wake-up time limit. Migration: set
+  `idle_in_transaction_session_timeout` above 0 and below the wake-up time
+  limit, then run `horsies check <app> --live`.
+- **A send or start with no retention carries none, and the core takes the
+  registered definition's class.** A task or workflow definition registers one
+  class: its `retention`, else the `defaultRetention` or `default_retention`
+  of `Definitions` (7 days). A send, start, durable-context write or schedule
+  that names no retention sends none; the core resolves the class of the
+  registered task or workflow version. Registration and calls refuse a class
+  that no worker registered with the deploy code `RETENTION_CLASS_NOT_REGISTERED`.
+  A worker that registers an existing workflow name and version with another
+  declared `retention` updates the class of that version for new runs; open
+  runs keep the class they started with.
+- **Breaking: a Rust workflow body that drops an outcome does not compile.**
+  `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function
+  it owns (`run` of a durable function, `build` of a graph). Outcome types are
+  `#[must_use]`, so a call whose outcome the body does not look at fails the
+  build whatever lint settings the crate has. There is no run-time check for
+  dropped outcomes. Migration: match on every outcome, or write the deliberate discard as
+  `let _ = ...`.
+- **Breaking: a durable body whose step or child call cannot be named must
+  declare its possible targets in `waits_on`.** The wait edges of a durable
+  function version are its named call sites plus `waits_on` (Python
+  `waits_on=(...)`, TypeScript `waitsOn: [...]`, Rust
+  `.waits_on(Definition::definition())`). Before, an unnameable step or child
+  call, an unreadable body, or a context passed on expanded to every definition
+  of the build, so adding an unrelated definition changed the stored edges and
+  the next deploy refused the version with `VERSION_DEFINITION_CONFLICT`.
+  `horsies check` and `create` now refuse that body without a `waits_on`
+  declaration with `WAIT_TARGETS_NOT_DECLARED`; the edges stay stable when an
+  unrelated definition is added. Migration: declare in `waits_on` every task
+  and workflow that such a body can call, or name each target directly at its
+  call site.
+- **Breaking (Rust): `#[horsies::task]` is required on every `impl Task` and
+  `impl BlockingTask`.** The attribute puts `#[deny(unused_must_use)]` on the
+  body `run`, so a dropped outcome fails to compile. An impl without it fails
+  with E0046 naming the hidden item `TASK_ATTRIBUTE`. Migration: put
+  `#[horsies::task]` above every `impl Task` and `impl BlockingTask`, match
+  every outcome, and write a deliberate discard as `let _ = ...`.
+- **A run ref made from an id has `NOT_KNOWN` names and versions, and the
+  calls that take it locate the run by id.** Python `TaskRunRef.of_id`,
+  `DurableRunRef.of_id` and `GraphRunRef.of_id` return `NOT_KNOWN` (`NotKnown`)
+  for the unknown name and version; TypeScript `ofId` returns `NOT_KNOWN`
+  (`{ kind: "NOT_KNOWN" }`, type `NotKnown`) instead of throwing; Rust `of_id`
+  returns `RefFact::NotKnown`. The calls that take a run ref accept an id-only
+  ref and resolve the run by id on the database: reads and waits, signals and
+  end requests, pause, resume, unblock, fail, cancel, `move_to_version`, and
+  rerun. Inside a durable body the location sends `not_known` retention and
+  replay checks the journal before locating the run. A rerun locates the run
+  by id outside and inside a caller transaction and in an app-outbox
+  transaction, where the relay locates the run and keeps the workflow form
+  from the ref's type; the run answer keeps `NOT_KNOWN` or `RefFact::NotKnown`.
+  App-outbox rows use payload version 4 (the names form); a row of an unknown
+  version is refused with its found version. Migration: match the named
+  unknown state instead of `""`, `0` or a throwing getter. This change applies
+  only between 0.9.x builds: drain the outbox rows of each app database before
+  you upgrade the workers and producers that write and relay them.
 
 ### Added
-
-- **Caller transactions.** `app.transaction(connection)` joins a send,
-  a start, a signal and the other writes to the transaction that the caller
-  owns on the horsies database. The writes take effect with the caller's
-  commit (`SentOnCommit`) or not at all (`NotSent` with
-  `CallerTransactionFailed`). A caller transaction gives no `Maybe...`
-  outcome.
+- **A read-only database session is a deployment problem.** A write that the
+  server refuses because the session is read-only (SQLSTATE 25006, for example a
+  connection to a standby after a failover) answers `DeployError`
+  `DATABASE_READ_ONLY`, not a transient error, so a call does not retry it until
+  `give_up_after`. A process that writes refuses a database URL that sets
+  `target_session_attrs=read-only` when it loads its configuration. Point the URL
+  at the primary, or set `target_session_attrs=read-write`.
+- **Caller transactions.** `app.transaction(connection)` (TypeScript
+  `app.inTransaction(connection, body)`) joins calls to the transaction that
+  the caller owns. On the horsies database, an unkeyed send, an unkeyed send
+  batch and an unkeyed rerun are written in that transaction: the run exists
+  if and only if the caller commits (`SentOnCommit`). Every other call, and
+  every call on an app database, is held and applied after the commit
+  (`...Held`); `app.call_answer` reads the answer of the apply. A call whose
+  caller transaction failed answers `NotSent` with `CallerTransactionFailed`.
+  A caller transaction gives no `Maybe...` outcome.
 - **The outbox for a separate application database.** `AppDatabase(name,
   url=..., relay_wake=...)` names a database that is not the horsies
   database. A caller transaction on it writes one outbox row, and a worker
@@ -291,26 +395,27 @@ deployment.
   calls that a replay cannot repeat.
 - **Deadline on a graph node or child workflow call.** A graph node or child
   workflow call accepts a deadline.
-- **Closed check problem codes.** `horsies check` and `horsies create` report
+- **Closed check problem codes.** `horsies check` and `create` report
   a closed `CheckProblemCode` catalog. It includes the builder and graph
   codes `NODE_OF_ANOTHER_BUILDER`, `NODE_VALUE_USED_OUTSIDE_INPUT`,
   `CHILD_NESTING_CANNOT_END`, `GRAPH_BUILDER_READS_CLOCK`,
   `GRAPH_JOIN_TREE_TOO_DEEP`, `GRAPH_JOIN_TREE_TOO_LARGE` and
   `GRAPH_TOO_LARGE`.
-- **Client-only check findings.** The Python and TypeScript checks report
-  client-only findings for durable bodies and workers. The findings include
-  `OUTCOME_DISCARDED_WITHOUT_IGNORE`,
-  `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`,
-  `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, `BODY_SOURCE_NOT_AVAILABLE` and
+- **Core check rules and client findings.** Every client refuses
+  `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK` and
+  `WORKER_HAS_NO_SEAT_FOR_TASK_MODE` at `check` and at `create`. Client
+  findings for durable bodies: `OUTCOME_DISCARDED_WITHOUT_IGNORE` (Python),
+  `BODY_SOURCE_NOT_AVAILABLE` (Python, TypeScript) and
   `BODY_SCAN_BOUND_REACHED`.
 - **Notices and the event feed.** Register a notice handler with
   `app.ops.on_notice(handler)` in place of `@app.on_event(EventType)`.
-  `app.feed` reads the ordered event feed.
+  `app.feed` reads the ordered event feed. A notice with kind
+  `AFTER_SEND_COMMIT` also fires after `signal_or_start` and after a rerun.
 - **TypeScript `Instant.toJSON()`.** `Instant.toJSON()` writes the stored
   text form.
-- **Refused graph build.** A graph builder that throws or returns an invalid
-  graph ends the run with `GRAPH_BUILD_REFUSED`. A refused blueprint text is
-  quarantined as `GRAPH_BUILD_REFUSED`.
+- **Refused graph build.** A graph builder that raises quarantines the run
+  (`WORKFLOW_CODE_RAISED`). A builder that returns an invalid graph, and a
+  refused blueprint text, quarantine it as `GRAPH_BUILD_REFUSED`.
 - **Run limit refusal cause.** A run that a run limit refuses records the
   state change cause `REFUSED_BY_RUN_LIMIT`.
 - **Forever key on an ended run.** `signal_or_start` with `Once.forever` on
@@ -319,11 +424,11 @@ deployment.
   the failure cause `END_JOIN_NOT_MET` on its end event.
 - **Large durable function result.** A durable function whose result is
   above the bound ends failed with `RESULT_TOO_LARGE`.
-- **Web UI on a test runtime app.** The web UI of a test runtime app refuses
-  each request with status 501 and `WEB_UI_NOT_ON_TEST_RUNTIME`.
+- **Web UI on a test runtime app.** The web UI of a test runtime app serves
+  through its app client.
 - **Caller transaction after its end.** A caller transaction call after its
-  commit or rollback answers `CALLER_TRANSACTION_NOT_OPEN` and writes
-  nothing.
+  commit or rollback answers `CALLER_TRANSACTION_NOT_OPEN` (Python,
+  TypeScript) and writes nothing.
 - **Caller transaction aborted.** A call on an aborted caller transaction
   answers `CallerTransactionFailed` with cause `TRANSACTION_ALREADY_ABORTED`.
 - **Worker start refusal codes.** A worker start refusal caused by
@@ -335,275 +440,59 @@ deployment.
   `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT` or
   `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`.
 - **Migration blocked by older workers.** A migration that needs a newer
-  minimum build waits while older workers are live and refuses with
-  `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`.
-
-### Fixed
-
-- **A TypeScript child process keeps the runtime flags of the worker**
-  (`execArgv`).
-- **The TypeScript command `horsies worker <module>` starts its children.**
-  A child finds the module of the command in the arguments that come before
-  the child marker.
-- **Stored JSON reads exactly.** The TypeScript reader no longer rounds an
-  integer above 2^53, reads `7.0` as `7`, or moves integer-like object keys
-  first; it follows the core.
-- **A graph node input is written by the schema of the node** in the
-  TypeScript client. Before, a static member that is an instant or a
-  `bigint` was written without its schema.
-- **`AFTER_SEND_COMMIT` after `signal_or_start` and after a rerun.** A
-  notice with kind `AFTER_SEND_COMMIT` also fires after `signal_or_start`
-  and after a rerun.
-- **TypeScript worker child start hook, notices and codec.** The TypeScript
-  worker child receives the start hook, the notice handlers and the value
-  codec of the exported app.
-- **Python `KeyboardInterrupt`.** A Python body that raises `KeyboardInterrupt`
-  ends the attempt as `UNHANDLED_EXCEPTION` with the type named, and the
-  child process stays alive.
-
-## Unreleased
-
-- **Breaking: three span attributes are renamed, in every client.** The span
-  attributes `horsies.workflow.id`, `horsies.workflow.node` and
-  `horsies.workflow.root_id` are now `horsies.run.id`, `horsies.run.node` and
-  `horsies.run.root_id` in the Python, Rust and TypeScript clients.
-  `horsies.workflow.name` is unchanged. A trace query or a dashboard that
-  filters on an old name must use the new name. During a rolling deploy, one
-  trace can hold both names until every process runs this build.
-
-- **The texts of a stored exception record are cut, in every client.** The
-  `type`, `module`, `message` and `repr` of a stored exception record are at
-  most `MAX_EXCEPTION_TEXT_BYTES` (16 KiB) of UTF-8 and the `traceback` at most
-  `MAX_TRACEBACK_BYTES` (64 KiB). The Python client had no cut. The Rust and
-  TypeScript clients had the same two sizes, private to each client; all three
-  now take them from the core. One mark rule: a cut text is cut at a
-  character boundary, and the kept text and `EXCEPTION_CUT_MARK` (`[cut]`)
-  together are at most the bound. The mark follows a kept head and precedes a
-  kept tail. The Python client keeps the tail of a traceback, which holds the
-  final exception and the newest frames; the Rust and TypeScript clients keep
-  the head, which prints the newest frame first. The cut applies in the Python
-  child and wherever a `TaskError` with a live exception is serialized, to the
-  exception text and the type name in the message and in
-  `data.exception_type` of an unhandled exception, and to the function name in
-  that message. A text that was whole is unchanged. New public names, in the
-  `horsies-core` crate (`core::task`): `MAX_EXCEPTION_TEXT_BYTES`,
-  `MAX_TRACEBACK_BYTES`, `EXCEPTION_CUT_MARK` and `MIN_STORED_SIZE` (2 MiB,
-  the least bound of a stored result envelope: it holds the largest error
-  envelope that the library writes from a cut exception record; an error
-  text with a validation summary is not cut yet). The Python and
-  TypeScript clients render these constants into internal modules
-  (`horsies._catalog.exception_bounds`, `_catalog/codec_bounds.ts`) that are
-  not part of their public API.
-
-- **An error above the result bound keeps its code.** An error envelope above
-  the frame body bound is stored as `WORKER_SERIALIZATION_ERROR` as before, and
-  its `data` now has `refused_outcome` (`"value"` or `"error"`) and, for
-  `"error"`, `refused_error_code`, the stored code of the refused error. The
-  over-bound error of an ok value has `refused_outcome` = `"value"`. The
-  retry rule reads the stored code, so a run with this error is not retried
-  for the refused code. In the Python client, the attempt span of a run whose
-  envelope is above the bound now ends with the stored code,
-  `WORKER_SERIALIZATION_ERROR`; before, it ended with the outcome of the
-  refused envelope (a success for a value, the error code for an error). New
-  public names, in the `horsies-core` crate (`core::task`):
-  `REFUSED_OUTCOME_KEY`, `REFUSED_ERROR_CODE_KEY`, `REFUSED_OUTCOME_VALUE`,
-  `REFUSED_OUTCOME_ERROR`, `RefusedOutcome` and the second argument of
-  `result_over_bound_envelope_text`. The Python bridge function
-  `horsies._core.error_over_bound_envelope_text` is internal.
-
-- **Web UI: run states and task origin.** The run list filter and the run views
-  use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
-  `RUNNING_IF_NOT_COMPLETE_ACTIONS`, `COMPLETED`, `FAILED`, `CANCELLED` and
-  `EXPIRED`; `ACTIVE` takes the place of `PENDING` and `RUNNING` for a run. The
-  task views read the field `task_origin` in place of `is_workflow_task`.
-
-- **Breaking: the TypeScript run states `PENDING` and `RUNNING` are
-  `ACTIVE`.** `WorkflowStatus` and `WORKFLOW_STATUSES` lose `PENDING` and
-  `RUNNING` and gain `ACTIVE`. `handle.status()` follows. An exhaustive
-  `switch` on `WorkflowStatus` needs the new arm.
-
-- **Breaking: a run that is `PENDING` or `RUNNING` is now `ACTIVE`
-  (Python, Rust, TypeScript).** A run has one state while it is in
-  progress. The run state types hold `ACTIVE` in place of `PENDING` and
-  `RUNNING`: Python `WorkflowStatus.ACTIVE`; Rust `WorkflowStatus::Active`
-  (the core crate names the type `horsies_core::RunState`; the client
-  crate keeps the name `WorkflowStatus`); TypeScript
-  `WorkflowStatus.ACTIVE`. A handle status read, the status of a child
-  summary and the monitoring run reads give `ACTIVE`. A pause goes from
-  `ACTIVE` to `PAUSED`, and a resume from `PAUSED` to `ACTIVE`. The status
-  filter of the run list read (`list_workflow_runs(status=...)` in Python,
-  `WorkflowRunsQuery::with_status` in Rust, `WorkflowRunsQuery.status` in
-  TypeScript) matches the stored state: a filter of `PENDING` or `RUNNING`
-  now matches no run. Node and task states do not change. Breaking: an
-  exhaustive `match` or `switch` on the run state
-  needs the `ACTIVE` arm in place of the two, and code that compares a
-  run state with `PENDING` or `RUNNING` compares with `ACTIVE`.
-  The run list status filter takes the run state type in Python
-  (`WorkflowStatus`) and Rust (`RunState`; `WorkflowStatus` in the client
-  crate), so a string cannot be passed. The web route `GET /api/workflows`
-  refuses a `status` that is no run state with 400 `INVALID_INPUT` and the
-  accepted values.
-- **Core: a write owes its notices, and a drain sends them after the commit
-  (migration 1034).** PostgreSQL holds one lock for the whole server from
-  the `pg_notify` of a transaction to the end of its commit, and with a
-  synchronous standby the commit ends after the round trip to the standby.
-  Each send, task end, workflow advance, worker snapshot and cancel called
-  `pg_notify` in its own transaction, so these commits of all databases of
-  the server completed one at a time: with a round trip of `R` seconds, at
-  most `1 / R` each second. Now a write calls the new SQL function
-  `horsies_owe_notice`, which stores the notice in the new `UNLOGGED` table
-  `horsies_notice_outbox` in the writing transaction. The new
-  `horsies_send_owed_notices` (the drain) takes committed rows in a
-  transaction of its own, deletes them, calls `pg_notify` for each, and
-  commits with `synchronous_commit` off: it writes no WAL before its commit
-  record and does not wait for the standby. Each horsies process drains
-  when a write ends, at each turn of a worker's claim loop, when it reads
-  the commit of a send in the caller's transaction, and at the close of a
-  handle on which a write ended. A notice comes about one client round trip
-  after the commit of its write. There is no order across tasks. The outbox
-  holds at most 65,536 rows (read at each id that is a multiple of 1024).
-  Above the bound a notice is not stored, the new `UNLOGGED` table
-  `horsies_notice_overflow` records its channel, and the next drain sends a
-  notice with an empty payload on that channel: every horsies listener reads
-  it as a gap and reads its state again. A crash or a failover empties both
-  tables, and each listener reads a gap at its reconnect. The eleven
-  functions and triggers that called `pg_notify` are replaced in place with
-  `horsies_owe_notice`, and no other change. The statements that only send a
-  notice (a worker ping and its pong, the session check of a worker boot,
-  the wake of a queue after a retry or a release, a phase-2 wake) set
-  `synchronous_commit` off for their own transaction. Rust
-  (`horsies-core`): `SendInStatement::answer` and `RerunInWrite::answer`
-  give a `#[must_use]` `CallerCommit` for a queued send, and the new
-  `PostgresBroker::watch_caller_commit` takes it, starts the watch of the
-  caller's transaction, and gives the answer. The clients (Python, Rust,
-  TypeScript) have no new name: a send or a rerun in the caller's
-  transaction wakes the workers a few round trips after the commit, and the
-  caller's transaction runs no `NOTIFY`. The role of a caller's connection
-  that sends needs `SELECT` and `INSERT` on the two new tables and `USAGE` on
-  the sequence `horsies_notice_outbox_id`.
-- **Core: a claimed task that no live worker can run waits for one for a
-  grace (Python, Rust, TypeScript).** A claim selects rows by queue,
-  execution class and due time, not by task name. Before, a worker that
-  claimed a row of a task name that no live, not stopping worker registers
-  (with its queue and class) ran it, and the row failed with
-  `WORKER_RESOLUTION_ERROR`: when producers or schedules sent a new task
-  name before the first worker of the new build was live, each such row
-  failed. Now the row goes back to its queue with no attempt charged for
-  the grace `RecoveryConfig.no_capable_worker_grace_ms` (0 to 86,400,000
-  ms; default 900,000, 15 minutes), counted from its first such return; the
-  start of the row ends its wait, so a retry gets a full grace. Each wait
-  of the row is as long as the time that it waited so far, at least its
-  reclaim delay of 1 to 2 s and at most 30 s, so a row is claimed and
-  returned at most about 35 times in a 15-minute grace. After the grace the
-  row fails with `WORKER_RESOLUTION_ERROR`, as before. `0` keeps the
-  behaviour before this change. The release counts under the new reason
-  `awaiting_capable_worker` of `horsies_task_claims_released_total`, and
-  the `ClaimReleased` event has the reason `AWAITING_CAPABLE_WORKER`
-  (event contract version 24). Rust: `NoCapableWorkerGraceMs` (a
-  `BoundedU32`), `DEFAULT_NO_CAPABLE_WORKER_GRACE_MS`,
-  `MAX_NO_CAPABLE_WORKER_GRACE_MS` and `OutOfBounds`. TypeScript:
-  `recovery.noCapableWorkerGraceMs`. Migration 1033 adds the nullable
-  column `horsies_tasks.no_capable_worker_since`, gives
-  `horsies_release_unregistered_claims` the arguments
-  `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
-  `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
-  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
-  `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
-  logs one warning when a task name starts to wait, with the task name,
-  the queue and the grace that is left, and no warning for the other rows
-  or passes of the same wait. The worker that returns a row applies its own
-  grace: in the deploy that needs the grace, the returning workers are the
-  old workers, so their setting decides it, and a worker of a release
-  before this change has no grace.
-
-- **A step that starts many child workflows commits them in units (Python,
-  Rust, TypeScript).** A step that promotes sub-workflow nodes started every
-  owed child in its own transaction, under one deadline
-  (`runner_heartbeat_interval_ms` on a worker, `pool_timeout_seconds` on a
-  producer). When the child starts took longer than the deadline, the
-  transaction was cut and rolled back at each try, and the workflow did not
-  advance. A step that owed more than 10,000 child starts failed at each try
-  too. Now one unit of work takes at most 32 child starts, and a child start
-  after its first only while more than half of its deadline is left. The
-  `SubWorkflowNode`s that a unit does not start go back to `READY` with no
-  child in the same transaction, and the same call starts them in later
-  units, each with its own deadline. After a crash, workflow recovery starts
-  them; a paused workflow starts them at its resume. One child start (the
-  build of the child and the insert of its child tree) must still fit in one
-  deadline. A start, a resume or a worker's phase 2 returns after the last
-  unit, so it takes longer for a large fan-out; workflow recovery and phase-2
-  recovery start units after the commit for at most one deadline and leave
-  the rest `READY` for the next pass. Migration 1032 adds the function
-  `horsies_workflow_child_starts_defer`; it runs in the advance to release
-  line 3.
-
-- **Core: a history or heartbeat partition dropped outside the library is
-  created again by the next coverage pass (migration 1030).** A leaf whose
-  relation is gone while its catalog row records it as attached stopped
-  coverage until an operator deleted the catalog row: from the next pass on,
-  each terminal write of that class and day failed with `55H01`, the class
-  gained no new partition, and a lost heartbeat partition stopped the
-  heartbeat partitions after it (a worker start with no heartbeat partition
-  for the present hour was refused). Now the coverage pass (worker start, reaper, schema install)
-  creates the partition again when it is inside the coverage horizon: under
-  the leaf lock and the lock of the class partition, the catalog row moves to
-  the new table `horsies_task_history_leaf_losses` (one row per loss, with
-  `found_at`), and the partition, its catalog row and its indexes are created
-  in the same transaction; a history partition is analyzed and the readers
-  are published. A lock that is not granted rolls back all of it. The rows
-  that the dropped relation held are not recovered. The pass logs a warning
-  for each such partition and names it under `recreated_lost_leaves` in the
-  coverage health payload (`partition_coverage`) and in the Python records
-  `CoverageEnsuredRecord` and `CoverageEnsureFailedRecord`; the created
-  partition counts leave it out. `horsies_create_history_leaf` and
-  `horsies_create_heartbeat_leaf` have the new outcome `RECREATED_AFTER_LOSS`.
-  The library never deletes or changes a row of the loss table. Every other
-  disagreement between the catalog and the database is still reported and
-  left for an operator, also a lost partition whose index name another
-  relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
-  under `absent_leaves`.
-  Until that pass, the published readers refuse the dropped partition with
-  the retryable `55H01`, and a worker that meets the refusal runs the pass
-  early (migration 1031, next entry).
-
-- **Core: a published history reader refuses a dropped partition with the
-  retryable SQLSTATE `55H01`, and a worker that meets the refusal runs the
-  coverage pass early (migration 1031).** Each published reader names each
-  partition of its manifest. A partition dropped outside the library stays in
-  the readers until the next publication. A probe of it failed with `42P01`,
-  which every client reads as permanent: each terminal write of every class
-  failed at the duplicate guard, and a repeat send, a send or a rerun in the
-  caller's transaction, a cancel, and the result and detail reads of an id
-  that the live table does not hold failed too, until the next coverage pass
-  (up to `partition_maintenance_interval_seconds`, 900 s by default). Now the
-  partition probes of each reader run in one block that turns
-  `undefined_table` into `55H01` (history leaf missing). The message names the
-  reader; the DETAIL names the partition. The live probe and the read of the
-  clock exceptions stay outside the block, so a `42P01` there keeps its
-  meaning. The reader stamp carries renderer version 3. The migration
-  publishes the readers in its transaction and is `Online`.
-  A worker sends an end write that `55H01` refused again within its span: a
-  held end within `min(RB, F)`. An end that the worker does not hold is sent
-  again within its one span (`min(I, F)`) for this refusal only; a send that
-  was not sent or whose outcome is unknown is never sent again. The refusal
-  starts an early coverage pass on that worker. Each reaper pass
-  reads `horsies_history_readers_current()` first: readers that are not
-  current run the coverage pass in that reaper pass, before its recovery
-  steps. A worker runs at most one early pass per spacing. The spacing starts
-  at 5 s. It doubles after a pass that does not end `Ensured`, and after a
-  pass that another refusal follows within the spacing. It stops at
-  `partition_maintenance_interval_seconds`, and goes back to 5 s only after
-  one spacing with no refusal. With N workers, up to N reaper reads per check
-  interval and up to N early passes per spacing run; the per-leaf locks of
-  the pass serialize the repairs.
-  `retryable` is true for these refusals in Python, Rust and TypeScript (a
-  repeat send, a cancel, the command result reads, the result and detail
-  reads, a rerun). A send or a rerun in the caller's transaction that meets
-  `55H01` is a statement failure (not `HORSIES_SCHEMA_MISSING`) with the retry
-  rule `WHEN_CAUSE_CLEARS`: roll back, and send again in a new transaction
-  after the next coverage pass. The monitoring API answers 503 in place of
-  500.
-
+  minimum build is refused with `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`
+  while older workers are live. Nothing changes. Stop the older workers, then
+  start the new one.
+- **A refused schedule fire is recorded once.** A fire that the database
+  refuses is recorded once (cause 1 to 7), and the schedule moves on; the same
+  fire time is never refused again. A fire whose id range is not open yet is
+  deferred and fires later.
+- **The installation id.** The database records one installation id.
+  `horsies check --live` prints `installation id: <id>` (or `not recorded`).
+  After a restore from a dump of another horsies database, run
+  `horsies installation reset <app> --current <id>` (Python) before any
+  process of the copy starts; it gives the copy a new id. A database that
+  stores another id is not changed, so a repeat changes nothing.
+- **A run stopped for a lost claim has its own replace reason and span end.**
+  When a worker loses the claim of a running attempt, it stops the run. The
+  child replace metric records the reason `claim_lost`, and the attempt span
+  ends with ERROR and `error.type` = `CLAIM_LOST`. A run that reaches its
+  deadline still records `at_deadline` and `TASK_TIMEOUT`. An operator cancel
+  still records `killed_by_parent` and `TASK_CANCELLED`.
+- **The over-bound error of a Python result is written by the core.** A
+  Python task whose result is above the bound ends with
+  `WORKER_SERIALIZATION_ERROR`, the message
+  `the result is above the 1073741780 byte bound` and the error data
+  `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
+  clients store.
+- **`horsies::cli::run` serves worker children (Rust).** A binary whose `main`
+  calls `horsies::cli::run(client)` is a complete Rust worker. The worker
+  starts its children from the same binary, and `run` serves a child when the
+  process is one.
+- **Rust check refuses a build with `panic = "abort"`.** `Client::create`, the
+  `check` command and `horsies::check` report `PANIC_STRATEGY_IS_ABORT` for a
+  program built with a panic strategy that does not unwind (`panic =
+  "abort"`), and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking
+  durable function under that strategy. A test build always unwinds, so a
+  check in a `#[test]` does not report them. Migration: build the program
+  with `panic = "unwind"`.
+- **Alert rules fire on the first event.** A counter whose labels come from a
+  closed list has a series at 0 from the start of the worker. The fleet
+  collector writes 0 for a worker state that has no worker. The shipped
+  Prometheus alert rules fire on the first event of such a counter and on zero
+  live workers. A counter with a label that the app declares (a task or
+  schedule name, a custom error code) starts a series at its first sample, so
+  `increase()` does not count that sample.
+- **Log fields write ids in the API text form.** The core log fields write a
+  workflow run id as `wr_...`, a task run id as `tr_...` and a worker id as
+  `wk_...`, the form of `to_text()` of each id, in text lines, in JSON lines
+  and in the records that reach Python `logging` or the TypeScript log sink.
+  In a JSON line `worker_id` is text, not a number.
+- **JSON logs in the Python worker.** `Telemetry(logs=LogFormat.JSON)` makes
+  the Python worker and its child processes write the core records as JSON
+  lines on standard error, with the keys of the Rust worker. Python `logging`
+  then gets no core record; the effective level of each `horsies.*` logger
+  still decides which records are written. `LogFormat.TEXT` is unchanged.
 - **Python, Rust and TypeScript: a lab bench measures the end path of a
   returned result.** `tools/end-path-bench/` runs the worker of each client in
   Docker, with a memory cap on each container, and measures the end of large
@@ -612,554 +501,6 @@ deployment.
   growth of the child. It writes one table per pass rule. The TypeScript
   `SHARED_ASYNC` docs now state the time of one read of the keys of a large
   record.
-
-- **Python, Rust and TypeScript: the deadline of an `ISOLATED` task stops at
-  the return of the body.** The child now sends a new frame, `isolated_end_path`
-  (protocol version 18), at the latch of the end path, before the encode of the
-  result starts. The worker then holds no deadline for the run: a result that
-  the body returned before `timeout_ms` is kept, and the encode does not count
-  toward `timeout_ms`. While the end path works, the child reports its work
-  count at most once per second. The worker kills the child, and the run ends
-  as `TASK_TIMEOUT`, when the count does not grow for one `SHARED_BACKSTOP_MARGIN`
-  (10 s), counted from the latest report or from the deadline when that is
-  later. An operator cancel or a lost claim during the end path still ends the
-  run as cancelled. A child that sends no such frame keeps the earlier rule: the
-  deadline applies. The stored result bytes do not change. A child and a worker
-  of different builds are a protocol mismatch, as for each earlier version. New
-  public names: `IsolatedEndPathFrame`, `ChildFrame::IsolatedEndPath`, the wire
-  kind `isolated_end_path`, and, in Python, `EndPathReport`, `NoEndPathReport`,
-  `IsolatedEndPath` and the `end_report` argument of `RunCancel`.
-
-- **TypeScript shared thread: a seat sends its result to the main thread as
-  moved buffers, after the core's latch.** A seat isolate posted the whole
-  stored text of a result as one string. The main thread received it with a
-  structured clone that Node runs before any JavaScript and that no loop mark
-  covers, and then copied it into the core. Now the seat asks the main thread
-  for the core's latch (`bodyReturned`) and waits for the answer before it
-  encodes. When a stop came first (`alreadyStopped`), the seat drops the value
-  and encodes nothing. After `latched`, the seat walks the result in slices and
-  sends the text as `ArrayBuffer` pieces of at most 1 MiB in the transfer list
-  of the post, so no buffer is copied and no string of the result is cloned. At
-  most 2 pieces are in transit for each seat: the seat waits for an
-  acknowledgement before it sends the next. The main thread appends one piece
-  to the core for each turn of its loop, as a `Uint8Array` that the new addon
-  call `appendResultBytes` copies into the result blocks before it returns: the
-  main thread decodes nothing, and the core checks the UTF-8 of the whole text
-  at the settle (the addon takes a piece that ends inside a multi-byte character; a seat never cuts one). The seat posts its work at most twice
-  per second, which keeps the end path of a long unit alive in the parent, and
-  it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
-  The deadline does not stop an end path after the latch. The result message
-  `value` of a seat is replaced by `blocks`, sent after the last acknowledgement.
-  A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) answers
-  `bodyReturned` and `endPathWork` on its seat thread of the core. A latch
-  that answers `latched` opens the result blocks of the run, as for an async
-  run, and `appendResultPiece` and `appendResultBytes` append to them. New
-  public names: in the addon, `appendResultBytes` and `ResultBytesAppend`; in
-  the seat protocol, the messages `latch`, `piece`, `work`,
-  `latchAnswer`, `pieceAck` and `workAck`, and the constants
-  `END_PIECES_IN_FLIGHT`, `END_PROGRESS_INTERVAL_MS` and
-  `END_WORK_POSTS_PER_INTERVAL`.
-
-- **Python: the over-bound error of a result is written by the core.** A
-  Python task whose result passed `MAX_BODY_BYTES` stored the message
-  `result of task <name> is <size> bytes, above the 1073741823 byte bound` and
-  the error data `task_name` and `result_bytes`, built by the Python child.
-  Now the core writes the error: `WORKER_SERIALIZATION_ERROR` with the message
-  `the result is above the 1073741780 byte bound` and the error data
-  `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
-  clients store. The error data of Python no longer holds `result_bytes`. New
-  public name: `horsies_core::core::task::result_over_bound_envelope_text`.
-
-- **Rust and TypeScript: the text of a result goes into result blocks in the
-  core, and the core writes the over-bound error.** A task body gave the core
-  its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the
-  text in `ResultBlocks` (an append-only sequence of blocks of 1 MiB),
-  `OverBound` holds `ResultOverBound` (the text passed the bound of its
-  blocks), and `Err` holds the task error. The bound of the value text of a
-  result is `MAX_RESULT_VALUE_BYTES`: `MAX_BODY_BYTES` less the 43 bytes of
-  the ok result envelope, 1,073,741,780 bytes. The core checks the length of
-  a value text against this bound before it reads a byte of it, so the bound
-  of the blocks of a client does not change the outcome. A value text above
-  the bound ends the task with `WORKER_SERIALIZATION_ERROR`, the message
-  `the result is above the 1073741780 byte bound`, and the error data
-  `task_name` and `result_bytes_above` (the value of
-  `MAX_RESULT_VALUE_BYTES`). The core builds this error; no client builds
-  its text. The data of this error holds only `task_name` and
-  `result_bytes_above`. What holds on each path:
-  - Rust: the encode writes into the blocks as it runs, so no buffer
-    doubles. The peak memory of a plain 64 MiB `String` is its text plus one
-    block.
-  - TypeScript, a task in a `SHARED_ASYNC` or `ISOLATED` child: the text of
-    each slice of the encode goes into the blocks in pieces of at most 1 MiB.
-    The addon transcodes each piece into a Rust string, and copies its bytes
-    into the blocks. A value with a read-back (a `conversion`, a `checked`
-    rule, a `lazy` kind, an object with a default) is written, parsed and
-    compared in pieces too. No step joins the text into one JavaScript
-    string, so the JavaScript string limit (V8: 2^29 - 24 UTF-16 code units)
-    does not change the outcome.
-  - TypeScript, `implementation.run`: the same walk in pieces, with the
-    pieces kept in JavaScript under `MAX_RESULT_VALUE_BYTES`. A value text
-    above the bound ends with the core's error. Its message and its data
-    keys come from the core through the generated catalog.
-  - TypeScript, a run of a blocking body of the core (a `SHARED_THREAD`
-    task in a seat isolate, and a blocking run on the main thread of a
-    child): the same walk in slices. A seat isolate sends the pieces to the
-    main thread as `ArrayBuffer` pieces of at most 1 MiB, by transfer, and
-    the main thread copies their bytes into the blocks with
-    `appendResultBytes`. A blocking run on the main thread appends its
-    pieces with `appendResultPiece`, as an async run does. No step joins the
-    text into one JavaScript string.
-
-  New public names: `ResultBlocks`, `ResultOverBound`, the variants of
-  `RawTaskResult`, `MAX_RESULT_VALUE_BYTES`, `RESULT_OVER_BOUND_TASK_NAME_KEY`,
-  `RESULT_OVER_BOUND_BYTES_KEY`, `result_over_bound_message`, and, in the
-  TypeScript addon, `appendResultPiece`, `settleBodyBlocks` and
-  `ResultAppend`. The answer `latched` of `bodyReturned` opens the result
-  blocks of the run. A piece of `appendResultPiece` or `appendResultBytes`
-  for a run whose latch has not answered `latched` is `notLatched`, a piece
-  of a run that settled is `unknownRun`, and the core keeps neither.
-
-- **Rust: a plain result is encoded once, and each pass of the end path
-  counts its work and reads the stop.** The output types `bool`, the integer
-  types up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`,
-  and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these are encoded in
-  one pass, with the rules of a stored value (at most 200 levels, no engine
-  key; bytes count one level, as in the text) checked while the value is
-  written. They are not decoded and not
-  encoded a second time. Any other output type, such as a struct of your own,
-  keeps the read-back: the encode, the rule check, the decode and a second
-  encode compared byte for byte with the first, in that order. The rule check
-  and the decode read the text in blocks of at most 64 KiB, and the second
-  encode compares each byte as it is written. Each write and each block adds
-  its bytes to the work count of the run and reads the run's stop, so an
-  operator cancel or a lost claim ends the end path at its next write or
-  block, and the parent keeps a run whose count grows. When the latch finds
-  that a stop came first, the body's value is not encoded. A result above
-  `MAX_RESULT_VALUE_BYTES` ends the encode at the bound. New public names:
-  `check_json_reader_with`, `ReaderCheckError`, `to_json_writer_strict`,
-  `to_json_writer_user_value`, `UserValueEncodeError`, `ValueRuleRefused`.
-
-- **Rust: the strict encode writes the numbers of `serde_json` with
-  `arbitrary_precision` as the other clients write them.** The strict encode (`to_json_bytes_strict`, `to_json_writer_strict`
-  and `to_json_writer_user_value`) is the one encode of task inputs, task
-  results, workflow node values and the end path. When `serde_json` runs with `arbitrary_precision` (any crate
-  of the build can turn it on), the encode now does this for each number of a
-  `serde_json::Value`: a float is written as every other float (`1e-05`, not
-  the text `0.00001`; `100000.0`, not `1E5`). An integer that 64 bits hold is
-  written as an integer, and `-0` is `0`. A longer integer keeps its digits.
-  An integer of more than 4300 digits, a float that is not finite (`1e400`),
-  and text that is not a JSON number are refused at the encode. Before, the
-  encode wrote the text of each number as it was, so the stored bytes of an
-  app with the flag on change. The result of a Rust task that is refused
-  this way ends `WORKER_SERIALIZATION_ERROR`, with a message that names the
-  reason (`a number is refused: ...`) and no digit of the number. Without the
-  flag, no stored byte changes. The encode finds out at run time how
-  `serde_json` writes a number, so the same code gives the right bytes in
-  both builds.
-
-- **Rust: the end path of a run has one decision point and reports its
-  progress.** When a body returns, the child latches the run in one atomic
-  step. If the body returned first, the deadline no longer applies to the
-  run, and an operator cancel or a lost claim still stops the end path at its
-  next block. If the deadline, an operator cancel or a lost claim came first,
-  the end path does not encode and sends no progress. While the end path
-  works, the child sends at most one `end_progress` frame per second for each
-  run, only with a larger work count than the frame before. The frame writer
-  keeps a body lane, a control lane and a progress slot behind one lock: a
-  progress entry replaces the entry of its run, never waits, and never
-  follows a later frame of its run. New public names: `enter_end_path`,
-  `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
-
-- **Rust and TypeScript: a result above the frame body bound ends
-  `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
-  less one byte) ended as a worker failure. Now a result whose value text is
-  above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the
-  ok result envelope) ends the task with `WORKER_SERIALIZATION_ERROR`, and
-  its error data holds `task_name` and `result_bytes_above`, the bound that
-  the value text is above. The value is a lower bound of the size of the
-  result, not its size. A value text above the bound is refused by its
-  length before it is read.
-
-- **Rust: the encode of a returned result no longer holds a runtime thread
-  of a shared async child.** After an async body returned, the child
-  encoded the value, read it back, and wrapped it in the result envelope on
-  a runtime worker thread. For a large result that work held the thread: the
-  poll watch could report it as `TASK_BLOCKED_LOOP`, and the timers and
-  deadlines of the other runs on that thread waited for it. Now the encode
-  of `async_task_fn!` and `#[horsies::task]` bodies, and the envelope of
-  the result, run under `block_in_place` on a multi-thread runtime: the
-  worker hands its other tasks to another thread, and the poll watch does
-  not time the poll in which the result is encoded. The rest of that poll
-  is timed again. A body that is polled on a current-thread runtime (a unit
-  test) runs the encode in place. Blocking bodies are unchanged: they run
-  on a thread of their own. The result envelope is no longer built as one
-  text: the frame carries the bytes that the body returned as one block,
-  between the envelope prefix and suffix, and the frame writer writes the
-  blocks in order with no copy of the result. The stored text and the
-  deadline rule are unchanged: the deadline still covers the encode.
-
-- **Python: a shared child encodes the result of a run in slices, after its
-  body returned.** A shared async child encoded a returned result in one
-  step on its event loop, and a shared thread child on its seat thread, so a
-  large result delayed the deadline and the report of every other run in the
-  child. The walk of the result now runs in slices of at most 10,000 value
-  credits and 1 MiB of text. A value that goes to pydantic costs 50 credits.
-  The loop turns between two slices (the seat thread gives the GIL to the
-  other threads), so a neighbour deadline is late by one slice, one call of a
-  validator or serializer of the result type, or the read of the entries of
-  one dict or record. A list that changes its length during the walk ends
-  the run with `WORKER_SERIALIZATION_ERROR`. The deadline of a run covers its
-  task up to its return: when the body returns before any stop, a latch
-  answers `Latched`, the deadline no longer applies, and the encode keeps the
-  result. An operator cancel or a lost claim still stops the encode at its
-  next slice. When a stop came first, the latch answers `AlreadyStopped`, and
-  the result is not encoded. A shared thread child reports `cancel_fired`
-  after the encode stopped. While the encode works, the child sends
-  `end_progress` at most once per second, and only with a larger count of
-  work. The writer thread keeps one progress entry for each run and writes
-  the control frames (`deadline_fired`, `cancel_fired`, `second_cancel`,
-  `run_stuck`) and the progress entries before the next result frame, so a
-  frame of a large result delays a control frame by one frame at most.
-
-- **Python: a task result is encoded in one pass in the core.** The
-  worker walks the returned value by a plan that it builds once from the
-  declared ok type, and writes the JSON text of the result in one step. The
-  text is byte for byte the text of the earlier path, and a value that the
-  earlier path refuses is refused with the same error class and code. The
-  text of the refusal names the first position that fails, for example
-  `$[2].c`. A type with no plan uses the earlier path. A refusal of the walk
-  is the answer: the walk does not run the earlier path again, so the task
-  code of a value runs once. The output stays in blocks of at most 1 MiB,
-  and the frame writer writes the blocks in order with `writev`, with no
-  join. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
-  with `WORKER_SERIALIZATION_ERROR`; the error data holds
-  `result_bytes_above`, the bound that the result is above. The walk reads
-  each dict and each record whole before it writes, so a task that changes
-  its own result while it is encoded cannot make the walk write a key twice.
-
-- **Python: the end of a shared async task no longer counts toward the
-  loop block limit, and the writer thread writes a result frame without
-  the GIL.** The watchdog of a shared async child charged the time that
-  horsies spends on a returned result (the validation read-back, the scans
-  of the dump, `to_json` and the JSON text) to the task, so a large result
-  could end the child as `TASK_BLOCKED_LOOP`. Now that time is excluded, and
-  the time of a validator or serializer of the result type, which is task
-  code, still counts. `blocked_ms` is the time charged to task code. The
-  child writes a result frame from the text that the frame holds, with the
-  GIL released and with no copy of an ASCII result text in Python or in the core. The
-  loop watchdog keeps the run mark of a sampled task, not the task, so a
-  result is freed once its frame is written (#2868). The encode runs in
-  slices (the entry above).
-
-- **Breaking: the Python codec refuses six more values and types at the
-  boundary (Python).** Each refusal replaces a result that was wrong, or
-  that depended on the value and not on the type.
-  - A dataclass field with `init=False` and a default is refused at
-    registration, as an argument type and as a return type. The write carries
-    the field, and the read builds the dataclass without it, so a reader got
-    the default. A field with `init=False` and no default, set in
-    `__post_init__`, is not written and stays accepted.
-  - A dataclass or model value whose read-back differs from the written value
-    in any field is refused with `FieldsLost`, and the text names the class
-    and the field. The comparison reaches every field of every record, models
-    included, through nesting. It finds a changed class, a `bool` that becomes
-    an `int`, a tuple that becomes a list, and a field that the reader does
-    not set. This covers a `__post_init__` or a `model_post_init` that changes
-    a field. A validator that gives the same value when it runs again, such as
-    lowercasing or stripping, still passes.
-    A value of a model that the declared type reads as another model class is
-    refused, also at the top of the value. A `Decimal` NaN compares equal to
-    the same NaN, and a signalling NaN gives a result and not an arithmetic
-    error.
-  - A model or dataclass config with `ser_json_temporal='seconds'` or
-    `ser_json_temporal='milliseconds'` is refused at registration when the
-    type holds a `datetime`, `date` or `time` that the setting reaches, and the
-    text names the setting. These settings write a number, and the strict read
-    refuses a number there, so every return of the type failed. A nested model
-    keeps its own config; a nested plain dataclass takes the config of its
-    parent. A config with the setting and no such field registers.
-  - A `computed_field` of a model or of a pydantic dataclass is checked at
-    registration like a field. A computed field that returns `bytes` is
-    refused, where before the result depended on whether the bytes were
-    UTF-8. A computed field typed `JsonValue` goes through the `JsonValue`
-    check at a send or a return.
-    A model or pydantic dataclass with `defer_build=True`, and a computed
-    field on a `functools.cached_property`, are checked the same way. A
-    property whose type cannot hold a `JsonValue` runs once at a send or a
-    return, not twice.
-  - The `JsonValue` check at a send or a return reads every dataclass field
-    that the wire carries. A field with a leading `_` was skipped, so `bytes`,
-    `Decimal` and `tuple` passed in it. They are refused now, as in any other
-    field.
-  - A read-back refusal of an invalid JSON text names the parse error, for
-    example `number out of range` for an `int` of 4,301 digits. The text
-    `nested deeper than 200 levels` appears only for a value nested deeper
-    than 200 levels.
-  - The adapter cache keeps the order of the members of a union, so `A | B`
-    and `B | A` have separate adapters. No registered task reached this
-    path.
-
-- **TypeScript: the encode of a returned result no longer counts toward
-  the block limit of a shared async child.** After a body returned, the
-  child encoded the value, read it back, and copied its text into the core
-  on the JavaScript thread. For a large result the loop did not turn for
-  that time, and the loop watch could report it as `TASK_BLOCKED_LOOP`
-  (`NEIGHBOUR_BLOCKED_LOOP` for the other runs of the child) and the worker
-  killed the child. Now the child marks the encode, the read-back and the
-  copy of the text as end-path work, and the watch leaves its time out of
-  the block. A `conversion`, a `checked` rule or a default function of the
-  result kind runs inside that work and stays counted, also when it calls
-  the codec itself. The same holds for the copy of a result that a
-  `SHARED_THREAD` seat sent to the main thread. The receive of that
-  message (the structured clone, which Node runs before any JavaScript)
-  is not marked and still counts. A turn of the loop while
-  such a mark is open, and a mark that is not paired, end the child as a
-  defect of the package. The loop still does not turn while the encode
-  runs, the stored text and the deadline rule are unchanged, and the
-  deadline still covers the encode.
-
-- **TypeScript: a shared async child writes a returned result in slices and
-  turns the event loop between them.** The encode, the read-back and the copy
-  of a result ran in one synchronous step that the loop could not interrupt.
-  Now the child asks the core whether the body returned first (`bodyReturned`).
-  If a deadline, an operator cancel or a lost claim came first, the child does
-  not walk the result. Otherwise it writes the result in slices of at most
-  10,000 values (an array, a record and an object count as one value each,
-  each declared member of an object counts as one value present or absent, and
-  a value that needs a read-back counts as 50), or 1 MiB of text for a long
-  string, and the loop turns once after each slice. Each slice
-  is one end-path mark, closed before the loop turns, and one `endPathWork`
-  call that adds the slice's work to the run's count and returns an operator
-  cancel or a lost claim: the walk stops at the next slice. A deadline after
-  the return keeps the result. The read-back runs per unit instead of over the
-  whole result, and it is skipped for the kinds that the writer already
-  writes in their stored form (null, boolean, string, int, and a nullable,
-  array, record or object of them). A `conversion`, a `checked` rule and an
-  object with a default stay read back. An optional member that the value
-  leaves out adds no work. A result whose value text passes
-  `MAX_RESULT_VALUE_BYTES` ends the task with `WORKER_SERIALIZATION_ERROR`,
-  with the data `task_name` and `result_bytes_above`, and a list that changes
-  length during the walk ends it with `WORKER_SERIALIZATION_ERROR` too. The
-  text of the result and the stored forms are unchanged. The child sends the
-  text of the result to the result blocks of the core in pieces of at most
-  1 MiB, and never joins it. New public names: `bodyReturned`,
-  `endPathWork`, `BodyReturnedRecord`, `EndPathStepRecord`.
-
-- **Breaking: the lease of a child that holds a run is the run lease
-  (Python, Rust, TypeScript).** The names change: `ClaimLease` is
-  `RunLease`; the exit code constant `CLAIM_LEASE_ENDED_EXIT_CODE` is
-  `RUN_LEASE_ENDED_EXIT_CODE` (the value stays 83); the field and the
-  parent frame tag `claim_lease` of the child frames are `run_lease`; the
-  worker protocol version is 18; the crash reason of exit code 83 reads
-  `exit code 83 (the run lease ended)` (core constant
-  `RUN_LEASE_ENDED_TEXT`). A worker and a child of different protocol
-  versions refuse each other. The setting `claim_lease_ms` is unchanged:
-  it sets the claim lease of a claimed row that has not started, a
-  different lease from the run lease of a child.
-- **Core: a pooled connection that carried more than 8 MiB is closed when
-  it goes back to its pool.** The database driver keeps the buffers of a
-  connection at their largest size until the connection closes: after a
-  statement of `S` bytes, the connection kept about `2 x S` until
-  `pool_recycle` (1800 s by default), also when the statement committed and
-  no result was held. Now a connection on which one statement sent more than
-  8 MiB of parameters (the bytes that the driver encodes for the values), or
-  read a row of more than 8 MiB, leaves its pool when its checkout ends: the
-  pool takes it out, ends its client and its driver task at once, and a later
-  checkout opens a new connection. A row read before an error counts. Inside
-  a transaction, every later statement and the commit or rollback run as
-  before; the connection leaves when its checkout ends. A payload of exactly
-  8 MiB, and a result of many rows of at most 8 MiB each, keep the
-  connection; such a connection keeps up to 2 x 8 MiB until it closes. A
-  connection that a failure discards, or whose statement was dropped before
-  its end, now also leaves its pool at once with its buffers; before, it
-  waited in the pool until a checkout replaced it. The finalize batcher caps
-  a batched plain-success write by the bytes that its statement encodes (the
-  results with the ids and the framing of each row), not by the sum of the
-  results, so a batch of several rows never encodes more than 8 MiB and
-  keeps its connection: 63 results of 128 KiB, or 7 of 1 MiB, share one
-  statement, where 64 and 8 did before. New worker counter
-  `horsies.db.pool.oversized_evictions`, read at each worker snapshot: the
-  connections that the worker parent's pools closed for their size. A
-  connection that a failure discards is not counted. The pools of producers,
-  of task children and of the runner heartbeat close such connections the
-  same way, and no metric counts them.
-- **Core: the read of a reported result holds at most two copies of the
-  result at one time.** The worker writes the stored envelope of a success
-  value into a buffer of its exact length, drops the envelope that the child
-  reported, and then makes the shared copy that the end keeps. The strict
-  JSON check no longer copies the string values of a text; it keeps only the
-  text of the object keys. Before, the check copied each string value into a
-  buffer that grew while it was read, the envelope buffer grew to about two
-  times the result while the value was written, and the shared copy was made
-  while the reported envelope was still in memory: the read of a result of
-  `S` bytes held up to `4 x S`, now `2 x S`. The stored bytes do not change.
-
-- **Core: a held end sends again inside the last seconds of its span.** A held end is sent again within its end-write span. Before, the wait after a failed send was the backoff (up to 5 s) capped at the time left in the span: with a backoff at or above the time left, the end slept to the span end and gave up with no further send, even when the database returned during that sleep. Now, with at least 1 s left after a failed send, the wait is at most half of the time left, so a send follows inside the span. With less than 1 s left the end still waits to the span end, and a confirmation of the liveness lock after a loss still wakes it. A database that never answers gets at most 5 sends in the last 10 s, each with a statement deadline inside the span. Waits while 10 s or more of the span is left are unchanged.
-
-- **Core: the waits between the sends of a held end start again after the
-  liveness lock is confirmed after a loss.** A held end is sent again within
-  its end-write span. The wait between two sends starts at 0.5 s and doubles
-  up to 5 s. Before, the count of failed sends of the outage carried over
-  past the confirmation of the liveness lock after the loss: a send that
-  failed after the database answered again (for example, a batch statement
-  cancelled at its deadline, `runner_heartbeat_interval_ms`, on a database
-  host short of CPU) waited 5 s, and no later confirmation cut that wait.
-  With a span of 21 s, an outage of 15 s, the confirmation at 15.5 s and the
-  first send after it cancelled at 16.5 s, the wait passed the span end: the
-  end ended `EndWriteSpanEnded`, and recovery recorded the attempt
-  `WORKER_CRASHED`. Now each confirmation of the liveness lock after a loss
-  starts the waits again: the wait after the next failed send of each held
-  end is 0.5 s, and it doubles from there. This holds for an end that the
-  confirmation woke in its wait and for an end that was in a send at the
-  confirmation. An end listens for the confirmation from before it reads
-  the record of the last one, so a confirmation that lands just before a
-  wait starts wakes that wait. In the example, the next send starts at
-  17 s. With no confirmation during the sends of an end, the waits are
-  unchanged. The deadline of each send is unchanged.
-- **Observability: a run stopped for a lost claim has its own replace
-  reason and span end (core, Python, Rust, TypeScript).** When a worker
-  loses the claim of a running attempt, it stops the run. The replace of
-  the child was counted as `killed_by_parent` (an isolated child killed at
-  the end of the grace) or `at_deadline` (a thread child closed for the
-  stop), and the attempt span ended as an operator cancel
-  (`TASK_CANCELLED`). Now the replace reason is `claim_lost`, a new value
-  of the `reason` label of the child replace metric, and the attempt span
-  ends with ERROR and `error.type` = `CLAIM_LOST`. A run that reaches its
-  deadline still records `at_deadline` and `TASK_TIMEOUT`. An operator
-  cancel still records `killed_by_parent` and `TASK_CANCELLED`. The event
-  contract version is 15: the `ReplaceReason` choice of the events has the
-  new value `CLAIM_LOST`.
-- **Python: an idle task child frees the last result it wrote and the last
-  run frame it took, in the isolated, the shared async and the shared thread
-  mode.** The writer thread of a shared child (async or thread) kept the last
-  result frame that it wrote until the frame of the next result, and the
-  loop of an isolated child kept the return of its last run until the next
-  run, so an idle child held its last result in memory, at its full size.
-  The serve loop of each mode, and the control thread that reads the parent
-  frames, also kept the last run frame that they took until the next one.
-  Each now drops the result after its write and the run frame after its run.
-
-- **A workflow's recovery count resets after a pass that recovers it
-  (Python, Rust, TypeScript).** A workflow fails with
-  `WORKFLOW_RECOVERY_LIMIT_REACHED` after `workflow_recovery_failure_limit`
-  reaper passes (default 25) in which its recovery raised a persistent
-  error. The count had no reset: a workflow that raised in some passes, was
-  repaired, and raised again much later reached the limit with fewer raises
-  in a row. Now a reaper pass in which a repair of the workflow finished and
-  no repair of it raised a persistent error deletes its count, so only
-  raises in passes with no recovery between them reach the limit. A pass
-  that does not select the workflow, or whose repairs of it raised only
-  transient errors, keeps the count. A workflow that raises on every pass
-  still reaches the limit, also when another of its nodes recovers in the
-  same pass.
-- **A slow claim statement no longer fails the worker liveness probe
-  (Python, Rust, TypeScript).** `GET /livez` answered 503 when one claim
-  pass took longer than 30 seconds. One statement of a pass on a slow
-  database may run to its deadline, one runner heartbeat interval (default
-  30 seconds), plus 10 seconds of cancel grace, and a pass runs up to five
-  such steps. A liveness probe could then restart a worker whose loop was
-  slow, not stuck, and kill its running tasks. Now the loop sets the deadline again before each database
-  step of a pass (the claim, the workflow filter, the two returns of claims
-  and the start check of a capped queue): the bound of the longest step of
-  a pass plus 30 seconds. A step that has not ended by then still turns
-  `/livez` to 503.
-- **A schedule slot that the database refuses stays due until its third
-  refused fire (Python, Rust, TypeScript; migration 1028).** When the
-  database refused the fire of a schedule slot with a permanent error (for
-  example a CHECK violation of the task row), the scheduler moved the
-  schedule past the slot at the first refusal, and the slot was lost with no
-  run recorded. Now the scheduler counts each refused fire of a slot in the
-  state row of the schedule: migration 1028 adds the nullable columns
-  `refused_slot_at` (the slot) and `refused_fires` (the count) to
-  `horsies_schedule_state`. Every scheduler counts on the same row, and the
-  count stays after a restart. The slot stays due and fires again at the
-  next tick; at the third refused fire of the same slot the scheduler moves
-  the row past the slot and records no run, as before. A count belongs to
-  its slot: a refusal of a later slot starts again at 1. A failure whose
-  cause may clear is not counted and keeps the schedule due.
-- **A send in the caller's transaction after an installation reset sends
-  once more on the new id (Python, Rust, TypeScript).** A process keeps the
-  installation id that its app's handle read. After `horsies installation
-  reset` (Rust: `<binary> installation reset`), the statement of each send
-  in a caller's transaction found the new id, wrote nothing, and the send
-  ended with `TransactionOnOtherDatabase` (retry `NEVER`) until the process
-  restarted. Now, after such a statement, the handle reads its own id again.
-  When the handle's database stores the id that the statement found, the
-  handle keeps that id, and the send runs its statement once more, on the
-  new id, in the same caller's transaction; the answer of that second
-  statement is final. The send still ends with `TransactionOnOtherDatabase`
-  when the handle's database stores another id (the transaction is on
-  another database), or when a second reset came between the two
-  statements. When the second read fails, the send ends with
-  `HandleConnectFailed` (nothing written; the retry rule of its cause). The
-  core adds `PostgresBroker::recheck_installation` and
-  `InstallationRecheck`. The reset command now prints that a process keeps
-  its id until a send in a caller's transaction finds the new id. A rerun in
-  the caller's transaction does not read the id again: it uses the new id
-  after a send of the same process found it, or after a restart.
-- **Core: a command read that finds no answer and no task writes nothing
-  (migration 1029).** Migration 1027 made each answer of
-  `horsies_command_result` and `horsies_rerun_command_result` commit with a
-  wait for synchronous replication, `NOT_RECORDED` included. That answer
-  reports no commit, so it has nothing to wait for, yet each read of a
-  command id that no source holds took a transaction id, wrote one WAL
-  record and waited one round trip to the synchronous standby. Migration
-  1029 calls `horsies_commit_waits_for_replication()` only in the answers
-  that found a commit (`ANSWER` and `TASK`), after the read that found it.
-  `NOT_RECORDED` takes no transaction id and writes no WAL. Both functions
-  keep their arguments and results, and stay `VOLATILE`.
-- **Core: the rows of a batch cancelled at its end-write deadline are sent
-  alone afterwards.** The worker writes the plain successes of several tasks
-  in one statement, up to 64 rows and 8 MiB of results. Each send of a task
-  end has a deadline: `runner_heartbeat_interval_ms`, cut to the time left in
-  the end-write span. When the worker cancels a statement of more than one
-  row at that deadline (the server answers `57014` to the cancel request of
-  the worker), it writes each row alone at once, as before. Now each later
-  send of each of these rows within its end-write span is also a statement of
-  that row alone. Before, a later send put the rows in one statement again,
-  and on a database that needed more than the deadline to write that
-  statement, every send of the end started with a statement that was
-  cancelled. A refusal, a `57014` that the worker did not ask for (for
-  example a role-level `statement_timeout`), a statement that was not sent,
-  an unknown outcome, and a cancelled statement of one row keep the batching
-  of their rows. Rows of other ends batch as before. The deadline is
-  unchanged. The docs state the precondition of the end path:
-  `runner_heartbeat_interval_ms` must be long enough for the database to
-  write one task result at peak load; with a shorter interval, each send of a
-  large result can be cancelled until the end-write span ends.
-
-- **Core: an answer that reports an earlier commit commits with a wait for
-  synchronous replication (migration 1027).** PostgreSQL waits for the
-  synchronous standbys at a commit only when the transaction took a
-  transaction id and wrote WAL. A write sent again after an unknown outcome
-  that found its own earlier commit wrote no row, so its commit returned at
-  once. With a synchronous standby whose round trip (2.5 s) is longer than
-  the end-write deadline (1 s), the deadline cancel ended the commit wait of
-  a task end (the server warns `canceling wait for synchronous replication`,
-  and the core reads that reply as `OutcomeUnknown`), the next send answered
-  `ALREADY_APPLIED` with no wait, and the worker recorded the end as written
-  and dropped the held result: a failover to the standby lost that end. The
-  new SQL function `horsies_commit_waits_for_replication()` writes one WAL
-  record, a transactional logical decoding message with the prefix
-  `horsies`, and each answer that reports an earlier commit and writes no
-  row calls it: the miss classifier of the terminal writes (each answer for
-  a task with no live row), the admin cancel, the workflow node finish with
-  no phase-2 record, a repeated send (found in history or at the task row
-  insert), the command reads `horsies_command_result` and
-  `horsies_rerun_command_result` (now `VOLATILE`), and the refusals of pause
-  and resume. A schema install that
-  finds the schema ready answers only after one such commit
-  (`confirm_ready_install`), so a ready answer never rests on an install
-  commit that is on the primary only. WAL is one sequence, so the wait of
-  that commit covers the earlier commit. `pg_logical_emit_message` is
-  granted to every role and needs no superuser and no `REPLICATION`; a
-  server that revokes it is not supported. A logical decoding consumer that
-  asks for messages receives one message per such answer.
-  Deployment Topology states the bound: each statement deadline
-  (`runner_heartbeat_interval_ms` for the end of a task) must be longer than
-  the round trip of a commit to the standby, or the worker holds the end and
-  sends it again until one send commits with the wait complete or the
-  end-write span ends.
 - **Core (Linux): every child process of a worker raises its own
   `oom_score_adj` to 1000 before its program runs, so an out-of-memory kill
   takes a child before the worker.** Each task child of each mode and
@@ -1192,1024 +533,6 @@ deployment.
   state the `Guaranteed` QoS precondition, and that the beat writer thread
   protects the database heartbeat only: the claim-lease renewals of the
   children run on the worker runtime.
-
-- **Core: a claim counts the children and seats that are taken on the
-  worker, and never takes a task that a child of the worker runs or may
-  still run (migration 1026).** A claim budget was taken by the count of the
-  worker's RUNNING and live CLAIMED rows of its classes. When stale recovery
-  or another worker moved the row of a run whose body still ran, that count
-  dropped while the child or seat stayed busy: a worker with 2 `ISOLATED`
-  slots running 2 recovered tasks claimed 2 more rows, which stayed CLAIMED
-  with no free slot until their claim lease ended, while an idle worker had
-  room for them. A budget is now taken by the greater of that count and the
-  children or seats of the budget that are taken on the worker: a busy
-  isolated child, a run on a seat of a shared child (closing or not), a task
-  that waits for a child or a seat, a row that waits for the start check of
-  its queue cap, and a child that left its slot with a task until its exit
-  is seen. The worker is taken by the greater of its rows in flight and the
-  sum. A claim pass also takes no row of a task that a child of the worker
-  runs or may still run: during the grace of its stop, while the code that
-  it left on its loop runs, and until the exit of a killed or lost child is
-  seen. So the next attempt of a recovered task never starts on the worker
-  that may still run the earlier one; another worker takes it.
-  `horsies_claim` takes `p_local_taken` (one count per budget, integers of
-  0 to 2147483647) and `p_live_task_ids` (at most 1287168 ids, the most
-  seats of one worker profile); `horsies_claim_plan` and
-  `horsies_claim_candidates` take `p_live_task_ids` and leave the ids out
-  through one hashed lookup per statement. `ClaimPassRequest` of
-  `horsies-core` gains the field `local_taken` (`LocalTaken`;
-  `LocalTaken::none()` for a caller that runs no task), a breaking change
-  for code that builds the request. The claim pass of the Python binding
-  sends `LocalTaken::none()`.
-- **Core: the runner heartbeats are written from a thread of their own
-  (Python, Rust, TypeScript).** The heartbeat writer and the heartbeat
-  connection run on an OS thread of their own, with a tokio runtime of
-  their own. They ran as tasks on the runtime of the worker (two threads),
-  with the claim loop, the reaper and the connection opens of the worker
-  pool, so a stall of that runtime held the heartbeats too. No work on the
-  runtime of the worker delays a heartbeat now. The renewal of the claim
-  leases of the children stays on the runtime of the worker, which drives
-  the sockets of the children. A CPU limit of the whole container still does:
-  the section For CPU-Heavy Tasks of Heartbeats & Recovery gives the margin
-  to add to `running_stale_threshold_ms`. The same page states the bound of
-  one heartbeat attempt: one
-  `runner_heartbeat_interval_ms` for its connect and its statement, then a
-  cancel request (within 5 s) and 5 s for the reply. No config or API
-  change.
-
-- **Breaking: a database failover heals itself (Python, Rust,
-  TypeScript).** Breaking in each client: a URL with no
-  `target_session_attrs` connects only to a server that takes writes; three
-  SQLSTATEs become retryable, with the changes of behaviour below; a move
-  into a detached history leaf answers `55H01`.
-  - Breaking: `read_only_sql_transaction` (25006, a standby or a demoted
-    primary during a failover), `idle_in_transaction_session_timeout`
-    (25P03) and `io_error` (58030) are transient in every catalog, from one
-    table in the core. Before, only the start of a claimed task read 25006
-    as transient, and every other path read the three codes as permanent.
-    - Breaking: `retryable` (Python, TypeScript) and `is_retryable()`
-      (Rust) are true for them.
-    - Breaking: the `retry` of a statement failure of a send or a rerun in
-      the caller's transaction is `WHOLE_TRANSACTION` for them (it was
-      `DRIVER_RULE`). After 25006, close that connection before the retry:
-      the caller's pool keeps it, and the retry must reach the horsies
-      primary. A transaction that the caller opened `READ ONLY`, or one on a
-      replica, meets 25006 at every retry.
-    - Breaking: the monitoring routes answer 503 for them (it was 500).
-    - Breaking: a claim pass that meets one of them backs off; before, the
-      worker stopped and exited.
-    - The worker sends the end of a task again within its end-write span
-      (before, the end stopped its sends), a schedule fire keeps the
-      schedule due (before, it skipped its slot), workflow recovery does not
-      count the failure, and the start of a claimed task is unconfirmed and
-      not charged.
-  - A pooled connection that answers 25006 is closed, not handed out again.
-  - Breaking: a process that writes asks for `read-write` when its URL has
-    no `target_session_attrs`: every app handle whatever its schema mode,
-    every worker, scheduler and worker child, `horsies installation reset`
-    and `check --live`. The driver reads
-    `SHOW transaction_read_only` once per new connection, refuses a standby
-    or a primary whose transactions are read-only with a transient connect
-    failure, and tries the next host of the URL. The `horsies web` and
-    `horsies metrics` commands of the three clients connect to the first
-    host that answers, as before, so a read replica still serves them. A
-    value in the URL is kept; `target_session_attrs=any` connects to the
-    first host that answers. A process that writes refuses
-    `target_session_attrs=read-only` when it loads its URL, with a permanent
-    error. Rust: `ConnectionSettings::target_session` returns the new
-    `TargetSessionParameter` (`NotGiven` or `Given(TargetSession)`),
-    `ConnectPlan::load` takes the new `ConnectPurpose` (`Writes` or
-    `MonitoringReads`), `PoolProfile` has the new variant `Monitoring`, and
-    `ConnectPlanError` has the new variant `ReadOnlyTargetForWrites`.
-  - The probe of the worker liveness lock and the probe of the listener read
-    whether the server of their session takes writes
-    (`pg_is_in_recovery()` and `transaction_read_only`). A server that takes
-    none is a lost session: the worker takes its lock again on a new
-    connection, and the listener connects again (each subscriber reads a
-    gap). The listener of `horsies web` follows its pools: only a standby
-    makes it connect again.
-  - Breaking: migration 1023: `horsies_require_history_leaf` refuses a move
-    to history whose leaf is detached, or whose detach is pending, with
-    `55H01` (history leaf missing, retryable) before the insert. Partition
-    routing refused such a row with `23514` (permanent).
-  - A refused login (`28000`, `28P01`) stays permanent: a process reads its
-    password and TLS files once, at its start. A worker and a scheduler end,
-    and their supervisor starts them again with the rotated secret; a
-    producer in an application server returns the permanent error to its
-    callers and runs on until its own restart.
-
-- **Core: a worker start no longer gives up on a fault that can clear.**
-  The 30 s limit of a start attempt now applies only to the checks that
-  run no DDL: the client family read. The schema install has no limit of the
-  start: each of its steps keeps its own (the install lock wait of 300 s,
-  the lock wait of each migration, the deadline of each statement other
-  than the migration text), and a migration or an index build runs as long
-  as it needs. A concurrent index build also waits, with no limit, for
-  every older transaction of other sessions. Before, a migration longer
-  than 30 s was cut and tried again at each attempt. A stop request during
-  a start attempt now ends the start at once. When the stop cuts a running
-  schema change, the worker sends a cancel request (within 5 s), so the
-  server ends the statement, rolls back the migration and releases the
-  install lock; the next install replaces an index build that the stop
-  cut. The message of `WorkerError::StartTimedOut` is now
-  `a worker start check did not finish within ...` (before:
-  `worker start attempt did not finish within ...`). A heartbeat
-  partition whose lock another session holds at the start is tried again
-  with the start backoff (the log line
-  `Worker start waits for the heartbeat leaf ...`), and a database error
-  while the start creates a heartbeat partition follows its own retry
-  rule. Before, both refused the start as a config error (exit 1). Only a
-  conflict between the partition catalog and the tables still refuses the
-  start. A heartbeat partition that stays locked past the retry budget
-  ends the start with the new `WorkerError::HeartbeatLeafBusy` (boot cause
-  `DATABASE_UNAVAILABLE`). An install whose connection lost the install
-  lock (`InstallLockFailure::OwnershipLost`) is now retryable, also for a
-  send (`ENQUEUE_FAILED` with `retryable` true): each migration commits
-  with its record, so the next install runs only what did not commit.
-
-- **Core: a child whose connection pool setup fails, or that is not ready
-  in time, takes only its slot down after the first start while another
-  child of the same execution class serves (breaking).** Such a slot takes
-  no task and boots again after the slot-down wait (1 s, doubling, at most
-  60 s). The worker and its other slots go on, and these failures no
-  longer count toward the three boot attempts. At the first start, and
-  when only children of another execution class serve (their pool
-  settings differ), both causes still count, and the third failure stops
-  the worker as before. A down slot can now hold the causes
-  `ChildPoolSetupFailed` and `NotReadyInTime`: `ClearableBootCause` gains
-  both variants (Python: `ChildPoolSetupFailed()` and the new
-  `NotReadyInTime()`, both exported from `horsies`; TypeScript:
-  `{ kind: "childPoolSetupFailed" }` and `{ kind: "notReadyInTime" }`);
-  the Python `ModelBootCause` gains `NotReadyInTime`; the `slots_down`
-  column stores them as `child_pool_setup_failed` and `not_ready_in_time`;
-  the `SlotDown` event carries them as `SlotDownCause` variants, and the
-  event contract version is 24. A match on `ClearableBootCause`,
-  `ModelBootCause` or `SlotDownCause` needs the new arms.
-
-- **Scheduler: the start retries a database error that can clear
-  (breaking for the core, Python and Rust APIs).** The scheduler command
-  of the Python, Rust and TypeScript clients starts through one core
-  function, `SchedulerService::start_with_retries`. It first checks the
-  schedules with no database call, so a refused schedule now ends the
-  start before the connect, and a scheduler with no schedule connects to
-  nothing. Then it connects, installs the schema, checks the client family
-  and writes the state rows of new and changed schedules. One rule applies
-  to every step: an attempt that fails with an error that can clear is
-  tried again after the backoff of the `resilience` section
-  (`database_retry_initial_ms`, `database_retry_max_ms`,
-  `database_retry_max_attempts`; no limit by default), with one error line
-  per try. An error that does not clear, or the last error after the budget,
-  ends the start with exit 1.
-  A stop signal during the start exits 0; the stop writes no state. A
-  failed read or write of the state rows at start is now an error of the
-  start; before, it was logged and the start went on. A state write whose
-  outcome is unknown may have committed; the next try reads the rows
-  again. Before, the Rust and TypeScript commands exited 1 at the first
-  failed connect, and the Python command retried only the schema install.
-  The programmatic calls change the same way: Python `Scheduler.start()`
-  and `Scheduler.run_forever()`, Rust `PreparedScheduler::run` (and
-  `Horsies::run_scheduler`), and TypeScript `runScheduler` now wait
-  through a database outage (no limit by default) instead of returning
-  `StartFailed` with `retryable` true at once. The scheduler manifest has
-  the new member `resilience` (the resilience section of the app config,
-  in the form of the worker manifest); `SchedulerStartError` has the new
-  variants `Connect` and `ScheduleSync` and the method `is_retryable`;
-  `SchedulerStartEnd` is new; `CoreScheduler.start_async` answers
-  `SchedulerStopped` when a stop request ends the start.
-
-- **Breaking: the mint failure of a plain rerun is `ValidationFailed`.** A
-  rerun in the app's transaction whose new task id cannot be minted fails
-  with `RerunError::ValidationFailed { message, cause }`, the name of a send
-  and of a rerun in the caller's transaction for the same failure, in place
-  of `RerunError::Identity`; the rerun code `ID_MINT_REFUSED` is replaced by
-  `VALIDATION_FAILED` (Python `RerunErrorCode.VALIDATION_FAILED`).
-
-- **Breaking (TypeScript): the mint failure of a plain rerun is
-  `RerunValidationFailed`.** The rerun refusal `RerunIdMintRefused`
-  (`kind: "idMintRefused"`, `code: "ID_MINT_REFUSED"`) is replaced by
-  `RerunValidationFailed` (`kind: "validationFailed"`,
-  `code: "VALIDATION_FAILED"`) in `RerunStepRefused`.
-
-- **Core: the finalize batcher bounds the bytes of a batch and its queue,
-  and the held ends flush with a jitter after a reconnect.** One batched
-  plain-success statement carries at most 64 rows and at most 8 MiB of
-  result envelopes; a row above 8 MiB is written alone, never refused and
-  never split. The queue of the batcher is bounded by
-  `max(2 x claim budget, seats + claim budget + 1)`, strictly above the held
-  ends plus the tasks in flight; the earlier bound, `2 x claim budget`, was
-  full with 16 held ends and 16 tasks in flight on a worker of 16 seats with
-  no prefetch buffer and a claimed limit at most the seats, and the next
-  submit stopped the worker. A submit on a full queue no longer stops the
-  worker: the row is not queued and not sent, a held end sends it again
-  within its span, an end that is not held ends its span, and the new
-  counter `horsies.finalize.queue_full` (Prometheus
-  `horsies_finalize_queue_full_total`) counts it. A row joins a batch when
-  at least `runner_heartbeat_interval_ms` less 250 ms of its span is left,
-  so a batch statement's deadline is cut by at most 250 ms; before, the one
-  send of an end that is not held always had less than that left at the take
-  and was written in a statement of its own. When the liveness lock is
-  confirmed again after a loss, each held end that waits between two sends
-  waits a random time from 0 to `min(5 s, half of the time left in its
-  span)` before its send, and for 5 s the batcher runs its steady flushers
-  only: no surge flusher starts, and a running surge flusher takes no new
-  batch.
-
-- **Rerun in the caller's transaction is a command (Python, Rust).** A rerun
-  in a transaction that the caller owns now has the shape of a send in it,
-  and its answer is read after the commit. Rust:
-  `horsies::rerun::rerun_task_in(&app, &mut AppTransaction::new(&mut caller,
-  &core), &command, &policy)`; Python: `app.rerun_task_in(AppTransaction(
-  connection, database="core"), command, policy)` and
-  `rerun_task_in_async(...)` (the transaction is positional-only). The call
-  returns `Queued` with the command id, the id of the new task (Rust
-  `RerunCommandId`, a `CommandId<RerunApplied, RerunRefused>`; Python
-  `CommandId[RerunApplied, RerunRefused]`), which is not the command id of a
-  task send. It never commits, rolls back or changes a setting. Two
-  statements run on the caller's transaction: `horsies_rerun_in_read` (the
-  write fence, the installation check, then the source read) and, decided
-  from its row, `horsies_rerun_in` (the new task, lineage `RERUN`) or
-  `horsies_rerun_in_refusal` (the refusal of the source, recorded). Each
-  checks the installation before it reads or writes, and each answer is a
-  row, so a refusal leaves the transaction usable. A
-  refusal that the statements know returns at the call
-  (`RerunInError::Refused` / `RerunInRefused`, with the command id) and is
-  recorded as a `horsies_command_answers` row of kind `TASK_RERUN`:
-  `SourceLive`, `SourceAbsent`, `SourceCorrupt`, `NotEligible`,
-  `InputUnavailable`, `InputCorrupt`, `KeyConflict`. Every refusal carries
-  the source task id; the detail of a corrupt source or input is a
-  `RefusalDetail` (control characters escaped, at most 1024 bytes,
-  `REFUSAL_DETAIL_MAX_BYTES`), and the disposition of an unavailable input
-  is the generated catalog `InputDisposition` (`OVER_BOUND`,
-  `DECLINED_BY_POLICY`, `NEVER_ELIGIBLE`). A retention class that is not
-  registered (`RetentionClassNotRegistered`) writes nothing and reads as not
-  recorded. `command_result` reads a rerun's answer: `RerunApplied`
-  (`Enqueued` with the source and the root of the new task, also after the
-  task moved to history, or `KeyReplayed`), `RerunRefused`, or not recorded;
-  a recorded answer lives for the retention period of the rerun's class.
-  Rust `horsies::rerun::parse_rerun_command_id` and Python
-  `app.parse_rerun_command_id` read a stored id back. Every `RerunInError`
-  states the caller's transaction after it and its retry rule, and has a
-  code of the new generated catalog `RerunInErrorCode` (module `send_in`); a
-  command id that cannot be minted is `ValidationFailed`, as for a send. The
-  client family is the generated catalog `ClientFamily` (module `send_in`;
-  Python `StrEnum`; members `PYTHON`, `RUST` and `TYPESCRIPT`). Rust
-  `TaskSendInFailure` and `RerunInFailure` are both public. Breaking:
-  - A rerun in the caller's transaction needs the app database of the
-    transaction declared in `app_databases`; without it the call is
-    `AppDatabaseNotDeclared`.
-  - It connects the app's handle: the schema install by the schema mode,
-    the client family check and the read of the installation id run on the
-    handle's own connections before the statements (`HandleConnectFailed`).
-    Before, the Python rerun ran only on the caller's connection.
-  - A transaction on a horsies database of another installation (for
-    example a restored copy) is refused (`TransactionOnOtherDatabase`).
-  - Rust: `rerun_task_in(transaction, &command, &policy, &codes, sent_at)`
-    and `CallerRerunError` are removed; the codes of the stored retry list
-    come from the app's registry and the send time from the clock.
-  - Python: the module functions `horsies.rerun_task_in_async(connection,
-    ...)`, `rerun_with_trace` and `rerun_with_trace_async` are removed;
-    `app.rerun_task_in` / `rerun_task_in_async` take an `AppTransaction` and
-    return a `Result`; `RerunOutcome`, `RerunKeyReplay` and
-    `TransactionNotUsable` are removed; the refusal classes
-    (`RerunSourceLive`, `RerunSourceAbsent`, ..., `RerunKeyConflict`) carry
-    `source_task_id` in place of `task_id`, `RerunEnqueued` loses `task_id`,
-    and the hand-written `ClientFamily` is replaced by the generated one.
-  - The Rust `app.rerun_task` (the app's own transaction) keeps its
-    immediate outcome.
-  Schema: migration 1021 adds the columns `answer_detail` (at most 1024
-  bytes) and `source_task_id` to `horsies_command_answers`, admits the
-  answers of kind `TASK_RERUN` in its CHECK (added `NOT VALID`), and adds
-  `horsies_rerun_in_read`, `horsies_rerun_in`, `horsies_rerun_in_refusal`
-  and `horsies_rerun_command_result`; migration 1022 validates the CHECK.
-  Both are online. The core's `PostgresBroker::caller_statement_failure`
-  classifies a driver error of a statement of either command.
-
-- **TypeScript: rerun in the caller's transaction is a command.**
-  `app.rerunTaskIn({ transaction, database }, command, policy)` takes an
-  `AppTransaction`, as `app.sendIn` does, and returns `Queued` with the
-  command id, the id of the new task (`RerunCommandId`, a
-  `CommandId<RerunApplied, RerunRefused>`, which is not the command id of a
-  task send). It runs `horsies_rerun_in_read` and, decided from its row,
-  `horsies_rerun_in` or `horsies_rerun_in_refusal` in the caller's
-  transaction, and never commits, rolls back or changes a setting. A refusal
-  that the statements know returns at the call (`refused` with the command
-  id and a `RerunRefused`: `sourceLive`, `sourceAbsent`, `sourceCorrupt`,
-  `notEligible`, `inputUnavailable`, `inputCorrupt`, `keyConflict`,
-  `retentionClassNotRegistered`, each with its `sourceTaskId`; the
-  disposition of `inputUnavailable` is the generated `InputDisposition`); the
-  transaction stays usable. A command id that cannot be minted is
-  `validationFailed`, as for a send. Every `RerunInError` (told apart by
-  `kind`; `invalidCommand`, `invalidPolicy`, `validationFailed` and
-  `seatRelayFull` come before any statement) has a code of the generated
-  catalog `RerunInErrorCode`, the caller's transaction after it
-  (`transactionAfter`) and its retry rule (`retry`). `app.commandResult`
-  reads the answer of a rerun id: `commandApplied` with `RerunApplied`
-  (`enqueued` or `keyReplay`), `commandRefused` with `RerunRefused`, or
-  `commandNotRecorded`; `app.parseRerunCommandId(text)` gives the typed id of
-  a stored text. In a `SHARED_THREAD` body the rerun goes through the seat
-  relay; the caller's transaction stays in the isolate. Breaking: the old
-  `app.rerunTaskIn(transaction, command, policy)` with its
-  `Result<RerunOutcome, CallerRerunError>` is replaced; `CallerRerunError`,
-  `RerunDriverFailed`, `RerunNoOpenTransaction` and `RerunResultNotText` are
-  removed; an app that reruns in a caller's transaction declares
-  `appDatabases`. `app.rerunTask` (the app's own transaction) keeps its
-  outcome.
-
-- **Rerun: the source task is `source_task_id` in every refusal of a rerun
-  in the app's transaction (Rust, TypeScript). Breaking.** The refusals of
-  Rust `app.rerun_task` (`RerunOutcome::SourceLive`, `SourceAbsent`,
-  `SourceCorrupt`, `NotEligible`, `InputUnavailable`, `InputCorrupt` and
-  `KeyConflict`) carry `source_task_id` in place of `task_id`, and the same
-  kinds of TypeScript `app.rerunTask` carry `sourceTaskId` in place of
-  `taskId`, as the refusals of a rerun in the caller's transaction do.
-
-- **Core: the three rerun steps for a caller's transaction are no longer
-  public. Breaking.** `rerun_read`, `prepare_rerun_write`,
-  `decode_rerun_write`, `RerunPreparation`, `RerunRefusal`, `RerunWrite`
-  and `RerunWriteOutcome` leave the public API of `horsies-core`: no client
-  runs them, and a rerun in the caller's transaction is the command of
-  `rerun_in_read` (`RerunInRead`). The core's own rerun in the app's
-  transaction still runs the same steps. `RerunRowError` stays public.
-
-- **TypeScript: send a task in the caller's transaction.** `appDatabases` in
-  the config of `Horsies.create` declares the databases whose transactions a
-  send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
-  check refuses a name outside 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more
-  than 64 entries, with `HRS-235` `CONFIG_INVALID_APP_DATABASES` before it
-  reads the config text, and a value that no `AppDatabase` constructor made
-  is a `TypeError`); the config writes them as the core's
-  `app_databases`, so the producer manifest of the app's handle, and of each
-  worker child, carries them. `app.sendIn({ transaction, database },
-  contract, input, options?)` runs one statement in a transaction that the
-  caller owns and returns `Queued` with the command id, the id of the task
-  that the send creates; it never commits, rolls back or changes a setting.
-  The call checks `database` against the app's names, and the handle that
-  sends checks it again (`appDatabaseNotDeclared`). A refusal that the
-  statement knows returns at the call (`refused` with `taskKeyConflict`, the
-  transaction usable). Every `TaskSendInError` (told apart by `kind`) has
-  `code` and `message`; each error of the send-in catalog has the core's
-  code of its class (the generated `TaskSendInErrorCode`) and carries
-  `transactionAfter` and `retry` (the generated catalogs
-  `CallerTransactionAfter` and `SendInRetry`); a connection that
-  cannot hold the statement is `transactionNotUsable` (`NO_OPEN_TRANSACTION`,
-  `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT`; the generated
-  `TransactionNotUsableReason`). A refused send carries the core's command
-  id of the refused command; `CommandId` is a type that only the package
-  makes. A throw from the call states no after-state: roll back.
-  `app.commandResult(commandId)` reads the answer after the commit
-  (`commandApplied` with `taskEnqueued` or `taskKeyReplayed` and a typed task
-  handle, `commandRefused`, `commandNotRecorded`); a `CommandReadError` has
-  `code` (the generated `CommandReadErrorCode`), `message` and `retry` (the
-  core's `CommandReadError::retry`: `WHEN_CAUSE_CLEARS` or `NEVER`), and
-  `app.parseCommandId(contract, text)` reads a stored command id back. In a
-  `SHARED_THREAD` body the statement and its row cross the seat relay; the
-  transaction object stays in the seat, and a send holds its place of the
-  relay until it ends, so `SEAT_RELAY_FULL` comes only before the
-  statement. The root `sql` of `postgres.js`, passed at run time, runs
-  nothing (`NO_OPEN_TRANSACTION`; `CallerConnectionState` gains
-  `notATransaction`). Breaking: the adapter entries
-  `horsies/rerun/pg` and `horsies/rerun/postgres` are now
-  `horsies/caller/pg` and `horsies/caller/postgres`, and a `driverFailed`
-  failure of a `CallerTransaction` carries `sqlState` (`SqlStateOf`): an
-  adapter written by a user sets it. A driver error with no SQLSTATE after
-  which the driver reports its connection gone is `connectionLost` (`pg`:
-  `ECONNRESET`, `EPIPE`, `Connection terminated`;
-  `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
-  `CONNECTION_DESTROYED`, `ECONNRESET`, `EPIPE`), and a send gives
-  `statementFailed` with `ABORTED` and `WHOLE_TRANSACTION`; a SQLSTATE wins.
-  The new page "Send in Your Transaction" states the semantics.
-
-- **Python: send a task in the caller's transaction.** The new
-  `AppConfig.app_databases` declares the databases whose transactions a
-  send joins (`{"core": SameAsHorsiesDatabase()}`; a name outside 1 to 63
-  bytes of `[a-z][a-z0-9_]*`, or more than 64 entries, is `HRS-235`
-  `CONFIG_INVALID_APP_DATABASES`, the code that the core's check gives);
-  the app's producer manifest carries them.
-  `task.send_in(AppTransaction(connection, database="core"), **inputs)` and
-  `send_in_async`, also after `with_options(...)`, run one statement in the
-  open transaction of a SQLAlchemy `Connection` / `AsyncConnection` or a
-  psycopg 3 `Connection` / `AsyncConnection`, and return
-  `Ok(Queued(command_id))`; they never commit, roll back or change a
-  setting. The transaction is a positional-only parameter, so a task input
-  named `transaction` is a keyword argument of the task. On psycopg 3,
-  directly or under SQLAlchemy, the statement runs unnamed
-  (`prepare=False`); SQLAlchemy over asyncpg runs it through the dialect,
-  which prepares named statements (behind PgBouncer in transaction mode the
-  engine needs `prepared_statement_cache_size=0`). A connection that cannot
-  hold the statement is refused before any statement
-  (`TaskSendInTransactionNotUsable` with a `TransactionNotUsableReason`:
-  `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`, `AUTOCOMMIT`,
-  `AUTOCOMMIT_NOT_READABLE`, `NOT_CONNECTED` (also a SQLAlchemy connection
-  that was invalidated), `NOT_POSTGRESQL`). A refusal that the statement
-  knows returns at the call with the typed command id
-  (`TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))`, the
-  transaction usable; `app.command_result(command_id)` reads the refusal
-  after the commit and `CommandNotRecorded()` after a rollback), so
-  `TaskSendInError` and `TaskSendInRefused` take the task function's types
-  (`TaskSendInError[T, C]`). Every class of `TaskSendInError` has `code`
-  (`TaskSendInErrorCode`; the four `TaskSend...` classes keep their
-  `TaskSendErrorCode` of the same text), `message` and `failure_cause()`;
-  every `TaskSendIn...` class carries `transaction_after` (a
-  `CallerTransactionAfter`) and `retry` (a `SendInRetry`), as the core
-  decides them. A driver error keeps its SQLSTATE (psycopg `sqlstate`;
-  through SQLAlchemy the driver error's `sqlstate` or `pgcode`, asyncpg
-  included); a driver error with no SQLSTATE whose driver reports the
-  connection gone (psycopg `closed`, SQLAlchemy `connection_invalidated`)
-  is `ConnectionLostSqlState`, retried as the whole transaction.
-  `app.command_result(command_id)` and `command_result_async` read the
-  answer after the commit (`CommandApplied(TaskEnqueued(handle))`,
-  `CommandApplied(TaskKeyReplayed(handle))`, `CommandRefused(...)`,
-  `CommandNotRecorded()` before the commit or after a rollback); a read
-  error has `code` (`CommandReadErrorCode`), `message`, `retry` (a
-  `SendInRetry`) and `failure_cause()`. `task.parse_command_id(text)` reads a
-  stored id back. The rerun's `TransactionNotUsableReason` is now the core's
-  generated catalog (`horsies._catalog.send_in`): a `StrEnum`, not an
-  `Enum` (`str(reason)` is the member's text, a member equals its text), in
-  the core's member order, with three more members (`FAILED_TRANSACTION`,
-  `NOT_POSTGRESQL`, `RESULT_NOT_TEXT`) that the rerun does not give. The
-  new page "Send in Your Transaction" states the semantics.
-
-- **Core and Rust: one rule for a lost connection, and the codes of a send in
-  the caller's transaction.** Breaking (Rust): `SqlStateOf` gains
-  `ConnectionLost`: the driver gave no SQLSTATE and reports its connection
-  gone. Its retry rule is `SendInRetry::WholeTransaction`, as for SQLSTATE
-  class `08`; the caller's transaction is aborted. `SqlxCaller` gives it
-  for an I/O error and a crashed connection worker, `TokioPostgresCaller`
-  for an error on a closed connection, and the core's own transaction for a
-  lost, closed or discarded connection. `AppDatabasesRefused::code()` is
-  `HRS-235` for every refusal. New code catalogs of the clients (module
-  `send_in`): `TaskSendInErrorCode` (one member per class of
-  `TaskSendInError`, `TaskSendInError::code()`) and `CommandReadErrorCode`
-  (`CommandReadError::code()`, and `ASYNC_CONTEXT` for a blocking read);
-  `CommandReadError::retry()` gives the retry rule of a read in the
-  `SendInRetry` catalog. The server shutdown SQLSTATEs `57P01`
-  (`admin_shutdown`, the state after `pg_terminate_backend`), `57P02` and
-  `57P03` have the rule of class `08`: `WholeTransaction`, the caller's
-  transaction is aborted. `57014` keeps `DriverRule`.
-
-- **Rust: send a task in the caller's transaction.** The new
-  `AppConfig::app_databases` declares the databases whose transactions a
-  send joins (`AppDatabases::new([("core",
-  AppDatabase::same_as_horsies_database())])`); the app's producer manifest
-  carries them, so the handle of a worker child declares the same names.
-  `app.app_database(name)` resolves one once (`DeclaredAppDatabase`, or
-  `AppDatabaseNotDeclared` with the declared names).
-  `AppTransaction::new(&mut caller, &database)` wraps a `SqlxCaller`, a
-  `TokioPostgresCaller` or any other `CallerTransaction`.
-  `TaskFunction::send_in`, `send_in_with_options`,
-  `TaskFunctionWithOptions::send_in` and the generated
-  `task_name::send_in(&app, &mut transaction, ...)` and
-  `task_name::with_options(options).send_in(...)` run one statement in that
-  transaction and return `Queued` with the command id, the id of the task
-  that the send creates; they never commit, roll back or change a setting.
-  A refusal that the statement knows returns at the call with the typed
-  command id: `TaskSendInError::Refused { command_id, refusal:
-  TaskSendRefused::KeyConflict { holder_task_id } }` leaves the transaction
-  usable with only the answer written, and `app.command_result(&command_id)`
-  reads that answer after the commit. The app that
-  sends checks the database name again on its own handle, so a
-  `DeclaredAppDatabase` of another app is `AppDatabaseNotDeclared`.
-  `app.command_result(&command_id)` reads the answer after the commit
-  (`CommandResult::Applied(TaskSendApplied::Enqueued(handle))` or
-  `KeyReplayed(handle)` with typed task handles, `Refused`, `NotRecorded`
-  before the commit or after a rollback), through the sealed trait
-  `CommandAnswer`; `TaskFunction::parse_command_id` reads a stored command
-  id back. The client re-exports the catalogs of the core and the caller
-  types at the crate root (`CallerTransaction`, `SqlStateOf`,
-  `SqlStateCode`, and `SqlxCaller` and `TokioPostgresCaller` with their
-  features). Core: `AppConfig` gains `app_databases` (default none; the
-  JSON and TOML form is the manifest map `{"core": {"kind":
-  "SAME_AS_HORSIES_DATABASE"}}`), `AppDatabases` reads and writes that
-  form, `AppDatabases::new` takes any location value that converts into
-  `AppDatabaseLocation`, `SendInHandleError` gains `Connect(BrokerError)`
-  for a handle whose settings were refused at open, `TaskSendInError`
-  gains the command id type `I` (default `CommandId`, mapped by
-  `map_command_id`) and its refusal becomes `Refused { command_id, refusal
-  }`, and `CommandReadError::HandleConnectFailed` takes the closed cause
-  `CommandReadHandleError` (`Open(BrokerError)` or
-  `PoolsNotReopened(PoolSettingsError)`). `TokioPostgresCaller` runs its
-  statement in one round trip (`query_typed_one`), for a rerun too. The new page "Send in Your Transaction" states the semantics:
-  isolation and `40001`, locks, delay and wake-up timing, the database role,
-  the installation id after a reset, the cost
-  of answer rows, and sends from task bodies.
-
-- **Core: a draining node of a cancelled or expired workflow ends (migration
-  1017).** A workflow cancel leaves a `RUNNING` node running until its task
-  ends. When the retry policy retried that task (for example a crash with
-  `WORKER_CRASHED` in `retry_for`), the claim of the retry, or the stop before
-  its start, cancelled it and left the node `RUNNING` with no task: no
-  recovery case read nodes of a workflow that is not `RUNNING`. A `RUNNING`
-  sub-workflow node of a cancelled parent stayed `RUNNING` the same way. The
-  reaper's global workflow pass has a new case, after the count of workflows
-  over the recovery failure limit: for each such node of a `CANCELLED` or
-  `EXPIRED` workflow, at most 200 per pass, the new function
-  `horsies_workflow_settle_ended_node` writes the node. A task node, and a
-  sub-workflow node whose child is `CANCELLED` or `EXPIRED`, goes `SKIPPED`,
-  with the end time of its cancelled task, or of its child workflow, as
-  `completed_at` (the statement time when the task's record is past its
-  retention). A sub-workflow node whose child is `COMPLETED` or `FAILED` gets
-  the status, result and summary that the parent advance writes, at the
-  child's completion time, with no failure policy and no promotion. It never
-  writes a node whose task is live, whose child workflow is not terminal, or
-  whose phase-2 record exists. A task that ended with a kind that leaves no
-  such node raises `data_corrupted` (XX001), which the pass logs and counts
-  in the errors of the case, never toward the workflow recovery failure
-  limit. The `workflow_recovery` health snapshot of a worker has the new
-  counter `case5_ended_workflow_node_settled` and the per-case metrics
-  `case5`; the Python `RecoveryPassRecord` has the new field `case_5`.
-
-  The same migration replaces four functions in place, with the same
-  arguments and results. Phase-2 recovery at its attempt bound on a workflow
-  that has ended (`COMPLETED`, `FAILED`, `CANCELLED` or `EXPIRED`) wrote
-  nothing and read the record again on every pass; it now writes the node
-  `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`, adds the attempt and
-  quarantines the evidence (`horsies_workflow_phase2_record_raise`, limit
-  outcome `WORKFLOW_ENDED`), and leaves the workflow row as it is. A
-  `PENDING` or `PAUSED` workflow still answers `NOT_RECORDED`. A retried task
-  of an `EXPIRED` workflow ran: the claim-time check
-  (`horsies_workflow_claimed_tasks_settle`) and the stop before start
-  (`horsies_workflow_task_stop_before_start`) now cancel it as a task of a
-  `CANCELLED` workflow, and the start (`horsies_start_attempt`) misses with
-  the new reason `WORKFLOW_EXPIRED` (Rust `StartMiss::WorkflowExpired`,
-  Python `AttemptMissed.reason`), which the worker handles as
-  `WORKFLOW_CANCELLED`.
-
-- **Core: a start refused for good charges an attempt (migration 1018).** A
-  start is refused for good when the server ran the start statement (or the
-  stop of a workflow task whose start missed) and refused it with a permanent
-  SQLSTATE, or when its answer does not decode or breaks the function's
-  contract. One core function decides this for the Rust, TypeScript and
-  Python children. Such a start ends the run with the new stop reason
-  `START_REFUSED`, and the worker charges the attempt with the new error code
-  `START_REFUSED` under the retry policy of the task. No task code ran. What
-  changes against 0.8.2:
-  - A task with no retry policy, or whose `retry_for` does not name
-    `START_REFUSED` (`retry_for=[WORKER_CRASHED]` included), ends `FAILED`
-    at the first refused start: history status `FAILED` with
-    `terminalization_kind` `FAIL_RUNNING`; the result is a `TaskError` with
-    the code `START_REFUSED` and `data` `{task_id, worker_id}`; one `FAILED`
-    attempt row, with the worker process that holds the claim as its host
-    and pid; a workflow node fails, and its workflow follows its failure
-    rules. In 0.8.2 the row went back to the queue with no attempt charged,
-    and the next claim took it again at once, with no bound.
-  - A task whose `retry_for` names `START_REFUSED` retries after the
-    policy's backoff (at least 1 s), and the attempts count against
-    `max_retries`.
-  - A start that committed and whose answer does not decode: in 0.8.2 stale
-    RUNNING recovery charged it `WORKER_CRASHED` after the stale threshold,
-    so `retry_for=[WORKER_CRASHED]` retried it. It is now charged
-    `START_REFUSED` at once, and that policy does not retry it.
-  - A failure that never reached the server (no connection; a refused login
-    such as 28P01, 28000 or 3D000; a refused TLS certificate; a closed pool;
-    a statement-pooled URL; refused pool settings), a lost reply, a cause
-    that may clear (SQLSTATE classes 08, 40, 53, 55, 57) and
-    `read_only_sql_transaction` (25006, the answer of a standby or a demoted
-    primary during a failover) are not refusals: the start is unconfirmed,
-    and the row goes back to the queue with no attempt charged, as in 0.8.2.
-    The row is now not claimed again for 1 s to 1.25 s (1 s and a jitter of
-    up to 25 %): `horsies_release_unstarted_attempt` takes a fourth argument,
-    the reclaim wait, and sets `next_retry_at`; `enqueued_at` and
-    `retry_count` are kept. The worker wakes the queue when the wait ends, at
-    most once per queue per 1.25 s.
-
-  The charge is one statement, the new function
-  `horsies_charge_refused_start`, fenced on the worker, the claim generation
-  and, for a retry, the retry count: it charges the row from `CLAIMED` (it
-  records the hostname and process id of the worker that holds the claim,
-  since no start wrote a child's) or from `RUNNING`, through
-  `horsies_finish_failed_attempt` with the new claimed-row rule `CHARGE`. The
-  charge is an end of the attempt, held and sent again within the end-write
-  span. A charge that the database refuses for good too releases nothing: a
-  `CLAIMED` row waits until its claim lease ends (the claimer heartbeat
-  renews the lease until `claimed_at` + `max_claim_renew_age_ms`, then the
-  lease runs out: about 4 minutes with the defaults of 180 s and 60 s), a
-  `RUNNING` row for stale RUNNING recovery. In a `SHARED_ASYNC` or
-  `SHARED_THREAD` child only the refused run ends; the other runs of the
-  child go on. An isolated child sends the end, then ends itself with exit
-  code 1; the worker replaces it as a child that died. The stop reason is
-  the new value `START_REFUSED` of the event `AttemptNotStarted` (event
-  contract version 12), followed by the attempt record, and the new value
-  `start_refused` of the label `reason` of `horsies.task.starts.refused`. The
-  charged attempt counts in `horsies.task.attempts` with the outcome `FAILED`
-  and the code `START_REFUSED`, and a retry it schedules in
-  `horsies.task.retries` under that code. Protocol version 18: a child and a
-  worker of different protocol versions refuse each other by the protocol
-  check. The migration declares `Online`. Breaking: exhaustive matches on the stop
-  reason and on the operational error codes see one more value.
-
-- **Core: the send of a task in the caller's transaction (migration 1019).**
-  The new function `horsies_send_in` sends one task inside a transaction that
-  the caller owns, on the caller's connection: the task commits or rolls back
-  with the caller's own writes, and the call never commits, rolls back or
-  changes a setting. The statement checks that the database holds the
-  installation id of the caller's handle, then that the command id is new,
-  then that the retention class is registered, and only then sends the task
-  as `horsies_enqueue_task` does, with the command id as the task id. Every
-  answer is a returned row, never an SQL error, so a refusal leaves the
-  caller's transaction usable: `ENQUEUED`, `KEY_REPLAYED`,
-  `REFUSED_KEY_CONFLICT`, `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, and
-  `OTHER_INSTALLATION` (with the stored id). A key replay and a key conflict
-  write one row of the new table `horsies_command_answers`; a send that
-  enqueued has its task row as its answer; a class that is not registered
-  writes nothing, so a new transaction can send the same command once the
-  class is registered. An answer row expires after the retention period of
-  the send's class (never for `forever`); the reaper's key reservation
-  cleanup also deletes expired answers (`horsies_command_answer_cleanup`,
-  same batch bounds), and the worker health of the pruning pass reports it
-  under `command_answers`. `horsies_command_result` reads the answer of a
-  command after the caller's commit: an unexpired answer row, else a live or
-  history task with the command id, else `NOT_RECORDED` (not committed,
-  rolled back, nothing written, or past its retention). A command id that a
-  live task, a history task or an answer row (expired or not) holds already
-  is refused with `23505` before any write; two transactions that use one
-  command id at once are refused the same way when both write a task row or
-  both write an answer row. `horsies_key_reservation_claim` now reads a
-  found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`): a send that
-  replays a key or is refused by it, in a caller's transaction or in a plain
-  send, no longer makes the end of the key's task or another send of the key
-  wait; a send that claims a key still holds its new reservation until its
-  transaction ends. The core builds the statement from a checked send
-  (`CheckedSend::send_in_statement`), maps its row
-  (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
-  (`42883`/`42P01` read `HorsiesSchemaMissing`; class `40` and `08` retry
-  the whole transaction),
-  installs the schema on the app's handle by its schema mode before the
-  first send (`PostgresBroker::send_in_installation`, as a plain send does),
-  and reads answers (`PostgresBroker::task_send_command_result`). The
-  catalogs of the send are defined once in the core: `TaskSendInError` (each
-  variant states the caller's transaction after it and its retry rule),
-  `CommandResult`, `TaskSendApplied`, `TaskSendRefused`, `CommandReadError`,
-  `LineReadFailure`, `TransactionNotUsableReason`, `CommandId` (a UUIDv7 in
-  canonical text). The producer manifest gains the required field
-  `app_databases`, a map from an app database name (1 to 63 bytes of
-  `[a-z][a-z0-9_]*`, at most 64 entries) to its location
-  (`SAME_AS_HORSIES_DATABASE`); every client sends an empty map until its
-  send in the caller's transaction exists. Breaking: a hand-written producer
-  manifest without `app_databases` is refused, and
-  `horsies_core::manifest::producer_manifest` takes the declared app
-  databases as a third argument. The migration adds one table and three
-  functions, replaces `horsies_key_reservation_claim` in place and changes no
-  table: `Online`.
-
-- **A claim of a task name that the worker does not register waits for a
-  worker that can run it.** A claim selects rows by queue and class, not by
-  task name, so during a rolling deploy (or with worker images that register
-  different task sets) a worker can claim a row of a name that it does not
-  register. Before, it ran the row and the row failed with
-  `WORKER_RESOLUTION_ERROR` also while another live worker could run it. Now
-  each worker publishes its capability with each take of its liveness lock,
-  before its first claim: the task names it registers, the queues it claims
-  and the execution classes it serves (migration 1020: the table
-  `horsies_worker_capabilities`, one row per distinct capability, and the
-  columns `capability_hash`, `draining` and `lock_free_seen_at` on
-  `horsies_worker_liveness`; `horsies_take_worker_liveness` takes three more
-  arguments, at most 100,000 task names and 100,000 queues). A row of an
-  unregistered name goes back to its queue with no attempt charged and is
-  not claimed again for one to two seconds (a random wait per row), while a
-  live worker that is not draining registers the name, claims the row's
-  queue and serves the row's class (`horsies_release_unregistered_claims`).
-  The returning worker then skips that task name in its claims for 30
-  seconds (`horsies_claim`, `horsies_claim_plan` and
-  `horsies_claim_candidates` take `p_skip_task_names`, at most 256 names),
-  so the rows go to the workers that can run them. The wait of such a row
-  is not bounded by the one to two seconds: it ends when a worker that can
-  run it claims it. A worker whose liveness lock is free counts for its
-  regain bound from the first return or sweep of ended workers that found
-  the lock free; the sweep deletes such a liveness row only after that
-  bound. With no such worker the claiming worker runs the row, and it fails
-  with `WORKER_RESOLUTION_ERROR` as before. A worker marks its liveness row
-  draining when its stop begins (`horsies_mark_worker_draining`), and its
-  stop waits for that write before it frees the lock. A return does not
-  make the claim pass run again at once. A failed return statement does not
-  hold back the registered rows of the pass: they are dispatched. New
-  release reason `registered_elsewhere` (`ReleaseReason::RegisteredElsewhere`,
-  event value `REGISTERED_ELSEWHERE`; event contract version 24). Docs:
-  Deploying Code Changes describes the rolling deploy, the skip and the
-  costs, and gives worker images with different task sets their own queues.
-
-- **Python: repr and equality of a workflow node stay linear in the chain
-  length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
-  `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
-  `workflow_context_from` by value, so the work doubled with each chained
-  node (a chain of 16 nodes gave a repr of 42 MB; a chain of 20 gave 674 MB
-  and an `==` of 6 s). A node now shows a linked node by target name and
-  `node_id`, and `==` compares the links by the same pair, one level deep.
-  Two nodes with different links, or with different `args_from` keys, are
-  still not equal. The repr text of a node changes: a linked node appears as
-  `task_name[node_id='...']` and no longer as a full nested repr. Nodes stay
-  unhashable.
-
-- **The worker stop waits for every end write (breaking for process
-  supervisors).** After the pools stop, the stop waits for the end writes
-  for the outcome write drain, in place of a fixed 30 s: the longer of the
-  end-write span of a held end (the smaller of the regain bound and
-  `finalizing_stale_threshold_ms`) and `runner_heartbeat_interval_ms`, plus
-  10 s for the cancel of the last statement. Each end write stops by itself
-  within it: a held end at the end of its end-write span, and an end that is
-  not held after its one send. That one send must start and end within the
-  smaller of `runner_heartbeat_interval_ms` and
-  `finalizing_stale_threshold_ms` after the end is read: a plain success
-  that waits longer in the finalize batcher queue is answered as not sent,
-  and stale recovery ends its row. So a database outage during a stop no
-  longer drops a held end with no settlement. A write still running after
-  the drain is cancelled, and each cancelled end write is logged with its
-  task; when an end whose write did not settle is among them, the stop logs
-  a defect at error level. The finalize batcher close keeps 10 s, the cancel
-  end of a statement. A claim pass that runs at the stop now ends after the
-  statement it is in: the workflow filter, the class return and the start
-  count do not run, and no row of the pass is dispatched. After the outcome
-  write drain, the stop returns every row still claimed by the worker to
-  its queue, with a `ClaimReleased` event (`PoolStopping`) per row and one
-  wake per queue: the rows of a cut claim pass, of a claim statement whose
-  commit was unknown and that committed by then, and of a release that
-  failed. These rows no longer wait for their claim lease. A claim
-  statement whose cancel did not reach the server can still commit after
-  this release (core statements carry no server `statement_timeout`); its
-  rows wait for their claim lease (`claim_lease_ms`, 60 s by default), after
-  which any claim pass takes them again. The lock release bound that each
-  worker records in its liveness row is the claim statement in flight
-  (`runner_heartbeat_interval_ms` + 10 s for a claim budget up to 1,000
-  tasks) + `drain_timeout` + 60 s (a slot still running after the drain
-  timeout gets two kill waits of 30 s) + the outcome write drain + 10 s +
-  the release of the claimed rows (`runner_heartbeat_interval_ms` + 10 s for
-  a claim budget below 10,000 tasks) + 77.5 s (the handler child stop with
-  its two kill waits, the stop of the two watchdogs and the stop of the lock
-  holder); the worker stop bound adds 30 s for the reap of the children. The
-  worker logs both at start. Set the stop grace of the process supervisor
-  (for example Kubernetes `terminationGracePeriodSeconds`) to at least the
-  worker stop bound. With the default `drain_timeout` and recovery config it
-  is 597.5 s with no outage tolerance, 662.5 s with a 60 s tolerance on one
-  host, and at most 717.5 s for any tolerance. Breaking (Rust):
-  `worker::worker::OUTCOME_WRITE_DRAIN` is removed;
-  `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
-  longer public; `worker::claim_pass::claim_for_dispatch` takes the stop
-  token and returns `ClaimPassEnd` (`Ran` or `CutAtStop`).
-
-- **Worker: host suspend detection on Linux.** With `fail_stale_running` on,
-  the runner beat watchdog of a worker on Linux reads `CLOCK_BOOTTIME` next
-  to the monotonic clock at each watch (every 250 ms). When the boot clock
-  moved more than the monotonic clock by at least one watch interval, the
-  worker's kernel went through a suspend (suspend to RAM, suspend to idle,
-  hibernate): the beat writer runs one pass at once, so the runs whose
-  claims were recovered during the suspend are found and stopped without
-  waiting for the next beat interval. Every suspend arms a check in two
-  stages. A pass that started after the suspend must get an answer from the
-  beat statement by the end of the fail-closed window counted on the boot
-  clock (half of `running_stale_threshold_ms`), and never sooner than two
-  beat attempts plus the first retry wait (2 x (interval + 10 s) + 250 ms:
-  22.25 s at a 1 s interval, 80.25 s at 30 s). The claim-state read of its
-  misses must then end within two reads (2 x (2 s + 5 s + 10 s) = 34 s) of
-  that answer; a pass with no misses ends the check at its answer. When
-  that read fails, the watchdog asks the writer for one more pass at once,
-  one time per suspend, and the read of that pass is the second read.
-  Otherwise the worker fails closed with exit code 77, as when its beats
-  stop; the log line names the cause (`reason` = `beats_overdue`,
-  `resume_unanswered` or `resume_unconfirmed`). The windows and the child
-  claim leases still count on the monotonic clock: a suspend alone stops no
-  run whose claim holds. A hypervisor pause, a live-migration stop or a
-  stop of the VM process does not go through the kernel's suspend path:
-  both clocks stop or move together, and no suspend is seen. On other
-  platforms, and when the boot clock cannot be read (logged at startup),
-  the watchdog reads the monotonic clock only and sees no suspend; after a
-  resume, the next regular beat pass finds the lost runs.
-
-- **Worker: the run lease of a child.** With `fail_stale_running` on, each
-  child that holds a run has a run lease: the run frame carries the first
-  one, computed when the frame is sent, and after each covered runner beat
-  pass the worker sends each child that holds a run a renewal. The lease is
-  the fail-closed window (half of `running_stale_threshold_ms`) less the time
-  since the coverage start of the newest covered pass, so it ends when the
-  worker's beat watchdog would fail closed, before the reaper may recover
-  the rows. A child counts the lease on its monotonic clock from the receipt
-  of its frame; when it ends while the child holds a run, the child ends
-  itself with the new exit code 83 (`RUN_LEASE_ENDED_EXIT_CODE`) and every
-  run it holds. That exit waits at most 100 ms for its log line, then ends
-  the process at once: it runs no exit handler and flushes no buffered
-  output, so a log stream that blocks (a full pipe) cannot delay it. This
-  covers a worker process that cannot act (stopped with SIGSTOP, or
-  stalled), also before its first beat pass. The worker writes
-  the crash end of each run of such a child, as for any lost child; its
-  crash reason reads `exit code 83 (the run lease ended)`, and the claim
-  fence decides whether it applies. A child with no run ignores the lease;
-  with `fail_stale_running` off no lease is enforced. Across a host suspend
-  the child's monotonic clock stops with it, so a suspend alone never ends a
-  child. The Python child reads the worker's frames on a native thread of the
-  core (`horsies._core.ChildFrameLink`), where the lease of each frame is
-  recorded at its receipt, and its lease watch and exit are native too: a
-  task body that holds the GIL, for example in a C call, delays none of them.
-  That exit flushes no Python buffer. Protocol version 18: the run frames
-  carry `run_lease`, and the parent frame `run_lease` renews it (a child and
-  a worker of different protocol versions refuse each other by the protocol
-  check). Breaking: log and alert rules that read child exit codes see code
-  83.
-
-- **Core: a lost start reply goes back to the queue (migration 1016).** When
-  a child cannot confirm the start of its attempt (the reply of the start is
-  lost or late), it runs no task code and the worker releases the attempt with
-  the new function `horsies_release_unstarted_attempt`. The function returns
-  the row to `PENDING` in its class, fenced on the worker and the claim
-  generation, from `CLAIMED` (`RELEASED_CLAIMED`: the start did not commit) or
-  from `RUNNING` with no finalizing marker (`RELEASED_STARTED`: the start
-  committed and its reply was lost). It writes no attempt row and keeps the
-  retry count; a workflow node stays `RUNNING` with its first start time. Any
-  other row is `NOT_HELD` and is not touched. Before, a start that committed
-  left the row `RUNNING`, and stale recovery ended it `WORKER_CRASHED` with no
-  body run (`FAILED` without `WORKER_CRASHED` in `retry_for`). The release is
-  an end of the attempt: it is held and sent again within the end-write span,
-  and a span that ends settles as `EndWriteSpanEnded`; each send again counts
-  in `horsies.finalize.retries` with the new stage value `unstarted_release`.
-  The release of a claim that no child took keeps `horsies_release_claims` and
-  its three sends. A Rust or TypeScript child no longer releases the claim
-  itself after a failed start: the worker's release is the only write, as for
-  a Python child. A start that fails with an error that no resend clears (an
-  answer that does not decode, a row outside the function's contract, a
-  refusal that the same statement meets again) is not an unconfirmed start:
-  the worker charges its attempt (see the entry of migration 1018). New
-  counter `horsies.finalize.unstarted_released` with
-  the label `from` (`claimed`, `running`; Prometheus
-  `horsies_finalize_unstarted_released_total`). An added function is not a
-  contract change: the contract snapshot gains one line. The migration
-  declares `Online`.
-
-- **TypeScript: the idempotency key horizon. Breaking: `idempotencyKeyHorizon`
-  is required in `AppConfigInput`.** The horizon is a `Temporal.Duration` in
-  days and smaller units, a whole number of microseconds, from 1 microsecond
-  to 1825 days. A task declares its own with `defineTask({ ...,
-  idempotencyKeyHorizon })`, and a send names one for its key with
-  `idempotencyKey: { key, horizon }` (`IdempotencyKey`; a plain string key
-  stays valid). A keyed send takes the key's horizon, else the task's, else
-  the app's; `resend` sends the horizon of the first send
-  (`TaskSendPayload.idempotencyKeyHorizonMicros`). `Horsies.create` refuses a
-  horizon outside its bounds with `HRS-233` (`KEY_HORIZON_INVALID`), and the
-  horizon of a task above the retention period of its queue's class with
-  `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`). A send whose horizon is above the
-  period of its own class is `VALIDATION_FAILED`, and nothing is written.
-  `check` prints the app's horizon and the horizon of each task with its
-  source, in the core's words.
-- **The idempotency key horizon (Python, Rust; migrations 1014 and 1015).
-  Breaking: `idempotency_key_horizon` is required in
-  `AppConfig`.** The key horizon is how long an idempotency key holds its
-  task after the task ends. It is declared at three levels, and a send takes
-  the key's, else the task's, else the app's: `AppConfig.idempotency_key_horizon`
-  (required, no default); the task (Python `@app.task(...,
-  idempotency_key_horizon=timedelta(...))`, Rust attribute
-  `idempotency_key_horizon = KeyHorizon::from_days(n)`, evaluated at compile
-  time); the key (Python `with_options(idempotency_key=IdempotencyKey(key,
-  horizon=timedelta(...)))`, Rust `IdempotencyKey::new(key)?.with_horizon(...)`).
-  Each horizon is 1 microsecond to 1825 days: Python `timedelta`, Rust
-  `KeyHorizon` (`from_micros`, `from_seconds`, `from_minutes`, `from_hours`,
-  `from_days`, `from_duration`; refusal `KeyHorizonInvalid`, code
-  `KEY_HORIZON_INVALID`, HRS-233). The horizon of a task (its own, else the
-  app's) above the retention period of its queue (`queue_retention`, else the
-  30-day default) is refused when the task is defined or registered
-  (`KEY_HORIZON_ABOVE_RETENTION`, HRS-234). A send whose horizon is above the
-  period of its own class is `VALIDATION_FAILED`, and nothing is written; a
-  record kept forever caps the horizon at 1825 days. The send payload of a
-  resend carries the horizon (Python `TaskSendPayload.idempotency_key_horizon_micros`).
-  `check` prints the app's horizon and the horizon of each task with the
-  level that declares it. Removed: the 24-hour default, the Python
-  `PostgresBroker(idempotency_reservation_window=...)` argument, the
-  `idempotency_reservation_window` field of the manifests, the core broker's
-  window constructors (`connect_with_idempotency_reservation_window`) and
-  `BrokerError::InvalidIdempotencyReservationWindow`. Rust
-  `TaskSendOptions::idempotency_key` takes an `IdempotencyKey` (refusal
-  `IdempotencyKeyInvalid`, which converts into `TaskSendError::ValidationFailed`
-  with `?`), not a `String`. A JSON or TOML config needs the key
-  `idempotency_key_horizon_micros` (a number of microseconds; a refused value
-  names `KEY_HORIZON_INVALID`). Migration 1014 raises the
-  bound of `horsies_key_reservation_claim` and of the CHECK
-  `horsies_key_reservations_window_range` from 30 days to 1825 days (the CHECK
-  is added `NOT VALID`); migration 1015 validates the CHECK in its own
-  transaction. Both are `Online`. The rerun's reservation window
-  (`RerunEnqueuePolicy`) keeps its 30-day bound.
-
-- **Core: the worker claims nothing while its liveness lock is not held.**
-  The claim loop claims nothing, and starts no row held for its queue cap,
-  while the liveness lock is lost or taken again with no confirmation yet.
-  The first confirmation after the loss opens the claim gate again and wakes
-  the claim loop. Before, an idle worker past its regain bound could claim
-  when the database came back, before it took its lock again; its liveness
-  watchdog then failed closed (exit 79) and killed the new tasks.
-
-- **Core, Python and Rust: the installation id (migration 1013).** Migration
-  1013 adds the table `horsies_installation` (one row) with an installation id
-  from `gen_random_uuid()`; no later migration changes it. A handle reads the
-  id once and keeps it. `check --live` prints the line `installation id:
-  <id>` (or `not recorded`, or `none` for a database with no installation
-  table) after the crash rules; Python prints it before the tracing line.
-  Breaking (Rust): `Horsies::check_live` and `blocking().check_live()` return
-  `LiveCheckPassed` (`check()` gives the `CheckPassed`, `installation()` the
-  `RecordedInstallation`). Python: `Horsies.check_live()` returns
-  `LiveCheckPassed` or the `ValidationReport`; `check(live=True)` is
-  unchanged. The new command `installation reset --current <id>` (Python
-  `horsies installation reset <module> --current <id>`, Rust `<binary>
-  installation reset --current <id>`) gives the database a new id when it
-  stores `<id>` (`horsies_reset_installation`); a database that stores another
-  id is not changed, so a repeat changes nothing. Run it on a database restored
-  from a dump of another horsies database, before any process of the copy
-  starts: the two databases share the id until one is reset. A running process
-  keeps the id it read until it restarts. The first start of this build applies
-  the migration; it adds one table and one function and changes no table.
-  A failed read of the installation id in the live check has its own error
-  code, `CHECK_INSTALLATION_READ_FAILED` (HRS-232). A reset whose statement was
-  sent and whose answer is lost or unreadable is reported as outcome unknown:
-  the new id may have been committed, and the text says to run `check --live`
-  (an id other than the one named means the reset happened). A reset that
-  fails before the statement runs, or that the server refuses, reports that
-  nothing was changed.
-
-- **A run whose claim is lost is stopped (breaking).** When the runner beat
-  of a held run does not land, and after the cancel listener lost notices,
-  the worker reads the claim state of each run (`horsies_run_claim_states`)
-  in place of the operator cancels only. A run whose claim is lost
-  (recovery put the row back, another claim took it, it is in history with
-  another end, or no row exists) gets a stop with the cancel cause
-  `CLAIM_LOST`: Python `CancelCause.CLAIM_LOST`, Rust
-  `CancelCause::ClaimLost`, TypeScript `"CLAIM_LOST"` (the `cause` of the
-  reason of `runtime.signal` and of `runtime.cancelState()`). A held run is
-  never stopped, whether it is not started, running or finalizing, and
-  neither is a run whose own end is in history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
-  the task declares a grace, else at once; its effects that no fencing token
-  guards can go on next to the new attempt for up to that grace. A
-  `SHARED_ASYNC` run gets the cancel at its next `await` and the cancel rounds
-  after its grace. A `SHARED_THREAD` run reads the cause; a thread cannot be
-  stopped, so its child takes no new task from the stop on, and is killed when
-  no task in it has time left (at the latest at the `timeout_ms` of the tasks
-  it holds). The worker writes nothing for a stopped run
-  (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
-  `ClaimLost { end: LostClaimEnd }` (event contract version 24); the
-  parent-child protocol is version 18 (`cancel_run` carries its `cause`). The
-  runner beat statement also answers, on the beat connection, for each held
-  run that gets no beat (CLAIMED, or RUNNING with the finalizing marker, at
-  this worker and claim generation). A beat pass counts as covered for the
-  fail-closed watchdog when each run it sent got its beat or was answered as
-  held; a run with neither answer is a miss, and the pass counts only once
-  the claim state of each miss was read. The SQL function
-  `horsies_cancelled_runs` stays for a worker of an earlier build.
-
-- **Core: held ends count for liveness and gate the claims.** The worker
-  keeps a registry of the attempt ends whose writes wait, bounded by its seat
-  count. The liveness watchdog counts a held end as a held task, so a worker
-  that holds only ends fails closed (exit 79) past its regain bound, as it
-  does for a running task. The runner heartbeats, the cancel routing and the
-  fail-closed kill read only the dispatches that children run. The claim loop
-  claims nothing while the held ends are at the seat count. New gauge `horsies.finalize.held_bytes` (Prometheus
-  `horsies_finalize_held_bytes`). A Prometheus name whose metric name ends
-  with its unit no longer repeats the unit.
-
-- **Rust: `CallerTransaction` has a second required method, `sql_state`
-  (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
-  -> SqlStateOf` classifies a driver error by SQLSTATE: `Database(SqlStateCode)`,
-  `DatabaseCodeAbsent`, `DatabaseCodeMalformed` or `NotADatabaseError`.
-  `SqlStateCode` is a validated five-character code with `as_str()` and `class()`. `SqlxCaller` and
-  `TokioPostgresCaller` implement it. An adapter of your own must add the
-  method; there is no default.
-
-- **Python, Rust and TypeScript: `check` prints the crash rule of each task.** After the
-  declared error codes, the success text has the section `after a worker crash
-  (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
-  never retried` (no retry policy, or `WORKER_CRASHED` not in `retry_for`) or
-  `retried after a crash, at most N attempts` (`WORKER_CRASHED` in `retry_for`,
-  N is `max_retries + 1`). The lines say nothing about the retries of other
-  codes. The core reads the rule from the stored task options as the worker
-  does. The check
-  adds no refusal and no warning. Rust: `CheckPassed::crash_rules()`, the types
-  `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`, which
-  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`. TypeScript: the
-  check text of the `horsies` CLI.
-
-- **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
-  a worker holds (task id and claim generation), the function returns one
-  claim state: held (not started, running or finalizing), ended by the claim
-  itself (a history row that only the claim writes, at the same worker and
-  claim generation), cancelled by an operator, or lost, with the evidence of
-  the loss (the live row is at another claim, the task is in history with
-  another end, or no row exists). It reads only. The first start of this
-  build applies the migration; it adds one function and changes no table.
-
-- **The end of a stale attempt after a later attempt ended is a lost claim
-  (migration 1010).** A terminal write fenced on the worker and the claim
-  generation (the end of an attempt, the recovery of a run whose owner is
-  gone, the owned cancel and abandon of a workflow node) that found in
-  history an end of its own class from another claim (another claim
-  generation or another worker) answered `ALREADY_APPLIED`, and the worker
-  reported its end as written. It now answers `LOST_CLAIM`: the worker
-  reports the end as refused, and a stale workflow success owes no phase 2.
-  A repeated send of the attempt's own committed end still answers
-  `ALREADY_APPLIED`, and so does a repeated stop of a task that ended as
-  requeued `PENDING`, whose history row holds no claim. The first start of
-  this build applies migration 1010: it replaces
-  `horsies_terminalization_miss` in place and writes no row.
-
-- **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
-  cannot carry the rerun.** A connection with no open transaction, a connection
-  in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
-  autocommit flag, or no driver connection, now return `TransactionNotUsable` (with `reason`,
-  `subject` and `cause`) before any statement runs. Before, the rerun ran on
-  such a connection and, in `AUTOCOMMIT` mode, committed at once. `RerunOutcome`
-  has one more variant: a `match` that ends in `assert_never` needs the new
-  case.
-
 - **`horsies check` lists every default a definition uses, the check exit
   statuses are one closed set of the core, and Rust has
   `horsies::cli::run(client)`.** The static check prints one line
@@ -2229,7 +552,6 @@ deployment.
   `--help`, `-h` and `--version` print their text; any other command line
   prints the usage and exits 64. Migration: a script that parses `horsies
   check` output may need to skip the new `[DEFAULT]` lines.
-
 - **TypeScript thread seats: a lost seat ends the child with exit code 85
   (`SEAT_LOST`), a refused seat setup ends it at boot with exit code 73
   (`BAD_ARGUMENTS`), and Bun reads `-r`, `--require` and `--import` as
@@ -2248,19 +570,10 @@ deployment.
   lists every code of `AnyReasonCode`; `tsc` checks that the list and the type
   agree in both directions. Before, the list was hand-written and omitted
   valid codes that `isAnyReasonCode` refused.
-
-- **Breaking: PostgreSQL 16 to 18 are supported; an older server is refused
-  with `DATABASE_SERVER_VERSION_UNSUPPORTED`.** The install reads
-  `current_setting('server_version_num')::integer` before its first install
-  statement. A server below `160000` (PostgreSQL 16) is refused with the
-  deploy code `DATABASE_SERVER_VERSION_UNSUPPORTED`
-  (`SchemaRefusal::ServerVersionUnsupported`), and nothing is written. There is
-  no upper bound. Migration: run a PostgreSQL 14 or 15 server on version 16 to
-  18 before you install or start a 0.9.0 app on it.
-
-- **A schedule with an `InputField` run limit is checked at `check` and
-  `create`, and its refused fires have their own codes.** `horsies check` and
-  `create` refuse a code schedule whose target has an `InputField` run limit
+- **A schedule whose target has a run limit keyed by an input field is
+  checked at `check` and `create`, and its refused fires have their own
+  codes.** `horsies check` and `create` refuse a code schedule whose target
+  has a `RunLimit.per_key(key, field=)` limit
   and whose input is not valid UTF-8, is not strict JSON, is not a JSON
   object, lacks the top-level key field of the limit, or holds a non-canonical
   key value. The problem code is `SCHEDULE_LIMIT_KEY_INVALID` and its subject
@@ -2272,9 +585,8 @@ deployment.
   (`ScheduleRefusalCause::StoredInputUnreadable`, database code 7) when the
   stored input cannot be read (a refused codec decode, invalid UTF-8, invalid
   strict JSON or a non-object). Migration: give each schedule input of a
-  target with an `InputField` run limit its top-level key field with a
-  canonical key value before you change the target's limit to `InputField`.
-
+  target with such a limit its top-level key field with a canonical key
+  value before you add the limit to the target.
 - **Python, TypeScript and Rust record the four producer metrics of the
   catalog.** On `send`, `send_keyed`, `send_batch` and `send_batch_keyed`
   they record `horsies.task.sent` (counter, unit 1; labels
@@ -2293,68 +605,6 @@ deployment.
   use the catalog bucket bounds `0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25,
   0.5, 1, 5, 60` seconds. Sends and starts in a caller's transaction and
   outbox writes record no producer metric.
-
-- **Breaking: a Rust workflow body that drops an outcome does not compile.**
-  `#[horsies::workflow]` puts `#[deny(unused_must_use)]` on the body function
-  it owns (`run` of a durable function, `build` of a graph). Outcome types are
-  `#[must_use]`, so a call whose outcome the body does not look at fails the
-  build whatever lint settings the crate has. There is no run-time check for
-  dropped outcomes. `impl Task` bodies have no attribute macro and enforce the
-  same rule when the crate sets `unused_must_use = "deny"` in `[lints.rust]`.
-  Migration: match on every outcome, or write the deliberate discard as
-  `let _ = ...`.
-
-- **A send or start with no retention carries none, and the core takes the
-  registered definition's class.** A task or workflow definition registers one
-  class: its `retention`, else the `defaultRetention` or `default_retention`
-  of `Definitions` (7 days). A send, start, durable-context write or schedule
-  that names no retention sends none; the core resolves the class of the
-  registered task or workflow version. Registration and calls refuse a class
-  that no worker registered with the deploy code `RETENTION_CLASS_NOT_REGISTERED`.
-  A worker that registers an existing workflow name and version with another
-  declared `retention` updates the class of that version for new runs; open
-  runs keep the class they started with.
-
-- **A run ref made from an id has `NOT_KNOWN` names and versions, and the
-  calls that take it locate the run by id.** Python `TaskRunRef.of_id`,
-  `DurableRunRef.of_id` and `GraphRunRef.of_id` return `NOT_KNOWN` (`NotKnown`)
-  for the unknown name and version; TypeScript `ofId` returns `NOT_KNOWN`
-  (`{ kind: "NOT_KNOWN" }`, type `NotKnown`) instead of throwing; Rust `of_id`
-  returns `RefFact::NotKnown`. The calls that take a run ref accept an id-only
-  ref and resolve the run by id on the database: reads and waits, signals and
-  end requests, pause, resume, unblock, fail, cancel, `move_to_version`, and
-  rerun. Inside a durable body the location sends `not_known` retention and
-  replay checks the journal before locating the run. A rerun locates the run
-  by id outside and inside a caller transaction and in an app-outbox
-  transaction, where the relay locates the run and keeps the workflow form
-  from the ref's type; the run answer keeps `NOT_KNOWN` or `RefFact::NotKnown`.
-  App-outbox rows use payload version 4 (the names form); a row of an unknown
-  version is refused with its found version. Migration: drain the outbox rows
-  of each app database before you upgrade the workers and producers that write
-  and relay them, and match the named unknown state instead of `""`, `0` or a
-  throwing getter.
-
-- **Breaking: a durable body whose step or child call cannot be named must
-  declare its possible targets in `waits_on`.** The wait edges of a durable
-  function version are its named call sites plus `waits_on` (Python
-  `waits_on=(...)`, TypeScript `waitsOn: [...]`, Rust
-  `.waits_on(Definition::definition())`). Before, an unnameable step or child
-  call, an unreadable body, or a context passed on expanded to every definition
-  of the build, so adding an unrelated definition changed the stored edges and
-  the next deploy refused the version with `VERSION_DEFINITION_CONFLICT`.
-  `horsies check` and `create` now refuse that body without a `waits_on`
-  declaration with `WAIT_TARGETS_NOT_DECLARED`; the edges stay stable when an
-  unrelated definition is added. Migration: declare in `waits_on` every task
-  and workflow that such a body can call, or name each target directly at its
-  call site.
-
-- **Breaking (Rust): `#[horsies::task]` is required on every `impl Task` and
-  `impl BlockingTask`.** The attribute puts `#[deny(unused_must_use)]` on the
-  body `run`, so a dropped outcome fails to compile. An impl without it fails
-  with E0046 naming the hidden item `TASK_ATTRIBUTE`. Migration: put
-  `#[horsies::task]` above every `impl Task` and `impl BlockingTask`, match
-  every outcome, and write a deliberate discard as `let _ = ...`.
-
 - **Health: a booting worker reads as not yet reported until its first
   coverage pass, and `FUTURE_ID_RANGES` is the readiness check for sends.**
   A worker writes its first state snapshot only after its first partition
@@ -2363,11 +613,10 @@ deployment.
   TypeScript `WORKER_WITHOUT_SNAPSHOT`, Rust `WorkerEntry::WithoutSnapshot`)
   until the pass ends. A send or start during that window is refused with
   `ID_RANGE_NOT_OPEN` (a transient error with retry `LATER`) and a schedule
-  fire by hand with `ID_RANGE_CLOSED`; repeat after `FUTURE_ID_RANGES` passes.
+  fire by hand with `ID_RANGE_NOT_OPEN`; repeat after `FUTURE_ID_RANGES` passes.
   Before any worker registers a retention class, `FUTURE_ID_RANGES` passes
   with zero classes ahead and a send is refused with
   `RETENTION_CLASS_NOT_REGISTERED`.
-
 - **A library defect that ends a process prints its subject and cause.** A
   panic with a `HorsiesDefect` payload prints `horsies defect at <subject>:
   <cause>` with the panic location on stderr instead of `Box<dyn Any>`. The
@@ -2376,6 +625,60 @@ deployment.
   Python and TypeScript bindings still convert a defect payload they catch
   into `HorsiesDefect`.
 
+### Fixed
+- **A TypeScript child process keeps the runtime flags of the worker**
+  (`execArgv`).
+- **The TypeScript command `horsies worker <module>` starts its children.**
+  A child finds the module of the command in the arguments that come before
+  the child marker.
+- **Stored JSON reads exactly.** The TypeScript reader no longer rounds an
+  integer above 2^53, reads `7.0` as `7`, or moves integer-like object keys
+  first; it follows the core.
+- **TypeScript worker child start hook, notices and codec.** The TypeScript
+  worker child receives the start hook, the notice handlers and the value
+  codec of the exported app.
+- **Python `KeyboardInterrupt`.** A Python body that raises `KeyboardInterrupt`
+  ends the attempt as `UNHANDLED_EXCEPTION` with the type named, and the
+  child process stays alive.
+- **Core: the strict encode writes the numbers of `serde_json` with
+  `arbitrary_precision` as the other clients write them.** The strict encode
+  (`to_json_bytes_strict`, `to_json_writer_strict` and
+  `to_json_writer_user_value`) is the encode of the core codec. When
+  `serde_json` runs with `arbitrary_precision` (any crate of the build can turn
+  it on), the encode does this for each number of a
+  `serde_json::Value`: a float is written as every other float (`1e-05`, not
+  the text `0.00001`; `100000.0`, not `1E5`). An integer that 64 bits hold is
+  written as an integer, and `-0` is `0`. A longer integer keeps its digits.
+  An integer of more than 4300 digits, a float that is not finite (`1e400`),
+  and text that is not a JSON number are refused at the encode. Before, the
+  encode wrote the text of each number as it was, so the stored bytes of an
+  app with the flag on change. The result of a Rust task that is refused
+  this way ends `WORKER_SERIALIZATION_ERROR`, with a message that names the
+  reason (`a number is refused: ...`) and no digit of the number. Without the
+  flag, no stored byte changes. The encode finds out at run time how
+  `serde_json` writes a number, so the same code gives the right bytes in
+  both builds.
+- **Core (all clients): the end path of a run has one decision point and
+  reports its progress.** When a body returns, the child latches the run in one atomic
+  step. If the body returned first, the deadline no longer applies to the
+  run, and an operator cancel or a lost claim still stops the end path at its
+  next block. If the deadline, an operator cancel or a lost claim came first,
+  the end path does not encode and sends no progress. While the end path
+  works, the child sends at most one `end_progress` frame per second for each
+  run, only with a larger work count than the frame before. The frame writer
+  keeps a body lane, a control lane and a progress slot behind one lock: a
+  progress entry replaces the entry of its run, never waits, and never
+  follows a later frame of its run. New public names: `enter_end_path`,
+  `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
+- **Core (all clients): a result above the frame body bound ends
+  `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
+  less one byte) ended as a worker failure. Now a result whose value text is
+  above `MAX_RESULT_VALUE_BYTES` (`MAX_BODY_BYTES` less the 43 bytes of the
+  ok result envelope) ends the task with `WORKER_SERIALIZATION_ERROR`, and
+  its error data holds `task_name` and `result_bytes_above`, the bound that
+  the value text is above. The value is a lower bound of the size of the
+  result, not its size. A value text above the bound is refused by its
+  length before it is read.
 - **A finished attempt is no longer read as lost when its child exits under
   load.** After a child exits, the worker reads the result frames that the
   child already wrote until the reader ends or the drain deadline passes
@@ -2383,13 +686,11 @@ deployment.
   passes. A delayed reader can no longer leave a result frame in the socket
   and turn a completed attempt into a lost one. A helper that holds the socket
   open still reports the child's death at the latest at the drain deadline.
-
 - **A late task doorbell no longer suspends a running wake-up.** A doorbell
   pre-empts a lingering wake-up only when a due attempt of its budget is still
   unclaimed; the check excludes the runs that the worker holds, as the claim
   does. A doorbell that arrives after the claim that already seated the
   attempt leaves the wake-up whose step runs alone.
-
 - **The end-write deadline follows the heartbeat interval.** An end-batch send
   takes its deadline from the pool's end-write deadline: one `beat_interval`,
   or the end-write span that is left when that is shorter. The batcher used a
@@ -2397,7 +698,6 @@ deployment.
   waited on synchronous replication after a standby loss ran 8 to 11 s before
   its cancel. A change to `beat_interval` now changes the end-write deadline
   with it.
-
 - **A wake-up time limit that fires inside an inline step is charged to the
   step's code.** When the limit fires in the step body, the inline phase holds
   through the step's end write, so the step ends with
@@ -2408,7 +708,7 @@ deployment.
   database-call phase, and repeated inline overruns did not count toward
   `wake_up_crash_limit`.
 
-## 0.8.2 — 2026-11-30
+## [0.8.2] - 2026-11-30
 
 0.8.2 adds the TypeScript client, the npm package `horsies` for Node 26
 and Bun 1.4, and the npm package `@horsies/eslint-plugin`. The wheel, the four
@@ -4012,7 +2312,7 @@ into unions, so most of these changes are breaking. The signed renames of the th
   the handler on demand: it gives the 403 for a refused request and `None` for
   any other. A refused act on `/api/meta` is not a refusal; the route reports it.
 
-## 0.8.1 — 2026-11-25
+## [0.8.1] - 2026-11-25
 
 0.8.1 needs a stop-all upgrade: stop every worker, scheduler and producer,
 then upgrade them all together. The first start of 0.8.1 moves the schema
@@ -4607,7 +2907,7 @@ horsies from the source distribution.
   process started between these calls kept both ends of the pipe. On Linux,
   one `pipe2` call now sets both flags. Other platforms keep the two calls.
 
-## 0.8.0 — 2026-11-21
+## [0.8.0] - 2026-11-21
 
 0.8.0 runs the Python client and the Rust client on one core, written in
 Rust. Observability is opt-in: metrics, traces, logs, events, a Grafana
@@ -6439,7 +4739,7 @@ unless it starts with "Added".
   `Horsies::set_worker_ended_spans(horsies::otel::WorkerEndedSpans::NoSpans)`
   turns it off.
 
-## 0.7.0 — 2026-11-15
+## [0.7.0] - 2026-11-15
 
 0.7.0 runs a task in one of three execution modes: in an isolated child,
 in a shared async child, or in a shared thread child. A task names its
@@ -7540,7 +5840,7 @@ upgrade.
   task stores, and the worker applies these options. The scheduler takes
   that text once at start, so every slot of a schedule sends the same text.
 
-## 0.6.1 — 2026-11-08
+## [0.6.1] - 2026-11-08
 
 0.6.1 identifies a retention class by its period and makes the windowed
 monitoring reads take a bounded window type. The schema does not change.
@@ -7619,7 +5919,7 @@ monitoring reads take a bounded window type. The schema does not change.
   not register that class. Until a 0.6.1 worker registers it, such a row
   finds no history partition when the task finishes.
 
-## 0.6.0 — 2026-11-03
+## [0.6.0] - 2026-11-03
 
 0.6.0 moves task execution to child processes that the worker owns, closes the
 error types of the public API, and makes the JSON boundary strict. Read the
@@ -8934,7 +7234,7 @@ before you upgrade.
   `PreparationComplete`. Repair the rows and run preparation again; the tighten
   refuses while any remain.
 
-## 0.5.5 — 2026-10-28
+## [0.5.5] - 2026-10-28
 
 ### Upgrade notes
 
@@ -9013,7 +7313,7 @@ before you upgrade.
   closes both listener connections.** Before, it logged a warning and left
   them open.
 
-## 0.5.4 — 2026-10-20
+## [0.5.4] - 2026-10-20
 
 ### Upgrade notes
 
@@ -9152,7 +7452,7 @@ before you upgrade.
   hold those rules; the 8 cross-column CHECKs stay), and the task retention
   statistics.
 
-## 0.5.3 — 2026-08-26
+## [0.5.3] - 2026-08-26
 
 ### Fixed
 
@@ -9192,7 +7492,7 @@ before you upgrade.
   throughput increased from 880 to 2,105 sends per second and CPU time fell
   from 1.08 ms to 0.43 ms per send.
 
-## 0.5.2 — 2026-08-12
+## [0.5.2] - 2026-08-12
 
 ### Added
 
@@ -9437,7 +7737,7 @@ before you upgrade.
   directly. No schema change, and the worker-state monitoring payload
   keeps its existing keys.
 
-## 0.5.1 — 2026-08-10
+## [0.5.1] - 2026-08-10
 
 ### Added
 
@@ -9472,7 +7772,7 @@ before you upgrade.
   deployment registered that class in the same database. The rerun
   path's registry lookup is unchanged.
 
-## 0.5.0 — 2026-08-10
+## [0.5.0] - 2026-08-10
 
 Task-history live/history split. Schema v34. **This release requires an
 offline cutover for existing deployments**: stop all units, upgrade the
@@ -9601,7 +7901,7 @@ dormant until invoked and adds no cost to deployments before cutover.
 - `syce` is not compatible with this release; compatibility returns in
   a post-0.5.0 release.
 
-## 0.4.7 — 2026-08-05
+## [0.4.7] - 2026-08-05
 
 Terminal failure-summary cleanup. Schema v26.
 
@@ -9629,7 +7929,7 @@ Terminal failure-summary cleanup. Schema v26.
   timestamp. The previous wording claimed a workflow and its task rows are
   retained as a unit.
 
-## 0.4.6 — 2026-08-05
+## [0.4.6] - 2026-08-05
 
 Task terminalization consolidation. Schema v25.
 
@@ -9672,7 +7972,7 @@ Task terminalization consolidation. Schema v25.
 - Sub-second task-staleness thresholds are honored at millisecond precision
   instead of being truncated to whole seconds.
 
-## 0.4.5 — 2026-08-03
+## [0.4.5] - 2026-08-03
 
 Task lifecycle release. Schema v17 (additive).
 
@@ -9708,7 +8008,7 @@ terminal rows during the migration.
   age to fall through to `updated_at`. Nothing reads the column yet;
   `completed_at` and `failed_at` are unchanged.
 
-## 0.4.4 — 2026-08-02
+## [0.4.4] - 2026-08-02
 
 Workflow retention performance release. No schema change. At 40k workflows
 (35k eligible, 1-2 nodes each) / 460k tasks, a full backlog drain drops
@@ -9718,25 +8018,29 @@ from 12.0s across 177 statements to 0.5s across 107 (per 500-node batch:
 ### Changed
 
 - Workflow retention batches by workflow, not by node row, in a single
-  statement. Candidates come from the workflows retention index; each is
-  guarded once per statement against a materialized set of workflows with
-  non-terminal backing tasks, computed from the non-terminal side (served
-  by the tasks status index) instead of a per-candidate `NOT terminal`
-  heap walk. Node rows purge set-wise in the same statement; a workflow
-  with more nodes than the whole batch budget drains alone instead of
-  starving. Deletion semantics unchanged.
-- Finalize logs scope their claim to the finalize-retry loop; the
-  broken-pool message states that the task was already recovered per its
-  retry policy and the pool replaced. The old wording read as task loss
-  when no task is lost.
+  statement (`DELETE_EXPIRED_WORKFLOW_TASKS_SQL` removed). Candidates come
+  from the workflows retention index; each is guarded once per statement
+  against a materialized set of workflows with non-terminal backing tasks,
+  computed from the non-terminal side (`status IN` the terminal set's
+  enum-derived complement, served by the tasks status index) instead of a
+  per-candidate `NOT terminal` heap walk. Node rows purge set-wise in the
+  same statement; a workflow with more nodes than the whole batch budget
+  drains alone instead of starving. Deletion semantics unchanged: same
+  cutoff, same guard meaning, a workflow and its node rows leave together.
+- Finalize logs scope their claim to the finalize-retry loop:
+  `Finalize stage will not be re-attempted` replaces
+  `Finalize error non-retryable`, and the broken-pool message states that
+  the task was already recovered per its retry policy and the pool
+  replaced. The old wording read as task loss when no task is lost.
 
 ### Fixed
 
-- The agent skill's task-info example steered readers to the broker-level
+- SKILL.md's task-info example steered readers to the broker-level
   `get_task_info_async`, whose `decoded_result` is always empty; it now
-  shows `app.get_task_info_async` (typed decode) as the primary path.
+  shows `app.get_task_info_async` (typed decode) as the primary path with
+  the broker variants labeled raw-envelope.
 
-## 0.4.3 — 2026-08-02
+## [0.4.3] - 2026-08-02
 
 Monitoring read-path performance release. Schema v16
 (`idx_horsies_tasks_enqueued_at`, `idx_horsies_tasks_task_name`). At 1M
@@ -9746,36 +8050,40 @@ from ~167k to ~1.2k (index-only scan).
 
 ### Added
 
-- Schema v16: indexes for the monitoring read path — `enqueued_at` (task
-  list default sort) and `task_name` (facet index-only scan). Neither
-  column appears in any worker-path predicate or leading sort key; a plan
-  test pins the claim statement to `idx_horsies_tasks_claim_pending`.
+- Schema v16: indexes for the monitoring read path — `enqueued_at`
+  (task list default sort) and `task_name` (facet index-only scan).
+  Neither column appears in any worker-path predicate or leading sort
+  key; a plan test pins the claim statement to
+  `idx_horsies_tasks_claim_pending`.
+- Plan tests for the monitoring list, task-name facet, and claim
+  statement (EXPLAIN-based, same mechanism as the retention plan tests).
 
 ### Changed
 
-- The monitoring task list loads only the columns the list view renders;
-  `args`, `kwargs`, `result`, and `task_options` are no longer fetched,
-  so a list page stops shipping task payloads (previously up to several
-  MB of egress per 50-row page) and stops detoasting large results.
-- The list's `total` is a planner estimate (`pg_class.reltuples`) on the
-  unfiltered view; any active filter keeps the exact count. A
+- `list_tasks` loads only the columns the list view renders; `args`,
+  `kwargs`, `result`, and `task_options` are no longer fetched, so a
+  list page stops shipping task payloads (previously up to several MB
+  of egress per 50-row page) and stops detoasting large results.
+- `TaskListPage.total` is a planner estimate (`pg_class.reltuples`) on
+  the unfiltered view; any active filter keeps the exact count. A
   never-sampled table falls back to the exact count.
-- Sort ordering wraps only nullable sort keys in `NULLS LAST`; on the
-  NOT NULL `enqueued_at` the wrapper blocked index-order scans while
-  changing no results.
+- Sort ordering wraps only nullable sort keys in `NULLS LAST`. On the
+  NOT NULL `enqueued_at` the wrapper was semantically inert but blocked
+  index-order scans (`DESC NULLS LAST` does not match a plain btree's
+  `DESC`); results are unchanged.
 - Web UI: the task aggregates (stats, facets, breakdown) no longer
-  refetch on every task event. They refresh on their existing cadences
+  refetch on every task event (the server debounce emits up to 4
+  events/s under load). They refresh on their existing cadences
   (10s/12s/30s) in both live and fallback modes, on stream reconnect,
   and on explicit user action. SSE keeps driving the task list, task
   detail, and workflow run/node views.
 
 ### Fixed
 
-- The docs changelog frontmatter failed YAML parsing (a `: ` sequence in
-  the 0.4.2 summary); the docs site had not deployed since the v0.4.2
-  merge.
+- Docs changelog frontmatter failed YAML parsing (a `: ` sequence in the
+  0.4.2 summary); the docs site had not deployed since the v0.4.2 merge.
 
-## 0.4.2 — 2026-08-01
+## [0.4.2] - 2026-08-01
 
 Retention and payload-path performance release. Schema v15
 (`idx_horsies_tasks_queue_retention`). Retention sweep defaults changed:
@@ -9802,8 +8110,9 @@ Retention and payload-path performance release. Schema v15
   before any row is written — `.send()` returns
   `Err(TaskSendError(PAYLOAD_TOO_LARGE))`, a scheduled fire fails its
   slot. Results are never rejected. The check is one integer comparison
-  against the already-serialized string. Coverage by boundary is
-  documented on the [app-config page](../configuration/app-config).
+  against the already-serialized string. Coverage by boundary (task
+  sends, scheduled fires, workflow-node enqueues, results) is documented
+  on the app-config page.
 - `RecoveryConfig.retention_sweep_interval_s` (default 300, 30s–24h) and
   `RecoveryConfig.retention_delete_batch_size` (default 500, 50–10,000)
   replace the previously hardcoded hourly cadence and 5,000-row batch
@@ -9831,7 +8140,7 @@ Retention and payload-path performance release. Schema v15
   changes only on rare events; worst-case detection of an externally
   deleted state row moves from one tick to ~60 s.
 
-## 0.4.1 — 2026-07-27
+## [0.4.1] - 2026-07-27
 
 Worker lifecycle fix: a timeout kill landing while the replacement process
 pool warmed no longer stops the worker. No schema change (v14).
@@ -9862,7 +8171,7 @@ pool warmed no longer stops the worker. No schema change (v14).
   unpublished pool down instead of leaking its children; a stop requested
   during warmup discards the pool unpublished.
 
-## 0.4.0 — 2026-07-27
+## [0.4.0] - 2026-07-27
 
 The web monitoring dashboard: a typed monitoring API in core, registry-free
 task cancel/retry primitives, a mountable FastAPI app plus a `horsies web`
@@ -9872,77 +8181,104 @@ No schema change (v14).
 ### Added
 
 - `horsies.monitoring` (core, no extra): typed read-query API over tasks,
-  workflows, workers, and schedules, with `error_category` filtering expanded
+  workflows, workers, and schedules (`task_stats`, `task_facets`,
+  `task_breakdown`, `list_tasks`, `get_task_detail`, workflow run/node
+  queries, `list_schedules`), with `error_category` filtering expanded
   server-side from the built-in code registry. An absent row is `Ok(None)`;
   `Err` is reserved for database failures.
 - `cancel_task` / `retry_task`: registry-free, single-transaction
   compare-and-set task actions. A committed cancel cannot be overwritten by
-  claim, finalize, auto-retry, or reaper paths. Retry reuses the task row,
-  preserves attempt history, never modifies `max_retries` or `good_until`,
-  and emits the queue NOTIFY the insert trigger does not fire for updates.
-  Cancelling a RUNNING task requires `include_running=True`: the row flips
-  durably but the process keeps executing. Workflow-bound rows are refused.
+  claim, finalize, auto-retry, or reaper paths — each carries its own status
+  guard. Retry reuses the task row, preserves attempt history
+  (`retry_count` becomes the highest recorded attempt), never modifies
+  `max_retries` or `good_until` (a task past its deadline is refused, not
+  revived), and emits the queue NOTIFY the insert trigger does not fire for
+  updates. Cancelling a RUNNING task requires `include_running=True`: the row
+  flips durably but the process keeps executing and no attempt row is
+  recorded for that run. Workflow-bound rows are refused — workflow runs are
+  managed only by the workflow primitives.
 - `horsies[web]` extra: `create_monitoring_app(app, *, auth_policy, config)`
-  and the `horsies web` CLI (app-path form, or registry-less
-  `--database-url` form — the latter supports all reads, task actions, and
-  workflow pause/cancel, but not resuming runs whose next nodes carry
-  `args_from`). The dashboard SPA ships inside the wheel; no Node at runtime.
-  The library never owns identity: mounted mode requires an explicit
-  `MonitoringAuthPolicy`; the CLI is fail-closed (loopback default,
+  — a mountable FastAPI monitoring application — and the `horsies web` CLI
+  (app-path form with full features, or registry-less `--database-url` form;
+  the latter supports all reads, task actions, and workflow pause/cancel, but
+  not resuming runs whose next nodes carry `args_from`). The dashboard SPA is
+  bundled into the wheel as static assets; no Node at runtime. The library
+  never owns identity: mounted mode requires an explicit
+  `MonitoringAuthPolicy`, and the CLI is fail-closed — loopback default,
   trusted-header auth required off-loopback, actions off unless
-  `--enable-actions`).
-- No-DDL guarantee: brokers constructed by the web layer skip schema
-  migrations; schema state is probed and reported as MATCH / MISMATCH /
-  ABSENT / UNKNOWN. Mismatch serves reads and refuses actions; absence is
-  reported, never initialized; an unreachable database is UNKNOWN, never
-  conflated with absence.
-- Live updates over SSE from the existing monitoring NOTIFY channels
-  (one listener per web process, coalesced invalidation events); client
-  polling is a fallback only.
+  `--enable-actions`, `X-Horsies-Intent: action` required on mutations.
+- No-DDL guarantee for monitoring: brokers constructed by the web layer skip
+  schema migrations (new keyword-only `run_schema_migrations` on
+  `Horsies`/`PostgresBroker`, default unchanged for every existing caller).
+  Schema state is probed and reported as MATCH / MISMATCH / ABSENT / UNKNOWN:
+  mismatch serves reads and refuses actions with 409 `SCHEMA_INCOMPATIBLE`; a
+  database with no horsies schema is reported, never initialized; an
+  unreachable database is UNKNOWN, never conflated with absence.
+- Live updates: one `PostgresListener` per web process on the existing
+  `horsies_task_status` / `horsies_workflow_status` / `horsies_worker_state`
+  channels, coalesced into SSE invalidation events (`GET /api/events`);
+  client polling is a fallback that activates only while the stream is down.
 - `showcase/`: Acme Clothing, a runnable demonstration application — 35
-  tasks, 12 workflow definitions, 31 schedules, 8 scenarios — with
-  deterministic failure draws. See the Quick Start showcase page.
-- CI: `webui` and `showcase` jobs; the release workflow blocks unless the
-  wheel carries the built dashboard assets.
+  tasks, 12 workflow definitions, 31 schedules across all six pattern types,
+  8 scenarios — with deterministic stable-hash failure draws so every run
+  reproduces. Own README, Procfile, docker-compose, and a Quick Start docs
+  page.
+- Agent skills: new `monitoring.md`; `horsies web` added to the CLI
+  reference.
+- CI: `webui` and `showcase` jobs; the release workflow builds the SPA before
+  the wheel and blocks unless the wheel carries the built assets.
 
 ### Fixed
 
-- `args_from` envelopes now decode for optional targets: the
-  `TaskResult[T, TaskError] | None` annotation — the documented requirement
-  for `join='any'`/`'quorum'` targets — previously failed
-  `WORKER_SERIALIZATION_ERROR` whenever the source resolved in time. Unions
-  are unwrapped before the envelope passthrough test.
+- `args_from` envelopes now decode for optional targets. The codec's
+  passthrough matched only a bare `TaskResult[...]` annotation, so the
+  `TaskResult[T, TaskError] | None` form — the documented requirement for
+  `join='any'`/`'quorum'` targets — sent the envelope through the value
+  decoder and failed `WORKER_SERIALIZATION_ERROR` ("reserved key
+  '__h_taskresult_envelope__' in user-originated data") whenever the source
+  resolved in time. Unions are unwrapped before the passthrough test.
+- Documentation: `PostgresConfig` examples wrap `database_url` in
+  `pydantic.SecretStr` (the field's type — plain strings validate at runtime
+  but fail strict type checking), and PEP 695 `type` aliases in `TaskResult`
+  ok slots are documented as unsupported (rejected by strict-serde at startup,
+  HRS-105).
 
-## 0.3.1 — 2026-07-24
+## [0.3.1] - 2026-07-24
 
-The workflow retention DELETEs plan onto their v13 index. Schema v14 — two
+The workflow retention DELETEs plan onto their v13 index. Schema v14 (two
 expression-statistics objects plus an ANALYZE, applied automatically by the
-broker's advisory-locked schema init on next startup. Documented PostgreSQL
+broker's advisory-locked schema init on next startup). Documented PostgreSQL
 floor raised from 12+ to 14+.
 
-The planner never uses statistics gathered on a partial index for
-whole-table selectivity, so the v11/v13 retention indexes provided no
-estimate for their own COALESCE expressions and the retention cutoff was
-costed at the default 1/3 selectivity. Index-vs-walk then depends on table
-size alone: at 1M retained tasks the heap walk is expensive enough that the
-index wins regardless; at 36k retained workflows the planner kept a
-full-table walk — estimate 12,245 vs 13 actual, 4–5 s per statement, two
-statements per hourly reaper pass, independent of eligible-row count — and
-the same misestimate degraded the NOT EXISTS guard into a seq scan of the
-1M-row tasks table whenever the outer side did use the index. v14 creates
-`CREATE STATISTICS ... ON (<retention COALESCE>)` objects for
-`horsies_tasks` and `horsies_workflows` — whole-table expression statistics
-the planner does use — and runs ANALYZE in the same migration transaction;
-extended statistics are empty until the table is analyzed after their
-creation, and ANALYZE is sampled, takes SHARE UPDATE EXCLUSIVE, and never
-blocks reads or writes. Measured at 1M tasks / 36k workflows / 144k
-workflow_tasks with the shipped statements: workflows delete 98 ms →
-7.7 ms, workflow_tasks delete 413 ms → 34 ms. No statement changes.
+### Fixed
 
-`CREATE STATISTICS ON (expression)` requires PostgreSQL 14, so the
-documented floor moves from 12+ to 14+ (12 and 13 are past end-of-life).
+- The workflow retention DELETEs ignored the v13 partial index: the planner
+  never uses statistics gathered on a partial index for whole-table
+  selectivity, so the retention COALESCE cutoff was costed at the default
+  1/3 selectivity and index-vs-walk became a function of table size alone.
+  At 1M retained tasks the heap walk is expensive enough that the index
+  wins regardless; at 36k retained workflows the planner kept a full-table
+  walk — estimate 12,245 vs 13 actual, 4–5 s per statement, two statements
+  per hourly reaper pass, independent of eligible-row count — and the same
+  misestimate degraded the NOT EXISTS guard into a seq scan of the 1M-row
+  tasks table whenever the outer side did use the index. Schema v14 creates
+  whole-table expression statistics (`CREATE STATISTICS ... ON (<retention
+  COALESCE>)`) for `horsies_tasks` and `horsies_workflows` and runs ANALYZE
+  in the same migration transaction — extended statistics are empty until
+  the table is analyzed after their creation; ANALYZE is sampled, takes
+  SHARE UPDATE EXCLUSIVE, and never blocks reads or writes. Measured at 1M
+  tasks / 36k workflows / 144k workflow_tasks with the shipped statements:
+  workflows delete 98 ms → 7.7 ms, workflow_tasks delete 413 ms → 34 ms,
+  guard planned as per-row index probes instead of the 1M-row seq scan. No
+  statement changes.
 
-## 0.3.0 — 2026-07-23
+### Changed
+
+- Documented PostgreSQL floor raised from 12+ to 14+:
+  `CREATE STATISTICS ON (expression)` requires PostgreSQL 14 (12 and 13
+  are past end-of-life).
+
+## [0.3.0] - 2026-07-23
 
 Sync send fails closed on a running event loop (breaking for callers that
 silently blocked their loop), service-loop death is process-fatal, and three
@@ -9950,234 +8286,356 @@ child-process expiry/recycle defects are fixed. Schema v13 (one partial
 index, applied automatically by the broker's advisory-locked schema init on
 next startup).
 
-**Breaking**: sync `.send()`, `.schedule()`, `.retry_send()`, and
-`.retry_schedule()` called inside a running event loop return
-`Err(TaskSendError(ASYNC_CONTEXT))` before any broker work. The sync
-executors are blocking database round trips; inline on a loop they stall
-every coroutine on it for the duration of the enqueue. The error carries the
-prepared `task_id` and payload — complete the dispatch with
-`retry_send_async(err)` / `retry_schedule_async(err)`, or call the matching
-`*_async` entry point with the original arguments. Off-loop callers are
-unaffected. `schedule_async()` and `retry_schedule_async()` are new, on task
-functions and `with_options(...)` builders, with the same delay validation
-as their sync counterparts.
+### Changed
 
-Service-loop death is process-fatal. The four worker-lifetime loops (claimer
-heartbeat, worker-state snapshot, ping responder, reaper) contain their own
-per-iteration errors, so ending with no shutdown requested is a defect — and
-a worker that keeps claiming with a dead heartbeat loop stops renewing claim
-leases, disappears from monitoring, and contributes no reaper passes while
-looking healthy. Previously one log line; now `ServiceLoopDiedError` is
-captured, the worker stops, and `run_forever` re-raises for a non-zero exit
-and supervisor restart.
+- **Breaking**: sync `.send()`, `.schedule()`, `.retry_send()`, and
+  `.retry_schedule()` called inside a running event loop return
+  `Err(TaskSendError(ASYNC_CONTEXT))` before any broker work. The sync
+  executors are blocking database round trips; inline on a loop they stall
+  every coroutine on it for the duration of the enqueue, and a burst of
+  inline sends serializes the whole loop. The error carries the prepared
+  `task_id` and payload: complete the dispatch with `retry_send_async(err)`
+  / `retry_schedule_async(err)`, or call the matching `*_async` entry point
+  with the original arguments. Off-loop callers are unaffected.
+- A worker-lifetime service loop (claimer heartbeat, worker-state snapshot,
+  ping responder, reaper) that ends with no shutdown requested — escaped
+  exception or unexpected return — is now process-fatal
+  (`ServiceLoopDiedError`): the loops contain their own per-iteration
+  errors, and a worker that keeps claiming with a dead heartbeat loop stops
+  renewing claim leases, disappears from monitoring, and contributes no
+  reaper passes while looking healthy. Previously this ended the task with
+  one log line; now the error is captured, the worker stops, and
+  `run_forever` re-raises for a non-zero exit and supervisor restart.
 
-TASK_EXPIRED workflow finalize gap: a claimed workflow task whose
-`good_until` passed before child start was marked EXPIRED by the child, but
-the parent's finalize skipped phase 2 — the workflow node stayed ENQUEUED
-against a terminal task row until reaper recovery case 1.7 repaired it
-10–40 s later at default thresholds. Phase 1 now loads the child-persisted
-terminal result and proceeds to phase 2, so the workflow resolves per
-`on_error` without waiting for the reaper.
+### Added
 
-Recycle spawn-failure containment: a failed replacement spawn during child
-recycle (fork ENOMEM/EMFILE) killed the executor manager thread with no
-containment — `submit()` kept accepting work and pending futures hung
-PENDING forever. The pool is now marked broken, pending futures fail with
-`BrokenProcessPool`, and the worker's existing recovery requeues and
-restarts the executor. Recycling children also exit via `os._exit(0)` after
-flushing output: the result is on the wire before exit, and skipping
-teardown of the very heap that triggered the recycle stops head-of-line
-blocking sibling results (~35 ms per million heap objects).
+- `schedule_async()` and `retry_schedule_async()` on task functions and
+  `with_options(...)` builders, with the same delay validation as their
+  sync counterparts. `ASYNC_CONTEXT` added to `TaskSendErrorCode`; retry
+  methods accept it alongside `ENQUEUE_FAILED`.
 
-Schema v13 adds `idx_horsies_workflows_retention`: both workflow retention
-deletes filter `horsies_workflows` on terminal status +
-`COALESCE(completed_at, updated_at, created_at) < cutoff`; unindexed, every
-hourly retention pass full-walked the workflows table twice, serial under
-`FOR UPDATE`, regardless of eligibility (36k retained workflows ≈ 4–5 s per
-statement with zero eligible rows). See the new
-operational indexes page for opt-in DDL
-covering adopter-side history queries.
+### Fixed
 
-## 0.2.9 — 2026-07-16
+- A claimed workflow task whose `good_until` passed before child start was
+  marked EXPIRED by the child itself, but the parent's phase-1 skip arm
+  never ran phase 2 — the workflow node stayed ENQUEUED against a terminal
+  task row until reaper recovery case 1.7 repaired it 10–40 s later at
+  default thresholds. Phase 1 now loads the child-persisted terminal result
+  for workflow tasks and proceeds to phase 2, so the workflow resolves per
+  `on_error` without waiting for the reaper. Plain-task TASK_EXPIRED keeps
+  the skip.
+- A failed replacement spawn during child recycle (fork ENOMEM/EMFILE) ran
+  on the executor manager thread with no containment: the manager died via
+  `threading.excepthook`, `_broken` was never set, later `submit()` was
+  accepted silently, and pending futures hung PENDING forever — only
+  3–5-minute reaper thresholds bounded the damage. The spawn is now
+  contained: the pool is marked broken, pending futures fail with
+  `BrokenProcessPool`, and the failure surfaces through the existing
+  recovery path (requeue + executor restart).
+
+### Performance
+
+- Schema v13 adds `idx_horsies_workflows_retention`, a partial expression
+  index on `COALESCE(completed_at, updated_at, created_at)` over terminal
+  workflow statuses. Both workflow retention deletes filter
+  `horsies_workflows` on that predicate; with no index and no statistics on
+  the expression, the planner overestimated eligibility and chose a
+  stop-early pkey walk whose `LIMIT` never filled — a full-table walk per
+  statement, twice per hourly pass, serial under `FOR UPDATE`, regardless
+  of how few rows were eligible (36k retained workflows ≈ 4–5 s per
+  statement with zero eligible rows). Completes the v11/v12
+  retention-index set. A row enters the index once, at its terminal
+  transition; updates during a workflow's running life never maintain it.
+- A recycling child exits with `os._exit(0)` after flushing logging and
+  stdio instead of running full interpreter teardown. The result is
+  already on the wire before exit, and the stdlib manager inlines
+  `p.join()` on the recycled child before reading further results, so
+  teardown of the very heap that triggered the recycle head-of-line
+  blocked sibling results — measured ~35 ms per million heap objects
+  (728 ms at a 2.2 GB heap).
+
+### Documentation
+
+- New `internals/operational-indexes` page: opt-in DDL for adopter-side
+  history queries that horsies deliberately does not index in the shipped
+  schema — the verified partial terminal-only
+  `(task_name, COALESCE(completed_at, failed_at, updated_at) DESC)` index,
+  its exactness requirements, the all-rows-index and non-`CONCURRENTLY`
+  anti-patterns, `CONCURRENTLY`'s own constraints (no transaction block;
+  a failed build leaves an `INVALID` index that `IF NOT EXISTS` treats as
+  present), and the compatibility contract.
+
+### Internal
+
+- E2E suites route sends through `send_async` where tests run on a loop;
+  worker ready-checks execute off the event-loop thread, and the
+  ready-poll drains a dead worker's output with a bounded `communicate()`
+  instead of a blocking read-to-EOF that hung when the process group held
+  the pipe. Manual `propagate` flips around caplog removed — obsolete and
+  double-capturing under pytest 9.1, and their hardcoded restore corrupted
+  the propagation baseline. Docs site on astro 7 + starlight 0.41.
+
+## [0.2.9] - 2026-07-16
 
 Two correctness fixes on the workflow-cancel and task-finalize paths, plus a
 retention index. Schema v12 (`horsies_claim` return type + one index, applied
 automatically by the broker's advisory-locked schema init on next startup;
-rolling deploys are safe — pre-v12 workers select named columns and never bind
-the new fence parameter).
+rolling deploys are safe — pre-v12 workers select named columns and never
+bind the new fence parameter).
 
-Cancel/completion deadlock: the cancel transaction locked `horsies_tasks` →
-`horsies_workflow_tasks` → `horsies_workflows`, while task completion locks
-`horsies_workflows` → `horsies_workflow_tasks`. A task completing while its
-workflow is cancelled deadlocked; Postgres aborted one side with SQLSTATE
-40P01 — a spurious `DB_OPERATION_FAILED` on `cancel()` or an aborted
-completion transaction. Cancel now takes the workflow row lock first, for the
-parent and for each descendant in the cascade, matching the invariant every
-other lifecycle path already followed: lock `horsies_workflows` before
-`horsies_workflow_tasks`.
+### Fixed
 
-Stale finalize could clobber a live attempt. Finalize and recovery statements
-fenced on `(status, worker_id)` alone cannot reject a stale actor when the
-same worker re-claims its own reaper-requeued task: a runner heartbeat starved
-past `running_stale_threshold_ms` gets requeued, the retry NOTIFY wakes the
-same worker, it re-claims — and the stalled first attempt, finishing later,
-marked the task COMPLETED with its own result while the second attempt was
-still executing (attempt history attributed to the wrong attempt). Every
-statement acting on a row the worker believes it owns — the fused ok-path
-finalize, the err-path context lock, the timeout-handler and future-failure
-row locks, the standalone unclaim, orphan termination, and the child's
-CLAIMED→RUNNING ownership confirm — is now fenced to the claim generation:
-`claimed_at`, returned by the claim statements and cleared by every requeue.
-The confirm fence also closes soft-cap same-worker double dispatch after
-lease expiry.
+- Cancel/completion deadlock: the cancel transaction locked `horsies_tasks` →
+  `horsies_workflow_tasks` → `horsies_workflows`, while task completion locks
+  `horsies_workflows` → `horsies_workflow_tasks`. A task completing while its
+  workflow is cancelled deadlocked; Postgres aborted one side with SQLSTATE
+  40P01 — a spurious `DB_OPERATION_FAILED` on `cancel()` or an aborted
+  completion transaction. Cancel now takes the workflow row lock first, for
+  the parent and for each descendant in the cascade. Lock-order invariant
+  (workflows before workflow_tasks) documented at both statements.
+- Stale finalize could clobber a live attempt: finalize/recovery statements
+  fenced on `(status, worker_id)` alone cannot reject a stale actor when the
+  SAME worker re-claims its own reaper-requeued task — a stalled attempt that
+  later finished marked the task COMPLETED with its own result while the
+  re-claimed attempt was still executing, and the attempt-history row was
+  attributed to the wrong attempt. Every statement acting on a row the worker
+  believes it owns — the fused ok-path finalize, the err-path context lock,
+  the timeout-handler and future-failure row locks, the standalone unclaim,
+  orphan termination, and the child's CLAIMED→RUNNING ownership confirm — is
+  now fenced to the claim generation: `claimed_at`, returned by the claim
+  statements, cleared by every requeue. A NULL fence preserves the previous
+  matching for callers without a dispatch context. The confirm fence also
+  closes soft-cap same-worker double dispatch after lease expiry.
 
-Schema v12 also adds `idx_horsies_heartbeats_sent_at`: heartbeat retention
-deletes filter `sent_at < cutoff`, but the composite
-`(task_id, role, sent_at DESC)` index cannot serve a leading-column `sent_at`
-range, so every hourly retention pass scanned the heartbeats heap — the
-highest-insert-rate table in the schema. The v11 retention indexes covered
-tasks and worker_states and omitted heartbeats.
+### Performance
 
-Docs: the soft-cap concurrency page states the real overshoot bound (with
-`prefetch_buffer > 0`, RUNNING can exceed a queue's cap for the duration of
-the excess tasks, up to N workers × cap), replacing the short-lived-bursts
-description.
+- Schema v12 adds `idx_horsies_heartbeats_sent_at`: heartbeat retention
+  deletes filter `sent_at < cutoff`, but the composite
+  `(task_id, role, sent_at DESC)` index cannot serve a leading-column
+  `sent_at` range, so every hourly retention pass scanned the heartbeats
+  heap — the highest-insert-rate table in the schema. The v11 retention
+  indexes covered tasks and worker_states and omitted heartbeats.
 
-## 0.2.8 — 2026-07-09
+### Documentation
 
-Removes the two remaining full-table scans on the monitoring/retention path and
-bounds retention deletes. Schema v11 (two indexes, applied automatically by the
-broker's advisory-locked schema init on next startup).
+- Soft-cap concurrency docs state the real overshoot bound: with
+  `prefetch_buffer > 0`, buffered CLAIMED tasks are invisible to the
+  per-queue cap and dispatch without a re-check, so RUNNING can exceed the
+  cap for the duration of the excess tasks, and N workers can reach
+  N × cap (previously described as short-lived bursts during claiming).
+- The workflow engine's transaction-ownership invariant (the engine never
+  commits — node-FAILED, `on_error='pause'`, and the child-pause cascade
+  share the caller's single commit) is documented and pinned by a
+  source-level tripwire test.
 
-`list_worker_states` previously ran `DISTINCT ON (worker_id)` over the whole
-`horsies_worker_states` timeseries — Postgres has no loose index scan, so the
-read cost scaled with total retained snapshots, not worker count. At 118k
-retained rows across 6 workers the call took 10.3 s. It now runs a recursive
-skip-scan (one `(worker_id, snapshot_at DESC)` index probe per worker): 9.2 ms
-on the same table, dead/idle workers still listed. On the write side of the
-same table, the snapshot cadence is now configurable
-(`RecoveryConfig.worker_state_snapshot_interval_ms`, 1 s–5 min) and its default
-moves from the previously hardcoded 5 s to 30 s — ~20k rows per worker per week
-at the 7-day default retention instead of ~120k. Set it to `5_000` to keep the
-old chart resolution.
+## [0.2.8] - 2026-07-09
 
-The hourly retention pass previously seq-scanned the full `horsies_tasks` and
-`horsies_worker_states` heaps on every run — even with zero eligible rows — and
-ran all five DELETEs unbounded in a single transaction, so enabling retention
-on a long-running database meant one DELETE of the entire backlog (WAL burst,
-`task_attempts` cascades, full rollback on any failure). Schema v11 adds
-`idx_horsies_tasks_retention` (a partial expression index over terminal
-statuses; a row enters it once, at its finalize transition — claim and
-lease-renewal updates never maintain it) and
-`idx_horsies_worker_states_snapshot_at`. Deletes now run in 5,000-row batches,
-one transaction per batch, under a 60 s per-pass budget; a larger backlog
-drains across consecutive hourly passes, and concurrent passes drain disjoint
-batches via `FOR UPDATE SKIP LOCKED`.
+Removes the two remaining full-table scans on the monitoring/retention path,
+bounds retention deletes, and fixes two claim/finalize defects. Schema v11
+(two indexes, applied automatically by the broker's advisory-locked schema
+init on next startup).
 
-Two fixes. Per-queue `max_concurrency` is enforced when `queue_priorities` is
-not configured: a cap-only queue previously either ran uncapped (empty priority
-map — concurrent claimers over-claimed past the cap) or was never serviced
-(partial priority map omitting the capped queue). And workflow finalization
-phase-2 replay accepts EXPIRED rows: an expired-before-start task writes
-terminal EXPIRED plus a `TASK_EXPIRED` err result, but the replay reload only
-accepted COMPLETED/FAILED and discarded it as "terminal task result
-unavailable", wedging in-process replay for the expired case.
+### Performance
 
-## 0.2.7 — 2026-06-24
+- `list_worker_states` reads the latest snapshot per worker via a recursive
+  skip-scan — one `(worker_id, snapshot_at DESC)` index probe per worker —
+  instead of a `DISTINCT ON` pass over the whole snapshot timeseries. At 118k
+  retained rows / 6 workers: 10.3 s → 9.2 ms.
+- Schema v11 adds retention eligibility indexes: `idx_horsies_tasks_retention`
+  (partial expression index on `COALESCE(completed_at, failed_at, updated_at,
+  created_at)` over terminal statuses) and
+  `idx_horsies_worker_states_snapshot_at`. The hourly retention pass
+  previously seq-scanned both heaps (593 MB + 157 MB at 554k tasks / 118k
+  snapshots) even with zero eligible rows. A task row enters the tasks index
+  once, at its finalize transition; claim and lease-renewal updates never
+  maintain it.
+
+### Added
+
+- `RecoveryConfig.worker_state_snapshot_interval_ms` (1 s–5 min, default
+  30 s): how often each worker inserts a monitoring snapshot row into
+  `horsies_worker_states`. Previously hardcoded to 5 s.
+
+### Changed
+
+- Worker-state snapshot cadence default is 30 s (was the hardcoded 5 s):
+  ~20k snapshot rows per worker per week at the 7-day default retention
+  instead of ~120k. Set `worker_state_snapshot_interval_ms=5_000` to keep the
+  old resolution.
+- Retention deletes run in 5,000-row batches, one transaction per batch,
+  under a 60 s per-pass budget (previously five unbounded DELETEs in one
+  transaction). Enabling retention on a long-running database no longer
+  produces a single DELETE of the entire backlog — it drains across
+  consecutive hourly passes — and a mid-pass failure loses one batch instead
+  of rolling back the whole pass. Concurrent passes drain disjoint batches
+  via `FOR UPDATE SKIP LOCKED`.
+
+### Fixed
+
+- Per-queue `max_concurrency` is enforced when `queue_priorities` is not
+  configured. A cap-only queue previously either ran uncapped (empty priority
+  map: concurrent claimers over-claimed past the cap) or was never serviced
+  (partial priority map omitting the capped queue).
+- Workflow finalization phase-2 replay accepts EXPIRED rows. An
+  expired-before-start task writes terminal EXPIRED plus a `TASK_EXPIRED` err
+  result, but the replay reload only accepted COMPLETED/FAILED and discarded
+  it as "terminal task result unavailable", wedging in-process replay for the
+  expired case.
+
+## [0.2.7] - 2026-06-24
 
 Collapses the worker claim critical section into a single server-side statement.
 Each claim pass previously held the cap-serialization advisory lock across many
-client round trips — one `pg_advisory_xact_lock` per capped queue, the cap-counts
-query, per-queue claims, then `COMMIT` — so at pooled-connection RTT a
-client-side stall (GC/CPU starvation, a hung pooled connection) while holding the
-lock froze every claimer cluster-wide. The new `horsies_claim(...)` SQL function
-(schema v10, applied automatically by the broker's advisory-locked schema init on
-next startup) acquires the locks, computes the cap/budget accounting, and runs
-the windowed claim in one statement, so the lock is held only across that
-statement plus the commit, never across a client round trip. The claim pass now
-issues one statement under the lock instead of 7–9; at ~33 ms RTT with 16
-concurrent claimers the worst single advisory-lock wait drops from ~5 s to ~0.5 s
-and throughput scales with worker count instead of flat-lining at the lock's
-serialization ceiling. Cap enforcement is unchanged: the function never
-over-claims (under `SKIP LOCKED` contention it may claim fewer rows per pass,
-deferring them to the next pass). One behavior change: when two queues share the
-same priority, the tie-break was previously the configured queue order; the claim
-now pools the equal-priority band and orders by task priority, then enqueue time
-(FIFO), so equal-importance tasks across such queues are claimed FIFO while an
-explicit task/workflow-node priority still preempts within the band. Distinct
-queue priorities are unaffected.
+client round trips (one `pg_advisory_xact_lock` per capped queue, the cap-counts
+query, per-queue claims, then `COMMIT`); at pooled-connection RTT a client-side
+stall while holding the lock froze every claimer cluster-wide. A new
+`horsies_claim(...)` SQL function acquires the locks, computes the cap/budget
+accounting, and runs the windowed claim in one statement, so the lock is held
+only across that statement plus the commit — never across a client round trip.
+Cap enforcement is unchanged: the function never over-claims.
 
-## 0.2.6 — 2026-06-23
+### Performance
 
-Subworkflow tasks now persist at their queue's configured priority. A
-parameterized sub-workflow whose `build_with()` returns a direct
-`WorkflowSpec(...)` bypassed `app.workflow()` binding, so its `TaskNode`s reached
-the engine with `priority=None`; the engine then defaulted them to a literal
-`100`. On a CUSTOM queue (e.g. `scraping` at priority 30) the child task landed
-on the right queue but at the wrong intra-queue claim order
-(`ORDER BY priority ASC, enqueued_at ASC`). Queue and priority resolution is now
-centralized in a single bind boundary (`resolve_node_queue_and_priority`) shared
-by `app.workflow()`, the engine subworkflow child branch, and `check()`,
-replacing three divergent `else 100` fallbacks. An explicit `node.priority` is
-preserved; `None` inherits the queue priority. DEFAULT-mode queues are unchanged
-(priority 100). An invalid child queue is now contained with
-`WORKFLOW_ENQUEUE_FAILED` rather than guessing a default. No schema change
-(still v9). Also rolls in dev and website dependency bumps via Dependabot.
+- The claim pass issues one statement under the lock instead of 7–9. At ~33 ms
+  RTT with 16 concurrent claimers the worst single advisory-lock wait drops from
+  ~5 s to ~0.5 s, and claim throughput scales with worker count instead of
+  flat-lining at the lock's serialization ceiling.
 
-## 0.2.5 — 2026-06-17
+### Changed
 
-The workflow reaper no longer races healthy finalizers. Task finalization is two
-phases (Phase 1 commits the task terminal; Phase 2 advances the workflow DAG),
-and the reaper's Case 1.7 recovery fired the instant a task went terminal — so
-under load (amplified by frequent child recycling) it "recovered" tasks whose
-Phase 2 was merely in flight, adding up to one reaper interval of latency and
-noisy `crashed worker` logs. Recovery now honours a grace window
-(`RecoveryConfig.crashed_worker_recovery_grace_ms`, new, default 10s, independent
-of the heartbeat-coupled thresholds): a task terminal within the window is left
-for its in-flight finalizer; only genuinely-stuck tasks are recovered (a genuine
-crash recovers after the grace plus one reaper sweep). Correctness was never at
-risk (recovery replays the stored result idempotently; the task body never
-re-runs) — this is a latency and log-noise fix.
+- Equal-queue-priority tie-break. When two queues share the same priority, the
+  prior per-queue loop broke ties by configured queue order; the claim now pools
+  the equal-priority band and orders by task priority, then enqueue time (FIFO).
+  Equal-importance tasks across such queues are claimed FIFO, while an explicit
+  task/workflow-node priority still preempts within the band. Distinct queue
+  priorities are unaffected. Under `FOR UPDATE SKIP LOCKED` contention the single
+  windowed pass may claim fewer rows than the prior greedy loop; the deferred
+  rows are picked up on the next pass.
 
-Idle pooled broker connections reaped server-side (e.g. PlanetScale's PgBouncer
-pooler, which drops idle connections within ~1–2h) surfaced as a mid-query
-`OperationalError` on the next claim or heartbeat — `pool_pre_ping` and
-`pool_recycle` are checkout-time guards and cannot catch a connection that dies
-in-flight. New TCP keepalive fields on `PostgresConfig` (`tcp_keepalives`,
-default on, with `tcp_keepalives_idle`/`interval`/`count`) keep idle sockets
-warm at the socket layer. libpq enables keepalives by default but leaves the
-idle interval at the OS default (often 7200s); Horsies sets it to 30s, applied
-to the broker engine pool and each child-process pool. No configuration is
-required for remote/pooled deployments.
+### Database
 
-A direct `WorkerConfig(pgbouncer_transaction_mode=True)` built without
-`child_connect_kwargs` left child pools with prepared statements enabled against
-a transaction-pooled PgBouncer. `WorkerConfig.__post_init__` now ensures
-`prepare_threshold=None` in `child_connect_kwargs` when the flag is set (without
-overriding an explicit value), so the flag alone is sufficient; the CLI path was
-unaffected.
+- Schema v10: adds the `horsies_claim` function, applied automatically by the
+  broker's advisory-locked schema init on next startup. No manual migration.
 
-## 0.2.4 — 2026-06-17
+## [0.2.6] - 2026-06-23
 
-Per-child memory recycling complements count-based `--max-tasks-per-child`: a
-task count is a poor proxy for a bytes budget, so the correct recycle point
-depends on a child's RSS. New `--max-memory-per-child-mb N` (off by default,
-CPython-only, forces `spawn`) recycles a child once its own resident memory
-reaches N MB — the child samples RSS after each task and exits cleanly via the
-stdlib `exit_pid` marker, replacing only that child. A startup baseline guard
-fails the worker if the threshold is at or below the warmed child baseline.
-Also fixes a latent CPython gh-115634 hang in the existing count-recycle path:
-count recycling now overrides `_adjust_process_count` so a recycled child is
-always replaced, falling back to the stock pool if the internals are absent.
+A workflow scheduling correctness fix. A parameterized sub-workflow whose
+`build_with()` returns a direct `WorkflowSpec(...)` bypassed `app.workflow()`
+binding, so its `TaskNode`s reached the engine with `priority=None` and the
+engine defaulted them to a literal `100`. On a CUSTOM queue (e.g. `scraping` at
+priority 30) the child task persisted at priority 100 — correct queue, wrong
+intra-queue claim order (`ORDER BY priority ASC, enqueued_at ASC`). No schema
+change (still v9).
 
-Worker logging no longer writes raw ANSI color escapes to non-TTY sinks (log
-drains, container logs, journald, files), which broke grep and log parsers.
-Color is gated by stream `isatty()`, with `NO_COLOR` / `FORCE_COLOR` overrides;
-non-TTY output is plain text with the same layout. Task execution log lines also
-stop wrapping the id/name in one-element lists; both the start and completion
-lines now read `task_name (task_id)`.
+### Fixed
 
-## 0.2.3 — 2026-06-16
+- Subworkflow tasks now persist at their queue's configured priority. Queue and
+  priority resolution is centralized in a single bind boundary
+  (`resolve_node_queue_and_priority`) that `app.workflow()`, the engine
+  subworkflow child branch, and `check()` all route through, replacing three
+  divergent `else 100` fallbacks. An explicit `node.priority` is preserved;
+  `None` inherits the queue priority via `effective_priority`. DEFAULT-mode
+  queues are unchanged (`effective_priority` returns 100). An invalid child
+  queue is now contained with `WORKFLOW_ENQUEUE_FAILED` rather than guessing a
+  default. (#158)
+
+### Dependencies
+
+- Dev and website dependency bumps via Dependabot. (#157, #156)
+
+## [0.2.5] - 2026-06-17
+
+Connection durability for remote/pooled Postgres, plus two recovery-path
+fixes. Default-on TCP keepalives keep idle broker and child-pool sockets warm
+so a server-side reap (PlanetScale's PgBouncer drops idle connections within
+~1–2h) no longer surfaces as a mid-query error. The reaper gains a grace
+window so it stops racing in-flight two-phase finalizers, and a direct
+`WorkerConfig(pgbouncer_transaction_mode=True)` now stays consistent with its
+child connect kwargs. No schema change (still v9).
+
+### Added
+
+- TCP keepalive configuration on `PostgresConfig`: `tcp_keepalives` (bool,
+  **default on**), `tcp_keepalives_idle` (30), `tcp_keepalives_interval` (10),
+  `tcp_keepalives_count` (3). These libpq params apply to the broker engine
+  pool and each child-process psycopg pool. libpq enables keepalives by default
+  but leaves the idle interval at the OS default (often 7200s); Horsies sets it
+  to 30s so a dropped socket is detected and recycled before the next query.
+  The LISTEN/NOTIFY listener keeps its own keepalives. Non-positive
+  idle/interval/count values are rejected when keepalives are enabled
+  (`HRS-215`). (#100)
+
+### Fixed
+
+- Idle pooled broker connections reaped server-side (e.g. PlanetScale's
+  PgBouncer pooler, which drops idle connections within ~1–2h) surfaced as a
+  mid-query `OperationalError` on the next claim or heartbeat. `pool_pre_ping`
+  and `pool_recycle` are checkout-time guards and cannot catch a connection
+  that dies in-flight; the default-on TCP keepalives now keep idle sockets warm
+  at the socket layer. No configuration is required for remote/pooled
+  deployments. (#100)
+- The reaper recovered a workflow task the instant its underlying task went
+  terminal (Case 1.7: task terminal but workflow progression not yet applied),
+  with no grace window. Under load — and especially with frequent child
+  recycling — this raced healthy two-phase finalizers (Phase 1 commits the task
+  terminal, Phase 2 advances the workflow), "recovering" tasks whose Phase 2 was
+  merely in flight and adding up to one reaper interval of latency per affected
+  task. Case 1.7 now honours a grace window
+  (`RecoveryConfig.crashed_worker_recovery_grace_ms`, new, default 10s, not
+  coupled to heartbeat thresholds): a task that went terminal within the window
+  is left for its in-flight finalizer; only genuinely-stuck tasks are recovered.
+  A genuine crash in that gap recovers after the grace plus one reaper sweep.
+  Correctness was never at risk — recovery
+  replays the stored result idempotently (the `FOR UPDATE` + already-terminal
+  CAS in `on_workflow_task_complete`), and the task body never re-runs — this is
+  a latency and log-noise fix. The recovery log line is reworded from "crashed
+  worker" (a COMPLETED task is not a crash) to reflect the actual condition.
+- A direct `WorkerConfig(pgbouncer_transaction_mode=True)` built without
+  `child_connect_kwargs` left child pools with prepared statements enabled
+  against a transaction-pooled PgBouncer. `WorkerConfig.__post_init__` now
+  ensures `prepare_threshold=None` in `child_connect_kwargs` when the flag is
+  set (without overriding an explicit value), so the flag alone is sufficient.
+  The CLI path was unaffected. (#152)
+
+## [0.2.4] - 2026-06-17
+
+Per-child memory recycling, complementing count-based `--max-tasks-per-child`.
+Heterogeneous workloads make a task count a poor proxy for a bytes budget: the
+correct recycle point depends on a child's RSS, not how many tasks it ran. This
+release also fixes a latent CPython gh-115634 hang in the existing count-recycle
+path.
+
+### Added
+
+- `--max-memory-per-child-mb N` worker flag (`WorkerConfig.max_memory_per_child_mb`,
+  positive int, **default off**): recycle a child once its own resident memory
+  reaches N MB. The child samples its RSS after each real task and, at or above
+  the threshold, finishes the task, sends its result, and exits cleanly via the
+  stdlib `exit_pid` marker — the pool replaces only that child. It is a
+  retention guardrail, not a hard sandbox: a task that exceeds the threshold
+  while still running is not interrupted. **CPython-only** (built on private
+  `ProcessPoolExecutor` internals, asserted at startup) and forces the `spawn`
+  start method. A startup baseline guard fails the worker when the threshold is
+  at or below the warmed child baseline (the app does not fit the per-child
+  budget) and warns within 80% of it.
+
+### Fixed
+
+- Count-based child recycling (`--max-tasks-per-child`, including the default
+  `100`) routed through the stock `ProcessPoolExecutor`, which can hang under
+  queued load when a cleanly-recycled child is not replaced (CPython
+  gh-115634). Count recycling now uses an executor that overrides
+  `_adjust_process_count` to always replace a recycled child, falling back to
+  the stock pool only if the required internals are absent (no version gate;
+  the override is correct wherever the surface exists).
+- Worker logs emitted raw ANSI color escapes to non-TTY sinks (log drains,
+  container logs, journald, files), breaking grep and log parsers. Color is now
+  gated by `_should_use_color` (stream `isatty()`, with `NO_COLOR` / `FORCE_COLOR`
+  overrides); non-TTY output is plain text with the same layout.
+- Task execution log lines no longer wrap the id/name in one-element lists. Both
+  the start and completion lines now read `task_name (task_id)`.
+
+## [0.2.3] - 2026-06-16
 
 Worker child processes can now be recycled to bound memory. Long-lived
 executor children accumulate memory the OS never reclaims (allocator
@@ -10206,7 +8664,7 @@ forces the `spawn` start method (incompatible with `fork`); set
   growth (the memory-quota driver) was previously invisible. Schema bumped to
   v9 (additive, idempotent `ADD COLUMN`).
 
-## 0.2.2 — 2026-06-15
+## [0.2.2] - 2026-06-15
 
 Producer-side strictness lands on both axes: task parameters must be
 keyword-only, and `encode_value` validates a value against its declared type
@@ -10224,7 +8682,7 @@ requeue loop. No schema change (still v8).
   self-heal step — which frees in-flight budget and lets retention sweep them.
 - Retention no longer orphans a live task row: a terminal, expired workflow is
   retained until every backing task is terminal, instead of deleting the
-  workflow/`workflow_task` rows while a backing task is still non-terminal.
+  workflow / `workflow_task` rows while a backing task is still non-terminal.
 - `encode_value` validates a value against its declared type before serializing.
   `dump_python` alone only serialized — a mistyped value (a `dict`/`int`/`list`
   in a `str` slot) passed through with a warning. The producer now fails closed,
@@ -10262,7 +8720,7 @@ requeue loop. No schema change (still v8).
   being silently dropped. **Breaking**: pass every scheduled argument as a
   `kwargs` entry.
 
-## 0.2.1 — 2026-06-14
+## [0.2.1] - 2026-06-14
 
 A failed outputless child workflow used through a `SubWorkflowNode` leaked the
 internal terminal-results envelope into the parent node, raising a strict-serde
@@ -10275,17 +8733,17 @@ are both fixed. No schema change (still v8).
 - Outputless child workflows no longer leak the internal terminal-results
   envelope into parent `SubWorkflowNode` results or `SubWorkflowSummary.output`.
   Completed outputless children propagate as `TaskResult[None, TaskError]`
-  with `ok=None`.
+  with `ok=None`. (#141)
 - Workflow recovery now isolates candidate failures so one poison workflow row
-  cannot abort the whole recovery pass.
+  cannot abort the whole recovery pass. (#141)
 
 ### Changed
 
 - `WorkflowDefinition[T]` with no `Meta.output` is now rejected for concrete
   `T`. Use `WorkflowDefinition[None]` for outputless orchestration workflows,
-  or set `Meta.output` to a node producing the declared type.
+  or set `Meta.output` to a node producing the declared type. (#141)
 
-## 0.2.0 — 2026-06-12
+## [0.2.0] - 2026-06-12
 
 Worker hot-path statement budget halved (27.2 -> 12.8 statements per task
 measured at 33ms RTT): optional per-checkout health checks, child pre-exec
@@ -10343,7 +8801,7 @@ after connection-slot exhaustion. No schema change (still v8).
   breaker independence, pool-timeout-counts-as-transient end to end.
   (#137)
 
-## 0.1.10 — 2026-06-12
+## [0.1.10] - 2026-06-12
 
 Round-trip elimination across every workflow hot path (completion,
 dependent promotion, subworkflow child start) and claim-pass cap
@@ -10436,7 +8894,7 @@ remote-database RTTs. No schema change (still v8).
   `{'workflow_id','task_index'}` — the workflow context is not known
   before the merged statement runs.
 
-## 0.1.9 — 2026-06-11
+## [0.1.9] - 2026-06-11
 
 Workflow-start batching and per-queue claim-lock scoping: round-trip
 elimination on the two hot multi-statement paths.
@@ -10463,7 +8921,7 @@ elimination on the two hot multi-statement paths.
   briefly overshoot by up to one pass's batch until the fleet is on one
   version.
 
-## 0.1.8 — 2026-06-11
+## [0.1.8] - 2026-06-11
 
 Workflow-completion performance redesign, supervisor-contract fixes,
 scheduler state self-healing, and the close of the raise-contract
@@ -10524,7 +8982,7 @@ broker start.
   names the seam that recovers from its failure and how (the
   fallible-audit Result-conversion track is closed).
 
-## 0.1.7 — 2026-06-10
+## [0.1.7] - 2026-06-10
 
 Correctness and performance hardening from a full-project review, plus task
 timeouts, child-process hooks, and uncapped queue concurrency.
@@ -10665,7 +9123,7 @@ Schema migrates from v2 to v7 automatically on first broker start.
   exception-mapper exact-class matching, and the database trust
   boundary.
 
-## 0.1.6 — 2026-06-04
+## [0.1.6] - 2026-06-04
 
 ### Added
 
@@ -10714,7 +9172,7 @@ Schema migrates from v2 to v7 automatically on first broker start.
   marked `RUNNING`, so resume enqueues fresh task rows instead of leaving
   orphan claims.
 
-## 0.1.5 — 2026-06-02
+## [0.1.5] - 2026-06-02
 
 ### Added
 
@@ -10723,10 +9181,9 @@ Schema migrates from v2 to v7 automatically on first broker start.
   `timeout_seconds`. `min_responses=1` is a fast fail-open liveness gate — a
   healthy fleet answers in milliseconds; only a degraded fleet pays the
   timeout. Removes the latency floor for high-frequency `/health` probes.
-  Pongs are de-duplicated by `worker_id`. See
-  [Worker & Database Health](/horsies/monitoring/worker-health/).
+  Pongs are de-duplicated by `worker_id`.
 
-## 0.1.4 — 2026-06-02
+## [0.1.4] - 2026-06-02
 
 0.1.4 adds a typed worker & database health API: active ping-pong liveness for
 workers, a database reachability probe, and typed reads over the worker-state
@@ -10747,7 +9204,7 @@ timeseries (including idle workers). It retires the untyped `get_worker_stats`.
   `app.list_worker_states_async()` (latest snapshot per worker, including idle
   workers), `get_worker_state_async(worker_id)`, and
   `get_worker_state_history_async(worker_id, limit=None)` returning
-  `WorkerStateSnapshot`. See [Worker & Database Health](/horsies/monitoring/worker-health/).
+  `WorkerStateSnapshot`.
 - New exports: `DatabasePing`, `WorkerPong`, `WorkerStateSnapshot`.
 - New broker error codes: `DB_PING_FAILED`, `WORKER_PING_FAILED`.
 
@@ -10757,7 +9214,7 @@ timeseries (including idle workers). It retires the untyped `get_worker_stats`.
   idle workers). Use `app.list_worker_states_async()` — typed and inclusive of
   idle workers.
 
-## 0.1.3 — 2026-05-31
+## [0.1.3] - 2026-05-31
 
 0.1.3 adds `CronSchedule`, a typed 5-field cron-style schedule pattern. It brings
 wall-clock alignment and minute-offset load staggering that `IntervalSchedule`
@@ -10769,13 +9226,12 @@ cannot express — without cron strings.
   `month` term lists plus a `DaySelector`). Provides wall-clock alignment and
   minute-offset staggering that `IntervalSchedule` cannot express, with no cron
   strings. The day-of-month vs day-of-week ambiguity is explicit through
-  `EitherDay` (OR) and `BothDays` (AND). See
-  [Schedule Patterns](/horsies/scheduling/schedule-patterns/). New exports: `CronSchedule`,
-  `Month`, `CronEvery`, `CronStep`, `CronValues`, `CronRange`, `CronEnumValues`,
+  `EitherDay` (OR) and `BothDays` (AND). New exports: `CronSchedule`, `Month`,
+  `CronEvery`, `CronStep`, `CronValues`, `CronRange`, `CronEnumValues`,
   `CronEnumRange`, `CronEnumStep`, `DaySelector`, `EveryDay`, `ByMonthDay`,
   `ByWeekday`, `EitherDay`, `BothDays`.
 
-## 0.1.2 — 2026-05-29
+## [0.1.2] - 2026-05-29
 
 0.1.2 is a **breaking** release headlined by the strict-serde redesign: the wire
 stops carrying class identity, and every task parameter and return type must
@@ -10784,7 +9240,8 @@ workflow, worker, scheduler, and broker correctness bugs found in the
 2026-05-24 audit.
 
 For mechanical, copy-paste upgrade steps, see the
-[Migrating to 0.1.2](/horsies/migrations/migration-to-0-1-2/) guide.
+[Migrating to 0.1.2](website/src/content/docs/migrations/migration-to-0-1-2.md)
+guide.
 
 ### Breaking Changes
 
@@ -10917,3 +9374,5 @@ For mechanical, copy-paste upgrade steps, see the
 - Dead-code removal, regression-test additions, fixture migrations to the
   strict envelope, and review follow-up tightenings. (#32, #34, #36, #38, #39,
   #42, #67, #77, #87)
+
+[0.1.2]: https://github.com/suleymanozkeskin/horsies/compare/horsies-v0.1.0...HEAD

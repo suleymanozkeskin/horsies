@@ -67,6 +67,7 @@ function endText(outcome: unknown): string {
     const reason = value.reason;
 
     if (reason === undefined) {
+      // guarantee: W2
       assert.fail(`NOT_COMPLETED without a reason: ${JSON.stringify(outcome)}`);
     }
 
@@ -91,6 +92,7 @@ function endText(outcome: unknown): string {
     }
   }
 
+  // guarantee: G3
   assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
 }
 
@@ -111,6 +113,7 @@ function reasonClassName(kind: string): string {
     case "CHILD_STEP_RELEASED":
       return "ChildStepReleased";
     default:
+      // guarantee: G06p
       assert.fail(`an outcome that no child of the audit has: ${kind}`);
   }
 }
@@ -129,12 +132,14 @@ function outcomeSignature(outcome: unknown): string {
     const reason = value.reason;
 
     if (reason === undefined) {
+      // guarantee: G07p
       assert.fail(`NOT_COMPLETED without a reason: ${JSON.stringify(outcome)}`);
     }
 
     return `NotCompleted(${reasonClassName(reason.kind)}, ${String(reason.code)})`;
   }
 
+  // guarantee: R48p
   assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
 }
 
@@ -152,6 +157,7 @@ function endEventCause(outcome: unknown): unknown {
     const reason = value.reason;
 
     if (reason === undefined) {
+      // guarantee: R52p
       assert.fail(`NOT_COMPLETED without a reason: ${JSON.stringify(outcome)}`);
     }
 
@@ -162,6 +168,7 @@ function endEventCause(outcome: unknown): unknown {
     return reason.code;
   }
 
+  // guarantee: B25
   assert.fail(`an outcome that no child of the audit has: ${JSON.stringify(outcome)}`);
 }
 
@@ -183,9 +190,11 @@ async function readStep(
 function foundStep(read: unknown, subject: string): H.StepState<unknown, unknown, any> {
   const value = read as { readonly kind: string; readonly value?: H.StepState<unknown, unknown, any> };
 
+  // guarantee: E8
   assert.equal(value.kind, "FOUND", `${subject}: ${JSON.stringify(read)}`);
 
   if (value.value === undefined) {
+    // guarantee: W9
     assert.fail(`${subject}: no value`);
   }
 
@@ -198,6 +207,7 @@ function childOf(
 ): invariants.AnyWorkflowRunRef {
   const child = children.get(name);
 
+  // guarantee: W12
   assert.ok(child !== undefined, `missing ${name}`);
 
   if (child === undefined) {
@@ -444,8 +454,10 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
             }
 
             if (expectedCode === null) {
+              // guarantee: E5
               assert.equal(attempt.end.kind, "ATTEMPT_COMPLETED", `${name}: ${JSON.stringify(attempt)}`);
             } else if (expectedCode === "BAD_WORK") {
+              // guarantee: E5
               assert.equal(attempt.end.kind, "ATTEMPT_FAILED", `${name}: ${JSON.stringify(attempt)}`);
 
               if (attempt.end.kind === "ATTEMPT_FAILED") {
@@ -455,6 +467,7 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
               assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
 
               if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+                // guarantee: E5
                 assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", `${name}: ${JSON.stringify(attempt)}`);
               }
             }

@@ -41,6 +41,8 @@ async fn scenario(mode: Mode) {
     for batch in &failed {
         check_root_failed_by_operator(&app, batch).await;
         let causes = invariants::state_causes(&app, &batch.root).await;
+        // guarantee: R42p
+        // guarantee: W3
         assert!(
             causes.contains(&StateChangeCause::EndingByOperatorFail),
             "{}: {causes:?}",
@@ -50,6 +52,8 @@ async fn scenario(mode: Mode) {
     for batch in &late {
         check_root_deadline_passed(&app, batch).await;
         let causes = invariants::state_causes(&app, &batch.root).await;
+        // guarantee: D18p
+        // guarantee: R52p
         assert!(
             causes.contains(&StateChangeCause::EndingByDeadline),
             "{}: {causes:?}",
@@ -83,6 +87,7 @@ async fn scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: R32p
         assert!(
             ending.len() == 1 && ended.len() == 1 && ending[0] < ended[0],
             "{}: ending {ending:?}, ended {ended:?}",

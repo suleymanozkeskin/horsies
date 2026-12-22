@@ -14,14 +14,16 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError};
 
 use tokio::sync::Mutex;
 
 use uuid::Uuid;
 
-use crate::host::body_end::{settle_by_seal, BodySeal, EndingFailure, HostBodyEnd, Keeping};
+use crate::host::body_end::{
+    settle_by_seal, BodySeal, EndingFailure, HostBodyEnd, Keeping, RecordUnreadablePlace,
+};
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
@@ -189,6 +191,8 @@ pub struct ContextCell {
     /// record when the body ends and raises the crash itself
     /// ([`DurableContextHandle::raise_recorded_crash`]).
     recorded_crash: StdMutex<Option<crate::test_runtime::CrashUnwind>>,
+    /// The step sequence of the last context call that advanced the cursor.
+    last_step_seq: AtomicI32,
 }
 
 impl ContextCell {
@@ -309,6 +313,7 @@ impl DurableContextHandle {
                 held_record: StdMutex::new(HeldRecordSlot::default()),
                 crash_plan: crate::test_runtime::current_crash_plan(),
                 recorded_crash: StdMutex::new(None),
+                last_step_seq: AtomicI32::new(0),
             }),
         }
     }
@@ -326,6 +331,11 @@ impl DurableContextHandle {
     /// The id of the workflow run of this wake-up.
     pub fn workflow_run_id(&self) -> Uuid {
         self.inner.workflow_run_id
+    }
+
+    /// The step sequence of the last context call of this wake-up.
+    pub fn last_step_seq(&self) -> i32 {
+        self.inner.last_step_seq.load(Ordering::Acquire)
     }
 
     fn held_record(&self) -> StdMutexGuard<'_, HeldRecordSlot> {
@@ -440,7 +450,11 @@ impl DurableContextHandle {
         &self,
         end: HostBodyEnd,
     ) -> Result<DurableBodyResult, DurableBodyError> {
-        settle_by_seal(end, self.seal().await)
+        let place = RecordUnreadablePlace {
+            workflow_run_id: self.workflow_run_id(),
+            step_seq: self.last_step_seq(),
+        };
+        settle_by_seal(end, self.seal().await, place)
     }
 
     /// The steps that the segment can still record. A synchronous read: no I/O
@@ -542,6 +556,8 @@ impl DurableContextHandle {
                 let _in_flight = in_flight;
                 let mut context = cell.context.lock().await;
                 let result = call(&mut context).await;
+                let last_step_seq = context.cursor().next_seq().saturating_sub(1);
+                cell.last_step_seq.store(last_step_seq, Ordering::Release);
                 cell.observe(result)
             },
         ));

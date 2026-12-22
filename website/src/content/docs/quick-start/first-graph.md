@@ -125,7 +125,7 @@ def build_app() -> AsyncHorsies:
 app = build_app()
 ```
 
-`WorkflowPolicy(wake_up_crash_limit=3)` sets the number of crashes of the wake-ups of one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets a `WorkflowPolicy`.
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the number of consecutive wake-up crashes that horsies attributes to one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets a `WorkflowPolicy`.
 
 Check the graph, then run the worker:
 
@@ -216,9 +216,9 @@ python producer.py
 
 ## What the Graph Does When a Node Fails
 
-A failed or skipped dependency skips the nodes that wait for it. A node that waits for `node.ended()` or takes `node.outcome()` tolerates a failed dependency. Independent branches still run.
+A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`. Independent branches still run.
 
-`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a system failure, a cancel, a deadline, or `NodeSkipped`. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a system failure, a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 

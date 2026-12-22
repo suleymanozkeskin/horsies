@@ -463,6 +463,17 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
                 return Err(ObjectKeyNotText(type(k).__name__))
             text_keyed[k] = v
         return _native_fields(text_keyed, depth=depth)
+    if isinstance(value, Completed):
+        # SAFETY: `isinstance(value, Completed)` above; the payload type is unknown here and checked by `to_json_native`.
+        inner = to_json_native(cast('Completed[object]', value).value, depth=depth + 1)
+        if isinstance(inner, Err):
+            return inner
+        return Ok({'kind': 'ok', 'value': inner.value})
+    if isinstance(value, NodeNotEnded):
+        return Ok({'kind': 'not_ended', 'node_id': value.node})
+    if isinstance(value, NotCompleted):
+        # SAFETY: `isinstance(value, NotCompleted)` above; its reason type is checked inside `_not_completed_to_json`.
+        return _not_completed_to_json(cast('NotCompleted[RunEndReason]', value).reason, depth=depth + 1)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         names = [f.name for f in dataclasses.fields(value)]
         # SAFETY: an instance `__dict__` maps member names (text) to values.
@@ -481,6 +492,110 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
         return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
+
+
+_RUN_END_REASON_TYPES: Final = (
+    NodeSkipped,
+    Cancelled,
+    DeadlinePassed,
+    ChildStepReleased,
+    SystemFailure,
+    EndJoinNotMet,
+    FailedOutcomeReturned,
+)
+
+
+# SAFETY: `reason` is the reason carried by a `NotCompleted` value (possibly an invalid value in untyped callers or tests); non-`RunEndReason` values return `Err(TypeCannotCrossWire)`.
+def _not_completed_to_json(reason: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    if not isinstance(reason, _RUN_END_REASON_TYPES):
+        return Err(TypeCannotCrossWire(type(reason).__name__))
+    # SAFETY: the `isinstance` check above proved that `reason` is one of the 7 `RunEndReason` classes.
+    known = cast('RunEndReason', reason)
+    return _known_not_completed_to_json(known, depth=depth)
+
+
+def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    if isinstance(reason, NodeSkipped):
+        return Ok({'kind': 'skipped', 'code': 'NODE_SKIPPED', 'node_id': reason.node})
+    if isinstance(reason, Cancelled):
+        ended_at = to_json_native(reason.ended_at, depth=depth)
+        if isinstance(ended_at, Err):
+            return ended_at
+        return Ok(
+            {
+                'kind': 'cancelled',
+                'code': 'STEP_CANCELLED',
+                'ended_at': ended_at.value,
+                'cancel_cause': reason.code.value,
+                'deadline_cause': None,
+            }
+        )
+    if isinstance(reason, DeadlinePassed):
+        ended_at = to_json_native(reason.ended_at, depth=depth)
+        if isinstance(ended_at, Err):
+            return ended_at
+        return Ok(
+            {
+                'kind': 'cancelled',
+                'code': 'STEP_CANCELLED',
+                'ended_at': ended_at.value,
+                'cancel_cause': None,
+                'deadline_cause': reason.code.value,
+            }
+        )
+    if isinstance(reason, ChildStepReleased):
+        released_at = to_json_native(reason.released_at, depth=depth)
+        if isinstance(released_at, Err):
+            return released_at
+        return Ok(
+            {
+                'kind': 'released',
+                'code': 'CHILD_STEP_RELEASED',
+                'child_run': str(reason.child._uuid),
+                'released_at': released_at.value,
+            }
+        )
+    if isinstance(reason, SystemFailure):
+        ended_at = to_json_native(reason.ended_at, depth=depth)
+        if isinstance(ended_at, Err):
+            return ended_at
+        return Ok(
+            {
+                'kind': 'err',
+                'code': reason.code.value,
+                'message': reason.detail,
+                'data': None,
+                'ended_at': ended_at.value,
+            }
+        )
+    if isinstance(reason, EndJoinNotMet):
+        ended_at = to_json_native(reason.ended_at, depth=depth)
+        if isinstance(ended_at, Err):
+            return ended_at
+        return Ok(
+            {
+                'kind': 'err',
+                'code': WorkflowFailureCause.END_JOIN_NOT_MET.value,
+                'message': reason.detail,
+                'data': {
+                    'not_completed_node_ids': list(reason.not_completed),
+                    'total_not_completed': reason.total,
+                },
+                'ended_at': ended_at.value,
+            }
+        )
+    ended_at = to_json_native(reason.ended_at, depth=depth)
+    if isinstance(ended_at, Err):
+        return ended_at
+    return Ok(
+        {
+            'kind': 'err',
+            'code': BuiltInCode.FAILED_OUTCOME_RETURNED.value,
+            'message': reason.detail,
+            'data': _returned_outcome_envelope(reason.cause),
+            'ended_at': ended_at.value,
+        }
+    )
 
 
 def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:

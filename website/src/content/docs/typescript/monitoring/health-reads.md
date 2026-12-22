@@ -16,6 +16,8 @@ A read returns an outcome. It does not throw for an expected failure. A read wri
 | `app.ops.health()` | The workers and the seven health checks of the cluster. |
 | `app.ops.databaseTime()` | The clock of the database. |
 | `app.ops.checkLive()` | The live checks of this build against the database and its server settings. |
+| `app.ops.replayTest({ maxRuns })` | Replays the open runs of each durable function on this build, with no side effect. `maxRuns` is 1 to 1,000,000. |
+| `app.ops.drainWorker(worker, { reason })` | Asks a worker on any host to drain: it takes no new work and lets running work finish. |
 | `app.queues.state(name)` | The state of one queue. |
 
 The reads of runs, queues, limits and the feed are on [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). The reads of schedules are on [Schedule Config](/horsies/typescript/scheduling/schedule-config/).
@@ -24,13 +26,15 @@ The reads of runs, queues, limits and the feed are on [Monitoring Queries](/hors
 
 A read answers `{ kind: "FOUND", value }` or `{ kind: "NOT_READ", reason }`. Switch on `kind`. The default arm with `satisfies never` makes the compiler refuse a missing arm.
 
-`reason` has a closed `kind`, a `code`, a `retry` and a `detail`. The `kind` is one of three classes:
+`reason` has a closed `kind`, a `code`, a `retry` and a `detail`. The `kind` is one of three classes, or the code of a named reason:
 
 | `reason.kind` | `retry` | Meaning |
 |---------------|---------|---------|
 | `INVALID_CALL` | `AFTER_CALL_CHANGE` | An argument is wrong. `reason.field` names it. |
 | `DEPLOY_ERROR` | `AFTER_DEPLOYMENT_CHANGE` | An operator fixes the cause: a missing schema, a dropped database, a refused login. |
 | `TRANSIENT_ERROR` | `LATER` | The database did not answer in time. The same call later can work. |
+
+A named reason has a `kind` that equals its `code`. `app.state` gives `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT` and `RUN_OF_ANOTHER_DEFINITION`. A `switch` on `reason.kind` that has only the three classes does not compile with `satisfies never`.
 
 `checkLive` has its own outcome (`LIVE_CHECK_PASSED`, `LIVE_CHECK_FOUND_PROBLEMS`, `NOT_CHECKED`).
 
@@ -233,10 +237,14 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `state` | `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. |
 | `lastBeatAt`, `snapshotAt`, `startedAt` | The times of the last beat, the snapshot and the start. |
 | `attemptsRunning`, `attemptsClaimed`, `wakeUpsRunning` | The work of the worker now. |
-| `seatsBusy`, `seatsTotal`, `seatsDown` and the seats per mode | The seats of the worker. |
+| `seatsBusy`, `seatsTotal`, `seatsDown`, `seatsIsolated`, `seatsSharedAsync`, `seatsSharedThread` | The seats of the worker. |
+| `telemetryState` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics endpoint. |
+| `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores` | The memory of the worker process, the memory of its children and its CPU use. Each can be absent. |
 | `queues` | The queues that the worker claims from. |
-| `tasksWithoutBody` | Tasks that the worker released because it holds no body for them. |
-| `childProcesses` | One entry per child process: `pid`, `mode`, `state`, `occupants`, `stuck`. |
+| `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
+| `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |
+
+The lists `tasksWithoutBody` and `childProcesses` hold up to 64 items each. The count fields hold the full number.
 
 A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The order of the checks is not fixed.
 
@@ -250,7 +258,22 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for too long. |
 
-`FUTURE_ID_RANGES` is the readiness check for sends. A send or start during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the worker's coverage pass ends; repeat the call after the check passes.
+`FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.
+
+## `app.ops.replayTest({ maxRuns })`
+
+The call replays the open runs of each durable function on this build. The replay has no side effect. It answers:
+
+| Outcome | Meaning |
+|---------|---------|
+| `REPLAY_CLEAN` | Every open run replays with no problem. `report` has `tested`, `notTested` and `couldNotTest`. |
+| `REPLAY_FOUND_PROBLEMS` | This build would quarantine open runs. `groups` lists them by version, step and reason. This outcome wins over `REPLAY_INCOMPLETE`. |
+| `REPLAY_INCOMPLETE` | No problem found, but some runs could not be tested, or were above `maxRuns`. |
+| `NOT_TESTED` | The test did not run. `reason` says why. |
+
+## `app.ops.drainWorker(worker, { reason })`
+
+The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes. It answers `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). `NOT_APPLIED` has the reason `WORKER_NOT_FOUND`, `WORKER_ALREADY_DECLARED_DEAD`, `COMMAND_ID_REUSED` or a call fault.
 
 ## `app.ops.checkLive()`
 

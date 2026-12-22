@@ -191,6 +191,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         .state(&child)
         .await
         .unwrap_or_else(|reason| panic!("C1: child state: {reason}"));
+    // guarantee: R34p
     assert!(
         matches!(
             &child_state.state,
@@ -199,6 +200,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         "C1: the child of a paused run: {child_state:?}"
     );
     let child_steps = step_facts(app, &run, StepKind::Child).await;
+    // guarantee: R36p
     assert!(
         child_steps.len() == 1 && matches!(child_steps[0], StepFacts::Open(_)),
         "C1: child step while paused: {child_steps:?}"
@@ -207,6 +209,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         .state(&run)
         .await
         .unwrap_or_else(|reason| panic!("C1: state: {reason}"));
+    // guarantee: R37p
     assert!(
         matches!(
             &state.state,
@@ -214,6 +217,7 @@ async fn drive_claim_one(app: &Client, mode: Mode, cooperative: bool, url: &str)
         ),
         "C1: {state:?}"
     );
+    // guarantee: G20
     assert!(
         invariants::ledger_starts(url, Some("settle"))
             .await
@@ -295,6 +299,7 @@ fn cause_position(events: &[HistoryRow], cause: StateChangeCause) -> usize {
             _ => None,
         })
         .collect();
+    // guarantee: G6
     assert_eq!(
         found.len(),
         1,
@@ -315,46 +320,12 @@ fn signal_consumed_positions(events: &[HistoryRow]) -> Vec<usize> {
         .collect()
 }
 
-async fn check_signals_once<W: WorkflowRef>(app: &Client, run: &W, expected: &[SignalDelivery]) {
-    let events = invariants::history(app, run).await;
-    let accepted: Vec<SignalDelivery> = events
-        .iter()
-        .filter_map(|row| match &row.event {
-            WorkflowRunEvent::SignalAccepted { delivery, .. } => Some(*delivery),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        accepted,
-        expected,
-        "{}: accepted {accepted:?}, expected {expected:?}",
-        run.id()
-    );
-    let consumed: Vec<u32> = events
-        .iter()
-        .filter_map(|row| match &row.event {
-            WorkflowRunEvent::SignalConsumed { step, .. } => Some(*step),
-            _ => None,
-        })
-        .collect();
-    let left = events
-        .iter()
-        .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
-        .count();
-    assert_eq!(
-        consumed.len() + left,
-        accepted.len(),
-        "{}: {} consumed + {left} left of {accepted:?}",
-        run.id(),
-        consumed.len()
-    );
-    let distinct: BTreeSet<u32> = consumed.iter().copied().collect();
-    assert_eq!(
-        distinct.len(),
-        consumed.len(),
-        "{}: one step consumed two signals: {consumed:?}",
-        run.id()
-    );
+async fn check_signals_once<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    expected: &[(SignalDelivery, invariants::SignalResolution)],
+) {
+    invariants::check_signals_once(app, run, expected).await;
 }
 
 async fn draining_children(app: &Client) -> Vec<ChildProcessFacts> {
@@ -575,8 +546,24 @@ async fn scenario(mode: Mode, cooperative: bool) {
     }
 
     // signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
-    check_signals_once(&app, &c1, &[SignalDelivery::Buffered]).await;
-    check_signals_once(&app, &c2, &[SignalDelivery::Delivered]).await;
+    check_signals_once(
+        &app,
+        &c1,
+        &[(
+            SignalDelivery::Buffered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
+    check_signals_once(
+        &app,
+        &c2,
+        &[(
+            SignalDelivery::Delivered,
+            invariants::SignalResolution::Consumed,
+        )],
+    )
+    .await;
     check_signals_once(&app, &c3, &[]).await;
     let all_keys = ["C1", "C2", "C3"];
     let c1_keys = ["C1"];

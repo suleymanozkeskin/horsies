@@ -57,15 +57,13 @@ with app:
     outcome = app.send(send_welcome, WelcomeInput("a@example.com"))
     print("outside a loop:", type(outcome).__name__)
 
+    async def inside_a_loop() -> None:
+        try:
+            app.send(send_welcome, WelcomeInput("b@example.com"))
+        except HorsiesDefect as defect:
+            print("inside a loop: HorsiesDefect", defect)
 
-async def inside_a_loop() -> None:
-    try:
-        app.send(send_welcome, WelcomeInput("b@example.com"))
-    except HorsiesDefect as defect:
-        print("inside a loop: HorsiesDefect", defect)
-
-
-asyncio.run(inside_a_loop())
+    asyncio.run(inside_a_loop())
 ```
 
 Output:

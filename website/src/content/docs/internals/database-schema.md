@@ -6,9 +6,9 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 46 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 52 functions.
 
-The columns, types and indexes in the [table reference](#table-groups) are read from a database that a worker installed. The text in the Meaning column is the comment of the baseline SQL.
+The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
 Code values are `smallint` codes. A CHECK constraint fixes each closed set. The Meaning column lists the codes.
 
@@ -40,6 +40,8 @@ The refusals are:
 | Reason code | Cause |
 |-------------|-------|
 | `DATABASE_SCHEMA_NEWER_THAN_CLIENT` | A stored row is above this build and its `min_compatible_version` is above the version of the build |
+| `DATABASE_SCHEMA_OBJECT_MISSING` | A process that installs nothing (a producer) meets a database with no schema, or with a missing schema object |
+| `DATABASE_SCHEMA_OLDER_THAN_CLIENT` | A process that installs nothing (a producer) meets a database whose schema is older than the build |
 | `DATABASE_SCHEMA_NOT_OWN_CHAIN` | The schema exists and holds no chain of this build: no chain table, other versions, or no client family row |
 | `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The checksum of a stored row differs from the text of the build |
 | `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS` | A migration needs a newer schema version than a live worker has. Stop the named workers, then install again |
@@ -68,9 +70,9 @@ A restored copy of a database has the installation id of the original. `horsies 
 ## Rules of the Schema
 
 - Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert names every other value, including the trace identity columns.
-- A closed set is a `smallint` code with a CHECK of contiguous codes.
+- A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `horsies_task_run_ends`.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
-- Columns are ordered from the widest alignment to the narrowest, so rows have no padding.
+- Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - Each function binds `search_path` to `horsies, pg_temp`. A function that the planner inlines names its objects with the schema.
 - Every statement reads time through `horsies_now()` and `horsies_clock_timestamp()`.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
@@ -81,7 +83,8 @@ Every user value column holds bytes. The first byte is the codec header. See [Se
 
 | Bound | Value |
 |-------|-------|
-| Stored value (input, output, signal payload, published value) | 268,435,456 bytes (256 MiB) |
+| Stored value (input, output, signal payload, published value): schema ceiling | 268,435,456 bytes (256 MiB) |
+| Stored value: writer limit | The cluster `stored_value_limit_bytes`, 8,388,608 bytes (8 MiB) by default (1 KiB to 256 MiB). A writer refuses a larger value |
 | Engine wrapper columns (error data, envelopes, caller command payloads) | The value bound plus 1,048,576 bytes |
 | Idempotency key text, plain / stored | 255 / 1,024 bytes |
 | Signal match key text, plain / stored | 255 / 1,024 bytes |
@@ -112,7 +115,7 @@ A fact table is partitioned by `LIST (retention_class_id)`, then by `RANGE` of i
 
 A retention class names a family (`1` task, `2` workflow) and a period in whole days, or forever. A period class has leaves of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. A forever class has one leaf. The period is 1 to 18,250 days.
 
-A record lives at least its period and at most its period plus the width of one leaf. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
+A record of a range with no open run lives at least its period. It lives at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. An open run pins its range. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. A workflow run owns its step task runs and its hook task runs. They take the retention class of the root workflow run.
 
 The partition manager creates each leaf ahead of time (2 leaf widths ahead) as a plain table, adds its range CHECK and attaches it. A plain table attach holds only a `SHARE UPDATE EXCLUSIVE` lock. A drop uses `DETACH PARTITION ... CONCURRENTLY`.
 
@@ -221,7 +224,7 @@ CHECK constraints: 1.
 
 How far each sweep of the side records of a request has deleted. One row for each record kind.
 
-CHECK constraints: 1.
+CHECK constraints: 2.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -266,6 +269,7 @@ CHECK constraints: 4.
 | `execution_mode` | `smallint` | yes | kind 1: the declared mode: 1 isolated, 2 shared async, 3 shared thread |
 | `run_limit_scope` | `smallint` | yes | with run_limit_id: 1 one key for the whole limit, 2 the value of one top-level field of the input; 3 the creating run (the key is the id of the run that created the limited run, computed by the engine). Always the scope of the limit (horsies_run_limits.scope): the composite key of the limit refuses another, and so does the registration. The column is a copy that the send, start and step statements read from the binding row without a join |
 | `name` | `text` | no |  |
+| `retention_class_id` | `smallint` | yes | kind 1: the task's registered retention class (its own value, or the app's default_retention as registered); kind 2: NULL |
 
 Foreign keys: `FOREIGN KEY (options_id) REFERENCES horsies.horsies_task_options(options_id)`; `FOREIGN KEY (queue_id) REFERENCES horsies.horsies_queues(queue_id)`; `FOREIGN KEY (registered_by) REFERENCES horsies.horsies_workers(worker_id)`; `FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES horsies.horsies_run_limits(run_limit_id, scope)`.
 
@@ -324,6 +328,7 @@ CHECK constraints: 7.
 | `hook_target_ids` | `integer[]` | yes | the run hooks of the version: one hook target per hook (horsies_hook_targets: a task with its written deadline, or a workflow), in hook index order (1 to HOOKS_PER_SUBJECT_MAXIMUM); NULL: no run hook. A version is immutable, so a change of run hooks is a new version |
 | `signal_name_ids` | `integer[]` | yes | the signals that the version accepts (horsies_signal_names), ascending: its declared signals (at most 1,000, the maximum of a version's definition list) and, for a durable function, the end request; NULL: no signal. Written once with the version; a registration that names other signals for it is refused. A version move of a run that buffers a signal that the new version does not accept is refused |
 | `registered_at` | `timestamp with time zone` | no | horsies_now() of the registration that wrote the version; never changed (no default: every insert names the value) |
+| `retention_class_id` | `smallint` | no | the version's registered retention class (its own value, or the app's default_retention as registered) |
 
 Foreign keys: `FOREIGN KEY (run_limit_id, run_limit_scope) REFERENCES horsies.horsies_run_limits(run_limit_id, scope)`; `FOREIGN KEY (wake_up_queue_id) REFERENCES horsies.horsies_queues(queue_id)`; `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
 
@@ -360,7 +365,7 @@ CHECK constraints: 1.
 | `workflow_version_id` | `integer` | yes | kind 2 |
 | `deadline_length` | `interval` | yes | deadline kind 1: the hook task run's deadline is its subject's end time plus this length |
 | `kind` | `smallint` | no | 1 a queued task, 2 a workflow version |
-| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (EndHookDeadline.after_end), 2 none |
+| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (`EndHook.task(target, deadline=)`), 2 none |
 
 Foreign keys: `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_version_id) REFERENCES horsies.horsies_workflow_versions(workflow_version_id)`.
 
@@ -625,7 +630,7 @@ Foreign keys: `FOREIGN KEY (pool_id) REFERENCES horsies.horsies_queue_permit_poo
 
 One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter, not by `alive_at`.
 
-Fillfactor: 50. CHECK constraints: 4.
+Fillfactor: 50. CHECK constraints: 6.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -635,17 +640,18 @@ Fillfactor: 50. CHECK constraints: 4.
 | `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display only; not used to judge death) |
 | `dead_at` | `timestamp with time zone` | yes | written once, by the reaper, as greatest(horsies_now, alive_at) |
 | `reaped_at` | `timestamp with time zone` | yes | written once, by a reaper that found no claimed or begun entry of this dead worker, as greatest(horsies_now, dead_at); after it no entry of the worker can exist |
-| `drain_requested_at` | `timestamp with time zone` | yes | a drain request (`WorkerHandle.request_stop`; a "stop request" is the request to a running attempt); the beat returns it, and the worker runs the drain of SIGTERM |
+| `drain_requested_at` | `timestamp with time zone` | yes | a drain request (`ops.drain_worker(worker, reason=)`; a "stop request" is the request to a running attempt); the beat returns it, and the worker runs the drain of SIGTERM |
 | `drain_command_id` | `uuid` | yes | its operator command row (kind 13) |
 | `pid` | `integer` | no |  |
 | `hostname` | `text` | no |  |
 | `process_name` | `text` | no |  |
 | `capabilities` | `bytea` | no | registered task names, workflow versions, execution modes |
 | `schema_version` | `bigint` | no | the schema version (the newest migration version) of the build that registered the worker; an installer refuses a migration whose min_compatible_version is above this value while the worker is live |
+| `stopped_at` | `timestamp with time zone` | yes | written once, by the worker itself at the end of a clean drain, as greatest(horsies_now, alive_at), in one statement that matches only while the worker holds no claimed or begun entry; a stopped worker is not live, and the reaper never declares it dead |
 
 Indexes:
 
-- `horsies_workers_live`: `(worker_id)` where `(dead_at IS NULL)`
+- `horsies_workers_live`: `(worker_id)` where `((dead_at IS NULL) AND (stopped_at IS NULL))`
 - `horsies_workers_unreaped`: `(worker_id)` where `((dead_at IS NOT NULL) AND (reaped_at IS NULL))`
 
 #### `horsies_worker_workflow_versions`
@@ -667,7 +673,7 @@ Indexes:
 
 One snapshot of one worker process, with closed codes and typed lists only. One insert for each snapshot interval. The snapshot retention deletes old rows.
 
-CHECK constraints: 7.
+CHECK constraints: 8.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -692,9 +698,11 @@ CHECK constraints: 7.
 | `queue_ids` | `smallint[]` | no | the queues that it serves (horsies_queues) |
 | `child_pids` | `integer[]` | no | the child process list, by position (at most MONITORING_LIST_CAP) |
 | `child_modes` | `smallint[]` | no | 2 shared async, 3 shared thread (1 isolated) |
-| `child_states` | `smallint[]` | no | 1 serving, 2 draining, 3 killed, exit not seen |
+| `child_states` | `smallint[]` | no | 1 serving, 2 draining, 3 killed, exit not seen, 4 closing |
 | `child_occupants` | `smallint[]` | no | seat occupants in it |
 | `child_stuck` | `smallint[]` | no | stuck seat occupants in it |
+| `child_drain_started_at` | `timestamp with time zone[]` | no | one per draining child process (state 2), in list order: when its drain clock started |
+| `child_drain_deadline` | `timestamp with time zone[]` | no | the same children: when the worker kills it at the latest |
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
 | `profile_name` | `text` | yes | the worker profile; NULL: no profile |
@@ -758,7 +766,7 @@ Fillfactor: 80. CHECK constraints: 14.
 | `state` | `smallint` | no | 1 waiting, 2 claimed, 3 begun, 4 parked, 5 stop requested, 6 waits for a limit place, 7 arrives when due |
 | `attempt` | `smallint` | no | the attempt number |
 | `claims` | `smallint` | no | claims of this attempt so far, counted up to 32,767 (a lease that ended and a release leave the count; the next claim adds 1 below the bound; 32,767 reads "32,767 or more") |
-| `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook; 7 sent by a durable function;) |
+| `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
 | `suspect_count` | `smallint` | no | the unexplained shared child process deaths that took an attempt of this task run (0, 1, 2). Under solo-at-once probation, at 1 the retry goes straight to the ISOLATED route of its queue (no split); at 2 the run stays on the ISOLATED route for the rest of its life. A retry entry carries it from the entry it replaces |
 | `stop_cause` | `smallint` | yes | state 5 only: the ended_by code of the stopper, which its task run end takes: 3 task run cancel (origins 1, 2, 3, 5, 6, 7), 4 workflow run ending (origin 4), 6 stopped by its workflow's code; 7 task run cancel by a run |
 | `retention_class_id` | `smallint` | no | the retention class of the task run |
@@ -896,7 +904,7 @@ Foreign keys: `FOREIGN KEY (run_limit_id) REFERENCES horsies.horsies_run_limits(
 
 #### `horsies_idempotency_keys`
 
-One idempotency key of a task run send or of a workflow run start. Inside its window after the end, the same request answers `KEY_REPLAYED` and another request refuses `KEY_CONFLICT`.
+One idempotency key of a task run send or of a workflow run start. Inside its window after the end, the same request answers `Sent` or `Started` with `already_sent` or `already_started` true, and another request gets the outcome `KeyConflict`.
 
 Fillfactor: 100. CHECK constraints: 5.
 
@@ -1043,7 +1051,7 @@ Partitioned fact tables. A retention class and the time part of the run id place
 
 One sent task run. A send, a schedule fire, a rerun, a step start or a hook start writes it once. The insert writes the feed event "task run sent".
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 22.
+Partitioned by LIST (retention_class_id). CHECK constraints: 23.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1055,7 +1063,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 22.
 | `key_digest` | `uuid` | yes | a keyed send or rerun: its idempotency key |
 | `rerun_of_task_run_id` | `uuid` | yes | the source of a rerun (the lineage) |
 | `rerun_root_task_run_id` | `uuid` | yes | origin 3: the first task run of its operation chain; the operation key is made from coalesce(rerun_root_task_run_id, id). A rerun always takes the source's chain root |
-| `fire_command_id` | `uuid` | yes | origin 2, fired_by 2: the fire_slot command row (kind 16) |
+| `fire_command_id` | `uuid` | yes | origin 2, fired_by 2: the `schedules.fire` command row (kind 16) |
 | `trace_id` | `uuid` | yes | the 16-byte trace id of the producer span |
 | `sent_at` | `timestamp with time zone` | no | the send call time, compared by an exact-id resend |
 | `due_at` | `timestamp with time zone` | no | when the first attempt became claimable (a delayed send: later than sent_at); the queue wait of attempt 1 starts here |
@@ -1074,8 +1082,12 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 22.
 | `retention_class_id` | `smallint` | no |  |
 | `origin` | `smallint` | no | 1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run |
 | `hook_index` | `smallint` | yes | origins 5 and 6: which hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM) |
-| `fired_by` | `smallint` | yes | origin 2: 1 the scheduler, 2 a fire_slot command |
+| `fired_by` | `smallint` | yes | origin 2: 1 the scheduler, 2 a `schedules.fire` command |
 | `deadline_scope` | `smallint` | yes | with deadline: 1 before the first attempt (the begin of attempt 1 clears the entry's deadline), 2 before every attempt |
+| `answer_due_at` | `timestamp with time zone` | yes | the first `Sent` answer of the send that made the run: its due_at |
+| `answer_limit_kind` | `smallint` | yes | the first `Sent` answer of the send that made the run: 1 unlimited, 2 holds place, 3 waiting for place, 4 arrives when due |
+| `answer_limit_wait_seq` | `bigint` | yes | answer_limit_kind 3: the wait place sequence of the first answer |
+| `answer_limit_arrives_at` | `timestamp with time zone` | yes | answer_limit_kind 4: the arrival time of the first answer |
 | `invocation` | `smallint` | no | how the body is invoked: 1 queued (its own queue entry and seat), 2 inline (on the wake-up's seat), 3 database step (inside a wake-up transaction); |
 | `input` | `bytea` | no | origins 5 and 6: the reference of the hook input (subject kind, owner run, class, step number), core-encoded; the attempt's begin reads the referenced rows by primary key |
 | `trace_carrier` | `text` | yes | the carrier of the producer propagator, canonical JSON text |
@@ -1111,10 +1123,10 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 19.
 | `outcome` | `smallint` | no | 1 completed, 2 failed, 3 cancelled, 4 expired |
 | `ended_by` | `smallint` | no | 1 worker, 2 recovery (the reaper; the next wake-up for a lost inline attempt), 3 task run cancel, 4 workflow run ending, 5 deadline expiry, 6 stopped by its workflow's code, 7 task run cancel by a run, 8 refused by its run limit at its arrival. An attempt that a stop request reached (queue entry state 5) ends with the stopper's code (3, 4, 6, 7), outcome cancelled, whoever writes the end; its seat end code tells how its body ended |
 | `retention_class_id` | `smallint` | no |  |
-| `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function) |
+| `origin` | `smallint` | no | the task run origin (1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run hook, 7 sent by a durable function, 8 sent by a task run) |
 | `error_message` | `text` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its error on its outcome row) |
 | `result` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 (a workflow step keeps its result on its outcome row) |
-| `error_data` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH: message_cut_bytes when the message was cut, and data_not_stored_bytes when the data was not stored); written by the end batch only; NULL on every other end path. Not a feed column |
+| `error_data` | `bytea` | yes | origins 1, 2, 3, 5, 6, 7 that failed: the encoded facts of the task error other than its message (the declared data value, retry_after, the expected and the actual type of RETURN_TYPE_MISMATCH); written by the end batch only; NULL on every other end path. Not a feed column |
 
 Indexes:
 
@@ -1206,7 +1218,7 @@ Partitioned fact tables of workflow runs and of everything that a run owns.
 
 One workflow run, graph or durable function. The row holds the run state, its deadline, its wake-up fields and its quarantine facts.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 33.
+Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1219,9 +1231,9 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 33.
 | `rerun_of_workflow_run_id` | `uuid` | yes | origin 4: the source of a rerun (the lineage) |
 | `rerun_root_workflow_run_id` | `uuid` | yes | origin 4: the first run of its rerun chain |
 | `started_by_workflow_run_id` | `uuid` | yes | origin 5: the durable function run that started it (a root of its own tree) |
-| `fire_command_id` | `uuid` | yes | origin 2, fired_by 2: the fire_slot command row (kind 16) |
+| `fire_command_id` | `uuid` | yes | origin 2, fired_by 2: the `schedules.fire` command row (kind 16) |
 | `hook_of_workflow_run_id` | `uuid` | yes | origin 6: the subject run of the end hook (this run is in the subject's tree at depth + 1, with no parent) |
-| `trace_id` | `uuid` | yes | the 16-byte trace id of the caller span that started the run (O16) |
+| `trace_id` | `uuid` | yes | the 16-byte trace id of the caller span that started the run |
 | `run_trace_id` | `uuid` | no | the trace id of this run's span tree; the caller trace id when the caller sent one, else a minted nonzero id |
 | `started_at` | `timestamp with time zone` | no |  |
 | `due_at` | `timestamp with time zone` | no | when the first wake-up may run (the start time with no delay); the workflow run deadline counts from it |
@@ -1248,14 +1260,19 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 33.
 | `run_span_id` | `bigint` | no | the span id of this run's own run span, nonzero |
 | `pending_version_id` | `integer` | yes | a durable function run: the version that move_to_version named; the next wake-up replays the current segment with its code; a match moves the run, a mismatch clears it (kept in states 1, 2, 3 and 6; cleared by the move to ending and by every end) |
 | `run_limit_id` | `integer` | yes | a limited workflow run: its run limit |
-| `started_by_step_seq` | `integer` | yes | origin 5: the step that recorded the start (kind 19 or 21) |
+| `started_by_step_seq` | `integer` | yes | origin 5: the step that recorded the start (kind 19 or 12) |
 | `hook_of_step_seq` | `integer` | yes | origin 6, a step end hook: the step; NULL for a run end hook |
 | `schedule_name_id` | `integer` | yes | origin 2: the schedule of the fire (horsies_schedule_names) |
 | `skipped_before` | `integer` | yes | origin 2: the fire times that the schedule skipped since its previous fire |
-| `state` | `smallint` | no |  |
+| `answer_due_at` | `timestamp with time zone` | yes | the first `Started` answer of the start that made the run: its due_at |
+| `answer_route_id` | `integer` | yes | the first `Started` answer of the start that made the run: its route id |
+| `answer_limit_kind` | `smallint` | yes | the first `Started` answer of the start that made the run: 1 unlimited, 2 holds place, 3 waiting for place, 4 arrives when due |
+| `answer_limit_wait_seq` | `bigint` | yes | answer_limit_kind 3: the wait place sequence of the first answer |
+| `answer_limit_arrives_at` | `timestamp with time zone` | yes | answer_limit_kind 4: the arrival time of the first answer |
+| `state` | `smallint` | no | 1 active, 2 paused, 3 quarantined, 4 ending, 5 quarantined while ending, 6 quarantined while paused, 7 completed, 8 failed, 9 cancelled, 10 expired |
 | `state_change_seq` | `integer` | no | 1 at the start (each insert names it); + 1 in the statement of each state change (and in no other statement): the token of a state wait |
 | `pause_reason` | `smallint` | yes | states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause reached this child (the pause event names the parent in its data) |
-| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_STEP_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 GRAPH_BUILDER_NOT_ON_WORKER (a child or a root start), 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16 SENT_RUN_NOT_IN_SENT_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6: 4, 7 and 9 only |
+| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6: 4, 7 and 9 only |
 | `intended_end` | `smallint` | yes | states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8 failed, 9 cancelled, 10 expired |
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
@@ -1264,14 +1281,14 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 33.
 | `wake_up_suspect_count` | `smallint` | no | the unexplained shared child process deaths that took a wake-up of this workflow run (0, 1, 2). Under solo-at-once probation, at 1 the next wake-up runs once alone on the ISOLATED wake-up route; at 2 wake_up_placement becomes 2 for the rest of the run |
 | `wake_up_placement` | `smallint` | no | the route of every new wake-up entry of the run, and the route that a clean wake-up end writes back: 1 the declared route of the version, 2 the ISOLATED route of the version for the rest of the run (set at the first blamed wake-up or when the suspect count reaches 2; never cleared; the placement rule) |
 | `build_stage` | `smallint` | yes | graph: 1 built (shape_id set), 2 awaiting build (no shape, no step): every graph run starts in stage 2; the first wake-up of an active run in stage 2 builds it |
-| `origin` | `smallint` | no | how the run started: 1 a caller's start, 2 a schedule fire (its fixed fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable function, 6 an end hook |
+| `origin` | `smallint` | no | how the run started: 1 a caller's start, 2 a schedule fire (its fixed fire id; no key), 3 a child start; 4 a rerun, 5 a start by a durable function, 6 an end hook, 7 a start by a task run |
 | `hook_index` | `smallint` | yes | origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM) |
-| `fired_by` | `smallint` | yes | origin 2: 1 the scheduler, 2 a fire_slot command |
+| `fired_by` | `smallint` | yes | origin 2: 1 the scheduler, 2 a `schedules.fire` command |
 | `ending_task_policy` | `smallint` | yes | set with ending_started_at: 1 waiting or claimed only, 2 include running (a stop request to each running step; its late result is dropped). Every end with no caller-given policy uses 2 |
 | `ending_cause` | `smallint` | yes | set with ending_started_at: the cause code of the state change event that entered ending (a run that ended with no ending: the cause of its end, 8 by default); the end event of the run carries it. It is never changed by a command on a run in ending. One of the ending causes of horsies_workflow_runs_ending_cause_shape, paired with the end |
 | `retention_class_id` | `smallint` | no |  |
 | `input` | `bytea` | no |  |
-| `result_or_error` | `bytea` | yes | durable: the return value or the error; graph: an error no step holds |
+| `result_or_error` | `bytea` | yes | durable: the return value or the error; graph: the output value, or an error that no step holds |
 | `key_text` | `bytea` | yes | the idempotency key text, set exactly with key_digest; the codec's stored bytes, 1 to 1,024 bytes |
 | `quarantine_detail` | `bytea` | yes | with quarantine_reason: one variant per reason (tagged JSON, encoded by the core) |
 | `trace_carrier` | `text` | yes | the carrier of that span, canonical JSON text |
@@ -1289,7 +1306,7 @@ Indexes:
 
 One step of a workflow run: a graph node, or one recorded call of a durable function.
 
-Partitioned by LIST (retention_class_id). CHECK constraints: 28.
+Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1298,6 +1315,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 28.
 | `child_workflow_run_id` | `uuid` | yes | kind 4: the child workflow run (engine-minted, fixed) |
 | `input_digest` | `uuid` | yes | durable: the 128-bit digest of the call input |
 | `target_workflow_run_id` | `uuid` | yes | kinds 19, 16, 12: the run that the call started or signalled; kind 7: the workflow run that the command names |
+| `limit_key_digest` | `uuid` | yes | graph kinds 1 and 4 whose target names a run limit keyed by an input field: the limit key of the step's run (the digest of the limit name, the key field of the limit and the plain canonical JSON of the key value that the graph gives for the node, as a send makes it); written by the build, never changed; the step's start copies it to its task run or child run |
 | `due_at` | `timestamp with time zone` | yes | kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until |
 | `started_at` | `timestamp with time zone` | yes |  |
 | `ended_at` | `timestamp with time zone` | yes |  |
@@ -1316,7 +1334,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 28.
 | `succeeded_dependencies` | `smallint` | yes | graph |
 | `failed_dependencies` | `smallint` | yes | graph: failed or skipped on an edge that does not allow failure |
 | `kind` | `smallint` | no | 1 queued task, 2 inline task, 3 database task, 4 child workflow, 5 sleep, 6 signal wait (graph only), 7 a recorded command to another run, 8 published value, 9 recorded value, 10 a reply to a received signal, 11 a recorded read of another run, 12 signal or start, 13 wait for first, 14 wait for all, 15 stop steps, 16 signal, 17 join node, 18 send, 19 start. |
-| `state` | `smallint` | no |  |
+| `state` | `smallint` | no | 1 pending, 2 ready, 3 started, 4 succeeded, 5 failed, 6 skipped, 7 cancelled, 8 released (a LET_CHILD_FINISH child step whose parent no longer waits for it) |
 | `retention_class_id` | `smallint` | no |  |
 | `static_input` | `bytea` | yes | graph: per-run static arguments of the node (one stored value of the app;) |
 | `signal_name_ids` | `integer[]` | yes | kind 6 (graph): the name it waits for, from the shape; kind 13: the names of its signal arrival members; kind 14: the names of its early signal members; the reserved name of the end request is one of them when a durable wait names END_REQUEST |
@@ -1386,7 +1404,7 @@ Partitioned by LIST (retention_class_id).
 | `dedup_digest` | `uuid` | no | the identity of the signal (its dedup key, or its request id) |
 | `signal_seq` | `bigint` | no |  |
 | `replied_at` | `timestamp with time zone` | no |  |
-| `step_seq` | `integer` | no | the reply step (kind 23): its outcome holds the value |
+| `step_seq` | `integer` | no | the reply step (kind 10): its outcome holds the value |
 | `retention_class_id` | `smallint` | no |  |
 
 #### `horsies_workflow_run_published_values`
@@ -1482,8 +1500,8 @@ Fillfactor: 100. CHECK constraints: 5.
 | `applied_at` | `timestamp with time zone` | no |  |
 | `subject_number` | `integer` | yes | kinds 13 to 16: the worker id (13) or the schedule name id (14 to 16); the queue id (17, 18), the run limit id (19), the schedule name id (20, 7, 8) |
 | `issued_by_step_seq` | `integer` | yes | a recorded command: its step (step kind 7) in the issuing run |
-| `kind` | `smallint` | no | 1 pause, 2 resume, 3 unblock, 4 fail, 5 workflow run cancel, 6 version move, 7 schedule change, 8 schedule remove, 9 task run cancel, 10 rerun of a task run, 11 end request, 12 rerun of a workflow run, 13 worker drain request, 14 schedule pause, 15 schedule resume, 16 schedule fire_slot; 17 queue pause, 18 queue resume, 19 run limit change of max_open, 20 schedule create. |
-| `answer` | `smallint` | no | the closed answer, by kind: 1 applied (the compare-and-swap changed the state; a task run cancel of a waiting, claimed or parked task run; a end request recorded), 2 stop requested (a task run cancel of a running task run), 3 a run created (answer_detail names the new task run or workflow run: a rerun, a fire_slot). Answer 4 is retired, not reused |
+| `kind` | `smallint` | no | 1 pause, 2 resume, 3 unblock, 4 fail, 5 workflow run cancel, 6 version move, 7 schedule change, 8 schedule remove, 9 task run cancel, 10 rerun of a task run, 11 end request, 12 rerun of a workflow run, 13 worker drain request, 14 schedule pause, 15 schedule resume, 16 schedule fire; 17 queue pause, 18 queue resume, 19 run limit change of max_open, 20 schedule create. |
+| `answer` | `smallint` | no | the closed answer, by kind: 1 applied (the compare-and-swap changed the state; a task run cancel of a waiting, claimed or parked task run; a end request recorded), 2 stop requested (a task run cancel of a running task run), 3 a run created (answer_detail names the new task run or workflow run: a rerun, a schedule fire). Answer 4 is retired, not reused |
 | `answer_detail` | `bytea` | yes | the answer's ids and codes only; at most 1,024 bytes |
 | `operator_reason` | `text` | no | 1 to 1,024 bytes |
 
@@ -1515,6 +1533,7 @@ CHECK constraints: 5.
 | `firing_state` | `smallint` | no | 1 firing, 2 paused |
 | `config_hash` | `bytea` | no |  |
 | `updated_at` | `timestamp with time zone` | no |  |
+| `fire_deferred` | `boolean` | no | the fire at next_fire_at was deferred (id range closed); it is retried until it fires or the schedule changes |
 
 Foreign keys: `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`.
 
@@ -1534,7 +1553,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `refused_at` | `timestamp with time zone` | no |  |
 | `schedule_name_id` | `integer` | no |  |
 | `skipped_before` | `integer` | no | fire times skipped since the previous fire (catch-up bound, pause, a fire time before the last resume) |
-| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_HELD_BY_ANOTHER_RUN, 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE |
+| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_TAKEN_BY_ANOTHER_RUN, 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE |
 
 Foreign keys: `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`.
 
@@ -1680,7 +1699,7 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 
 ## Advisory Locks
 
-All advisory locks are transaction-scoped. The first key of the two-integer form is the namespace.
+Advisory locks are transaction-scoped, except two session locks: the install lock, and the lock of namespace 1213354833 at `DETACH PARTITION ... CONCURRENTLY`. The first key of the two-integer form is the namespace.
 
 | Namespace | Lock | Second key |
 |-----------|------|------------|
@@ -1694,10 +1713,12 @@ All advisory locks are transaction-scoped. The first key of the two-integer form
 | 1213354830 | Call lock | `hashtext(command_id::text)`. App database only |
 | 1213354831 | Feed sequencer lock | 0. The sequencer tries it. Writers never take it |
 | 1213354832 | App outbox relay lock | `hashtext(app database name)`. Tried, never waited for |
+| 1213354833 | Partition DDL lock | `hashtext(relation name)`. Tried, never waited for. A leaf creation takes it as a transaction lock. A concurrent detach takes it on the parent of the leaf as a session lock |
+| 1213354834 | Schema registration lock | 0. Worker registration takes it shared. A later schema migration takes it exclusive. Worker beats never take it |
 
 A transaction takes locks in this order:
 
-1. At most one first row: a workflow run row or a schedule state row.
+1. The first rows: one workflow run row or one schedule state row. A recorded workflow command locks two workflow run rows in ascending id order. Schedule registration locks every schedule state row in ascending order.
 2. All advisory locks, in ascending namespace order and ascending second key within a namespace.
 3. Live rows, in table order and key order.
 
@@ -1705,8 +1726,9 @@ A tried lock never waits, so it stays outside this order.
 
 ## Functions
 
-The schema has 46 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 52 functions. A function that a client calls is part of the install, not an API. The names are:
 
+- `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
 - `horsies_begin_wake_up`
 - `horsies_clock_timestamp`
@@ -1727,6 +1749,8 @@ The schema has 46 functions. A function that a client calls is part of the insta
 - `horsies_keep_wake_up_for_fresh_confirmation`
 - `horsies_lease_expiry_pass`
 - `horsies_limit_wait_cycle`
+- `horsies_mint_span_id`
+- `horsies_mint_trace_id`
 - `horsies_now`
 - `horsies_owe_notice`
 - `horsies_owe_run_change`
@@ -1749,6 +1773,9 @@ The schema has 46 functions. A function that a client calls is part of the insta
 - `horsies_run_limit_remove_waiter_locked`
 - `horsies_run_limit_shrink_free`
 - `horsies_send_owed_notices`
+- `horsies_span_carrier`
+- `horsies_span_id_from_text`
+- `horsies_step_span_id`
 - `horsies_task_fact_leaf_name`
 - `horsies_uuid_time`
 - `horsies_workflow_fact_leaf_name`

@@ -49,9 +49,11 @@ async function rootWakeUpOpenAtKill(url: string, runId: H.WorkflowRunId): Promis
       [workflowRunIdToUuid(runId)],
     );
 
+    // guarantee: D16p
     assert.equal(result.rows.length, 1, `no workflow run row for ${runId.toText()}`);
     const state = result.rows[0]?.wake_up_state;
 
+    // guarantee: D19p
     assert.ok(
       state === 1 || state === 2,
       `wake_up_state of ${runId.toText()} is ${String(state)}, expected 1 (idle) or 2 (running)`,
@@ -75,6 +77,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           const killedWorker = await harness.liveWorkerId(app, first.pid);
           const started = await harness.whenRangeOpen(() => app.start(prog.nightlyDigest, { day: DAY }));
 
+          // guarantee: T08p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -105,6 +108,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
           const rootStillOpen = await invariants.waitWorkflow(app, root, H.Duration.microseconds(0));
 
+          // guarantee: C18
           assert.equal(rootStillOpen.kind, "STILL_OPEN", JSON.stringify(rootStillOpen));
           await first.killTree();
           const rootWakeUpOpen = await rootWakeUpOpenAtKill(url, root.id);
@@ -115,6 +119,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           await ledger.openGate(url, DIGEST_GATE);
           const end = await helpers.waitForEnd(app, root, { bound: END_BOUND });
 
+          // guarantee: E7
           assert.deepEqual(end, { kind: "COMPLETED", value: { day: DAY } });
           await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
 
@@ -122,6 +127,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           // exists.
           const steps = await invariants.steps(app, root);
 
+          // guarantee: D02p
           assert.deepEqual(
             steps.map((step) => [step.number, step.kind]),
             [

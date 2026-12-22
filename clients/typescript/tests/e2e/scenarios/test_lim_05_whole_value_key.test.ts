@@ -29,6 +29,7 @@ type Role = "HOLDS_PLACE" | "WAITS_FOR_PLACE";
 async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]> {
   const found = await app.limits.listRuns(LIMIT_NAME, { role, key, pageSize: invariants.PAGE_SIZE });
 
+  // guarantee: R08p
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
 
   return found.kind === "FOUND" ? found.value.items.map((item) => item.run.toText()) : [];
@@ -71,6 +72,7 @@ describe("LIM-05 a whole-value graph node takes its limit key from the upstream 
         // limit_where per_key|graph_child_node: the first node of the tenant takes the one place of its key.
         const east = await app.start(prog.accountFlow, EAST);
 
+        // guarantee: R09p
         assert.equal(east.kind, "STARTED", JSON.stringify(east));
 
         if (east.kind !== "STARTED") {
@@ -83,6 +85,7 @@ describe("LIM-05 a whole-value graph node takes its limit key from the upstream 
         // A second account of the same tenant: its node waits for the place of the tenant text, not of its account text.
         const west = await app.start(prog.accountFlow, WEST);
 
+        // guarantee: R10p
         assert.equal(west.kind, "STARTED", JSON.stringify(west));
 
         if (west.kind !== "STARTED") {

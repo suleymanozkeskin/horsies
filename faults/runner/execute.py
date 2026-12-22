@@ -579,6 +579,7 @@ def _run_harness_rows_batch(
             'worker',
             'reaper',
             'worker-direct',
+            'worker-oom',
             'client-direct',
             'web-python',
             'metrics-python',
@@ -709,6 +710,38 @@ TIER2_BUILD_TIMEOUT_S: Final = 600
 TIER2_UP_TIMEOUT_S: Final = 180
 TIER2_CREATE_TIMEOUT_S: Final = 120
 TIER2_DOWN_TIMEOUT_S: Final = 120
+TIER2_FAKETIME_TEST_FILES: Final = frozenset(
+    {
+        'faults/tier2/tests/test_l8_clock_skew.py',
+        'faults/tier2/tests/test_l12_partition_lapse.py',
+        'faults/tier2/tests/test_l19_db_clock_forward.py',
+        'faults/tier2/tests/test_l42_db_clock_backward.py',
+        'faults/tier2/tests/test_partition_lifetimes.py',
+    },
+)
+
+
+def _build_tier1_base_image(
+    repo_root: Path, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Build the Tier 1 fault image that the Tier 2 image extends."""
+    return subprocess.run(
+        [
+            'docker',
+            'build',
+            '-f',
+            str(repo_root / 'faults' / 'tier1' / 'Dockerfile'),
+            '-t',
+            'horsies-fault-tier1:local',
+            str(repo_root / 'faults'),
+        ],
+        cwd=str(repo_root),
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        timeout=TIER2_BUILD_TIMEOUT_S,
+        check=False,
+    )
 
 
 def _run_tier2_harness_rows_batch(
@@ -746,7 +779,7 @@ def _run_tier2_harness_rows_batch(
     teardown_error: str | None = None
     try:
         needs_faketime = any(
-            node.split('::', 1)[0] == 'faults/tier2/tests/test_l19_db_clock_forward.py'
+            node.removeprefix('/workspace/').split('::', 1)[0] in TIER2_FAKETIME_TEST_FILES
             for node in test_nodes
         )
         svc_proc = subprocess.run(
@@ -771,9 +804,16 @@ def _run_tier2_harness_rows_batch(
             build_services: list[str] = []
             if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
                 build_services.append('worker')
-            if needs_faketime and 'pg-faketime' in all_services:
-                build_services.append('pg-faketime')
-            if build_services:
+            if 'pg-standby' in all_services:
+                build_services.append('pg-standby')
+            if 'worker' in build_services:
+                base_build = _build_tier1_base_image(repo_root, compose_env)
+                if base_build.returncode != 0:
+                    setup_error = (
+                        'tier1 base image build failed: '
+                        f'{_tail(base_build.stdout + base_build.stderr)}'
+                    )
+            if setup_error is None and build_services:
                 build = subprocess.run(
                     [*base_cmd, 'build', *build_services],
                     cwd=str(repo_root),
@@ -862,7 +902,7 @@ def _run_tier2_harness_rows_batch(
             elif run_proc.returncode != 0:
                 setup_error = (
                     f'tier2 harness runner exited {run_proc.returncode} with no report.json: '
-                    f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                    f'stdout={_tail(run_proc.stdout, 240)} stderr={_tail(run_proc.stderr, 240)}'
                 )
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         setup_error = f'tier2 harness execution error: {exc}'

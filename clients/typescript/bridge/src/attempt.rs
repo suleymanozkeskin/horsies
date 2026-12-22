@@ -300,6 +300,9 @@ fn cancel_cause_name(cause: CancelCause) -> &'static str {
     match cause {
         CancelCause::Deadline => "DEADLINE",
         CancelCause::Operator => "OPERATOR",
+        CancelCause::WorkflowEnding => "WORKFLOW_RUN_ENDING",
+        CancelCause::WorkflowStopSteps => "STOPPED_BY_WORKFLOW_CODE",
+        CancelCause::RunCancel => "TASK_RUN_CANCEL_BY_RUN",
         CancelCause::ClaimLost => "CLAIM_LOST",
         CancelCause::WakeUpTimeLimit => "WAKE_UP_TIME_LIMIT",
         CancelCause::WorkerDraining => "WORKER_DRAINING",
@@ -347,7 +350,7 @@ fn attempt_origin_json(origin: &AttemptOrigin) -> String {
 fn root_origin_json(origin: &RootOrigin) -> String {
     match origin {
         RootOrigin::Known(inner) => attempt_origin_json(inner),
-        RootOrigin::NoLongerStored => json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+        RootOrigin::NoLongerStored => json!({ "kind": "NO_LONGER_STORED" }).to_string(),
     }
 }
 
@@ -361,6 +364,9 @@ mod tests {
         for cause in [
             CancelCause::Deadline,
             CancelCause::Operator,
+            CancelCause::WorkflowEnding,
+            CancelCause::WorkflowStopSteps,
+            CancelCause::RunCancel,
             CancelCause::ClaimLost,
             CancelCause::WakeUpTimeLimit,
             CancelCause::WorkerDraining,
@@ -410,6 +416,14 @@ mod tests {
         assert_eq!(
             stop_request_of(None, None, &RunStopRequest::NotRequested),
             None
+        );
+    }
+
+    #[test]
+    fn a_root_origin_that_is_no_longer_stored_is_not_fabricated_as_sent_by_caller() {
+        assert_eq!(
+            root_origin_json(&RootOrigin::NoLongerStored),
+            r#"{"kind":"NO_LONGER_STORED"}"#
         );
     }
 }

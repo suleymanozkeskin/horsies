@@ -24,6 +24,7 @@ async def test_a_graph_passes_values_between_async_thread_and_isolated_nodes_and
         async with _producer(apps.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app)
             started = await _start_ready(app, apps.mix_graph, apps.Seed(n=5))
+            # guarantee: X11
             assert isinstance(started, horsies.Started), started
             end = await app.wait(started.run, max_wait=timedelta(seconds=60))
             added = await app.step(started.run, 'added', apps.isolated_add)

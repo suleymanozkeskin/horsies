@@ -18,7 +18,7 @@ use crate::broker::registries::{
     WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::declared::{DeclaredDefinitions, DeclaredScheduleTarget, DeclaredWorkflow};
-use crate::check::CheckProblemCode;
+use crate::check::{CheckProblemCode, DefinitionSite};
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
@@ -27,7 +27,13 @@ pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {
 }
 
 /// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
-pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum: usize) {
+pub(super) fn name_in_bounds(
+    found: &mut Found,
+    owner: &str,
+    name: &str,
+    maximum: usize,
+    site: &DefinitionSite,
+) {
     if !name_is_in_bounds(name, maximum) {
         found.add(
             CheckProblemCode::NameInvalid,
@@ -36,42 +42,107 @@ pub(super) fn name_in_bounds(found: &mut Found, owner: &str, name: &str, maximum
                 "a name is 1 to {maximum} bytes; the name `{name}` has {} bytes",
                 name.len()
             ),
+            site.location(),
         );
     }
 }
 
 /// `NAME_INVALID` for each name of the definitions that is outside its bound.
 pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    queue_name_problems(defs, found);
+    task_name_problems(defs, found);
+    workflow_definition_name_problems(defs, found);
+    version_name_problems(defs, found);
+    run_limit_name_problems(defs, found);
+    schedule_name_problems(defs, found);
+}
+
+/// `NAME_INVALID` for each queue name outside its bound.
+fn queue_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     // A queue name is judged once, on the queue that the definitions
     // declare: every queue that a task or a version names is declared.
     for queue in &defs.queues {
         let owner = format!("queue {}", queue.name);
-        name_in_bounds(found, &owner, &queue.name, QUEUE_NAME_MAX_BYTES);
+        name_in_bounds(
+            found,
+            &owner,
+            &queue.name,
+            QUEUE_NAME_MAX_BYTES,
+            &queue.site,
+        );
     }
+}
+
+/// `NAME_INVALID` for each task name and each of its published value names.
+fn task_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
-        name_in_bounds(found, &owner, &task.name, REGISTRY_NAME_MAX_BYTES);
-        for value in &task.published_value_names {
-            name_in_bounds(found, &owner, value, REGISTRY_NAME_MAX_BYTES);
+        name_in_bounds(
+            found,
+            &owner,
+            &task.name,
+            REGISTRY_NAME_MAX_BYTES,
+            &task.site,
+        );
+        for value in &task.published_values {
+            name_in_bounds(
+                found,
+                &owner,
+                &value.name,
+                REGISTRY_NAME_MAX_BYTES,
+                &value.site,
+            );
         }
     }
+}
+
+/// `NAME_INVALID` for each workflow name, its signal names and its published value names.
+fn workflow_definition_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for workflow in &defs.workflows {
         let owner = format!("workflow {}", workflow.name);
-        name_in_bounds(found, &owner, &workflow.name, REGISTRY_NAME_MAX_BYTES);
+        name_in_bounds(
+            found,
+            &owner,
+            &workflow.name,
+            REGISTRY_NAME_MAX_BYTES,
+            &workflow.site,
+        );
         for signal in &workflow.signals {
-            name_in_bounds(found, &owner, &signal.name, REGISTRY_NAME_MAX_BYTES);
+            name_in_bounds(
+                found,
+                &owner,
+                &signal.name,
+                REGISTRY_NAME_MAX_BYTES,
+                &signal.site,
+            );
         }
-        for value in &workflow.published_value_names {
-            name_in_bounds(found, &owner, value, REGISTRY_NAME_MAX_BYTES);
+        for value in &workflow.published_values {
+            name_in_bounds(
+                found,
+                &owner,
+                &value.name,
+                REGISTRY_NAME_MAX_BYTES,
+                &value.site,
+            );
         }
     }
+}
+
+/// `NAME_INVALID` for each workflow version signal name and each of its listed target names.
+fn version_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
             version.workflow_name, version.version
         );
         for signal in &version.signals {
-            name_in_bounds(found, &owner, signal, REGISTRY_NAME_MAX_BYTES);
+            name_in_bounds(
+                found,
+                &owner,
+                signal,
+                REGISTRY_NAME_MAX_BYTES,
+                &version.site,
+            );
         }
         let targets = version
             .step_definitions
@@ -79,23 +150,44 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             .chain(version.observed_definitions())
             .chain(version.sent_definitions());
         for target in targets {
-            name_in_bounds(found, &owner, target.name(), REGISTRY_NAME_MAX_BYTES);
+            name_in_bounds(
+                found,
+                &owner,
+                target.name(),
+                REGISTRY_NAME_MAX_BYTES,
+                &version.site,
+            );
         }
     }
+}
+
+/// `NAME_INVALID` for each run limit name and its keying field name.
+fn run_limit_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for limit in &defs.run_limits {
         let owner = format!("run limit {}", limit.name);
-        name_in_bounds(found, &owner, &limit.name, REGISTRY_NAME_MAX_BYTES);
+        name_in_bounds(
+            found,
+            &owner,
+            &limit.name,
+            REGISTRY_NAME_MAX_BYTES,
+            &limit.site,
+        );
         if let Some(field) = &limit.key_field {
-            name_in_bounds(found, &owner, field, REGISTRY_NAME_MAX_BYTES);
+            name_in_bounds(found, &owner, field, REGISTRY_NAME_MAX_BYTES, &limit.site);
         }
     }
-    schedule_name_problems(defs, found);
 }
 
 fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
-        name_in_bounds(found, &owner, &schedule.name, REGISTRY_NAME_MAX_BYTES);
+        name_in_bounds(
+            found,
+            &owner,
+            &schedule.name,
+            REGISTRY_NAME_MAX_BYTES,
+            &schedule.site,
+        );
         // The pattern rule of `parse` reports a text the core cannot parse; this rule
         // judges the canonical pattern text of a pattern that parsed.
         if let Ok(pattern) =
@@ -104,7 +196,13 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             if let Ok(canonical) =
                 crate::worker::scheduler::calculator::canonical_pattern_text(&pattern)
             {
-                name_in_bounds(found, &owner, &canonical, REGISTRY_NAME_MAX_BYTES);
+                name_in_bounds(
+                    found,
+                    &owner,
+                    &canonical,
+                    REGISTRY_NAME_MAX_BYTES,
+                    &schedule.site,
+                );
             }
         }
         // The time zone is not a name of the registry: `TIME_ZONE_UNKNOWN`
@@ -112,17 +210,40 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
         // the empty text and a text above its bytes too.
         match &schedule.target {
             DeclaredScheduleTarget::Task { task_name, .. } => {
-                name_in_bounds(found, &owner, task_name, REGISTRY_NAME_MAX_BYTES);
+                name_in_bounds(
+                    found,
+                    &owner,
+                    task_name,
+                    REGISTRY_NAME_MAX_BYTES,
+                    &schedule.site,
+                );
             }
             DeclaredScheduleTarget::Workflow { workflow_name, .. } => {
-                name_in_bounds(found, &owner, workflow_name, REGISTRY_NAME_MAX_BYTES);
+                name_in_bounds(
+                    found,
+                    &owner,
+                    workflow_name,
+                    REGISTRY_NAME_MAX_BYTES,
+                    &schedule.site,
+                );
             }
         }
     }
 }
 
-fn repeat_problem(found: &mut Found, code: CheckProblemCode, owner: &str, name: &str) {
-    found.add(code, owner, &format!("`{name}` is declared more than once"));
+fn repeat_problem(
+    found: &mut Found,
+    code: CheckProblemCode,
+    owner: &str,
+    name: &str,
+    site: &DefinitionSite,
+) {
+    found.add(
+        code,
+        owner,
+        &format!("`{name}` is declared more than once"),
+        site.location(),
+    );
 }
 
 /// The `*_REPEATED` codes: a task, a workflow, a workflow version, a queue, a
@@ -130,45 +251,115 @@ fn repeat_problem(found: &mut Found, code: CheckProblemCode, owner: &str, name: 
 /// once.
 pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     workflow_name_problems(defs, found);
+    task_name_repeated_problems(defs, found);
+    version_repeated_problems(defs, found);
+    // A client lists each queue and each run limit of its definitions once
+    // for each distinct declaration, so a name listed twice has two
+    // declarations with different settings.
+    queue_repeated_problems(defs, found);
+    run_limit_repeated_problems(defs, found);
+    schedule_repeated_problems(defs, found);
+    scoped_repeat_problems(defs, found);
+}
+
+/// `TASK_NAME_REPEATED` for each task name declared more than once.
+fn task_name_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.tasks.iter().map(|task| task.name.as_str())) {
-        repeat_problem(found, CheckProblemCode::TaskNameRepeated, "tasks", name);
+        let site = defs
+            .tasks
+            .iter()
+            .rev()
+            .find(|task| task.name == name)
+            .map_or(&defs.site, |task| &task.site);
+        repeat_problem(
+            found,
+            CheckProblemCode::TaskNameRepeated,
+            "tasks",
+            name,
+            site,
+        );
     }
+}
+
+/// `WORKFLOW_VERSION_LISTED_TWICE` for each workflow version declared more than once.
+fn version_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let versions = repeated(
         defs.workflow_versions
             .iter()
             .map(|version| (version.workflow_name.as_str(), &version.version)),
     );
     for (name, version) in versions {
+        let site = defs
+            .workflow_versions
+            .iter()
+            .rev()
+            .find(|candidate| candidate.workflow_name == name && candidate.version == *version)
+            .map_or(&defs.site, |candidate| &candidate.site);
         repeat_problem(
             found,
             CheckProblemCode::WorkflowVersionListedTwice,
             "workflow versions",
             &format!("{name} version {version}"),
+            site,
         );
     }
-    // A client lists each queue and each run limit of its definitions once
-    // for each distinct declaration, so a name listed twice has two
-    // declarations with different settings.
+}
+
+/// `QUEUE_NAME_REPEATED` for each queue name declared more than once.
+fn queue_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.queues.iter().map(|queue| queue.name.as_str())) {
-        repeat_problem(found, CheckProblemCode::QueueNameRepeated, "queues", name);
+        let site = defs
+            .queues
+            .iter()
+            .rev()
+            .find(|queue| queue.name == name)
+            .map_or(&defs.site, |queue| &queue.site);
+        repeat_problem(
+            found,
+            CheckProblemCode::QueueNameRepeated,
+            "queues",
+            name,
+            site,
+        );
     }
+}
+
+/// `RUN_LIMIT_NAME_REPEATED` for each run limit name declared more than once.
+fn run_limit_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.run_limits.iter().map(|limit| limit.name.as_str())) {
+        let site = defs
+            .run_limits
+            .iter()
+            .rev()
+            .find(|limit| limit.name == name)
+            .map_or(&defs.site, |limit| &limit.site);
         repeat_problem(
             found,
             CheckProblemCode::RunLimitNameRepeated,
             "run limits",
             name,
+            site,
         );
     }
+}
+
+/// `SCHEDULE_NAME_REPEATED` for each schedule name declared more than once.
+fn schedule_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.code_schedules.iter().map(|s| s.name.as_str())) {
+        let site = defs
+            .code_schedules
+            .iter()
+            .rev()
+            .find(|schedule| schedule.name == name)
+            .map_or(&defs.site, |schedule| &schedule.site);
         repeat_problem(
             found,
             CheckProblemCode::ScheduleNameRepeated,
             "schedules",
             name,
+            site,
         );
     }
-    scoped_repeat_problems(defs, found);
 }
 
 /// `WORKFLOW_NAME_REPEATED` for a workflow that two declarations list in one
@@ -195,6 +386,7 @@ fn workflow_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                     "`{name}` is declared as {first_form:?} and as {:?}",
                     workflow.form
                 ),
+                workflow.site.location(),
             );
         }
     }
@@ -213,6 +405,7 @@ fn workflow_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                 &format!(
                     "the workflow is a {workflow_form:?} and the version is a {version_form:?}"
                 ),
+                version.site.location(),
             );
         }
     }
@@ -226,12 +419,24 @@ fn scoped_repeat_problems(defs: &DeclaredDefinitions, found: &mut Found) {
         for name in repeated(workflow.signals.iter().map(|signal| signal.name.as_str())) {
             signal_repeat_problem(found, &owner, workflow, name);
         }
-        for name in repeated(workflow.published_value_names.iter().map(String::as_str)) {
+        for name in repeated(
+            workflow
+                .published_values
+                .iter()
+                .map(|value| value.name.as_str()),
+        ) {
+            let site = workflow
+                .published_values
+                .iter()
+                .rev()
+                .find(|value| value.name == name)
+                .map_or(&workflow.site, |value| &value.site);
             repeat_problem(
                 found,
                 CheckProblemCode::PublishedValueNameRepeated,
                 &owner,
                 name,
+                site,
             );
         }
     }
@@ -241,17 +446,34 @@ fn scoped_repeat_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             version.workflow_name, version.version
         );
         for name in repeated(version.signals.iter().map(String::as_str)) {
-            repeat_problem(found, CheckProblemCode::SignalNameRepeated, &owner, name);
+            repeat_problem(
+                found,
+                CheckProblemCode::SignalNameRepeated,
+                &owner,
+                name,
+                &version.site,
+            );
         }
     }
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
-        for name in repeated(task.published_value_names.iter().map(String::as_str)) {
+        for name in repeated(
+            task.published_values
+                .iter()
+                .map(|value| value.name.as_str()),
+        ) {
+            let site = task
+                .published_values
+                .iter()
+                .rev()
+                .find(|value| value.name == name)
+                .map_or(&task.site, |value| &value.site);
             repeat_problem(
                 found,
                 CheckProblemCode::PublishedValueNameRepeated,
                 &owner,
                 name,
+                site,
             );
         }
     }
@@ -268,6 +490,12 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
         .filter(|signal| signal.name == name)
         .map(|signal| signal.buffer_limit.to_string())
         .collect();
+    let site = workflow
+        .signals
+        .iter()
+        .rev()
+        .find(|signal| signal.name == name)
+        .map_or(&workflow.site, |signal| &signal.site);
     let differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
     match differ {
         true => found.add(
@@ -277,8 +505,15 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
                 "signal `{name}` is declared with the buffer limits [{}]",
                 limits.join(", ")
             ),
+            site.location(),
         ),
-        false => repeat_problem(found, CheckProblemCode::SignalNameRepeated, owner, name),
+        false => repeat_problem(
+            found,
+            CheckProblemCode::SignalNameRepeated,
+            owner,
+            name,
+            site,
+        ),
     }
 }
 
@@ -302,6 +537,7 @@ pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) 
                     CheckProblemCode::DefinitionListAboveMaximum,
                     &owner,
                     &format!("`{list}` has {len} entries; the maximum is {WORKFLOW_DEFINITION_LIST_MAXIMUM}"),
+                    defs.site.location(),
                 );
             }
         }
@@ -312,30 +548,39 @@ pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) 
 /// for the error codes of the definitions.
 pub(crate) fn error_code_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for code in &defs.error_codes {
-        match CustomCode::parse(code.clone()) {
+        match CustomCode::parse(code.code.clone()) {
             Ok(_) => {}
             Err(CustomCodeRefused::Shape(refusal)) => found.add(
                 CheckProblemCode::ErrorCodeTextInvalid,
-                &format!("error code {code}"),
+                &format!("error code {}", code.code),
                 &refusal.to_string(),
+                code.site.location(),
             ),
             Err(
                 refusal @ (CustomCodeRefused::BuiltInName(_) | CustomCodeRefused::ReservedName(_)),
             ) => {
                 found.add(
                     CheckProblemCode::ErrorCodeReserved,
-                    &format!("error code {code}"),
+                    &format!("error code {}", code.code),
                     &refusal.to_string(),
+                    code.site.location(),
                 );
             }
         }
     }
-    for code in repeated(defs.error_codes.iter().map(String::as_str)) {
+    for code in repeated(defs.error_codes.iter().map(|code| code.code.as_str())) {
+        let site = defs
+            .error_codes
+            .iter()
+            .rev()
+            .find(|candidate| candidate.code == code)
+            .map_or(&defs.site, |candidate| &candidate.site);
         repeat_problem(
             found,
             CheckProblemCode::ErrorCodeRepeated,
             "error codes",
             code,
+            site,
         );
     }
 }

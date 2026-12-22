@@ -31,7 +31,11 @@ FIRST_BUILD: Final = 1
 REORDERED_BUILD: Final = 2
 FIXED_BUILD: Final = 3
 CHANGED_INPUT_BUILD: Final = 4
-BUILDS: Final = (FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD)
+EARLY_RETURN_BUILD: Final = 5
+OUTPUT_CHANGED_BUILD: Final = 6
+BUILDS: Final = (
+    FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD, OUTPUT_CHANGED_BUILD
+)
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 DECISION_WINDOW: Final = timedelta(minutes=10)
 """The until bound of the decision wait: far above the scenario; only a missing decision reaches it."""
@@ -63,6 +67,12 @@ class Assessment:
 @dataclass(frozen=True)
 class Done:
     claim_id: str
+
+
+@dataclass(frozen=True)
+class ChangedDone:
+    claim_id: str
+    extra: int
 
 
 @dataclass(frozen=True)
@@ -101,11 +111,21 @@ def program(mode: Mode, build: int) -> Program:
         await ledger.apply_effect_async('intake', value.claim_id, facts_of(attempt))
         return horsies.Ok(Done(claim_id=value.claim_id))
 
-    @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-    async def assess(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
-        await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
-        await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Done(claim_id=value.claim_id))
+    if build == OUTPUT_CHANGED_BUILD:
+
+        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[ChangedDone]:
+            await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
+            await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
+            return horsies.Ok(ChangedDone(claim_id=value.claim_id, extra=1))
+
+    else:
+
+        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
+            await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
+            await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
+            return horsies.Ok(Done(claim_id=value.claim_id))
 
     @horsies.task('ver02_review', execution=execution, timeout=BODY_TIMEOUT)
     async def review(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
@@ -127,6 +147,10 @@ def program(mode: Mode, build: int) -> Program:
     async def claim_flow(ctx: horsies.AsyncWorkflowContext, value: Claim) -> horsies.WorkflowResult[Paid]:
         assessment = Assessment(claim_id=value.claim_id, rules=rules)
         first = await ctx.run_step(intake, value)
+        if build == EARLY_RETURN_BUILD:
+            if isinstance(first, horsies.NotCompleted):
+                return first
+            return horsies.Ok(Paid(claim_id=value.claim_id, adjuster='returned-early'))
         if build == REORDERED_BUILD:
             second, third = await ctx.run_step(review, value), await ctx.run_step(assess, assessment)
         else:

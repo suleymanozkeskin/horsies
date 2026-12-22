@@ -4,11 +4,16 @@
 // signal group, so the faithful scenario passes on both modes. Python keeps its strict xfail.
 
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
+import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
+import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersG from "./helpers_g.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -17,21 +22,57 @@ import {
   COOL_OFF,
   FinanceApproval,
   ManagerApproval,
+  RaceSignal,
   program,
   type Audited,
   type Payment,
+  type RaceIn,
 } from "./programs/approvals.ts";
 
 const E1 = "E1";
 const E2 = "E2";
 const EB = "EB";
 
+const RACE_RUNS = 16;
+const RACE_TIMEOUT_MS = 400;
+const RACE_OFFSETS = [-0.060, -0.020, -0.005, 0, 0.005, 0.020, 0.060] as const;
+const EQUAL_TIMEOUT_MS = 1500;
+const EQUAL_LABEL = "equal-time";
+
+async function signalWaitDue(url: string, runs: readonly H.GraphRunRef<RaceIn, { readonly label: string }>[]): Promise<Map<string, number>> {
+  const ids = runs.map((run) => workflowRunIdToUuid(run.id));
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const rows = await client.query(
+      "SELECT workflow_run_id::text AS run, (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
+        + "FROM horsies.horsies_workflow_run_steps "
+        + "WHERE workflow_run_id = ANY($1::uuid[]) AND kind = 6",
+      [ids],
+    );
+
+    const due = new Map<string, number>();
+
+    for (const row of rows.rows) {
+      due.set(String(row.run).toLowerCase(), Number(row.due_ms));
+    }
+
+    return due;
+  } finally {
+    await client.end();
+  }
+}
+
 async function nodeFacts(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node: string): Promise<H.StepFacts> {
   const facts = (await invariants.steps(app, run)).filter((step) => step.node === node);
 
+  // guarantee: G03p
   assert.equal(facts.length, 1, `${node}: ${JSON.stringify(facts)}`);
   const only = facts[0];
 
+  // guarantee: G05p
   assert.ok(only !== undefined, `${node}: no facts`);
 
   return only;
@@ -49,6 +90,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           await harness.waitForWorkers(app, 1);
           const started = await harness.whenRangeOpen(() => app.start(prog.expenseApproval, { expenseId: E1 }));
 
+          // guarantee: G01p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -61,17 +103,21 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           const approval = { approver: "manager-a" };
           const sent = await app.signal(run, ManagerApproval, approval, { matchKey: E1, dedupKey: "m1" });
 
+          // guarantee: G02p
           assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
 
           if (sent.kind === "SIGNALED") {
+            // guarantee: R14p
             assert.equal(sent.sent.delivery, "BUFFERED", JSON.stringify(sent));
           }
 
           const again = await app.signal(run, ManagerApproval, approval, { matchKey: E1, dedupKey: "m1" });
 
+          // guarantee: R15p
           assert.equal(again.kind, "SIGNALED", JSON.stringify(again));
 
           if (again.kind === "SIGNALED") {
+            // guarantee: E06p
             assert.equal(again.sent.delivery, "DUPLICATE", JSON.stringify(again));
           }
 
@@ -341,6 +387,210 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
             [invariants.pairKey("submit", EB)]: 1,
             [invariants.pairKey("pay", E1)]: 1,
             [invariants.pairKey("audit", E1)]: 1,
+          });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 300_000);
+  }
+
+  for (const mode of MODES) {
+    test(`sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_outcome [${mode}]`, async () => {
+      await harness.withScenario("sig03_signal_race", async ({ url, workers }) => {
+        const prog = program(mode);
+        const locator = `approvals:${mode}`;
+        const worker = workers.start(locator, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const runs: H.GraphRunRef<RaceIn, { readonly label: string }>[] = [];
+          const labels: string[] = [];
+          const offsets: number[] = [];
+
+          for (let index = 0; index < RACE_RUNS; index += 1) {
+            const label = `race-${String(index)}`;
+            const offset = RACE_OFFSETS[index % RACE_OFFSETS.length] ?? 0;
+
+            const started = await harness.whenRangeOpen(() =>
+              app.start(prog.signalRace, { label, timeoutMs: RACE_TIMEOUT_MS })
+            );
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              return;
+            }
+
+            runs.push(started.run);
+            labels.push(label);
+            offsets.push(offset);
+          }
+
+          const dueByRun = await harness.waitUntil(
+            async () => {
+              const due = await signalWaitDue(url, runs);
+
+              return due.size === runs.length ? due : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "the signal-wait nodes of the race runs open" },
+          );
+
+          const nowDb = await helpersG.databaseTime(app);
+          const nowDbMs = nowDb.getTime();
+          const nowMono = performance.now();
+
+          const answers = await Promise.all(
+            runs.map(async (run, index) => {
+              const label = labels[index] ?? "";
+              const offset = (offsets[index] ?? 0) * 1000;
+              const due = dueByRun.get(workflowRunIdToUuid(run.id).toLowerCase()) ?? nowDbMs;
+              const target = nowMono + (due - nowDbMs) + offset;
+              const delay = target - performance.now();
+
+              if (delay > 0) {
+                await harness.sleepMs(delay);
+              }
+
+              return await app.signal(run, RaceSignal, { label }, { matchKey: label });
+            }),
+          );
+
+          for (let index = 0; index < runs.length; index += 1) {
+            const run = runs[index];
+            const label = labels[index] ?? "";
+            const answer = answers[index];
+            const targetRun = helpersH.must(run, `missing race run ${label}`);
+            const targetAnswer = helpersH.must(answer, `missing signal answer of ${label}`);
+            const end = await helpers.waitForEnd(app, targetRun, { bound: harness.STEP_BOUND });
+
+            assert.deepEqual(end, { kind: "COMPLETED", value: { label } }, `${label}: ${JSON.stringify(end)}`);
+            const facts = await nodeFacts(app, targetRun, "wait");
+
+            assert.ok(facts.state === "ENDED", `${label}: ${JSON.stringify(facts)}`);
+            const events = await invariants.history(app, targetRun);
+            const consumed = invariants.eventsOf(events, "SIGNAL_CONSUMED_EVENT");
+            const accepted = invariants.eventsOf(events, "SIGNAL_ACCEPTED_EVENT");
+
+            const waitStates = events
+              .filter(
+                (entry): entry is invariants.HistoryEntry & { readonly event: H.StepRecordedEvent } =>
+                  entry.event.kind === "STEP_RECORDED_EVENT"
+                  && entry.event.step === facts.number
+                  && (entry.event.state === "SUCCEEDED" || entry.event.state === "FAILED"),
+              )
+              .map((entry) => entry.event.state);
+
+            // guarantee: G04p
+            assert.equal(waitStates.length, 1, `${label}: ${JSON.stringify(waitStates)}`);
+
+            if (facts.state === "ENDED" && facts.end === "COMPLETED") {
+              // guarantee: G04p
+              assert.ok(consumed.length === 1 && consumed[0]?.step === facts.number, `${label}: ${JSON.stringify(events)}`);
+              assert.equal(targetAnswer.kind, "SIGNALED", `${label}: ${JSON.stringify(targetAnswer)}`);
+              assert.equal(accepted.length, 1, `${label}: ${JSON.stringify(accepted)}`);
+              const only = helpersH.must(accepted[0], `${label}: no accepted signal`);
+
+              await invariants.checkSignalsOnce(app, targetRun, [[only.delivery, "CONSUMED"]]);
+            } else {
+              assert.ok(facts.state === "ENDED" && facts.end === "FAILED", `${label}: ${JSON.stringify(facts)}`);
+              // guarantee: G04p
+              assert.deepEqual(consumed, [], `${label}: ${JSON.stringify(events)}`);
+              const read = await app.step(targetRun, "wait", prog.signalRace);
+
+              assert.equal(read.kind, "FOUND", `${label}: ${JSON.stringify(read)}`);
+
+              const outcome = read.kind === "FOUND" ? read.value.outcome as {
+                readonly kind?: string;
+                readonly reason?: { readonly kind?: string; readonly code?: string };
+              } : undefined;
+
+              assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
+              assert.equal(outcome?.reason?.kind, "SYSTEM_FAILURE", `${label}: ${JSON.stringify(outcome)}`);
+              // guarantee: G04p
+              assert.equal(outcome?.reason?.code, "SIGNAL_WAIT_TIMED_OUT", `${label}: ${JSON.stringify(outcome)}`);
+
+              if (targetAnswer.kind === "SIGNALED") {
+                assert.equal(accepted.length, 1, `${label}: ${JSON.stringify(accepted)}`);
+                const only = helpersH.must(accepted[0], `${label}: no accepted signal`);
+
+                assert.equal(only.delivery, "BUFFERED", `${label}: ${JSON.stringify(accepted)}`);
+                await invariants.checkSignalsOnce(app, targetRun, [[only.delivery, "NOT_CONSUMED_AT_END"]]);
+              } else {
+                assert.deepEqual(accepted, [], `${label}: ${JSON.stringify(accepted)}`);
+              }
+            }
+          }
+
+          const equalStarted = await harness.whenRangeOpen(() =>
+            app.start(prog.signalRace, { label: EQUAL_LABEL, timeoutMs: EQUAL_TIMEOUT_MS })
+          );
+
+          assert.equal(equalStarted.kind, "STARTED", JSON.stringify(equalStarted));
+
+          if (equalStarted.kind !== "STARTED") {
+            return;
+          }
+
+          const equal = equalStarted.run;
+
+          const equalDue = await harness.waitUntil(
+            async () => (await signalWaitDue(url, [equal])).get(workflowRunIdToUuid(equal.id).toLowerCase()),
+            { bound: harness.STEP_BOUND, what: "the equal-time signal-wait node open" },
+          );
+
+          await worker.killTree();
+          await harness.waitUntil(
+            async () => {
+              const now = await helpersG.databaseTime(app);
+
+              return now.getTime() >= equalDue + 50 ? true : undefined;
+            },
+            {
+              bound: H.Duration.milliseconds(EQUAL_TIMEOUT_MS + harness.STEP_BOUND.microseconds / 1000),
+              what: "the signal-wait deadline passed with no live worker",
+            },
+          );
+
+          const first = await app.signal(equal, RaceSignal, { label: EQUAL_LABEL }, { matchKey: EQUAL_LABEL });
+
+          assert.equal(first.kind, "SIGNALED", JSON.stringify(first));
+
+          if (first.kind === "SIGNALED") {
+            assert.equal(first.sent.delivery, "BUFFERED", JSON.stringify(first));
+          }
+
+          const second = await app.signal(equal, RaceSignal, { label: EQUAL_LABEL }, { matchKey: EQUAL_LABEL });
+
+          assert.equal(second.kind, "NOT_SIGNALED", JSON.stringify(second));
+
+          if (second.kind === "NOT_SIGNALED") {
+            assert.equal(second.reason.kind, "SIGNAL_BUFFER_FULL", JSON.stringify(second));
+          }
+
+          const worker2 = workers.start(locator, { name: "w2" });
+
+          await harness.liveWorkerId(app, worker2.pid);
+          const end = await helpers.waitForEnd(app, equal, { bound: harness.STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { label: EQUAL_LABEL } }, JSON.stringify(end));
+          const facts = await nodeFacts(app, equal, "wait");
+
+          assert.ok(facts.state === "ENDED" && facts.end === "FAILED", JSON.stringify(facts));
+          const read = await app.step(equal, "wait", prog.signalRace);
+
+          assert.equal(read.kind, "FOUND", JSON.stringify(read));
+
+          const outcome = read.kind === "FOUND" ? read.value.outcome as {
+            readonly kind?: string;
+            readonly reason?: { readonly kind?: string; readonly code?: string };
+          } : undefined;
+
+          assert.equal(outcome?.kind, "NOT_COMPLETED", JSON.stringify(outcome));
+          assert.equal(outcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
+          assert.equal(outcome?.reason?.code, "SIGNAL_WAIT_TIMED_OUT", JSON.stringify(outcome));
+          await invariants.checkSignalsOnce(app, equal, [["BUFFERED", "NOT_CONSUMED_AT_END"]]);
+          await invariants.checkEffectsOnce(url, {
+            race_observe: new Set([...labels, EQUAL_LABEL]),
           });
           await invariants.checkNoStuckRun(app);
         });

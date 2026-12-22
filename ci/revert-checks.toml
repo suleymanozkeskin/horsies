@@ -389,3 +389,171 @@ replace = '''pub const MIN_STORED_SIZE: u64 = 64 * 1024;'''
 command = '''cargo test -p horsies-core --lib -- child_host::tests::the_largest_panic_envelope_fits_the_least_stored_size'''
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "rust-check-reads-the-panic-strategy-of-the-build"
+file = "clients/rust/horsies/src/compile.rs"
+find = '''
+    match strategy {
+        PanicStrategy::Unwind => Vec::new(),
+'''
+replace = '''
+    match PanicStrategy::Unwind {
+        PanicStrategy::Unwind => Vec::new(),
+'''
+command = '''cargo test -p horsies --features tokio-postgres,sqlx --lib -- panic_strategy_tests --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-create-and-check-hold-the-panic-strategy-problems"
+file = "clients/rust/horsies/src/compile.rs"
+find = '''
+        panic_strategy_problems(registry, panic_strategy);
+'''
+replace = '''
+        Vec::new();
+'''
+command = '''cargo test -p horsies --features tokio-postgres,sqlx --lib -- panic_strategy_tests::check_refuses_a_build_that_aborts_and_passes_the_same_definitions_in_a_build_that_unwinds panic_strategy_tests::create_refuses_a_build_that_aborts_and_creates_the_client_of_a_build_that_unwinds --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-cli-run-serves-worker-children"
+file = "clients/rust/horsies/src/cli.rs"
+find = '''
+    crate::calls::serve_pending_child(&client.inner);
+'''
+replace = '''
+'''
+command = '''cargo test --manifest-path clients/rust/tests/e2e/Cargo.toml --test cli_01_commands a_worker_of_the_command_runs_a_shared_and_an_isolated_task_in_its_child_processes -- --exact --test-threads 1'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "metrics-closed-label-counter-series-start-at-zero"
+file = "core/src/telemetry/registry.rs"
+find = '''
+                        family.make_every_series_at_zero();
+'''
+replace = '''
+'''
+command = '''cargo test -p horsies-core --features web,metrics-endpoint --lib -- telemetry::registry_tests'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "fleet-writes-every-worker-state-with-zero"
+file = "core/src/telemetry/fleet.rs"
+find = '''
+        let count = totals.states[state.position() as usize];
+        let _set = handles.workers.set((state,), count as f64);
+'''
+replace = '''
+        let count = totals.states[state.position() as usize];
+        if count == 0 {
+            continue;
+        }
+        let _set = handles.workers.set((state,), count as f64);
+'''
+command = '''cargo test -p horsies-core --features web,metrics-endpoint --lib -- telemetry::fleet::tests::every_worker_state_is_written_and_a_state_with_no_live_worker_is_zero --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "logs-write-task-run-ids-in-the-api-text-form"
+file = "core/src/telemetry/logs.rs"
+find = '''
+impl ApiText for TaskRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte task run id always encodes inside its text bound")
+    }
+}
+'''
+replace = '''
+impl ApiText for TaskRunIdText {
+    fn api_text(self) -> String {
+        self.to_text()
+            .expect("a 16-byte task run id always encodes inside its text bound")
+            .trim_start_matches("tr_")
+            .to_owned()
+    }
+}
+'''
+command = '''cargo test -p horsies-core --lib -- telemetry::logs_tests::a_line_shows_each_run_id_and_the_worker_id_in_the_text_form_of_the_api --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-log-bridge-writes-id-fields-in-the-api-text-form"
+file = "clients/python/bridge/src/logging/subscriber.rs"
+find = '''
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
+'''
+replace = '''
+            fields: read.fields,
+'''
+command = '''cargo test -p horsies-python --lib -- logging::subscriber::tests::each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "typescript-log-bridge-writes-id-fields-in-the-api-text-form"
+file = "clients/typescript/bridge/src/logging/subscriber.rs"
+find = '''
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
+'''
+replace = '''
+            fields: read.fields,
+'''
+command = '''cargo test -p horsies-typescript --lib -- logging::subscriber::tests::each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-json-child-starts-its-log-bridge"
+file = "clients/python/bridge/src/child.rs"
+find = '''
+        RecordOutput::JsonLines => match logging::started_log() {
+            Ok(log) => {
+                let _earlier_default_kept =
+                    tracing::dispatcher::set_global_default(log.dispatch().clone());
+            }
+            Err(failure) => {
+                let _write_failure_ignored = writeln!(
+                    std::io::stderr(),
+                    "horsies: the log forwarder of this child could not start: {}",
+                    failure.cause
+                );
+            }
+        },
+'''
+replace = '''
+        RecordOutput::JsonLines => {}
+'''
+command = '''cargo test -p horsies-python --lib -- child::tests::a_json_child_writes_the_record_of_a_thread_with_no_dispatcher_as_a_json_line --exact'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "python-json-worker-writes-core-json-lines"
+file = "clients/python/bridge/src/client.rs"
+find = '''
+        set_record_output(RecordOutput::of_format(self.log_format));
+        let token = stop_signal.get().token.clone();
+        let token_for_stop = token.clone();
+        let stop = StopSignal::new(move || token_for_stop.cancel());
+        let target = self.target.clone();
+        call_service_async(py, core, "CoreClient.serve_async", stop, async move {
+'''
+replace = '''
+        let token = stop_signal.get().token.clone();
+        let token_for_stop = token.clone();
+        let stop = StopSignal::new(move || token_for_stop.cancel());
+        let target = self.target.clone();
+        call_service_async(py, core, "CoreClient.serve_async", stop, async move {
+'''
+command = '''bash -c 'cd clients/python && uv sync --frozen --no-install-project && VIRTUAL_ENV="$PWD/.venv" uvx --python 3.13 --from maturin==1.16.0 maturin develop && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_log_format_live.py' '''
+expect = "fail"
+timeout_minutes = 45

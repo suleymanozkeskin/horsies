@@ -49,6 +49,12 @@ pub enum IsolationLevel {
 /// [`StatementFailure::statement`] of a failed [`Transaction::commit`].
 pub const COMMIT_STATEMENT_NAME: &str = "commit";
 
+/// The name of `BEGIN` (each isolation level) in errors and logs.
+pub(crate) const BEGIN_STATEMENT_NAME: &str = "begin";
+
+/// The name of `ROLLBACK` in errors and logs.
+pub(crate) const ROLLBACK_STATEMENT_NAME: &str = "rollback";
+
 /// What a statement failure of a transaction leaves of the transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailedTransactionOutcome {
@@ -92,9 +98,9 @@ impl TransactionCommand {
     /// The name of the command in errors and logs.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            TransactionCommand::Begin(_) => "begin",
+            TransactionCommand::Begin(_) => BEGIN_STATEMENT_NAME,
             TransactionCommand::Commit => COMMIT_STATEMENT_NAME,
-            TransactionCommand::Rollback => "rollback",
+            TransactionCommand::Rollback => ROLLBACK_STATEMENT_NAME,
         }
     }
 

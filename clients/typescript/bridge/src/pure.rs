@@ -710,11 +710,43 @@ fn parse_native_problems(
             "FINDING" => CheckSeverity::Finding,
             other => return Err(format!("unknown check severity {other:?}")),
         };
+        let location = match problem.location_kind.as_deref() {
+            None => horsies_core::check::ProblemLocation::NoSource(
+                horsies_core::check::NoSourceCause::NotCaptured,
+            ),
+            Some("AT_SOURCE") => {
+                let file = problem
+                    .location_file
+                    .as_deref()
+                    .ok_or_else(|| "an AT_SOURCE problem has no file".to_owned())?;
+                let line = problem
+                    .location_line
+                    .ok_or_else(|| "an AT_SOURCE problem has no line".to_owned())?;
+                let column = problem
+                    .location_column
+                    .ok_or_else(|| "an AT_SOURCE problem has no column".to_owned())?;
+                let source = horsies_core::check::SourceLocation::new(file, line, column)
+                    .map_err(|err| format!("invalid problem source location: {err}"))?;
+                horsies_core::check::ProblemLocation::AtSource(source)
+            }
+            Some("NO_SOURCE") => {
+                let cause = horsies_core::check::NoSourceCause::ALL
+                    .iter()
+                    .copied()
+                    .find(|cause| Some(cause.as_text()) == problem.location_cause.as_deref())
+                    .ok_or_else(|| {
+                        format!("unknown no-source cause {:?}", problem.location_cause)
+                    })?;
+                horsies_core::check::ProblemLocation::NoSource(cause)
+            }
+            Some(other) => return Err(format!("unknown problem location kind {other:?}")),
+        };
         out.push(CoreCheckProblem::new(
             code,
             severity,
             &problem.subject,
             &problem.detail,
+            location,
         ));
     }
     Ok(out)

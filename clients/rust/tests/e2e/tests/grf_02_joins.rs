@@ -118,9 +118,13 @@ async fn check_node_skipped(
 ) {
     let state = node_ok(app, run, node, definition).await;
     match &state.outcome {
-        Some(outcome) => assert!(is_skipped(outcome), "{node}: {outcome:?}"),
+        Some(outcome) => {
+            // guarantee: G1
+            assert!(is_skipped(outcome), "{node}: {outcome:?}")
+        }
         None => panic!("{node}: no outcome"),
     }
+    // guarantee: G2
     assert!(
         matches!(state.facts, StepFacts::Skipped(_)),
         "{node}: {:?}",
@@ -147,24 +151,32 @@ async fn scenario(mode: Mode) {
     // longer than the start-by time of `late`: its deadline passes before any attempt.
     let late_run = start_graph(&app, mode, GraphChoice::Late, LATE).await;
     let late_end = wait_for_end(&app, &late_run, STEP_BOUND).await;
+    // guarantee: G11
     assert!(is_end_join_not_met(&late_end), "{late_end:?}");
     let blocker = node_ok(&app, &late_run, "blocker", program::blocker_definition()).await;
     match blocker.outcome {
-        Some(Ok(NodeOut { node })) => assert_eq!(node, "blocker"),
+        Some(Ok(NodeOut { node })) => {
+            // guarantee: C11
+            assert_eq!(node, "blocker")
+        }
         other => panic!("blocker: {other:?}"),
     }
     let late = node_ok(&app, &late_run, "late", program::late_definition()).await;
     match &late.outcome {
-        Some(Err(StepError::NotCompleted(not_completed))) => assert_eq!(
-            not_completed.reason.code().text(),
-            "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            "{:?}",
-            not_completed.reason
-        ),
+        Some(Err(StepError::NotCompleted(not_completed))) => {
+            // guarantee: C13
+            assert_eq!(
+                not_completed.reason.code().text(),
+                "DEADLINE_PASSED_BEFORE_ATTEMPT",
+                "{:?}",
+                not_completed.reason
+            )
+        }
         other => panic!("late: {other:?}"),
     }
     match &late.facts {
         StepFacts::Ended(ended) => {
+            // guarantee: G13p
             assert!(matches!(ended.run, StepRun::StepHasRun(_)), "{ended:?}")
         }
         other => panic!("late facts: {other}"),
@@ -232,11 +244,14 @@ async fn scenario(mode: Mode) {
         .outcome;
     match stopped {
         Some(Err(StepError::NotCompleted(not_completed))) => match &not_completed.reason {
-            NodeEndReason::Cancelled(cancelled) => assert_eq!(
-                cancelled.code.text(),
-                "CANCELLED_BY_WORKFLOW_ENDING",
-                "{cancelled:?}"
-            ),
+            NodeEndReason::Cancelled(cancelled) => {
+                // guarantee: R32p
+                assert_eq!(
+                    cancelled.code.text(),
+                    "CANCELLED_BY_WORKFLOW_ENDING",
+                    "{cancelled:?}"
+                )
+            }
             other => panic!("p3 stop reason: {other:?}"),
         },
         other => panic!("p3 outcome: {other:?}"),

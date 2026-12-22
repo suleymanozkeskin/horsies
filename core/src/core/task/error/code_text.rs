@@ -6,9 +6,9 @@
 //! codes of an exception mapper and to `default_unhandled_error_code`. It
 //! does not apply the exception-class and reserved-name checks to the code of
 //! a `TaskError`. A `TaskError` code is held to the shape of an
-//! [`ErrorCodeText`] only (1 to 64 bytes of `A-Z`, `0-9` and `_`, API v9),
-//! which [`super::CustomCode::parse`] checks: the stored catalog of error
-//! codes refuses any other text.
+//! [`ErrorCodeText`] only (`A-Z` first, then up to 63 bytes of `A-Z`, `0-9`
+//! and `_`), which [`super::CustomCode::parse`] checks: the stored catalog of
+//! error codes refuses any other text.
 //!
 //! Callers: the stored retry policy reader of the worker
 //! (`worker/retry/stored_policy.rs`) and the check of a task's
@@ -17,14 +17,191 @@
 use super::RESERVED_NON_TASK_CODES;
 use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 
-/// Maximum UTF-8 byte length of an error code text: the rule of API v9
-/// (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The stored catalog of error codes
+/// The names of outcomes and reasons that a declared error code may not take.
+/// One list, read by the declared-code rule of
+/// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
+/// outcome kinds and the names and codes of the reasons of the model, sorted.
+pub const RESERVED_DECLARED_ERROR_CODES: [&str; 169] = [
+    "ALREADY_FIRED",
+    "ALREADY_IN_TARGET_STATE",
+    "APPLIED",
+    "APPLY_REFUSED",
+    "BATCH_ITEM_KEY_CONFLICT",
+    "BATCH_ITEM_REFUSED",
+    "BATCH_ITEM_RUN_LIMIT_FULL",
+    "BATCH_SENT",
+    "BATCH_SENT_ON_COMMIT",
+    "BATCH_STARTED",
+    "CALLER_TRANSACTION_FAILED",
+    "CALL_NOT_COMMITTED",
+    "CALL_NOT_COMMITTED_YET",
+    "CALL_NOT_YET_APPLIED",
+    "CANCELLED",
+    "CANCEL_REFUSED_TASK_RUNNING",
+    "CHILD_STEP_RELEASED",
+    "COMMAND_ID_REUSED",
+    "COMMAND_NOT_ALLOWED_IN_STATE",
+    "COMMAND_ON_OWN_RUN",
+    "COMMITTED",
+    "COMPLETED",
+    "CREATED",
+    "DEADLINE_PASSED",
+    "DEPLOY_ERROR",
+    "EARLIER_END_REQUEST_KEPT",
+    "EIGHTH",
+    "END_JOIN_NOT_MET",
+    "END_REQUESTED",
+    "END_REQUEST_RECORDED",
+    "ERR",
+    "FAILED_OUTCOME_RETURNED",
+    "FEED_EMPTY",
+    "FEED_GAP",
+    "FEED_POSITION_AHEAD_OF_READER",
+    "FEED_READER_NOT_REGISTERED",
+    "FEED_WINDOW",
+    "FIFTH",
+    "FIRED",
+    "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
+    "FIRST",
+    "FOUND",
+    "FOURTH",
+    "GRAPH_NOT_BUILT_YET",
+    "ID_RANGE_CLOSED",
+    "INVALID_CALL",
+    "INVALID_CONFIG",
+    "KEY_CONFLICT",
+    "KEY_RUN_ENDED_INSIDE_WINDOW",
+    "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
+    "KEY_RUN_ENDING",
+    "LIVE_CHECK_FOUND_PROBLEMS",
+    "LIVE_CHECK_PASSED",
+    "LOST_REPLY",
+    "MAX_OPEN_CHANGED",
+    "MAYBE_APPLIED",
+    "MAYBE_BATCH_SENT",
+    "MAYBE_BATCH_STARTED",
+    "MAYBE_COMMITTED",
+    "MAYBE_CREATED",
+    "MAYBE_FIRED",
+    "MAYBE_READ",
+    "MAYBE_REGISTERED",
+    "MAYBE_REMOVED",
+    "MAYBE_RERUN",
+    "MAYBE_SENT",
+    "MAYBE_SIGNALED",
+    "MAYBE_SIGNALED_OR_STARTED",
+    "MAYBE_STARTED",
+    "NEW_SEGMENT_WITH_OPEN_STEPS",
+    "NODE_NOT_ENDED",
+    "NODE_SKIPPED",
+    "NOT_APPLIED",
+    "NOT_CHECKED",
+    "NOT_COMMITTED",
+    "NOT_COMPLETED",
+    "NOT_CREATED",
+    "NOT_FIRED",
+    "NOT_PUBLISHED_YET",
+    "NOT_QUARANTINED",
+    "NOT_READ",
+    "NOT_REGISTERED",
+    "NOT_REMOVED",
+    "NOT_RERUN",
+    "NOT_SENT",
+    "NOT_SIGNALED",
+    "NOT_SIGNALED_OR_STARTED",
+    "NOT_STARTED",
+    "NOT_TESTED",
+    "NO_CHANGE_YET",
+    "NO_NEW_VALUE_YET",
+    "NO_OUTPUT_YET",
+    "NO_RUN_FOR_KEY",
+    "NO_STOP_REQUEST",
+    "OK",
+    "OUTBOX_ALREADY_CURRENT",
+    "OUTBOX_INSTALLED",
+    "OUTBOX_NOT_INSTALLED",
+    "OUTCOME_UNKNOWABLE",
+    "OUTPUT_DONE",
+    "OUTPUT_READ",
+    "PUBLISHED",
+    "QUARANTINE_NOT_CURRENT",
+    "READER_ALREADY_ABSENT",
+    "READER_ALREADY_REGISTERED",
+    "READER_REGISTERED",
+    "READER_REMOVED",
+    "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",
+    "REPLAY_CLEAN",
+    "REPLAY_FOUND_PROBLEMS",
+    "REPLAY_INCOMPLETE",
+    "REPLIED",
+    "REPLY_NOT_COMING",
+    "RERUN",
+    "RERUN_HELD",
+    "RERUN_ON_COMMIT",
+    "RERUN_REFUSED_SOURCE_COMPLETED",
+    "RERUN_REFUSED_SOURCE_NOT_ENDED",
+    "RERUN_SOURCE_IS_CHILD",
+    "ROLLED_BACK",
+    "RUN_ALREADY_ENDED",
+    "RUN_DROPPED_BY_RETENTION",
+    "RUN_ENDED_VALUE_TOO_LARGE",
+    "RUN_LIMIT_FULL",
+    "RUN_NOT_FOUND",
+    "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+    "RUN_OF_ANOTHER_DEFINITION",
+    "SCHEDULE_NAME_TAKEN",
+    "SCHEDULE_OWNED_BY_CODE",
+    "SCHEDULE_WAS_REMOVED",
+    "SECOND",
+    "SEEN",
+    "SEND_BATCH_HELD",
+    "SEND_HELD",
+    "SENT",
+    "SENT_ON_COMMIT",
+    "SEVENTH",
+    "SIGNALED",
+    "SIGNALED_OPEN_RUN",
+    "SIGNAL_BUFFER_FULL",
+    "SIGNAL_DEDUP_KEY_CONFLICT",
+    "SIGNAL_HELD",
+    "SIGNAL_OR_START_HELD",
+    "SIGNAL_RECEIVED",
+    "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
+    "SIXTH",
+    "STARTED",
+    "STARTED_WITH_SIGNAL",
+    "START_BATCH_HELD",
+    "START_HELD",
+    "STEP_LIMIT_REACHED",
+    "STEP_NOT_IN_GRAPH",
+    "STEP_NOT_RECORDED_YET",
+    "STILL_OPEN",
+    "STOP_REQUESTED",
+    "SUBJECT_NOT_ENDED",
+    "SYSTEM_FAILURE",
+    "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+    "THIRD",
+    "TIME_REACHED",
+    "TOKEN_OF_ANOTHER_RUN",
+    "TRANSIENT_ERROR",
+    "VALUE_ERASED",
+    "VERSION_MOVE_CHANGES_RUN_LIMIT",
+    "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
+    "VERSION_MOVE_RECORDED",
+    "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+    "WORKER_ALREADY_DECLARED_DEAD",
+    "WORKER_NOT_FOUND",
+];
+
+/// Maximum UTF-8 byte length of an error code text: `A-Z` first, then 0 to 63
+/// bytes of `A-Z`, `0-9` and `_`. The stored catalog of error codes
 /// (`horsies_error_codes_code_shape`) and the wire form of a feed event hold
 /// the same bound.
 pub const ERROR_CODE_TEXT_MAX_BYTES: usize = DECLARED_ERROR_CODE_MAX_BYTES;
 
-/// An error code text that the stored catalog of error codes accepts: 1 to
-/// [`ERROR_CODE_TEXT_MAX_BYTES`] bytes of `A-Z`, `0-9` and `_`. Only
+/// An error code text that the stored catalog of error codes accepts: `A-Z`
+/// first, then up to [`ERROR_CODE_TEXT_MAX_BYTES`] bytes of `A-Z`, `0-9` and
+/// `_`. Only
 /// [`ErrorCodeText::parse`] and [`ErrorCodeText::engine_written`] build one,
 /// so a code that is registered in `horsies_error_codes` always has a wire
 /// form in a feed event.
@@ -40,6 +217,9 @@ pub enum ErrorCodeTextRefusal {
     /// The text is longer than [`ERROR_CODE_TEXT_MAX_BYTES`].
     #[error("an error code is at most {ERROR_CODE_TEXT_MAX_BYTES} bytes; the text has {bytes}")]
     OverBound { bytes: usize },
+    /// The first byte is not `A-Z`.
+    #[error("an error code starts with A-Z; the first byte is not one")]
+    FirstCharacterNotLetter,
     /// The byte at `offset` is not `A-Z`, `0-9` or `_`.
     #[error("an error code holds only A-Z, 0-9 and _; the byte at offset {offset} is not one")]
     OutsideCharacterSet { offset: usize },
@@ -57,11 +237,12 @@ impl ErrorCodeText {
             }
             _ => {}
         }
-        match text
-            .bytes()
-            .position(|byte| !matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
-        {
-            Some(offset) => Err(ErrorCodeTextRefusal::OutsideCharacterSet { offset }),
+        let mut bytes = text.bytes();
+        if !matches!(bytes.next(), Some(b'A'..=b'Z')) {
+            return Err(ErrorCodeTextRefusal::FirstCharacterNotLetter);
+        }
+        match bytes.position(|byte| !matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_')) {
+            Some(offset) => Err(ErrorCodeTextRefusal::OutsideCharacterSet { offset: offset + 1 }),
             None => Ok(Self(text.to_owned())),
         }
     }
@@ -247,6 +428,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_outcome_or_reason_name_is_refused_as_a_declared_error_code() {
+        for code in [
+            "COMPLETED",
+            "MAYBE_APPLIED",
+            "LOST_REPLY",
+            "TRANSIENT_ERROR",
+            "ID_RANGE_CLOSED",
+            "OUTCOME_UNKNOWABLE",
+        ] {
+            assert_eq!(
+                CustomCode::parse(code),
+                Err(super::super::CustomCodeRefused::ReservedName(code)),
+                "{code}"
+            );
+        }
+    }
+
     /// Python checks the value of a built-in code in `retry_for` too;
     /// each one passes.
     #[test]
@@ -274,7 +473,7 @@ mod tests {
         assert!(matches!(
             CustomCode::parse("my_user_code"),
             Err(super::super::CustomCodeRefused::Shape(
-                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 }
+                ErrorCodeTextRefusal::FirstCharacterNotLetter
             ))
         ));
         assert_eq!(
@@ -295,13 +494,16 @@ mod tests {
                     bytes: ERROR_CODE_TEXT_MAX_BYTES + 1,
                 },
             ),
-            (
-                "ab",
-                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 0 },
-            ),
+            ("ab", ErrorCodeTextRefusal::FirstCharacterNotLetter),
+            ("9X", ErrorCodeTextRefusal::FirstCharacterNotLetter),
+            ("_RATE", ErrorCodeTextRefusal::FirstCharacterNotLetter),
             (
                 "A-B",
                 ErrorCodeTextRefusal::OutsideCharacterSet { offset: 1 },
+            ),
+            (
+                "A1\u{c4}",
+                ErrorCodeTextRefusal::OutsideCharacterSet { offset: 2 },
             ),
             (
                 "A\u{c4}",
@@ -315,7 +517,7 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(ErrorCodeText::parse(text).err(), Some(expected), "{text:?}");
         }
-        for fits in [longest.as_str(), "A", "_", "9", "RATE_LIMITED_2"] {
+        for fits in [longest.as_str(), "A", "Z9_", "RATE_LIMITED_2"] {
             assert_eq!(
                 ErrorCodeText::parse(fits).map(|code| code.to_string()),
                 Ok(fits.to_owned())

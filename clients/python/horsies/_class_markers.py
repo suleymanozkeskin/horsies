@@ -5,7 +5,9 @@ and one writer per mark live here; no other module names the attributes."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, cast, final
+from typing import Any, Protocol, cast, final
+
+from horsies._sites import SourceSite
 
 
 class _ErrorCodeMark(Protocol):
@@ -19,6 +21,7 @@ class _ErrorCodeAsSet(Protocol):
 class _SignalMark(Protocol):
     __horsies_signal_name__: str
     __horsies_signal_buffer_limit__: int
+    __horsies_signal_site__: object
 
 
 @final
@@ -64,9 +67,25 @@ def signal_buffer_limit_of(cls: type) -> int | None:
     return limit if isinstance(limit, int) else None
 
 
-def mark_signal(cls: type, name: str, buffer_limit: int) -> None:
-    """Sets the name and the buffer limit of a signal class. Overwrites a mark of the same class."""
-    # SAFETY: `_SignalMark` declares the two attributes that this function sets on the class.
+def signal_site_of(cls: type) -> SourceSite | None:
+    """The captured definition site of a signal class, or `None` when no site was captured."""
+    site: Any = getattr(cls, '__horsies_signal_site__', None)
+    if not isinstance(site, tuple):
+        return None
+    # SAFETY: a captured signal site is a `SourceSite`: a three-item tuple of file text, line and column.
+    values = cast('tuple[object, ...]', site)
+    if len(values) != 3:
+        return None
+    file, line, column = values
+    if isinstance(file, str) and isinstance(line, int) and isinstance(column, int):
+        return file, line, column
+    return None
+
+
+def mark_signal(cls: type, name: str, buffer_limit: int, site: SourceSite | None = None) -> None:
+    """Sets the name, the buffer limit and the source site of a signal class. Overwrites a mark of the same class."""
+    # SAFETY: `_SignalMark` declares the attributes that this function sets on the class.
     marked = cast('type[_SignalMark]', cls)
     marked.__horsies_signal_name__ = name
     marked.__horsies_signal_buffer_limit__ = buffer_limit
+    marked.__horsies_signal_site__ = site

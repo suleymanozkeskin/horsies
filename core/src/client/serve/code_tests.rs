@@ -88,6 +88,27 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
     session.drop().await;
 }
 
+/// A separate app database whose installation id is the horsies database's
+/// is refused at the worker boot with `APP_DATABASE_IS_HORSIES_DATABASE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_database_that_is_the_horsies_database_is_refused_at_boot_with_its_own_code() {
+    let main = TestDatabase::create().await;
+    let app_url = main.url().to_owned();
+    let refused = serve_refused_on(small_config(main.url()), empty_definitions(), |document| {
+        document["app_databases"] = json!({
+            "orders": {
+                "kind": "SEPARATE",
+                "database_url": app_url,
+                "schema": "public",
+                "relay_wake": {"kind": "POLL", "every_micros": 10_000_000_u64}
+            }
+        });
+    })
+    .await;
+    assert_deploy(&refused, DeployCode::AppDatabaseIsHorsiesDatabase);
+    main.drop().await;
+}
+
 /// `OWN_CORE` placement is planned on Linux only.
 #[cfg(not(target_os = "linux"))]
 #[tokio::test]

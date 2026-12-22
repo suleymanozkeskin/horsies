@@ -50,7 +50,7 @@ def _problems(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.In
 # --- the text of a declared code -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('code', ['OK_CODE', '1ABC', '_RATE', 'A' * 64, 'RATE_LIMITED'])
+@pytest.mark.parametrize('code', ['OK_CODE', 'A', 'A' * 64, 'RATE_LIMITED', 'HTTP2_FAILED'])
 def test_a_declared_code_of_capital_letters_digits_and_underscores_up_to_64_bytes_is_accepted(code: str) -> None:
     assert isinstance(_create(_task_declaring('pu_code_ok', _error_class(code))), horsies.Ok)
 
@@ -58,10 +58,12 @@ def test_a_declared_code_of_capital_letters_digits_and_underscores_up_to_64_byte
 @pytest.mark.parametrize(
     ('code', 'phrase'),
     [
-        pytest.param('rate_limited', 'byte at offset 0', id='lower-case'),
+        pytest.param('rate_limited', 'first byte is not one', id='lower-case'),
+        pytest.param('1ABC', 'first byte is not one', id='digit-first'),
+        pytest.param('_RATE', 'first byte is not one', id='underscore-first'),
         pytest.param('RateLimitError', 'byte at offset 1', id='camel-case'),
         pytest.param('RATE-LIMITED', 'byte at offset 4', id='hyphen'),
-        pytest.param('ÄÖ', 'byte at offset 0', id='not-ascii'),
+        pytest.param('ÄÖ', 'first byte is not one', id='not-ascii'),
         pytest.param('', 'must not be empty', id='empty'),
         pytest.param('A' * 65, 'at most 64 bytes; the text has 65', id='65-bytes'),
     ],
@@ -75,7 +77,7 @@ def test_a_declared_code_outside_the_code_text_rule_is_one_refusal_that_names_th
     assert phrase in problem[2], problem
 
 
-@pytest.mark.parametrize('code', ['TASK_TIMEOUT', 'UNHANDLED_EXCEPTION', 'WORKFLOW_STOPPED'])
+@pytest.mark.parametrize('code', ['TASK_TIMEOUT', 'UNHANDLED_EXCEPTION', 'WORKFLOW_STOPPED', 'COMPLETED', 'LOST_REPLY', 'TRANSIENT_ERROR'])
 def test_a_declared_code_that_is_a_built_in_or_reserved_name_is_refused_as_reserved_naming_the_code(code: str) -> None:
     (problem,) = _problems(_create(_task_declaring('pu_code_reserved', _error_class(code))))
     assert problem[0] is horsies.CheckProblemCode.ERROR_CODE_RESERVED
