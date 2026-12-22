@@ -1534,12 +1534,16 @@ pub(crate) fn on_notice(
     });
 }
 
-/// The handler of the web UI of a shared.
+/// The handler of the web UI of a shared, with the declared segment step limit of each durable function version.
 pub(crate) fn web_ui_handler(
     shared: &ClientShared,
     allow_commands: bool,
 ) -> horsies_core::web::WebHandler {
-    horsies_core::web::WebHandler::from_client(shared.link.core_arc(), allow_commands)
+    horsies_core::web::WebHandler::from_client_with_segment_limits(
+        shared.link.core_arc(),
+        allow_commands,
+        shared.registry.segment_limits(),
+    )
 }
 
 /// `WebUi::handle`.

@@ -186,6 +186,8 @@ pub enum Program {
     WholeKey,
     /// ADP-24: the feature surface.
     SurfaceOps,
+    /// OBS-04: the web UI read routes of a live graph, durable function, task and quarantine.
+    WebUi,
 }
 
 impl Program {
@@ -277,6 +279,7 @@ impl Program {
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
             Program::SurfaceOps => "surface_ops",
+            Program::WebUi => "web_ui",
         }
     }
 
@@ -368,6 +371,7 @@ impl Program {
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
             "surface_ops" => Ok(Program::SurfaceOps),
+            "web_ui" => Ok(Program::WebUi),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),

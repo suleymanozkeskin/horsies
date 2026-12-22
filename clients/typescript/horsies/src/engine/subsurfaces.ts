@@ -80,6 +80,7 @@ import type {
   NativeCoreClient,
   NativeNoticeAnswer,
   NativeNoticeInvocation,
+  NativeSegmentLimit,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -1659,12 +1660,29 @@ function findHeaderCaseInsensitive(
   return null;
 }
 
+/** The declared step limit of each durable function version of `definitions`. */
+function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[] {
+  // SAFETY: a `Definitions` value is built by this package with its internal fields.
+  const internal = definitions as DefinitionsInternal;
+  const limits: NativeSegmentLimit[] = [];
+
+  for (const workflow of internal._workflows) {
+    if (workflow._kind === "DURABLE_FUNCTION") {
+      const durable = workflow._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
+
+      limits.push({ name: durable.name, version: durable.version, stepLimit: durable._maxStepsPerSegment });
+    }
+  }
+
+  return limits;
+}
+
 export function createWebUi(
   client: NativeCoreClient,
-  options: { readonly allowCommands: boolean },
+  options: { readonly allowCommands: boolean; readonly definitions: Definitions },
 ): WebUi {
   const handler = unwrapSync("createWebHandler", () =>
-    getAddon().createWebHandler(client, options.allowCommands),
+    getAddon().createWebHandler(client, options.allowCommands, segmentLimitsOf(options.definitions)),
   );
 
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
@@ -2116,7 +2134,10 @@ export function createOps(
     },
 
     webUi(webOptions) {
-      return createWebUi(client, { allowCommands: webOptions.allowCommands });
+      return createWebUi(client, {
+        allowCommands: webOptions.allowCommands,
+        definitions: _definitions,
+      });
     },
   };
 }
