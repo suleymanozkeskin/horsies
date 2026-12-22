@@ -179,3 +179,31 @@ async fn the_child_process_deaths_are_one_statement() {
     assert_eq!(group["latest_exit_value"], 11, "{body}");
     assert_eq!(group["incidents"], 2, "{body}");
 }
+
+/// The cluster now: the kept reading (11 statements) and the coverage once for
+/// all viewers, and the pauses with each request.
+#[tokio::test]
+async fn the_fleet_is_read_once_for_all_viewers_and_the_pauses_with_each_request() {
+    let fx = TaskSendFixture::new().await;
+    let _sent = send_plain_task(&fx).await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+    let sent = || web.pools.main().statements_sent();
+
+    let before = sent();
+    let (status, first) = get(&web.handler, "/api/fleet").await;
+    let after_first = sent();
+    let (_, second) = get(&web.handler, "/api/fleet").await;
+    let after_second = sent();
+
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!((after_first - before, after_second - after_first), (13, 1));
+    let waiting = &first["waiting_tasks"];
+    assert_eq!(waiting["kind"], "READ", "{first}");
+    let sent_task =
+        json!({"queue": "default", "execution": "ISOLATED", "count": 1, "capped": false});
+    let classes = waiting["value"].as_array().expect("the classes");
+    assert!(classes.contains(&sent_task), "{first}");
+    assert_eq!(first["coverage"]["kind"], "READ", "{first}");
+    assert_eq!(first["paused_queues"], json!([]));
+    assert_eq!(first["waiting_tasks"], second["waiting_tasks"]);
+}

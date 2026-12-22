@@ -142,6 +142,8 @@ pub struct SignalRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpRow {
     pub generation: i64,
+    /// The span of the wake-up: each step that it recorded names it.
+    pub span_id: i64,
     pub began_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
     pub worker_id: i32,
@@ -492,7 +494,7 @@ async fn read_wake_ups(
     };
     let (condition, types) = keyset.condition("w.ended_at", "w.wake_up_generation", 4);
     let sql = format!(
-        "SELECT w.wake_up_generation, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
+        "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                 w.ended_how, w.exit_kind, w.exit_value \
          FROM horsies.{} w \
          WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2{condition} \
@@ -523,6 +525,7 @@ pub(crate) fn wake_up_row(
         })
         .transpose()?;
     Ok(WakeUpRow {
+        span_id: col(row, statement, "span_id")?,
         generation: col(row, statement, "wake_up_generation")?,
         began_at: col(row, statement, "began_at")?,
         ended_at: col(row, statement, "ended_at")?,
