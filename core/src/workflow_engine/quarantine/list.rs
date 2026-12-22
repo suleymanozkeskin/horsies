@@ -239,7 +239,7 @@ pub struct ListedQuarantine {
     pub id: QuarantineId,
     /// The detail; its reason is the quarantine's reason.
     pub detail: QuarantineDetail,
-    /// `horsies_now()` of the quarantining transaction.
+    /// The time that the quarantining transaction read under the run's lock.
     pub since: DateTime<Utc>,
 }
 

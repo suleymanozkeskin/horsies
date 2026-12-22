@@ -51,6 +51,12 @@ class Done:
     label: str
 
 
+@horsies.signal('ver02_ending_note', buffer_limit=1)
+@dataclass(frozen=True)
+class EndingNote(horsies.Signal):
+    text: str
+
+
 @dataclass(frozen=True)
 class Program:
     mode: Mode
@@ -82,7 +88,7 @@ def program(mode: Mode) -> Program:
 
     @horsies.durable_function(
         'ver02_ending_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-        end_hooks=(horsies.EndHook.task(hook),),
+        end_hooks=(horsies.EndHook.task(hook),), signals=(EndingNote,),
     )
     async def poison(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         match await ctx.run_inline_step(poison_step, value):

@@ -625,6 +625,7 @@ impl DurableContext {
             durable_step_kind(stored.kind),
             facts.open.step_seq,
             DurableStepState::Started,
+            facts.db_now,
             deadline,
         )
         .await?;

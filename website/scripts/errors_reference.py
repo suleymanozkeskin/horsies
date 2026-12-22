@@ -150,7 +150,7 @@ QUARANTINE = {
     "SENT_RUN_NOT_IN_DEFINITIONS": "A recorded send or start names a definition that the worker does not have.",
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read names a run whose definition the worker does not have.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
-    "RECORD_UNREADABLE": "The stored record of the run cannot be read.",
+    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",

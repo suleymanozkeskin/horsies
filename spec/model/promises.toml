@@ -467,9 +467,8 @@ promise = "wait_all wakes the run once with the exact count; a descendant's wait
 [[promises]]
 id = "D16p"
 area = "Durable functions"
-status = "retired"
-promise = "Open steps at return are stopped, a member that lost wait_first included; sent runs are untouched; LET_FINISH members and KEEP_RUNNING children go on."
-reason = "The LET_FINISH member policy was removed with D14p; every open step at return is stopped (IncludeRunning), while KEEP_RUNNING children are released and sent runs are untouched."
+status = "planned"
+promise = "Open steps at return are stopped, a member that lost wait_first included; sent runs are untouched; KEEP_RUNNING children are released and go on."
 
 [[promises]]
 id = "D17p"
@@ -518,7 +517,7 @@ reason = "The sleep-past-retention refusal was retired; SLEEP_LONGER_THAN_DEADLI
 id = "D24p"
 area = "Durable functions"
 status = "planned"
-promise = "Signal waits take buffered signals oldest first by name and exact match key; a member end wins over a signal in the same window and the signal stays buffered; a timer wins a tie and the signal stays buffered (SignalBufferFull if full)."
+promise = "Signal waits take buffered signals oldest first by name and exact match key; the first of a member end and a signal answers a wait, and a signal that comes after the member end stays buffered; a timer wins a tie and the signal stays buffered (SignalBufferFull if full)."
 
 [[promises]]
 id = "D25p"
@@ -1470,7 +1469,7 @@ promise = "A killed worker is detected and recovered."
 id = "L3"
 area = "Worker liveness"
 status = "released"
-promise = "A SIGSTOPped worker is recovered after its death span; its children stop."
+promise = "A SIGSTOPped worker is recovered after its death span; its children that hold a run stop."
 
 [[promises]]
 id = "L4"
@@ -1578,7 +1577,7 @@ promise = "The feed is densely ordered by commit."
 id = "O03p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start; an unreachable app database does not refuse the boot. There is no URL comparison."
+promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start; an unreachable app database does not refuse the boot by this check, but a relay that listens still needs its LISTEN. There is no URL comparison."
 
 [[promises]]
 id = "O3"
@@ -2101,7 +2100,7 @@ promise = "A child crash is seen at once; probation moves shared suspects to iso
 id = "R14p"
 area = "The shared run"
 status = "planned"
-promise = "Atomic signal send: dedup before RunEnded, delivered, buffered, refusals; a refused send records no dedup key; a member end wins over a signal in the same window and the signal stays buffered."
+promise = "Atomic signal send: dedup before RunEnded, delivered, buffered, refusals; a refused send records no dedup key; the first of a member end and a signal answers a wait, and a signal that comes after the member end stays buffered."
 
 [[promises]]
 id = "R15"

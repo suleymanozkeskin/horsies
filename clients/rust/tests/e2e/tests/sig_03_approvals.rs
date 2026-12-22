@@ -4,24 +4,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    CommandOutcome, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, SignalReason,
-    StartOutcome, StepFacts, StepStateCode, WaitError, WorkflowRef, WorkflowRunEvent,
+    AttemptFacts, CommandOutcome, RunEndKind, RunningSteps, SendOutcome, SignalDelivery,
+    SignalOutcome, SignalReason, StartOutcome, StepFacts, StepKind, StepStateCode, WaitAnswer,
+    WaitError, WorkflowRef, WorkflowRunEvent,
 };
-use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
+use horsies_e2e::helpers::{step_record_times, wait_body_keys, wait_for_end};
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::mix;
 use horsies_e2e::programs::approvals::{
     self as program, COOL_OFF, Expense, FINANCE_APPROVAL, FinanceApproval, MANAGER_APPROVAL,
     ManagerApproval, Payment,
 };
 use horsies_e2e::programs::approvals::{RACE_SIGNAL, RaceDone, RaceIn, RaceSignal};
+use horsies_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::sch_helpers::database_time;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -230,12 +232,14 @@ async fn scenario(mode: Mode) {
         .map(|(at, _)| *at)
         .min()
         .expect("a sleep step record");
-    let ended = records
+    let succeeded: Vec<_> = records
         .iter()
         .filter(|(_, state)| *state == StepStateCode::Succeeded)
         .map(|(at, _)| *at)
-        .max()
-        .expect("the sleep step succeeded");
+        .collect();
+    // guarantee: G02p
+    assert_eq!(succeeded.len(), 1, "cool_off succeeded: {records:?}");
+    let ended = succeeded[0];
     assert!(
         ended.signed_duration_since(began)
             >= chrono::Duration::from_std(COOL_OFF).expect("the cool off duration"),
@@ -310,13 +314,6 @@ const RACE_TIMEOUT_MS: u64 = 400;
 const RACE_OFFSETS: [f64; 7] = [-0.060, -0.020, -0.005, 0.0, 0.005, 0.020, 0.060];
 const EQUAL_TIMEOUT_MS: u64 = 1500;
 const EQUAL_LABEL: &str = "equal-time";
-
-fn run_uuid(run: &program::RaceRef) -> uuid::Uuid {
-    let text = run.id().to_string();
-    WorkflowRunIdText::parse(&text)
-        .unwrap_or_else(|cause| panic!("the run id text {text:?}: {cause}"))
-        .0
-}
 
 async fn signal_wait_due(
     url: &str,
@@ -692,3 +689,226 @@ scenario_per_mode!(
         SharedAsync => sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_outcome_shared_async,
     ]
 );
+
+type SleepRef = horsies::GraphRunRef<RaceDone, RaceDone>;
+
+/// Start a graph whose first node is the sleep node `nap`; give the run and the time at which the sleep is due, once
+/// the node sleeps.
+async fn start_asleep(
+    app: &horsies::Client,
+    url: &str,
+    label: &str,
+) -> (SleepRef, chrono::DateTime<chrono::Utc>) {
+    let run = mix::start_run(app, || {
+        program::sleep_then_observe_call(RaceDone {
+            label: label.to_owned(),
+        })
+    })
+    .await;
+    wait_for_step_at_rest(app, &run, StepKind::Sleep, "the sleep node asleep").await;
+    let due = ledger::connect(url)
+        .await
+        .expect("a session for the sleep step")
+        .query_one(
+            "SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 5",
+            &[&run_uuid(&run)],
+        )
+        .await
+        .expect("the due time of the sleep step")
+        .get(0);
+    (run, due)
+}
+
+/// The states that the sleep node of `run` was recorded in, in order.
+async fn nap_records(app: &horsies::Client, run: &SleepRef) -> Vec<StepStateCode> {
+    step_record_times(app, run, StepKind::Sleep)
+        .await
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect()
+}
+
+/// Send one `observe` task run and wait for its completed end; give the time at which its one attempt began.
+async fn observe_beside(app: &horsies::Client, label: &str) -> chrono::DateTime<chrono::Utc> {
+    let sent = app
+        .send(program::observe_call(RaceDone {
+            label: label.to_owned(),
+        }))
+        .await;
+    let run = match sent {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the task run {label}: {other:?}"),
+    };
+    match app.wait(&run, STEP_BOUND).await {
+        Ok(WaitAnswer::Completed(done)) => assert_eq!(done.label, label),
+        other => panic!("the task run {label}: {other:?}"),
+    }
+    let attempts = invariants::attempts(app, &run).await;
+    match attempts.as_slice() {
+        [AttemptFacts::Ended(attempt)] => attempt.began_at.expect("the attempt began"),
+        other => panic!("the attempts of {label}: {other:?}"),
+    }
+}
+
+/// One wake-up in the queue: its state, its worker and its due time.
+type QueuedWakeUp = (i16, Option<i32>, chrono::DateTime<chrono::Utc>);
+
+/// The work of `run` in the queues: its wake-ups, and the count of its step attempts.
+async fn queued_work_of(url: &str, run: &SleepRef) -> (Vec<QueuedWakeUp>, i64) {
+    let session = ledger::connect(url)
+        .await
+        .expect("a session for the queues");
+    let wake_ups = session
+        .query(
+            "SELECT state, worker_id, due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&run_uuid(run)],
+        )
+        .await
+        .expect("the wake-ups of the run")
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let attempts = session
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+            &[&run_uuid(run)],
+        )
+        .await
+        .expect("the attempts of the run")
+        .get(0);
+    (wake_ups, attempts)
+}
+
+/// The worker has one seat, for the wake-ups of the graph and for the tasks. While the sleep node sleeps, another task
+/// run takes that seat, and the queues hold no claim of the graph run: only its wake-up at the due time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sig_03_a_sleep_node_holds_no_seat_and_no_claim() {
+    let mut scenario = Scenario::start(WORKER, "sig03_one_seat")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ApprovalsOneSeat, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(Mode::SharedAsync), &url).expect("the app");
+    let _worker = live_worker_id(&app, pid).await;
+    let (run, due) = start_asleep(&app, &url, "asleep").await;
+
+    let began_at = observe_beside(&app, "beside").await;
+    // guarantee: G01p
+    assert!(
+        began_at < due,
+        "the one seat was busy until the sleep ended at {due}: the other attempt began at {began_at}"
+    );
+
+    let (wake_ups, open_attempts) = queued_work_of(&url, &run).await;
+    assert!(
+        database_time(&app).await < due,
+        "the queues were read after the sleep"
+    );
+    // guarantee: G01p
+    assert_eq!(
+        wake_ups,
+        [(1, None, due)],
+        "the wake-up of the sleeping run is claimed: {wake_ups:?}"
+    );
+    // guarantee: G01p
+    assert_eq!(open_attempts, 0, "the sleeping run has an attempt");
+
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    assert!(
+        matches!(&end, Ok(done) if done.label == "asleep"),
+        "{end:?}"
+    );
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[("race_observe", &["asleep", "beside"])]),
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+/// The wake-up that fires the sleep node commits the end of the sleep, and its worker dies before the wake-up ends. The
+/// test holds the lock of the run between those two transactions. The wake-up that replaces the lost one finds the
+/// sleep fired: the sleep ends once and the next node runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again() {
+    let mut scenario = Scenario::start(WORKER, "sig03_fired")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Approvals, Mode::SharedAsync);
+    let first = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app = producer(program::definitions(Mode::SharedAsync), &url).expect("the app");
+    let killed_worker = live_worker_id(&app, first_pid).await;
+    let (run, _due) = start_asleep(&app, &url, "fired").await;
+    let fired = [StepStateCode::Started, StepStateCode::Succeeded];
+
+    let lock = HeldRunLock::take(&url, &run)
+        .await
+        .let_one_pass("the begin of the wake-up that is due")
+        .await
+        .let_one_pass("the transaction that fires the sleep")
+        .await;
+    assert_eq!(nap_records(&app, &run).await, fired);
+    let wake_up_state: i16 = ledger::connect(&url)
+        .await
+        .expect("a session for the wake-up")
+        .query_one(
+            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            &[&run_uuid(&run)],
+        )
+        .await
+        .expect("the wake-up of the run")
+        .get(0);
+    assert_eq!(
+        wake_up_state, 2,
+        "the wake-up that fired the sleep has ended"
+    );
+    let _killed = scenario
+        .workers
+        .get(first)
+        .kill_tree()
+        .expect("kill the first worker");
+    drop(lock);
+
+    let second = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    let second_pid = scenario.workers.pid(second);
+    let _worker = live_worker_id(&app, second_pid).await;
+    let end = wait_for_end(&app, &run, RECOVERY_BOUND).await;
+    assert!(matches!(&end, Ok(done) if done.label == "fired"), "{end:?}");
+    let _lost = invariants::check_lost_wake_ups(&app, &run, &killed_worker).await;
+    let records = nap_records(&app, &run).await;
+    // guarantee: G02p
+    assert_eq!(records, fired, "the sleep node fired again: {records:?}");
+    let starts: Vec<invariants::BodyKey> = invariants::ledger_starts(&url, None)
+        .await
+        .iter()
+        .map(|start| body_key(&start.body, &start.key))
+        .collect();
+    // guarantee: G02p
+    assert_eq!(
+        starts,
+        [body_key("race_observe", "fired")],
+        "the node after the sleep started again"
+    );
+    invariants::check_effects_once(&url, &effect_set(&[("race_observe", &["fired"])])).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}

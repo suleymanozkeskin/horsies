@@ -6,6 +6,9 @@ replies in order: each time it waits for the signal CustomerReply of its own mat
 in a task. The log of the fourth reply waits at the gate `last_<ticket>`, so a ticket stays open while the harness sends
 more replies. The run returns the transcript: the four reply texts in the order that it took them.
 
+Durable function take_notes opens a ticket in the same way, then waits for one note (the signal CustomerNote) for each
+match key of its input, in order, and returns the texts that the waits took.
+
 `program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (locator
 `tests.e2e.scenarios.programs.tickets:app_<mode>`).
 """
@@ -32,6 +35,9 @@ REPLIES_PER_TICKET: Final = 4
 REPLY_WINDOW: Final = timedelta(minutes=10)
 """The until bound of each wait for a reply: above the recovery of a killed worker (about two minutes), so that only
 a reply ends a wait during the scenario."""
+BUFFERED_NOTE_WINDOW: Final = timedelta(seconds=5)
+"""The until bound of each wait for a note. Every note is buffered before the first wait opens, so a wait ends at once;
+only a wait that takes none of them reaches the bound."""
 WORKFLOW_DEADLINE: Final = timedelta(minutes=30)
 SEATS_PER_SHARED_PROCESS: Final = 8
 ISOLATED_PROCESSES: Final = 2
@@ -84,6 +90,24 @@ class CustomerReply(horsies.Signal):
     text: str
 
 
+@horsies.signal('sig01_customer_note', buffer_limit=4)
+@dataclass(frozen=True)
+class CustomerNote(horsies.Signal):
+    text: str
+
+
+@dataclass(frozen=True)
+class NotesIn:
+    ticket_id: str
+    match_keys: tuple[str | None, ...]
+    """The match key of each wait for a note, in order; None: a wait with no match key."""
+
+
+@dataclass(frozen=True)
+class Notes:
+    texts: tuple[str, ...]
+
+
 def _open_ticket(facts: ledger.AttemptFacts, value: TicketIn) -> horsies.TaskResult[Opened]:
     ledger.record_start('open', value.ticket_id, facts)
     closed = ledger.wait_gate(open_gate(value.ticket_id))
@@ -108,6 +132,7 @@ class Program:
     mode: Mode
     definitions: horsies.Definitions
     ticket: horsies.DurableFunction[TicketIn, Transcript, NoReply]
+    take_notes: horsies.DurableFunction[NotesIn, Notes, NoReply]
     open_ticket: horsies.Task[TicketIn, Opened, Any]
     log_reply: horsies.Task[LogIn, Logged, Any]
 
@@ -138,7 +163,8 @@ def program(mode: Mode) -> Program:
     if mode.blocking:
 
         @horsies.durable_function(
-            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(CustomerReply,)
+            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            signals=(CustomerReply, CustomerNote),
         )
         def ticket(ctx: horsies.WorkflowContext, value: TicketIn) -> horsies.WorkflowResult[Transcript, NoReply]:
             match ctx.run_step(open_ticket, value):
@@ -160,10 +186,30 @@ def program(mode: Mode) -> Program:
                         return failure
             return horsies.Ok(Transcript(ticket_id=value.ticket_id, texts=tuple(texts)))
 
+        @horsies.durable_function(
+            'sig01_take_notes', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            signals=(CustomerNote, CustomerReply),
+        )
+        def take_notes(ctx: horsies.WorkflowContext, value: NotesIn) -> horsies.WorkflowResult[Notes, NoReply]:
+            match ctx.run_step(open_ticket, TicketIn(ticket_id=value.ticket_id)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            texts: list[str] = []
+            for match_key in value.match_keys:
+                match ctx.wait_first(CustomerNote.arrival(match_key=match_key), until=BUFFERED_NOTE_WINDOW):
+                    case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
+                        texts.append(text)
+                    case horsies.TimeReached():
+                        return horsies.Err(NoReply(ticket_id=value.ticket_id))
+            return horsies.Ok(Notes(texts=tuple(texts)))
+
     else:
 
         @horsies.durable_function(
-            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(CustomerReply,)
+            'sig01_ticket', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            signals=(CustomerReply, CustomerNote),
         )
         async def ticket(
             ctx: horsies.AsyncWorkflowContext, value: TicketIn
@@ -187,8 +233,32 @@ def program(mode: Mode) -> Program:
                         return failure
             return horsies.Ok(Transcript(ticket_id=value.ticket_id, texts=tuple(texts)))
 
-    definitions = horsies.Definitions(tasks=(open_ticket, log_reply), workflows=(ticket,))
-    return Program(mode=mode, definitions=definitions, ticket=ticket, open_ticket=open_ticket, log_reply=log_reply)
+        @horsies.durable_function(
+            'sig01_take_notes', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            signals=(CustomerNote, CustomerReply),
+        )
+        async def take_notes(
+            ctx: horsies.AsyncWorkflowContext, value: NotesIn
+        ) -> horsies.WorkflowResult[Notes, NoReply]:
+            match await ctx.run_step(open_ticket, TicketIn(ticket_id=value.ticket_id)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            texts: list[str] = []
+            for match_key in value.match_keys:
+                match await ctx.wait_first(CustomerNote.arrival(match_key=match_key), until=BUFFERED_NOTE_WINDOW):
+                    case horsies.First(horsies.SignalReceived(payload=CustomerNote(text=text))):
+                        texts.append(text)
+                    case horsies.TimeReached():
+                        return horsies.Err(NoReply(ticket_id=value.ticket_id))
+            return horsies.Ok(Notes(texts=tuple(texts)))
+
+    definitions = horsies.Definitions(tasks=(open_ticket, log_reply), workflows=(ticket, take_notes))
+    return Program(
+        mode=mode, definitions=definitions, ticket=ticket, take_notes=take_notes,
+        open_ticket=open_ticket, log_reply=log_reply,
+    )
 
 
 def _app(mode: Mode) -> horsies.AsyncHorsies:

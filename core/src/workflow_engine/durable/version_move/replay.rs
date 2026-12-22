@@ -48,6 +48,7 @@ use crate::workflow_engine::durable::frontier::{
 };
 use crate::workflow_engine::durable::replay::{ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::wake_up::{yield_wake_up, BegunWakeUp, YieldWakeUpRequest};
 
 static VERSION_MOVE_CHECKOUT: TypedStatement =
@@ -320,12 +321,14 @@ impl DurableContext {
             to_version_id: pair.to_version_id,
         };
         let location = self.own_location();
+        let moved_at = read_run_locked_clock_in(&mut tx, self.log, deadline).await?;
         insert_version_move_event_in(
             &mut tx,
             self.log,
             &self.leaves.events_leaf,
             location,
             &event,
+            moved_at,
             deadline,
         )
         .await?;
@@ -571,12 +574,14 @@ async fn write_refusal_in_tx(
         difference,
     };
     let location = ctx.own_location();
+    let refused_at = read_run_locked_clock_in(tx, ctx.log, deadline).await?;
     insert_version_move_event_in(
         tx,
         ctx.log,
         &ctx.leaves.events_leaf,
         location,
         &event,
+        refused_at,
         deadline,
     )
     .await?;

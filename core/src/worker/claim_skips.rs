@@ -19,7 +19,6 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::broker::claims::{SkippedTaskNameIds, MAX_SKIPPED_TASK_NAME_IDS};
-#[cfg(test)]
 use crate::core::defaults::MONITORING_LIST_CAP;
 use crate::core::defaults::REGISTRY_REFRESH_INTERVAL_SECS;
 
@@ -40,7 +39,6 @@ pub(crate) struct LearnedCounts {
     pub(crate) refused: usize,
 }
 
-#[cfg(test)]
 /// Snapshot view of `tasks_without_body` for `horsies_worker_states`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct MissingBodySnapshot {
@@ -120,7 +118,6 @@ impl LearnedSkips {
         self.until.remove(&task_name_id).is_some()
     }
 
-    #[cfg(test)]
     /// Returns the capped list and uncapped count for `horsies_worker_states`.
     pub(crate) fn tasks_without_body_snapshot(&self) -> MissingBodySnapshot {
         let total_count = self.observed_without_body.len();

@@ -113,13 +113,19 @@ async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_t
         for _ in range(2):
             accepted = await app.signal(full, Quote(item=FULL))
             assert isinstance(accepted, horsies.Signaled), accepted
-        refused = await app.signal(full, Quote(item=FULL))
+        refused = await app.signal(full, Quote(item=FULL), dedup_key='q3')
         assert isinstance(refused, horsies.NotSignaled) and isinstance(refused.reason, horsies.SignalBufferFull), refused
+        refused_again = await app.signal(full, Quote(item=FULL), dedup_key='q3')
+        # guarantee: R14p
+        assert isinstance(refused_again, horsies.NotSignaled) and isinstance(
+            refused_again.reason, horsies.SignalBufferFull
+        ), f'a refused signal left its dedup key: {refused_again}'
         oversized = await app.signal(full, Quote(item='x' * (2 * STORED_VALUE_LIMIT_BYTES)), dedup_key='big')
         assert isinstance(oversized, horsies.NotSignaled), oversized
         assert isinstance(oversized.reason, horsies.DeployError), oversized
         assert oversized.reason.code is horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT, oversized
         events = await inv.history(app, full)
+        # guarantee: R14p
         assert len(inv.events_of(events, horsies.SignalAcceptedEvent)) == 2, 'a refused signal was written'
         cancelled = await app.cancel(full, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='done')
         assert isinstance(cancelled, horsies.Applied), cancelled

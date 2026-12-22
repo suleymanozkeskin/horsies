@@ -8,7 +8,10 @@ Graph `expense_approval(Expense)`: the task `submit` (it stands at the gate `sub
 so it is skipped); the task `audit` (it runs once `manager` and `finance` have ended, whatever their outcomes). The end rule completes when
 `pay`, `audit` and the end of `book` hold.
 
-`program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (isolated or shared async).
+Graph `sleep_then_observe(RaceDone)`: the sleep node `nap` (`NAP`), then the task `observe`.
+
+`program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (isolated or shared async);
+`one_seat_app` is a worker with one shared async seat, for the wake-ups of the graphs and for the tasks.
 """
 
 from __future__ import annotations
@@ -28,6 +31,9 @@ MANAGER_WINDOW: Final = timedelta(seconds=60)
 """The until bound of the manager wait: far above the scenario; the buffered approval ends it at once."""
 FINANCE_WINDOW: Final = timedelta(seconds=3)
 COOL_OFF: Final = timedelta(seconds=2)
+NAP: Final = timedelta(seconds=5)
+"""The sleep of the node `nap`: long enough for one send, one claim and one short body on a loaded machine. Measured with
+three test files at a time: that body begins 4.8 s before the sleep ends."""
 
 
 @horsies.signal('sig03_manager_approval', buffer_limit=2)
@@ -92,6 +98,7 @@ class Program:
     definitions: horsies.Definitions
     expense_approval: horsies.Graph[Expense, Payment]
     signal_race: horsies.Graph[RaceIn, RaceDone]
+    sleep_then_observe: horsies.Graph[RaceDone, RaceDone]
     submit: horsies.Task[Label, Done, Any]
     pay: horsies.Task[PayIn, Payment, Any]
     book: horsies.Task[Expense, Done, Any]
@@ -166,12 +173,21 @@ def program(mode: Mode) -> Program:
         )
         return g.end(output=paid, completes_when=horsies.AllOf(paid, audited, booked.ended()))
 
+    @horsies.graph(
+        'sig03_sleep_then_observe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(RaceDone(label='check'),),
+    )
+    def sleep_then_observe(g: horsies.GraphBuilder, value: RaceDone) -> horsies.GraphEnd[RaceDone]:
+        nap = g.sleep('nap', NAP)
+        observe = g.task('observe', race_observe, value, waits_for=horsies.AllOf(nap))
+        return g.end(output=observe, completes_when=horsies.AllOf(observe))
+
     definitions = horsies.Definitions(
-        tasks=(submit, pay, book, audit, race_observe), workflows=(expense_approval, signal_race),
+        tasks=(submit, pay, book, audit, race_observe), workflows=(expense_approval, signal_race, sleep_then_observe),
     )
     return Program(
         mode=mode, definitions=definitions, expense_approval=expense_approval, signal_race=signal_race,
-        submit=submit, pay=pay, book=book, audit=audit, race_observe=race_observe,
+        sleep_then_observe=sleep_then_observe, submit=submit, pay=pay, book=book, audit=audit, race_observe=race_observe,
     )
 
 
@@ -180,7 +196,14 @@ def _app(mode: Mode) -> horsies.AsyncHorsies:
     return worker_app(program(mode).definitions, worker)
 
 
+def _one_seat_app() -> horsies.AsyncHorsies:
+    worker = mixed_worker('sig03-one-seat', isolated=1, shared_seats=1)
+    return worker_app(program(Mode.SHARED_ASYNC).definitions, worker)
+
+
 def __getattr__(name: str) -> horsies.AsyncHorsies:
+    if name == 'one_seat_app':
+        return _one_seat_app()
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

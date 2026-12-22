@@ -1218,6 +1218,22 @@ async fn ending_poison_flow(mode: Mode) {
         "the cancelled run ENDING while its inline step runs",
     )
     .await;
+    let refused_ending = app
+        .signal(
+            &run,
+            ending_poison::ENDING_NOTE.with(ending_poison::EndingNote {
+                text: "too-late".to_owned(),
+            }),
+        )
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &refused_ending,
+            SignalOutcome::NotSignaled(horsies::SignalReason::SignalRefusedWorkflowRunEnding(_))
+        ),
+        "the ending run took the signal: {refused_ending:?}"
+    );
     assert_eq!(
         ledger::body_starts(&url, Some("ending_hook"))
             .await

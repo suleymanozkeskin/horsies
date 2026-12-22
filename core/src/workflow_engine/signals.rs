@@ -37,6 +37,8 @@ mod signal_or_start;
 pub(crate) mod target_run;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wait_order_tests;
 
 use std::sync::Arc;
 

@@ -8,6 +8,7 @@
 //! - [`invariants`]: the reads of every page of a run and the checks of the catalog.
 //! - [`helpers`], [`mix`]: the waits and reads that the scenarios share.
 //! - [`liveness`]: the profile of the scenario workers and the bounds that follow from it.
+//! - [`run_lock`]: the lock of a workflow run, held by a test.
 //! - [`selection`]: the program, the seat mode and the build that a worker serves.
 //! - [`programs`]: the definitions of each scenario.
 
@@ -24,6 +25,7 @@ pub mod mix_helpers;
 pub mod mod_helpers;
 pub mod obs_ver_helpers;
 pub mod programs;
+pub mod run_lock;
 pub mod sch_helpers;
 pub mod selection;
 pub mod wrk_txn_helpers;
