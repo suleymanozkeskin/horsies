@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
 import re
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -293,7 +295,7 @@ def _failure_to_bridge(exc: BaseException) -> dict[str, object]:
 
 
 # SAFETY: the generated stub of `horsies._core` types the driver runner as `Callable[[dict[str, object]], Awaitable[dict[str, object]]]`; `_read_statement` parses the statement dict and the answer is built by `_outcome_to_bridge` and `_failure_to_bridge`.
-def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+def make_async_driver_runner(conn: object) -> AsyncDriverRunner:
     """Build an async statement runner matching `bridge/src/caller_tx.rs` for `conn`."""
     kind = _driver_kind(conn)
 
@@ -303,11 +305,107 @@ def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awai
         try:
             return _outcome_to_bridge(await _run_async_statement(conn, kind, statement))
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError, HorsiesDefect)):
                 raise
             return _failure_to_bridge(exc)
 
     return _run
+
+
+# SAFETY: the generated stub of `horsies._core` types a statement and its answer this way; `_read_statement` parses the statement, and `_outcome_to_bridge` and `_failure_to_bridge` build the answer.
+type _BridgeDict = dict[str, object]
+
+type AsyncDriverRunner = Callable[[_BridgeDict], Awaitable[_BridgeDict]]
+"""Runs one statement of the core on the connection of a caller, and answers its outcome or its driver failure."""
+
+type _WireReply = tuple[bool, bytes, bytes]
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _HandedStatement:
+    """A statement that the core waits for, and the future that takes its answer."""
+
+    statement: _BridgeDict
+    answer: asyncio.Future[_BridgeDict]
+
+
+def _caller_left_answer() -> _BridgeDict:
+    """The answer for a statement whose caller left the call, with the keys of `_failure_to_bridge`. The statement did not
+    run. The core reads a lost connection, so the call ends with no statement after it."""
+    return {
+        'ok': False,
+        'sqlstate': None,
+        'lost_connection': True,
+        'message': 'the caller left the call (a cancel or an error); the statement did not run',
+    }
+
+
+@final
+class _CallerStatements:
+    """The statements that the core hands over for one call, and the caller of the call, which runs them in its task."""
+
+    __slots__ = ('_caller_left', '_handed', '_wake')
+    _caller_left: bool
+    _handed: deque[_HandedStatement]
+    _wake: asyncio.Event
+
+    def __init__(self) -> None:
+        self._caller_left = False
+        self._handed = deque()
+        self._wake = asyncio.Event()
+
+    async def hand_over(self, statement: _BridgeDict) -> _BridgeDict:
+        """The driver runner of the core: hands `statement` to the caller and gives its answer. After the caller left,
+        the answer is a failure and nothing runs."""
+        if self._caller_left:
+            return _caller_left_answer()
+        handed = _HandedStatement(statement, asyncio.get_running_loop().create_future())
+        self._handed.append(handed)
+        self._wake.set()
+        return await handed.answer
+
+    async def run_until_end(self, call: asyncio.Future[_WireReply], runner: AsyncDriverRunner) -> _WireReply:
+        """Run the handed statements with `runner`, in the calling task, until `call` ended; give its reply.
+
+        Raises what `runner` raises, and the cancel of the calling task. Then the caller has left: `call` is
+        cancelled, and every statement that waits or comes later gets a failure and does not run.
+        """
+        call.add_done_callback(lambda _ended: self._wake.set())
+        try:
+            while not call.done():
+                await self._wake.wait()
+                self._wake.clear()
+                while self._handed:
+                    outcome = await runner(self._handed[0].statement)
+                    handed = self._handed.popleft()
+                    if not handed.answer.done():
+                        handed.answer.set_result(outcome)
+            return call.result()
+        finally:
+            self._leave(call)
+
+    def _leave(self, call: asyncio.Future[_WireReply]) -> None:
+        self._caller_left = True
+        for handed in self._handed:
+            if not handed.answer.done():
+                handed.answer.set_result(_caller_left_answer())
+        self._handed.clear()
+        call.cancel()
+
+
+async def run_in_caller_task(
+    runner: AsyncDriverRunner, start_call: Callable[[AsyncDriverRunner], asyncio.Future[_WireReply]]
+) -> _WireReply:
+    """Run one core call whose statements run on the connection of the caller, and run them here, in the caller's task.
+
+    `start_call` starts the call with the driver runner that the core gives its statements to. The caller owns the
+    transaction: when it leaves (a cancel, a timeout), the cancel reaches the driver at the statement that runs, and no
+    statement of the call runs after that. So a caller that rolls back rolls back the whole call, and its connection is
+    free for other work.
+    """
+    statements = _CallerStatements()
+    return await statements.run_until_end(start_call(statements.hand_over), runner)
 
 
 # SAFETY: `conn` is the caller connection of any driver; `kind` is `_driver_kind(conn)`, and each arm casts `conn` to the protocol of that driver family.
