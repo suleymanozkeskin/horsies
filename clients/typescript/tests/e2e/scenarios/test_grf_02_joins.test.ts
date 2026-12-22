@@ -478,7 +478,7 @@ test("grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_dispatched_
       );
 
       await ledger.openGate(url, siblings.TURNS_GATE);
-      ofKind(await app.signal(run, siblings.Go, { note: "go" }), "SIGNALED", "the signal");
+      H.ignore(ofKind(await app.signal(run, siblings.Go, { note: "go" }), "SIGNALED", "the signal"));
       const end = await helpers.waitForEnd(app, run, { bound: STEP_BOUND });
 
       assert.deepEqual(end, { kind: "COMPLETED", value: { node: "flow_last" } }, JSON.stringify(end));

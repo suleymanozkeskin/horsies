@@ -488,7 +488,7 @@ async function withAppDatabase<T>(scenario: harness.Scenario, body: (appUrl: str
 
         await harness.liveWorkerId(app, setup.pid);
         await setup.terminate();
-        ofKind(await app.ops.installOutbox(SALES_DATABASE), "OUTBOX_INSTALLED", "the outbox install");
+        H.ignore(ofKind(await app.ops.installOutbox(SALES_DATABASE), "OUTBOX_INSTALLED", "the outbox install"));
       });
 
       return await body(appUrl);

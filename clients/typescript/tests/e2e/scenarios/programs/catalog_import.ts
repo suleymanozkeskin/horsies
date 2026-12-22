@@ -21,6 +21,7 @@ import {
   defineSignal,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   valuesOf,
@@ -456,7 +457,7 @@ export function program(mode: Mode): Program {
   const frontierBody = implement(frontier, async (ctx, value) => {
     await ctx.startStep(frontierStep, value);
     await ctx.startChild(frontierKid, value, { whenParentEnds: "CANCEL" });
-    await ctx.waitFirst([FrontierSignal.arrival({ matchKey: value.sku })], { until: FRONTIER_WINDOW });
+    ignore(await ctx.waitFirst([FrontierSignal.arrival({ matchKey: value.sku })], { until: FRONTIER_WINDOW }));
 
     throw new Error(`frontier ${value.sku}: escaping exception`);
   });
