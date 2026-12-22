@@ -786,7 +786,10 @@ async fn a_list_of_open_runs_reads_no_ended_run() {
 
     let client = crate::test_support::connect(h.db.url()).await;
     let active = "NULL, NULL, '{1}', NULL, NULL, NULL, 11, NULL";
-    let read = run_rows_read_by(&client, &super::statements::OPEN_WORKFLOW_RUNS, active).await;
+    let statement = super::read::workflow_runs_statement(WorkflowRunScope::InState(
+        WorkflowRunStateCode::Active,
+    ));
+    let read = run_rows_read_by(&client, statement, active).await;
     assert_eq!(read, 1.0, "the paused run is the one open run");
     h.teardown().await;
 }
@@ -808,7 +811,8 @@ async fn a_list_before_a_time_reads_no_newer_run() {
         "NULL, NULL, NULL, '{}', NULL, NULL, 11, '{bound}'",
         birth.to_rfc3339()
     );
-    let read = run_rows_read_by(&client, &super::statements::WORKFLOW_RUNS, &arguments).await;
+    let statement = super::read::workflow_runs_statement(WorkflowRunScope::EveryRun);
+    let read = run_rows_read_by(&client, statement, &arguments).await;
     assert_eq!(read, 0.0, "the four runs are at or after the bound");
     h.teardown().await;
 }

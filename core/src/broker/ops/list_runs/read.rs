@@ -172,7 +172,7 @@ pub(super) fn first_id_not_before(before: RunsBefore) -> Option<Uuid> {
 
 /// The list statement of `scope`: the walk of the open runs for a state of a
 /// run that did not end, the walk of every run for the others.
-fn workflow_runs_statement(scope: WorkflowRunScope) -> &'static TypedStatement {
+pub(super) fn workflow_runs_statement(scope: WorkflowRunScope) -> &'static TypedStatement {
     match scope {
         WorkflowRunScope::InState(
             WorkflowRunStateCode::Active
