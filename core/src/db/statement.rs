@@ -425,7 +425,7 @@ impl CommandCount {
 /// The first word of the command `sql`, or an empty text when it has none.
 /// White space, comments, empty statements (`;`) and opening parentheses
 /// before the word are left out. Pure.
-fn first_word(sql: &str) -> &str {
+pub(crate) fn first_word(sql: &str) -> &str {
     let mut rest = sql;
     // Each round but the last drops the two characters that open a comment.
     let command = loop {

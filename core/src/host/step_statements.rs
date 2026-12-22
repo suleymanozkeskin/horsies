@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{CommandCount, ParameterType, StatementFailure};
+use crate::db::{first_word, CommandCount, ParameterType, StatementFailure};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -139,13 +139,10 @@ pub enum StepStatementOutcome {
     Refused(StepStatementRefusal),
 }
 
-/// The transaction control word that `sql` starts with, if it has one. Pure.
+/// The transaction control word that the command `sql` starts with, if it has
+/// one. A comment or an empty statement before the word does not hide it. Pure.
 pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
-    let first = sql
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default();
+    let first = first_word(sql);
     TRANSACTION_CONTROL_WORDS
         .into_iter()
         .find(|word| word.eq_ignore_ascii_case(first))
@@ -370,6 +367,10 @@ mod tests {
             ("release savepoint horsies_db_step_body", Some("RELEASE")),
             ("Begin", Some("BEGIN")),
             ("start transaction", Some("START")),
+            ("/* paid */ COMMIT", Some("COMMIT")),
+            ("-- paid\nCOMMIT", Some("COMMIT")),
+            (";COMMIT", Some("COMMIT")),
+            ("/* COMMIT */ SELECT 1", None),
             ("SELECT 1", None),
             ("INSERT INTO t VALUES (1)", None),
             ("", None),

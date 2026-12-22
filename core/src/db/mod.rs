@@ -110,6 +110,7 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
+pub(crate) use statement::first_word;
 pub use statement::{
     BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
     StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
