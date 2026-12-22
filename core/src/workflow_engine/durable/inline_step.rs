@@ -1168,6 +1168,7 @@ async fn begin_attempt(
         match time.wait_for_next_write(wait).await {
             NextWrite::Now => tracing::warn!(
                 workflow_run_id = %to_begin.req.workflow_run_id,
+                wake_up_generation = to_begin.req.claim_generation,
                 step_seq = to_begin.req.step_seq,
                 "the begin of an inline step attempt has an unknown outcome, and is sent again: \
                  {failed}"

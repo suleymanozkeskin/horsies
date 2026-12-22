@@ -30,6 +30,7 @@ use super::super::seat_runs::{
 use super::super::shared_stop::{KillReason, KillSent};
 use super::{mode_of, own_end_at_exit, slot_occupant, trigger_of_shared_exit, SharedLoss};
 use crate::events::AttemptNumber;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::child_host::FromChild;
 use crate::worker::executor::protocol::{
@@ -55,6 +56,7 @@ struct OneSeat {
     kind: SharedChildKind,
     run: RunRef,
     attempt: AttemptNumber,
+    step: LoggedStep,
     runs: SeatRuns<()>,
     sent_at: Instant,
     backstop: Backstop,
@@ -125,6 +127,7 @@ impl OneSeat {
             kind,
             run,
             attempt: frame.attempt,
+            step: LoggedStep::from(frame.workflow),
             runs,
             sent_at,
             backstop: Backstop::after_send(work, sent_at),
@@ -181,6 +184,8 @@ impl OneSeat {
                 tracing::error!(
                     task_run_id = %self.run.task_id,
                     attempt = self.attempt.get(),
+                    workflow_run_id = self.step.run_field(),
+                    step_seq = self.step.seq_field(),
                     error = %out_of_turn,
                     "the seat of a test runtime sent a frame out of turn: {out_of_turn}",
                 );

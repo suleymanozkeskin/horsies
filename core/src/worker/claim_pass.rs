@@ -779,9 +779,12 @@ impl ClaimPass<'_> {
         declared: ExecutionMode,
         outcome: &mut ClaimPassOutcome,
     ) {
+        let log = AttemptLog::of_claim(&claim.claimed);
         tracing::info!(
             task_run_id = %claim.claimed.task_run_id,
-            attempt = i64::from(claim.claimed.attempt),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             "a run of task '{}' waits on a {} route, and this worker declares the task \
              {declared}; the worker releases its claim to the ISOLATED route of the queue",
             claim.claimed.task_name,
@@ -1148,9 +1151,12 @@ impl ClaimPassOutcome {
         if self.tasks_without_seat.contains(&task) {
             return;
         }
+        let log = AttemptLog::of_claim(claimed);
         tracing::warn!(
             task_run_id = %claimed.task_run_id,
-            attempt = i64::from(claimed.attempt),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
             "a run of task '{}' waits on a {} route, this worker declares the task {declared}, and \
              it has no isolated child process for such a run; the worker releases its claim",
             claimed.task_name,
@@ -2053,7 +2059,7 @@ impl WakeUpBegins<'_> {
         };
         tracing::error!(
             workflow_run_id = %entry.workflow_run_id,
-            claim_generation = entry.claim_generation,
+            wake_up_generation = entry.claim_generation,
             cause = %breach,
             "a claimed run has a broken wake-up record ({breach}); its next wake-up runs alone in \
              a fresh process",
