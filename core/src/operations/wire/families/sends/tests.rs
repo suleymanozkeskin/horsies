@@ -11,6 +11,10 @@
     clippy::unused_result_ok
 )]
 
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use futures::FutureExt;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -19,11 +23,24 @@ use super::test_support::{
     key, refused_item_members, run_of, slot, task, task_item, task_runs_of, whole, with_members,
     DUE_MICROS,
 };
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
+};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::db::{CorePool, IsolationLevel};
+use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
+use crate::operations::CallName;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::task_send_fixture::RETRYING_TASK;
+use crate::test_support::TestDatabase;
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -372,73 +389,115 @@ fn orders_declared_at(url: &str) -> crate::core::config::app_databases::AppDatab
     .expect("one separate database is a valid set")
 }
 
+/// A committed send that the outbox of the separate app database `orders`
+/// holds, and that no relay applied.
+struct SendHeldInOrders {
+    fixture: TaskSendFixture,
+    app: TestDatabase,
+    app_pool: CorePool,
+    /// The text of the call, as `call_answer` takes it.
+    call_text: String,
+}
+
+impl SendHeldInOrders {
+    /// Installs the outbox in a new app database and holds one send there.
+    async fn new() -> Self {
+        let fixture = TaskSendFixture::new().await;
+        let app = TestDatabase::create_empty().await;
+        let app_pool = session_core_pool_for_test_url(app.url(), 2);
+        let declared = SeparateAppDatabase::new(
+            app.url(),
+            OutboxSchema::public(),
+            RelayWake::ListenOnDatabaseUrl,
+        );
+        let outbox =
+            AppOutbox::of_declaration(AppDatabaseName::parse("orders").expect("a name"), &declared);
+        ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+            .await
+            .expect("install the outbox");
+        let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let deadline = app_pool.caller_work_deadline();
+        let mut connection = checkout_batch(&app_pool, &TEST_CHECKOUT, deadline)
+            .await
+            .expect("checkout");
+        let mut transaction = connection
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let record = outbox_send_in_tx(
+            &mut transaction,
+            StatementLog::Off,
+            &outbox,
+            &prepared,
+            FIXTURE_RETENTION,
+            deadline,
+        )
+        .await
+        .expect("the held send");
+        transaction.commit(deadline).await.expect("commit");
+        drop(connection);
+        Self {
+            call_text: record.to_text().expect("the record writes"),
+            fixture,
+            app,
+            app_pool,
+        }
+    }
+
+    /// The `args` of `call_answer` for the held send.
+    fn answer_args(&self) -> Value {
+        json!({ "call": self.call_text })
+    }
+
+    async fn drop(self) {
+        self.app_pool.close();
+        self.app.drop().await;
+    }
+}
+
 #[tokio::test]
 async fn a_wire_call_answer_of_a_call_held_in_a_separate_app_database_reads_that_database() {
-    use crate::broker::core_rows::{checkout_batch, StatementLog};
-    use crate::broker::outbox::{
-        ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
-    };
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::config::app_databases::{
-        AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
-    };
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::db::IsolationLevel;
-    use crate::test_support::TestDatabase;
-
-    let fixture = TaskSendFixture::new().await;
-    let app = TestDatabase::create_empty().await;
-    let app_pool = session_core_pool_for_test_url(app.url(), 2);
-    let declared = SeparateAppDatabase::new(
-        app.url(),
-        OutboxSchema::public(),
-        RelayWake::ListenOnDatabaseUrl,
-    );
-    let outbox =
-        AppOutbox::of_declaration(AppDatabaseName::parse("orders").expect("a name"), &declared);
-    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
-        .await
-        .expect("install the outbox");
-    let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
-    let deadline = app_pool.caller_work_deadline();
-    let mut connection = checkout_batch(&app_pool, &TEST_CHECKOUT, deadline)
-        .await
-        .expect("checkout");
-    let mut transaction = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .expect("begin");
-    let record = outbox_send_in_tx(
-        &mut transaction,
-        StatementLog::Off,
-        &outbox,
-        &prepared,
-        FIXTURE_RETENTION,
-        deadline,
-    )
-    .await
-    .expect("the held send");
-    transaction.commit(deadline).await.expect("commit");
-    drop(connection);
-
-    let client = client_with(fixture.pool.url(), orders_declared_at(app.url()));
-    let args = json!({ "call": record.to_text().expect("the record writes") });
-    let (state, _values) = answered(call(&client, "call_answer", args, &[]).await);
+    let held = SendHeldInOrders::new().await;
+    let client = client_with(held.fixture.pool.url(), orders_declared_at(held.app.url()));
+    let (state, _values) = answered(call(&client, "call_answer", held.answer_args(), &[]).await);
     assert_eq!(state["kind"], "not_yet_applied", "{state}");
 
-    let undeclared = client_on(fixture.pool.url());
-    let args = json!({ "call": record.to_text().expect("the record writes") });
-    let refusal = refused(call(&undeclared, "call_answer", args, &[]).await);
+    let undeclared = client_on(held.fixture.pool.url());
+    let refusal = refused(call(&undeclared, "call_answer", held.answer_args(), &[]).await);
     assert_refused(
         &refusal,
         "InvalidCall",
         "APP_DATABASE_NOT_IN_CONFIG",
         "database",
     );
+    held.drop().await;
+}
 
-    app_pool.close();
-    app.drop().await;
+/// The first read of the answer loses its reply, so the call reads again: the
+/// first read leaves nothing closed for the second one.
+#[tokio::test]
+async fn a_wire_call_answer_of_a_separate_app_database_reads_again_after_a_lost_reply() {
+    use super::test_support::client_with_faults;
+    let held = SendHeldInOrders::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    hooks.arm(CallName::CallAnswer);
+    let client = client_with_faults(
+        held.fixture.pool.url(),
+        orders_declared_at(held.app.url()),
+        seam_of(&hooks),
+    );
+
+    let reply = AssertUnwindSafe(call(&client, "call_answer", held.answer_args(), &[]))
+        .catch_unwind()
+        .await;
+
+    let state = reply
+        .map(|reply| answered(reply).0["kind"].clone())
+        .map_err(|payload| defect_of(payload).cause);
+    assert_eq!(state, Ok(json!("not_yet_applied")));
+    assert_eq!(client.repair_counts().transient_retried, 1);
+    held.drop().await;
 }
 
 #[test]
