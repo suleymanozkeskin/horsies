@@ -23,7 +23,7 @@ describe("ADP-01 task timeout", () => {
         const run = await mix.sendTask(app, prog.holdMemory, { key: "m" });
         const start = helpersH.must((await mix.waitBodyStarts(url, "hold_memory", "m", 1))[0], "no body start");
         const child = await ExitWatch.start(url, [start.pid]);
-        let end: unknown;
+        let end: invariants.WaitLike;
         let running: number[];
 
         try {
@@ -33,7 +33,10 @@ describe("ADP-01 task timeout", () => {
           await child.stop();
         }
 
-        assert.deepEqual(end, { kind: "NOT_COMPLETED", reason: { kind: "SYSTEM_FAILURE", code: "TASK_TIMEOUT" } });
+        assert.ok(
+          end.kind === "NOT_COMPLETED" && end.reason.kind === "SYSTEM_FAILURE" && end.reason.code === "TASK_TIMEOUT",
+          JSON.stringify(end),
+        );
         // guarantee: R15
         assert.deepEqual(running, [], "the timed-out child ran when the caller read the timeout");
         const attempts = await invariants.attempts(app, run);

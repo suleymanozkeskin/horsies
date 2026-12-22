@@ -13,6 +13,11 @@ const SNAPSHOT_BOUND = H.Duration.seconds(75);
 async function workerFacts(app: H.Horsies): Promise<readonly H.WorkerFacts[]> {
   const health = await app.ops.health();
 
+  // Before the first worker installed the schema there is no worker to name.
+  if (health.kind === "NOT_READ" && health.reason.kind === "DEPLOY_ERROR" && health.reason.code === "DATABASE_SCHEMA_OBJECT_MISSING") {
+    return [];
+  }
+
   assert.ok(health.kind === "FOUND", JSON.stringify(health));
 
   return health.value.workers.filter((worker): worker is H.WorkerFacts => worker.kind === "WORKER_FACTS");
