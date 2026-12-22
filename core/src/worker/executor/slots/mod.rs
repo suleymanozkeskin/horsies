@@ -10,6 +10,8 @@
 //! - [`pool`] and [`isolated`]: the isolated children and their slots.
 //! - [`shared`] and the shared slot task: the shared children of one kind,
 //!   with the child of a slot that drains beside its replacement.
+//! - `in_process`: the slots of a test runtime, whose children live in its
+//!   own process.
 //! - [`defects`]: slot defects, and the pool failure after repeated ones.
 //! - [`start`]: the wait for the first generation, and the memory baseline
 //!   guard of each kind of child.
@@ -31,6 +33,7 @@ pub mod budgets;
 pub mod child_exit;
 pub mod defects;
 pub mod dispatch;
+pub(crate) mod in_process;
 pub mod isolated;
 mod isolated_wake_up;
 pub mod outcome;

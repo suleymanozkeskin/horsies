@@ -119,6 +119,7 @@ use crate::worker::executor::supervisor::{
 use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
 
 mod drain;
+pub(super) mod in_process;
 
 use drain::{DrainingGeneration, SlotDrain};
 
@@ -2114,7 +2115,7 @@ fn own_end_at_exit(report: &RunStopReport, killed: &KillSent) -> Option<AttemptE
 /// frozen child; stop requested when the parent sent it the stop of a stop
 /// request; past its own timeout when its deadline had passed at the loss.
 /// Pure.
-fn slot_occupant(seat: &SeatRun<RunHold>, loss: &SharedLoss) -> SlotOccupant {
+fn slot_occupant<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> SlotOccupant {
     let is_stop_requested = match seat.report.stop_sent() {
         RunStopSent::Sent(
             StopCause::OperatorCancel

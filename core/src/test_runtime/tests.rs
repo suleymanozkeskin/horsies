@@ -43,6 +43,7 @@ use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
+use crate::workflow_engine::durable::inline_step::InlineStepConfig;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
@@ -83,34 +84,32 @@ pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
 pub(super) const SLEEP_LENGTH: Duration = Duration::from_secs(3_600);
 const STEPS: u32 = 200;
 
-fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
-    let placement = match kind {
-        TaskKind::Queued => TaskPlacement::Queued {
+/// The stored options of the queued tasks of the fixture: a task on a shared
+/// seat needs its timeout, and an async one its cancel grace.
+const SEAT_OPTIONS: &str = r#"{"timeout_micros": 30000000, "cancel_grace_micros": 1000000}"#;
+
+/// A queued task that runs on a child of `mode`, with the stored options
+/// `options`.
+fn queued_task(name: &str, mode: ExecutionMode, options: &str) -> TaskDeclaration {
+    TaskDeclaration {
+        name: name.to_owned(),
+        placement: TaskPlacement::Queued {
             queue_name: "default".to_owned(),
-            execution_mode: ExecutionMode::SharedAsync,
+            execution_mode: mode,
             run_limit: None,
             retention: Some(RetentionKind::Period { days: 14 }),
         },
-        TaskKind::DatabaseStep => TaskPlacement::DatabaseStep,
-    };
-    TaskDeclaration {
-        name: name.to_owned(),
-        placement,
-        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+        options: TaskOptionsSpec::from_encoded(options.as_bytes().to_vec()),
         published_value_names: Vec::new(),
     }
 }
 
-/// The blocking task: it runs on a thread of the blocking pool.
-fn blocking_task() -> TaskDeclaration {
+fn database_step(name: &str) -> TaskDeclaration {
     TaskDeclaration {
-        placement: TaskPlacement::Queued {
-            queue_name: "default".to_owned(),
-            execution_mode: ExecutionMode::SharedThread,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        ..task(BLOCKING, TaskKind::Queued)
+        name: name.to_owned(),
+        placement: TaskPlacement::DatabaseStep,
+        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+        published_value_names: Vec::new(),
     }
 }
 
@@ -231,6 +230,14 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
     versions
 }
 
+/// The task [`ECHO`] on a child of `mode`, with the stored options `options`.
+fn echo_task(mode: ExecutionMode, options: &str) -> TaskDeclaration {
+    TaskDeclaration {
+        published_value_names: vec![PUBLISHED_VALUE.to_owned()],
+        ..queued_task(ECHO, mode, options)
+    }
+}
+
 fn app() -> AppDefinitions {
     AppDefinitions {
         queues: Vec::new(),
@@ -245,14 +252,11 @@ fn app() -> AppDefinitions {
             scope: RunLimitScope::WholeLimit,
         }],
         tasks: vec![
-            TaskDeclaration {
-                published_value_names: vec![PUBLISHED_VALUE.to_owned()],
-                ..task(ECHO, TaskKind::Queued)
-            },
-            task(FAIL_TASK, TaskKind::Queued),
-            blocking_task(),
-            task(HOOK_TASK, TaskKind::Queued),
-            task(WRITE_STEP, TaskKind::DatabaseStep),
+            echo_task(ExecutionMode::SharedAsync, SEAT_OPTIONS),
+            queued_task(FAIL_TASK, ExecutionMode::SharedAsync, SEAT_OPTIONS),
+            queued_task(BLOCKING, ExecutionMode::SharedThread, SEAT_OPTIONS),
+            queued_task(HOOK_TASK, ExecutionMode::SharedAsync, SEAT_OPTIONS),
+            database_step(WRITE_STEP),
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
@@ -764,7 +768,7 @@ impl AsyncTaskFn for HookTask {
     }
 }
 
-fn registered_async(task: impl AsyncTaskFn) -> RegisteredTask {
+pub(super) fn registered_async(task: impl AsyncTaskFn) -> RegisteredTask {
     RegisteredTask::Async {
         task: Arc::new(task),
         metadata: TaskMetadata::default(),
@@ -812,6 +816,32 @@ pub(super) fn definitions() -> TestRuntimeInputs {
 }
 
 pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
+    definitions_of(&app(), texts)
+}
+
+/// The definitions of the fixture with the task [`ECHO`] on a child of `mode`,
+/// with the stored options `options` and the body `body`.
+pub(super) fn definitions_with_echo(
+    mode: ExecutionMode,
+    options: &str,
+    body: RegisteredTask,
+) -> TestRuntimeInputs {
+    let mut app = app();
+    app.tasks.retain(|task| task.name != ECHO);
+    app.tasks.push(echo_task(mode, options));
+    let mut inputs = definitions_of(&app, HookTexts::default());
+    let _own_body = inputs.code.tasks.unregister(ECHO);
+    inputs
+        .code
+        .tasks
+        .register(ECHO, body)
+        .expect("the echo task has no other body");
+    inputs
+}
+
+/// The inputs of a runtime with the declarations of `app` and the bodies of the
+/// fixture, whose hook bodies write to `texts`.
+fn definitions_of(app: &AppDefinitions, texts: HookTexts) -> TestRuntimeInputs {
     let mut database_steps = BTreeMap::new();
     database_steps.insert(
         RegisteredName::new(WRITE_STEP.to_owned()).expect("a name"),
@@ -827,7 +857,7 @@ pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
     };
     TestRuntimeInputs::new(
         ClientFamily::Rust,
-        crate::check::DeclaredDefinitions::widened_for_test(&app()),
+        crate::check::DeclaredDefinitions::widened_for_test(app),
         code,
     )
 }
@@ -1283,6 +1313,73 @@ async fn blocking_tasks_and_database_steps_run_their_own_bodies_and_take_stand_i
         Err(StandInRefused::NoDatabaseStepTask {
             task_name: ECHO.to_owned()
         })
+    );
+    runtime.close().await.expect("close");
+}
+
+/// A durable function that runs the echo task as an inline step and completes
+/// with the output of the step.
+fn inline_echo_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
+        Box::pin(async move {
+            let reply = handle
+                .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
+                    task_name: ECHO.to_owned(),
+                    plain_input: b"1".to_vec(),
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                }))
+                .await;
+            match reply {
+                ContextReply::Answer(ContextAnswer::StepOutcome(
+                    DurableStepOutcome::Succeeded(output),
+                )) => Ok(DurableBodyResult::Completed(output)),
+                other @ (ContextReply::Answer(_)
+                | ContextReply::Suspended
+                | ContextReply::Stopped
+                | ContextReply::Failed(_)
+                | ContextReply::Defect(_)) => {
+                    panic!("the inline step did not succeed: {other:?}")
+                }
+            }
+        })
+    })
+}
+
+/// A stand-in replaces the body of its task on every path: also where a
+/// workflow runs the task as an inline step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stand_in_of_a_task_runs_where_a_workflow_runs_the_task_inline() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let mut code = WorkflowCode::new();
+    register(&mut code, TASK_FLOW, inline_echo_flow());
+    runtime.deploy(code);
+    let views = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&views);
+    runtime
+        .with_body(
+            ECHO,
+            Arc::new(move |_handle, view| {
+                seen.lock().unwrap_or_else(PoisonError::into_inner).push((
+                    view.workflow_run_id,
+                    view.attempt,
+                    view.input,
+                ));
+                Box::pin(async { StandInResult::Completed(b"2".to_vec()) })
+            }),
+        )
+        .expect("the echo task is declared");
+    let run = start_flow(&runtime, TASK_FLOW).await;
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
+    assert_eq!(
+        *views.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![(Some(run), 1, b"1".to_vec())],
+        "the stand-in ran once, for the first attempt of the step of this run"
     );
     runtime.close().await.expect("close");
 }

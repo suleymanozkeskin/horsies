@@ -65,7 +65,7 @@ mod handler_child_boot;
 #[cfg(test)]
 mod handler_child_served_tests;
 pub use handler_child_boot::HandlerChildEnd;
-mod child_exits;
+pub(crate) mod child_exits;
 #[cfg(test)]
 mod children_failure_tests;
 #[cfg(test)]

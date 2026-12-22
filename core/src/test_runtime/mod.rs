@@ -6,8 +6,9 @@
 //! test injects: a crash point, a lost reply, a lost worker. It claims,
 //! begins and ends every attempt and every wake-up through the production
 //! coordinator, claim passes, end path and workflow engines
-//! ([`engine::Worker`]); the body of an attempt runs in this process, in
-//! place of a child process.
+//! ([`engine::Worker`]). The body of an attempt runs on the seat of a child, by
+//! the code of the child host; the child lives in this process, on a tokio
+//! runtime of its own ([`attempts`]). A timeout and a grace pass in real time.
 //!
 //! - `TestRuntime::app` is a full client ([`ClientCore`]) on the same
 //!   database. Every call of it passes the one fault seam of `dispatch`, so
@@ -31,6 +32,7 @@
     clippy::unused_result_ok
 )]
 
+mod attempts;
 pub mod bodies;
 mod clock;
 mod connection;
@@ -361,7 +363,7 @@ fn wrap_database_steps(
 }
 
 /// Wraps the body of each task of `parts`, so that a stand-in of the test
-/// comes first where a workflow runs the task as an inline step.
+/// comes first where a queued attempt or an inline step runs the task.
 fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
     let mut wrapped = crate::core::TaskRegistry::new();
     for (name, registered) in parts.tasks.iter() {
@@ -427,6 +429,7 @@ impl TestRuntime {
             lost_replies: LostReplyTable::default(),
             engine: tokio::sync::Mutex::new(EngineState { worker }),
             boot: BootFacts {
+                family: checked.family(),
                 plan: Arc::clone(&plan),
                 url: url.clone(),
                 definitions: Arc::clone(&definitions),
@@ -620,7 +623,6 @@ impl TestRuntime {
         let code = self.current_code();
         let stepper = stepping::Stepper {
             worker: &state.worker,
-            stand_ins: &self.stand_ins,
             code: &code,
             shared: &self.shared,
             app_facts: self.app.attempt_app_facts(),
@@ -749,8 +751,8 @@ struct CheckedInputs {
     workflows: WorkflowCode,
 }
 
-/// Wraps the database step bodies of `inputs`, checks them as the inputs of
-/// a client on `url`, and keeps the parts that a deploy needs.
+/// Wraps the task bodies and the database step bodies of `inputs`, checks them
+/// as the inputs of a client on `url`, and keeps the parts that a deploy needs.
 ///
 /// Errors: [`TestRuntimeError::InvalidConfig`] with the problems of the check.
 fn checked_inputs_of(
@@ -957,6 +959,8 @@ mod limit_deadline_tests;
 mod lost_reply_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod seat_tests;
 #[cfg(test)]
 mod start_time_tests;
 #[cfg(test)]

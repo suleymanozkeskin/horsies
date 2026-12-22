@@ -29,7 +29,7 @@ use crate::core::codec::user_value::check_input_text;
 use crate::core::codec::{check_json_text, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
-use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{
@@ -42,6 +42,16 @@ use crate::worker::executor::protocol::{
     ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
+
+/// Who holds the claims of the runs of a child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimHolder {
+    /// A worker process, which started the child.
+    Worker,
+    /// A test runtime, in this process. A body reads that no worker runs its
+    /// attempt.
+    TestRuntime,
+}
 
 /// What every run of one child shares. Plain task children carry no database
 /// pool or broker connection.
@@ -64,6 +74,28 @@ pub(super) struct HostContext {
     pub(super) wake_ups: super::wake_up_seat::WakeUpDatabase,
     /// How the child runs the bodies of its wake-ups: decided at boot by its kind.
     pub(super) body_hosting: crate::worker::executor::wake_up_host::BodyHosting,
+    /// Who holds the claims of the runs.
+    pub(super) claimed_by: ClaimHolder,
+}
+
+impl HostContext {
+    /// `attempt`, the attempt of a run frame whose task run is in the
+    /// retention class `retention_class_id`, as the body of the run reads it.
+    /// Pure.
+    pub(super) fn read_by_body(
+        &self,
+        attempt: TaskAttempt,
+        retention_class_id: i16,
+    ) -> TaskAttempt {
+        match self.claimed_by {
+            ClaimHolder::Worker => attempt,
+            ClaimHolder::TestRuntime => {
+                attempt.placed(AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun {
+                    retention_class_id,
+                }))
+            }
+        }
+    }
 }
 
 /// The facts of one already-begun run, from its Protocol v11 run frame.

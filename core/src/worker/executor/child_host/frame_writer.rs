@@ -376,7 +376,8 @@ struct Shared {
     room_for_thread: Condvar,
     /// A sender in async code waits here for room in the lanes.
     room_for_task: Notify,
-    /// Woken at each queued frame, for the test queue.
+    /// Woken at each queued frame, for a reader of the lanes
+    /// ([`QueuedFrames`]).
     queued: Notify,
 }
 
@@ -653,9 +654,8 @@ impl FrameWriter {
     }
 
     /// A writer with no writer thread: its frames stay in the lanes until
-    /// the test takes them from [`QueuedFrames`], in the order the writer
+    /// the reader takes them from [`QueuedFrames`], in the order the writer
     /// thread writes them. A send waits while `bound` frames are queued.
-    #[cfg(test)]
     pub(super) fn without_thread(bound: usize) -> (Self, QueuedFrames) {
         let writer = Self::build(bound);
         let queued = QueuedFrames {
@@ -665,21 +665,27 @@ impl FrameWriter {
     }
 }
 
-/// The lanes of a [`FrameWriter`] with no writer thread.
-#[cfg(test)]
+/// The lanes of a [`FrameWriter`] with no writer thread. Its drop is the end
+/// of the writer: a send that waits, and each later send, drops its frame.
 pub(super) struct QueuedFrames {
     shared: Arc<Shared>,
 }
 
-/// A frame that a test took and keeps "in write": while it lives, a control
-/// frame of the frame's run goes to the body lane, as for a writer thread
-/// that is in the middle of the frame.
-#[cfg(test)]
+impl Drop for QueuedFrames {
+    fn drop(&mut self) {
+        drop(WriterEndedGuard {
+            shared: Arc::clone(&self.shared),
+        });
+    }
+}
+
+/// A frame that the reader took and keeps "in write": while it lives, a
+/// control frame of the frame's run goes to the body lane, as for a writer
+/// thread that is in the middle of the frame.
 pub(super) struct HeldWrite {
     shared: Arc<Shared>,
 }
 
-#[cfg(test)]
 impl Drop for HeldWrite {
     fn drop(&mut self) {
         self.shared.lock().in_write = InWrite::Nothing;
@@ -699,9 +705,12 @@ impl QueuedFrames {
         let state = self.shared.lock();
         state.body.len() + state.control.len()
     }
+}
 
+impl QueuedFrames {
     /// Take the next frame in the order of the writer thread, and end its
-    /// write at once. A test of the queued frames sends no flush.
+    /// write at once. Cancel safe: a frame leaves the lanes only when this
+    /// call gives it.
     pub(super) async fn take(&mut self) -> ChildFrame {
         let (frame, held) = self.take_held().await;
         drop(held);
@@ -709,7 +718,8 @@ impl QueuedFrames {
     }
 
     /// Take the next frame in the order of the writer thread, and keep it in
-    /// write until the returned guard drops.
+    /// write until the returned guard drops. A flush that waits before it is
+    /// answered: each frame before the flush was taken.
     pub(super) async fn take_held(&mut self) -> (ChildFrame, HeldWrite) {
         loop {
             let queued = self.shared.queued.notified();
@@ -726,7 +736,11 @@ impl QueuedFrames {
                         },
                     );
                 }
-                Some(Next::Flush(_)) => panic!("a test of the queued frames got a flush"),
+                Some(Next::Flush(taken)) => {
+                    // The flush caller may have stopped waiting.
+                    let _answered = taken.send(());
+                    self.shared.after_take();
+                }
                 None => queued.await,
             }
         }

@@ -75,10 +75,8 @@ use tokio::time::Instant;
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
-    AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused, TestRunPlace,
+    FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
-use crate::core::task::AttemptLineage;
-use crate::events::{AttemptNumber, MaxRetries};
 use crate::worker::executor::protocol::{
     BlockedWhere, EndWork, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks, StuckWork,
     END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,
@@ -187,116 +185,6 @@ fn blocking_run_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
     }
 }
 
-/// The cancel state that a test run starts with. A test run is in a run, so
-/// it has no `NotInARun` state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TestRunCancel {
-    /// The run runs, and no cancel was requested.
-    NotRequested,
-    /// A cancel was requested, with `cause`.
-    Requested { cause: CancelCause },
-}
-
-/// The facts that a test run installs: the attempt facts and the cancel
-/// state that a body reads in place of a worker's run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestRunFacts {
-    task_id: uuid::Uuid,
-    operation_chain_root: uuid::Uuid,
-    lineage: AttemptLineage,
-    attempt: AttemptNumber,
-    max_retries: MaxRetries,
-    cancel: TestRunCancel,
-    place: TestRunPlace,
-}
-
-impl TestRunFacts {
-    /// The facts of attempt `attempt` of task `task_id`, whose retry budget
-    /// is `max_retries`, with no cancel requested. The run is a plain send
-    /// and the first of its operation chain: its operation key is `task_id`.
-    pub fn new(task_id: uuid::Uuid, attempt: AttemptNumber, max_retries: MaxRetries) -> Self {
-        Self {
-            task_id,
-            operation_chain_root: task_id,
-            lineage: AttemptLineage::of_plain_send(),
-            attempt,
-            max_retries,
-            cancel: TestRunCancel::NotRequested,
-            place: TestRunPlace::NoDatabase,
-        }
-    }
-
-    /// These facts for a run of the test runtime, whose task run row is in
-    /// the retention class `retention_class_id`.
-    pub(crate) fn of_runtime_run(self, retention_class_id: i16) -> Self {
-        Self {
-            place: TestRunPlace::OfRuntimeRun { retention_class_id },
-            ..self
-        }
-    }
-
-    /// These facts for a run whose operation chain starts at the task run
-    /// `operation_chain_root` and whose lineage (rerun epoch, origin and
-    /// root origin) is `lineage`, as its claimed row states them.
-    pub(crate) fn in_lineage(
-        self,
-        operation_chain_root: uuid::Uuid,
-        lineage: AttemptLineage,
-    ) -> Self {
-        Self {
-            operation_chain_root,
-            lineage,
-            ..self
-        }
-    }
-
-    /// These facts with the cancel state `cancel`.
-    pub fn with_cancel(self, cancel: TestRunCancel) -> Self {
-        Self { cancel, ..self }
-    }
-
-    fn scope(self) -> RunScope {
-        let cancel = self.cancel;
-        let scope = RunScope::new(
-            TaskAttempt::new(
-                self.task_id,
-                self.operation_chain_root,
-                self.attempt,
-                self.max_retries,
-            )
-            .with_lineage(self.lineage)
-            .placed(AttemptPlace::TestRun(self.place)),
-        );
-        fire_requested_cancel(cancel, &scope.cancel_signal());
-        scope
-    }
-}
-
-fn fire_requested_cancel(cancel: TestRunCancel, signal: &RunCancelSignal) {
-    match cancel {
-        TestRunCancel::NotRequested => {}
-        TestRunCancel::Requested { cause } => {
-            let _fired: Fire = signal.fire(cause);
-        }
-    }
-}
-
-/// Run `future` as the async body of a run with the facts `facts`: while it
-/// runs, [`run_task_attempt`], [`run_fencing_token`], [`run_cancel_signal`],
-/// [`run_cancel_state`] and [`spawn_in_run`] read them, as in a worker
-/// child. When `future` ends, the run closes and the work that `future`
-/// started with [`spawn_in_run`] is aborted; the facts are gone after that.
-///
-/// For a unit test of a task body. It sends nothing to a database and
-/// starts no child.
-pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F::Output {
-    let scope = facts.scope();
-    let output = RUN_SCOPE.scope(scope.clone(), future).await;
-    scope.close();
-    scope.abort_alive();
-    output
-}
-
 /// One attempt of an inline step, on the seat of its wake-up. Its body and the
 /// work that the body starts belong to the attempt, as they belong to the run
 /// of a task.
@@ -379,20 +267,6 @@ pub(crate) fn with_blocking_inline_step_scope<R>(
     body: impl FnOnce() -> R,
 ) -> R {
     in_blocking_run(attempt, cancel, BlockingLatch::Signal, body)
-}
-
-/// Run `body` as the blocking body of a run with the facts `facts`, on the
-/// calling thread: the reads of [`with_test_run_scope`] work on this thread
-/// while `body` runs, and the earlier state of the thread comes back when it
-/// ends, also when it panics.
-pub fn with_test_blocking_run_scope<R>(facts: TestRunFacts, body: impl FnOnce() -> R) -> R {
-    let scope = facts.scope();
-    in_blocking_run(
-        scope.task_attempt(),
-        scope.cancel_signal(),
-        BlockingLatch::Signal,
-        body,
-    )
 }
 
 /// Why [`spawn_in_run`] started no work.
@@ -3029,11 +2903,129 @@ mod inline_attempt_tests {
     }
 }
 
+/// A run with no worker and no database, for the unit tests of what a body
+/// reads.
+#[cfg(test)]
+pub(super) mod test_run {
+    use super::*;
+    use crate::core::task::fencing::{AttemptPlace, TestRunPlace};
+    use crate::core::task::AttemptLineage;
+    use crate::events::{AttemptNumber, MaxRetries};
+
+    /// The cancel state that a test run starts with. A test run is in a run, so
+    /// it has no `NotInARun` state.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub(super) enum TestRunCancel {
+        /// The run runs, and no cancel was requested.
+        NotRequested,
+        /// A cancel was requested, with `cause`.
+        Requested { cause: CancelCause },
+    }
+
+    /// The facts that a test run installs: the attempt facts and the cancel
+    /// state that a body reads in place of a worker's run.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::worker::executor::child_host) struct TestRunFacts {
+        task_id: uuid::Uuid,
+        operation_chain_root: uuid::Uuid,
+        lineage: AttemptLineage,
+        attempt: AttemptNumber,
+        max_retries: MaxRetries,
+        cancel: TestRunCancel,
+    }
+
+    impl TestRunFacts {
+        /// The facts of attempt `attempt` of task `task_id`, whose retry budget
+        /// is `max_retries`, with no cancel requested. The run is a plain send
+        /// and the first of its operation chain: its operation key is `task_id`.
+        pub(in crate::worker::executor::child_host) fn new(
+            task_id: uuid::Uuid,
+            attempt: AttemptNumber,
+            max_retries: MaxRetries,
+        ) -> Self {
+            Self {
+                task_id,
+                operation_chain_root: task_id,
+                lineage: AttemptLineage::of_plain_send(),
+                attempt,
+                max_retries,
+                cancel: TestRunCancel::NotRequested,
+            }
+        }
+
+        /// These facts for a run whose operation chain starts at the task run
+        /// `operation_chain_root` and whose lineage (rerun epoch, origin and
+        /// root origin) is `lineage`.
+        pub(super) fn in_lineage(
+            self,
+            operation_chain_root: uuid::Uuid,
+            lineage: AttemptLineage,
+        ) -> Self {
+            Self {
+                operation_chain_root,
+                lineage,
+                ..self
+            }
+        }
+
+        /// These facts with the cancel state `cancel`.
+        pub(super) fn with_cancel(self, cancel: TestRunCancel) -> Self {
+            Self { cancel, ..self }
+        }
+
+        fn scope(self) -> RunScope {
+            let cancel = self.cancel;
+            let scope = RunScope::new(
+                TaskAttempt::new(
+                    self.task_id,
+                    self.operation_chain_root,
+                    self.attempt,
+                    self.max_retries,
+                )
+                .with_lineage(self.lineage)
+                .placed(AttemptPlace::TestRun(TestRunPlace::NoDatabase)),
+            );
+            fire_requested_cancel(cancel, &scope.cancel_signal());
+            scope
+        }
+    }
+
+    fn fire_requested_cancel(cancel: TestRunCancel, signal: &RunCancelSignal) {
+        match cancel {
+            TestRunCancel::NotRequested => {}
+            TestRunCancel::Requested { cause } => {
+                let _fired: Fire = signal.fire(cause);
+            }
+        }
+    }
+
+    /// Run `future` as the async body of a run with the facts `facts`: while it
+    /// runs, [`run_task_attempt`], [`run_fencing_token`], [`run_cancel_signal`],
+    /// [`run_cancel_state`] and [`spawn_in_run`] read them, as in a worker
+    /// child. When `future` ends, the run closes and the work that `future`
+    /// started with [`spawn_in_run`] is aborted; the facts are gone after that.
+    ///
+    /// For a unit test of a task body. It sends nothing to a database and
+    /// starts no child.
+    pub(in crate::worker::executor::child_host) async fn with_test_run_scope<F: Future>(
+        facts: TestRunFacts,
+        future: F,
+    ) -> F::Output {
+        let scope = facts.scope();
+        let output = RUN_SCOPE.scope(scope.clone(), future).await;
+        scope.close();
+        scope.abort_alive();
+        output
+    }
+}
+
 #[cfg(test)]
 mod stop_request_tests {
     use chrono::{Duration as TimeSpan, TimeZone};
 
+    use super::test_run::{with_test_run_scope, TestRunCancel, TestRunFacts};
     use super::*;
+    use crate::events::{AttemptNumber, MaxRetries};
 
     fn test_facts() -> TestRunFacts {
         TestRunFacts::new(
@@ -3200,8 +3192,10 @@ mod stop_request_tests {
 
 #[cfg(test)]
 mod lineage_tests {
+    use super::test_run::{with_test_run_scope, TestRunFacts};
     use super::*;
-    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::events::{AttemptNumber, MaxRetries};
     use crate::refusal::{RunId, TaskRunId};
 
     fn attempt_number() -> AttemptNumber {

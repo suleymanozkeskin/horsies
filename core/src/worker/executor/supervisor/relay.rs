@@ -243,7 +243,7 @@ pub fn admit_run(
 
 /// Why the relay of a channel refuses a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RelayViolation {
+pub(in crate::worker::executor) enum RelayViolation {
     /// The child made a call, and it makes none.
     NotServed,
     /// More calls of one occupant wait than the bound allows.
@@ -252,7 +252,7 @@ pub(super) enum RelayViolation {
 
 /// What the relay did with a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Accepted {
+pub(in crate::worker::executor) enum Accepted {
     /// The call runs on a task of its own.
     Started,
     /// The run of the call is not admitted: the child got the reply
@@ -263,7 +263,9 @@ pub(super) enum Accepted {
 }
 
 /// How a reply that the parent computed is delivered.
-pub(super) trait ReplyLine: Clone + Send + Sync + 'static {
+pub(in crate::worker::executor) trait ReplyLine:
+    Clone + Send + Sync + 'static
+{
     /// Writes `frame` to the child. `Err`: the child is gone, or it did not
     /// take the frame and was killed for it.
     fn send(
@@ -274,7 +276,7 @@ pub(super) trait ReplyLine: Clone + Send + Sync + 'static {
 
 /// Why a reply was not written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ReplyNotSent {
+pub(in crate::worker::executor) enum ReplyNotSent {
     /// The channel of the child is closed.
     ChannelGone,
     /// The write failed: the child closed its socket.
@@ -286,7 +288,7 @@ pub(super) enum ReplyNotSent {
 
 /// The relay of one channel.
 #[derive(Clone)]
-pub(super) struct ChannelRelay<L: ReplyLine> {
+pub(in crate::worker::executor) struct ChannelRelay<L: ReplyLine> {
     route: AttemptRoute,
     admissions: Admissions,
     line: L,
@@ -294,7 +296,12 @@ pub(super) struct ChannelRelay<L: ReplyLine> {
 }
 
 impl<L: ReplyLine> ChannelRelay<L> {
-    pub(super) fn new(route: AttemptRoute, admissions: Admissions, line: L, pid: u32) -> Self {
+    pub(in crate::worker::executor) fn new(
+        route: AttemptRoute,
+        admissions: Admissions,
+        line: L,
+        pid: u32,
+    ) -> Self {
         Self {
             route,
             admissions,
@@ -304,7 +311,7 @@ impl<L: ReplyLine> ChannelRelay<L> {
     }
 
     /// Takes one `attempt_call` frame. It never waits.
-    pub(super) fn accept(&self, call: AttemptCallFrame) -> Accepted {
+    pub(in crate::worker::executor) fn accept(&self, call: AttemptCallFrame) -> Accepted {
         let AttemptRoute::Served(runner) = &self.route else {
             return Accepted::Violation(RelayViolation::NotServed);
         };

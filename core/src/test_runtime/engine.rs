@@ -1,8 +1,8 @@
 //! The in-process worker of a test runtime: the production coordinator, the
-//! production claim and begin passes, the production end path, and the
-//! production durable and graph wake-up engines. Only the place where the
-//! body runs is the test's: the body of an attempt runs in this process,
-//! with no child process and no seat.
+//! production claim and begin passes, the production child host and slots, the
+//! production end path, and the production durable and graph wake-up engines.
+//! Only the place where a body runs is the test's: the child of an attempt
+//! lives in this process ([`InProcessSlots`]).
 //!
 //! One [`Worker`] is one registered worker row. A crash or a lost worker
 //! ends it without a stop, and the runtime boots a new one; the reaper of
@@ -41,6 +41,7 @@ use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, CorePool, LoopWork};
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::executor::slots::in_process::InProcessSlots;
 use crate::worker::executor::slots::OutcomeWriter;
 use crate::worker::from_manifest::claimed::QueueNames;
 use crate::worker::from_manifest::AppDefinitions;
@@ -126,6 +127,8 @@ pub(crate) struct Worker {
     pub(crate) writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
     pub(crate) queue_names: QueueNames,
+    /// The slots whose children run the bodies of the attempts.
+    pub(crate) slots: InProcessSlots,
     pub(crate) stop: CancellationToken,
 }
 
@@ -166,23 +169,26 @@ impl Worker {
             writer,
             ids,
             queue_names,
+            slots: InProcessSlots::default(),
             stop: CancellationToken::new(),
         })
     }
 }
 
 impl Worker {
-    /// Stops the worker as a worker stops: waits for the ends in flight,
-    /// closes the end batcher, then closes the pools.
+    /// Stops the worker as a worker stops: ends its children, waits for the
+    /// ends in flight, closes the end batcher, then closes the pools.
     pub(crate) async fn stop(&self) {
+        self.slots.end();
         let _stopped = self.coordinator.shutdown().await;
         let _closed = self._handle.close().await;
     }
 
-    /// Ends the worker as a crash ends it: its connections close, and
-    /// nothing is written for it. Its row stays alive until a peer's reaper
-    /// declares it dead.
+    /// Ends the worker as a crash of its host ends it: its children end, its
+    /// connections close, and nothing is written for it. Its row stays alive
+    /// until a peer's reaper declares it dead.
     pub(crate) async fn abandon(&self) {
+        self.slots.end();
         let _closed = self._handle.close().await;
     }
 }

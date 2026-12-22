@@ -469,6 +469,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
         held_runs: super::run_lease::HeldRuns::default(),
         wake_ups: super::wake_up_seat::WakeUpDatabase::NoDatabase,
         body_hosting: crate::worker::executor::wake_up_host::BodyHosting::RuntimeTasks,
+        claimed_by: super::run::ClaimHolder::Worker,
     };
     (context, ChildFrames::start(theirs))
 }

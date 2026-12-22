@@ -137,7 +137,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::ExecutionMode;
 
 /// How often the poll watch reads the polls in progress.
-const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_WATCH_THREAD_NAME: &str = "horsies-child-poll-watch";
 /// The location of a `loop_blocked` report of a host loop: the core does
 /// not see the code that the host runs.
@@ -386,7 +386,8 @@ async fn serve_isolated_run(
     frames: &mut mpsc::Receiver<ParentFrame>,
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
-    let scope = RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
+    let attempt = context.read_by_body(run.task_attempt(), run.retention_class_id);
+    let scope = RunScope::isolated(attempt, context.writer.clone(), task_id);
     let held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
     tokio::pin!(ran);
@@ -1415,7 +1416,8 @@ async fn async_body(
                 }
             },
         };
-    let scope = RunScope::timed(watch.register(run_ref), facts.task_attempt(), signal);
+    let attempt = context.read_by_body(facts.task_attempt(), facts.retention_class_id);
+    let scope = RunScope::timed(watch.register(run_ref), attempt, signal);
     let open = context
         .body_scope
         .open(facts, ExecutionMode::SharedAsync, span);
@@ -1671,8 +1673,9 @@ fn lock_runs(
 }
 
 impl PollWatch {
-    /// A watch with no thread, for tests of the report rule.
-    #[cfg(test)]
+    /// A watch with no thread: its owner makes the passes
+    /// ([`Self::reports_of_pass`]). The watch thread of a child never ends, so
+    /// a child in the process of its parent has none.
     pub(super) fn without_thread(epoch: Instant) -> Self {
         Self {
             runs: Arc::new(Mutex::new(HashMap::new())),
@@ -1691,7 +1694,7 @@ impl PollWatch {
             epoch: Instant::now(),
         };
         let thread_watch = watch.clone();
-        let mut passes = WatchPasses::starting_at(thread_watch.now_ms());
+        let mut passes = thread_watch.passes();
         let mut host_watch = host.start();
         thread::Builder::new()
             .name(POLL_WATCH_THREAD_NAME.to_owned())
@@ -1783,6 +1786,11 @@ impl PollWatch {
     /// epoch, plus 1.
     fn now_ms(&self) -> u64 {
         millis_since(self.epoch).saturating_add(1)
+    }
+
+    /// The passes of a watch that starts now.
+    pub(super) fn passes(&self) -> WatchPasses {
+        WatchPasses::starting_at(self.now_ms())
     }
 
     /// The `loop_blocked` frames of one pass of the watch thread, whose
@@ -2594,7 +2602,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
         &facts.task_name,
         module,
         &open.span(),
-        facts.task_attempt(),
+        context.read_by_body(facts.task_attempt(), facts.retention_class_id),
         cancel.signal.clone(),
         latch,
         context.relay.attempt_of(AttemptOccupant::Shared {

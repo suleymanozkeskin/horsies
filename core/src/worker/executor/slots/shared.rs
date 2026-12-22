@@ -93,6 +93,38 @@ fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionMode, NonZeroU
     (kind, class, seats)
 }
 
+/// The run frame of the begun `task` with `input` and `work`, with the run
+/// number `dispatch`, for a seat of a shared child of the worker `worker_id`.
+/// Pure.
+pub(super) fn shared_run_frame_of(
+    dispatch: DispatchNumber,
+    task: &ClaimedTask,
+    input: TaskInputText,
+    work: SharedWork,
+    worker_id: i32,
+) -> SharedRunFrame {
+    SharedRunFrame {
+        dispatch,
+        task_id: task.task_id,
+        task_name: task.task_name.clone(),
+        queue_name: QueueName::cut(&task.queue_name),
+        attempt: task.retry.attempt(),
+        max_retries: task.retry.max_retries_allowed(),
+        worker_id,
+        claim_generation: task.claim_generation,
+        begun_at: task.begun_at,
+        retention_class_id: task.retention_class_id,
+        tree_root: task.tree_root.uuid(),
+        operation_chain_root: task.operation_chain_root,
+        lineage: task.lineage.clone(),
+        origin: task.origin,
+        workflow: task.workflow,
+        work,
+        trace: task.trace.clone(),
+        input,
+    }
+}
+
 /// One task that waits for a seat. Its run number is set at the submit.
 pub(super) struct QueuedSeatRun {
     pub(super) frame: SharedRunFrame,
@@ -726,26 +758,13 @@ impl SharedPool {
             placer
                 .queue
                 .push_back(QueuedSeatOccupant::Attempt(QueuedSeatRun {
-                    frame: SharedRunFrame {
+                    frame: shared_run_frame_of(
                         dispatch,
-                        task_id: task.task_id,
-                        task_name: task.task_name.clone(),
-                        queue_name: QueueName::cut(&task.queue_name),
-                        attempt: task.retry.attempt(),
-                        max_retries: task.retry.max_retries_allowed(),
-                        worker_id: self.shared.config.worker_id,
-                        claim_generation: task.claim_generation,
-                        begun_at: task.begun_at,
-                        retention_class_id: task.retention_class_id,
-                        tree_root: task.tree_root.uuid(),
-                        operation_chain_root: task.operation_chain_root,
-                        lineage: task.lineage.clone(),
-                        origin: task.origin,
-                        workflow: task.workflow,
-                        work,
-                        trace: task.trace.clone(),
+                        task,
                         input,
-                    },
+                        work,
+                        self.shared.config.worker_id,
+                    ),
                     answer: Answer::watched(sender, watch, self.shared.class),
                     log: task.log(),
                 }));

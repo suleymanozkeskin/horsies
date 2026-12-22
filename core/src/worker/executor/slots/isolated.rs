@@ -100,6 +100,8 @@ use crate::worker::executor::supervisor::{
 };
 use crate::worker::probation::ChildExitTrigger;
 
+pub(super) mod in_process;
+
 /// The left-work grace of an isolated run from its cancel stop: the task's
 /// declared grace when it has one, else the core default
 /// (`DEFAULT_CANCEL_GRACE_MICROS`).

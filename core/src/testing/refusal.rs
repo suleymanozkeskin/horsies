@@ -230,8 +230,6 @@ impl RefusalOf for StepError {
             StepError::Engine {
                 retryable: false, ..
             }
-            | StepError::NoTaskBody { .. }
-            | StepError::AttemptFence { .. }
             | StepError::NoWorkflowCode { .. }
             | StepError::EndNotWritten { .. }
             | StepError::WakeUpOverranTimeLimit { .. } => {

@@ -9,7 +9,8 @@
 //!    (it did work when it fired or refused a due slot);
 //! 4. the due wake-up of a workflow run (claim, begin, the durable or graph
 //!    engine);
-//! 5. the due attempt of a task (claim, begin, the stand-in body, the end).
+//! 5. the due attempt of a task (claim, begin, its run on a child in this
+//!    process, the end: [`Stepper::run_attempt`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -26,41 +27,21 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::bodies::{run_stand_in, AttemptView, StandInFailure, StandInResult, StandIns};
-use super::crash::{crash_pending, crash_site};
-use super::faults::{AttemptFaults, RuntimeShared};
-use super::{CrashPoint, Worker};
+use super::attempts::checked;
+use super::faults::RuntimeShared;
+use super::Worker;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::catalog::{CodeEnum, SeatEndCode};
 use crate::client::connect_stage::value_codec_of;
-use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
-use crate::core::lifecycle::AttemptFence;
-use crate::core::task::result_blocks::result_over_bound_error;
-use crate::core::task::{AttemptLineage, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError};
-use crate::core::OperationalCode;
-use crate::events::MaxRetries;
+use crate::client::AttemptAppFacts;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
-use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
-use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{
     BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
 };
-use crate::worker::executor::child_host::{
-    with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
-};
-use crate::worker::executor::slots::dispatch::RetryPlacement;
-use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
-use crate::worker::executor::slots::{ClaimedTask, Settlement};
-use crate::worker::from_manifest::claimed::claimed_task_of;
-use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{
-    ChildExitInput, ConfirmationBeginError, ExitedOccupant, WorkerCoordinatorError,
-};
+use crate::worker::worker::{ConfirmationBeginError, WorkerCoordinatorError};
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
 };
@@ -78,13 +59,6 @@ const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(6
 const WAKE_UP_STUCK_AFTER: std::time::Duration = WAKE_UP_TIME_LIMIT.saturating_add(
     std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
 );
-
-/// The text of the end of an attempt whose child died in its body.
-const CHILD_DIED_TEXT: &str =
-    "Worker child lost: the child process of the test runtime died in the body";
-
-/// The exit signal that the dead child of a test runtime reports.
-const CHILD_EXIT_SIGNAL: i32 = 9;
 
 /// Whether a step did work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,17 +80,6 @@ pub enum StepError {
         stage: &'static str,
         cause: String,
         retryable: bool,
-    },
-    /// A task was begun and the app registers no body for it.
-    #[error(
-        "the begun task `{task_name}` has no body: the app registers none and no stand-in is set"
-    )]
-    NoTaskBody { task_name: String },
-    /// The fence of a begun attempt is not valid.
-    #[error("the fence of the begun attempt of task run {task_run_id} is not valid: {cause}")]
-    AttemptFence {
-        task_run_id: Uuid,
-        cause: crate::core::lifecycle::AttemptFenceError,
     },
     /// A wake-up is of a durable function version that has no body.
     #[error("the durable function `{name}` version {version} has no body in this runtime")]
@@ -142,16 +105,14 @@ impl StepError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Engine { retryable, .. } => *retryable,
-            Self::NoTaskBody { .. }
-            | Self::AttemptFence { .. }
-            | Self::NoWorkflowCode { .. }
+            Self::NoWorkflowCode { .. }
             | Self::EndNotWritten { .. }
             | Self::WakeUpOverranTimeLimit { .. } => false,
         }
     }
 }
 
-fn coordinator_error(stage: &'static str, error: &WorkerCoordinatorError) -> StepError {
+pub(super) fn coordinator_error(stage: &'static str, error: &WorkerCoordinatorError) -> StepError {
     StepError::Engine {
         stage,
         cause: error.to_string(),
@@ -204,7 +165,6 @@ async fn run_until_stuck<T>(
 /// What a step needs of its runtime.
 pub(crate) struct Stepper<'a> {
     pub(crate) worker: &'a Worker,
-    pub(crate) stand_ins: &'a StandIns,
     /// The code of the app that the runtime runs now.
     pub(crate) code: &'a Arc<AppCode>,
     pub(crate) shared: &'a Arc<RuntimeShared>,
@@ -484,7 +444,7 @@ impl Stepper<'_> {
             || !turn.codec_refused_task_run_ids.is_empty()
             || turn.settled_without_dispatch > 0;
         for attempt in begun {
-            self.run_attempt(attempt).await?;
+            Box::pin(self.run_attempt(attempt)).await?;
         }
         Ok(match did_work {
             true => StepWork::Ran,
@@ -500,156 +460,7 @@ impl Stepper<'_> {
             .release_unreached(&unbegun.claimed, unbegun.due)
             .await;
         unbegun.hold.settled_as(settlement);
-        match unwritten(settlement) {
-            None => Ok(()),
-            Some(settlement) => Err(StepError::EndNotWritten {
-                task_run_id: unbegun.claimed.task_run_id,
-                settlement,
-            }),
-        }
-    }
-
-    async fn run_attempt(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
-        let task = claimed_task_of(&attempt, &self.worker.queue_names);
-        if crash_pending(CrashPoint::ChildProcessDiesInBody) {
-            return self.settle_dead_child(&attempt, &task).await;
-        }
-        let handle = self.attempt_handle(&attempt)?;
-        let view = view_of(&attempt);
-        let result = match self.stand_ins.task(&attempt.task_name) {
-            Some(stand_in) => run_stand_in(stand_in, handle, view).await,
-            None => self.run_registered_body(handle, &view).await?,
-        };
-        let read = read_end_of(&task, result);
-        crash_site(CrashPoint::BeforeEndCommit);
-        let settlement = self.worker.writer.write_end(&task, read).await;
-        attempt.hold.settled_as(settlement);
-        if let Some(settlement) = unwritten(settlement) {
-            return Err(StepError::EndNotWritten {
-                task_run_id: attempt.task_run_id,
-                settlement,
-            });
-        }
-        crash_site(CrashPoint::AfterEndCommit);
-        Ok(())
-    }
-
-    /// The fault seam of the attempt of a body, queued or inline: the lost
-    /// reply of the runtime.
-    fn attempt_faults(&self) -> FaultSeam {
-        FaultSeam::TestRuntime(Arc::new(AttemptFaults {
-            shared: Arc::clone(self.shared),
-        }))
-    }
-
-    /// The handle of the body of `attempt`: its fence, a direct path on the
-    /// pools of the in-process worker, and the lost reply of the runtime.
-    fn attempt_handle(&self, attempt: &PreparedBegunAttempt) -> Result<AttemptHandle, StepError> {
-        let fence = AttemptFence::new(
-            attempt.task_run_id,
-            attempt.claim_generation,
-            attempt.worker_id,
-            attempt.attempt,
-        )
-        .map_err(|cause| StepError::AttemptFence {
-            task_run_id: attempt.task_run_id,
-            cause,
-        })?;
-        let connected = Arc::new(Connected::new(
-            ConnectedScope::WakeUpChild {
-                pools: Arc::clone(&self.worker.pools),
-                log: StatementLog::Off,
-            },
-            value_codec_of(self.code.codec()),
-            0,
-        ));
-        Ok(AttemptHandle::direct(
-            CallOrigin::Attempt(QueuedAttempt {
-                fence,
-                tree_root: attempt.tree_root,
-            }),
-            connected,
-            self.attempt_faults(),
-        )
-        .serving_app(AttemptApp::OfClient(self.app_facts.clone())))
-    }
-
-    /// Runs the body that the app registers for the task of `view`, with
-    /// `handle` in the scope of the body.
-    ///
-    /// Errors: [`StepError::NoTaskBody`] when the app registers no body.
-    async fn run_registered_body(
-        &self,
-        handle: AttemptHandle,
-        view: &AttemptView,
-    ) -> Result<StandInResult, StepError> {
-        let Some(task) = self.code.tasks().get(&view.task_name) else {
-            return Err(StepError::NoTaskBody {
-                task_name: view.task_name.clone(),
-            });
-        };
-        Ok(run_registered_task(task.clone(), handle, view).await)
-    }
-
-    /// Settles the exit of the child that died in the body of `attempt`, by
-    /// the production settlement of a child exit.
-    async fn settle_dead_child(
-        &self,
-        attempt: &PreparedBegunAttempt,
-        task: &ClaimedTask,
-    ) -> Result<(), StepError> {
-        let exit_facts = crate::core::lifecycle::ExitFacts::new(
-            crate::catalog::ChildProcessExitKind::OsSignal,
-            Some(CHILD_EXIT_SIGNAL),
-        )
-        .map_err(|error| StepError::Engine {
-            stage: "exit facts of the dead child",
-            cause: error.to_string(),
-            retryable: false,
-        })?;
-        let occupant = ExitedOccupant {
-            facts: ChildOccupantFacts {
-                task_run_id: attempt.task_run_id,
-                task_name_id: attempt.task_name_id,
-                task_name: attempt.task_name.clone(),
-                attempt: attempt.attempt,
-                max_attempts: attempt.max_attempts,
-                current_suspect_count: u8::try_from(attempt.suspect_count).unwrap_or(0),
-                is_stuck: false,
-                is_stop_requested: false,
-                own_timeout_passed: false,
-            },
-            attempt: attempt.clone(),
-            task: task.clone(),
-        };
-        let occupants = [occupant];
-        let _settlement = self
-            .worker
-            .coordinator
-            .settle_child_exit(&ChildExitInput {
-                execution_mode: attempt.execution_mode,
-                occupants_done: 0,
-                trigger: ChildExitTrigger::UnexpectedDeath { exit_facts },
-                occupants: &occupants,
-                wake_ups: &[],
-                loss: CHILD_DIED_TEXT,
-                blocked_loop: None,
-            })
-            .await;
-        Ok(())
-    }
-}
-
-/// The text of a settlement that left the end unwritten, or none when the end
-/// is written or its row is no longer this worker's. Pure.
-fn unwritten(settlement: Settlement) -> Option<&'static str> {
-    match settlement {
-        Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => None,
-        Settlement::LeftToRecovery => Some("left to recovery"),
-        Settlement::EndWriteSpanEnded(_) => Some("the end was held past the self-stop bound"),
-        Settlement::EndBatcherClosed(_) => Some("the end batcher is closed"),
-        Settlement::HeldEndsAtBound => Some("the held end store is full"),
-        Settlement::WriteFailed => Some("the database refused the end"),
+        checked(unbegun.claimed.task_run_id, settlement)
     }
 }
 
@@ -677,113 +488,6 @@ fn begun_of(wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
     }
 }
 
-/// What a stand-in body sees of `attempt`. Pure.
-fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
-    AttemptView {
-        task_run_id: attempt.task_run_id,
-        task_name: attempt.task_name.clone(),
-        attempt: attempt.attempt,
-        max_attempts: attempt.max_attempts,
-        workflow_run_id: attempt.workflow_run_id,
-        retention_class_id: attempt.retention_class_id,
-        input: attempt.decoded_input.clone().unwrap_or_default(),
-        rerun_epoch: attempt.lineage.rerun_epoch(),
-        origin: attempt.lineage.origin().clone(),
-        root_origin: attempt.lineage.root_origin().clone(),
-        operation_key: attempt
-            .rerun_root_task_run_id
-            .unwrap_or(attempt.task_run_id),
-    }
-}
-
-/// Runs the registered body of a task as the child host runs it: the body
-/// gets the attempt in its scope, and a panic of the body is an unhandled
-/// exception of the attempt.
-async fn run_registered_task(
-    task: RegisteredTask,
-    handle: AttemptHandle,
-    view: &AttemptView,
-) -> StandInResult {
-    let input = view.input.clone();
-    let facts = test_run_facts_of(view);
-    let raw = match task {
-        RegisteredTask::Async { task, .. } => {
-            let run = with_test_run_scope(
-                facts,
-                with_async_attempt(handle, async move { task.execute(&input).await }),
-            );
-            crate::caught_future::caught(run).await
-        }
-        RegisteredTask::Blocking { task, .. } => {
-            let joined = tokio::task::spawn_blocking(move || {
-                with_test_blocking_run_scope(facts, || {
-                    with_blocking_attempt(handle, || task.execute(&input))
-                })
-            })
-            .await;
-            joined.map_err(|failed| crate::caught_future::Panicked(failed.to_string()))
-        }
-    };
-    match raw {
-        Ok(result) => stand_in_result_of(&view.task_name, result),
-        Err(panicked) => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
-            error_message: Some(panicked.0),
-            error_data: None,
-        }),
-    }
-}
-
-/// The facts of the run of `view` that its body reads in the scope of the
-/// test run: the attempt, the retry budget, the retention class and the
-/// lineage (rerun epoch, origin, root origin and operation chain) of its
-/// row. Pure.
-///
-/// A view that holds a number outside its bound is a defect of the claim
-/// that built it: the claim checked the number when it read the row.
-fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
-    let attempt = view.attempt_number();
-    let max_retries = u32::try_from(view.max_attempts.saturating_sub(1))
-        .ok()
-        .and_then(|retries| MaxRetries::try_from(retries).ok())
-        .expect("the claimed retry budget is inside its bound");
-    let lineage = AttemptLineage::new(
-        view.rerun_epoch,
-        view.origin.clone(),
-        view.root_origin.clone(),
-    );
-    TestRunFacts::new(view.task_run_id, attempt, max_retries)
-        .of_runtime_run(view.retention_class_id)
-        .in_lineage(view.operation_key, lineage)
-}
-
-/// The result of the body of the task `task_name` in the terms of a stand-in
-/// result. A result above the bound of a result value fails with the error that
-/// the child host stores for it. Pure.
-fn stand_in_result_of(task_name: &str, result: RawTaskResult) -> StandInResult {
-    let above_the_bound =
-        || failed_as_a_stand_in(result_over_bound_error(task_name, &RefusedOutcome::Value));
-    match result {
-        RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => above_the_bound(),
-        RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
-        RawTaskResult::OverBound(_over) => above_the_bound(),
-        RawTaskResult::StopRequested => StandInResult::StopRequested,
-        RawTaskResult::Err(error) => failed_as_a_stand_in(error),
-    }
-}
-
-/// The error of a body in the terms of a stand-in result. Pure.
-fn failed_as_a_stand_in(error: TaskError) -> StandInResult {
-    StandInResult::Failed(StandInFailure {
-        error_code: error.error_code.to_string(),
-        error_data: error
-            .data
-            .as_ref()
-            .map(|data| data.get().as_bytes().to_vec()),
-        error_message: error.message,
-    })
-}
-
 /// The key of a workflow version in the code registry, when its name and
 /// version are valid. Pure.
 fn code_key_of(name: &str, version: i16) -> Option<WorkflowCodeKey> {
@@ -805,43 +509,6 @@ fn graph_registry_of(code: &AppCode) -> GraphBuilderRegistry {
         }
     }
     registry
-}
-
-/// The end that the production end path writes for a stand-in result,
-/// with the retry that the stored retry policy of `task` admits. Pure but
-/// for the jitter of the policy.
-fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
-    let StandInFailure {
-        error_code,
-        error_message,
-        error_data,
-    } = match result {
-        StandInResult::Completed(result_bytes) => return ReadEnd::Completed { result_bytes },
-        StandInResult::Failed(failure) => failure,
-        // A test runtime stops no queued attempt.
-        StandInResult::StopRequested => stopped_with_no_request(),
-    };
-    ReadEnd::Failed {
-        seat_end: SeatEndCode::BodyEnded,
-        exit_facts: None,
-        retry_delay: compute_retry_delay(task, Some(&error_code)),
-        error_code,
-        error_message,
-        error_data,
-        retry_placement: RetryPlacement::SameClass,
-    }
-}
-
-/// The failure of a body that returned a stop request, when none reached its
-/// run. Pure.
-fn stopped_with_no_request() -> StandInFailure {
-    StandInFailure {
-        error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
-        error_message: Some(
-            "the body returned StopRequested, and no stop request reached its run".to_owned(),
-        ),
-        error_data: None,
-    }
 }
 
 #[cfg(test)]

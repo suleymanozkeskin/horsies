@@ -24,7 +24,7 @@ use super::panic::{install_panic_hook, CatchPanic};
 use super::relay::{ChildRelay, ReplyIntake};
 use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
-use super::run::HostContext;
+use super::run::{ClaimHolder, HostContext};
 use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
@@ -1172,6 +1172,7 @@ fn boot_and_serve_tasks(
         held_runs,
         wake_ups,
         body_hosting: serving.body_hosting(),
+        claimed_by: ClaimHolder::Worker,
     };
     let scope_at_stop = context.body_scope.clone();
     let end = runtime.block_on(async move {
@@ -1189,6 +1190,11 @@ fn boot_and_serve_tasks(
     crate::telemetry::hierarchy::flush();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
+    exit_of_serve(end)
+}
+
+/// The exit of a task child whose serve loop ended with `end`. Pure.
+pub(super) fn exit_of_serve(end: TaskServeEnd) -> ChildHostExit {
     match end {
         TaskServeEnd::Stopped => ChildHostExit::Stopped,
         TaskServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,

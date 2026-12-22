@@ -38,16 +38,16 @@ use crate::worker::worker_state::ClassCounts;
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.
 #[derive(Debug, Clone)]
-pub(super) struct DispatchedAttempt {
-    pub(super) attempt: PreparedBegunAttempt,
-    pub(super) task: ClaimedTask,
+pub(crate) struct DispatchedAttempt {
+    pub(crate) attempt: PreparedBegunAttempt,
+    pub(crate) task: ClaimedTask,
 }
 
 /// The attempts that the worker dispatched to its pools, by task run id,
 /// from the dispatch until each end is written. Bounded by the attempts in
 /// flight: at most the claim budget of the worker.
 #[derive(Debug, Default)]
-pub(super) struct DispatchedAttempts(Mutex<HashMap<Uuid, DispatchedAttempt>>);
+pub(crate) struct DispatchedAttempts(Mutex<HashMap<Uuid, DispatchedAttempt>>);
 
 impl DispatchedAttempts {
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, DispatchedAttempt>> {
@@ -62,7 +62,7 @@ impl DispatchedAttempts {
     ///
     /// When the task run is dispatched already: a task run has one live
     /// attempt, and the claim gives it to this worker once.
-    pub(super) fn keep(&self, dispatched: DispatchedAttempt) {
+    pub(crate) fn keep(&self, dispatched: DispatchedAttempt) {
         let id = dispatched.attempt.task_run_id;
         if self.lock().insert(id, dispatched).is_some() {
             panic!("task run {id} was dispatched twice by this worker");
@@ -74,7 +74,7 @@ impl DispatchedAttempts {
     /// ([`HeldClaim::settled_as`]).
     ///
     /// [`HeldClaim::settled_as`]: crate::worker::held_claims::HeldClaim::settled_as
-    pub(super) fn forget(&self, task_run_id: Uuid, settlement: Settlement) {
+    pub(crate) fn forget(&self, task_run_id: Uuid, settlement: Settlement) {
         let forgotten = self.lock().remove(&task_run_id);
         if let Some(dispatched) = forgotten {
             dispatched.attempt.hold.settled_as(settlement);
@@ -311,8 +311,8 @@ impl DispatchedWakeUps {
 /// The attempts and the wake-ups that the worker dispatched, until each
 /// end is written: the facts of the occupants of a child exit.
 #[derive(Debug, Default)]
-pub(super) struct Dispatched {
-    pub(super) attempts: DispatchedAttempts,
+pub(crate) struct Dispatched {
+    pub(crate) attempts: DispatchedAttempts,
     pub(super) wake_ups: DispatchedWakeUps,
 }
 
@@ -356,7 +356,7 @@ fn suspect_count_of(attempt: &PreparedBegunAttempt) -> u8 {
 ///
 /// When the settlement has no end for the occupant: the settlement writes
 /// one end for each occupant of the exit.
-pub(super) async fn settle_exit_share(
+pub(crate) async fn settle_exit_share(
     coordinator: &WorkerCoordinator,
     dispatched: &Dispatched,
     share: &ChildExitShare,
