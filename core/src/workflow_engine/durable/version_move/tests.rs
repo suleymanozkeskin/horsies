@@ -1121,7 +1121,7 @@ async fn a_move_that_reaches_a_lingering_wake_up_is_replayed_at_once_and_not_at_
     let run = h.start_graph("dur.mv", 1, b"{}").await;
     let begun = h.begin_next_wake_up_of("dur.mv").await;
     let options = DurableRunOptions {
-        linger: LingerWindow::Open,
+        linger: LingerWindow::open_for(std::time::Duration::from_secs(60)),
         ..DurableRunOptions::for_test_url(h.db.url())
     };
     let pool = Arc::clone(&h.pool);

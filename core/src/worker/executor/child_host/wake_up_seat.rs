@@ -61,7 +61,7 @@ use uuid::Uuid;
 use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
-use super::wake_up_body_scope::WakeUpBodyScope;
+use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
 use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -828,7 +828,10 @@ async fn graph_turn(
 ) -> WakeUpBodyDecision {
     let work = Arc::new(WakeUpBodyScope::new(
         turn.begun.workflow_run_id,
-        turn.cancel_grace,
+        WakeUpTime {
+            left: context.remaining_wake_up_time(),
+            cancel_grace: turn.cancel_grace,
+        },
         context.cancel.clone(),
     ));
     let builders = builders_of(&turn, builder, &context.phase, &work);
@@ -1075,7 +1078,11 @@ mod tests {
         ] {
             let kept = Arc::new(Mutex::new(Vec::new()));
             let stop = CancellationToken::new();
-            let work = Arc::new(WakeUpBodyScope::new(Uuid::from_u128(7), GRACE, stop));
+            let time = WakeUpTime {
+                left: GRACE * 100,
+                cancel_grace: GRACE,
+            };
+            let work = Arc::new(WakeUpBodyScope::new(Uuid::from_u128(7), time, stop));
             let is_built = answer.is_ok();
             let builder = BuilderOfWakeUp {
                 builder: Arc::new(LeavesCode {

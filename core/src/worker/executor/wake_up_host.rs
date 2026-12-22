@@ -553,7 +553,7 @@ pub struct WakeUpTurnContext {
     pub phase: WakeUpPhaseTracker,
     pub cancel: CancellationToken,
     pub wake_up_deadline: Instant,
-    /// Whether this run of the body may keep the claim at a suspend.
+    /// Until when a suspend of the body may keep the claim.
     pub linger: LingerWindow,
     /// The steps that the earlier runs of the body in this wake-up recorded.
     pub steps_recorded_before: i32,
@@ -644,14 +644,14 @@ impl WakeUpHost {
     }
 }
 
-/// Whether a run of the body that starts `elapsed` into the wake-up may
-/// keep the claim at a suspend: only while the time slice has time left and
-/// the linger time is above zero, so the wake-up's time limit (above the
-/// time slice and the linger time) is never reached by a linger. Pure.
-fn linger_window_of(policy: &WakeUpPolicy, elapsed: Duration) -> LingerWindow {
-    match !policy.wake_up_linger.is_zero() && elapsed < policy.wake_up_time_slice {
-        true => LingerWindow::Open,
-        false => LingerWindow::Closed,
+/// Until when a suspend of a wake-up that started at `started` may keep the
+/// claim: while the time slice has time left, and only with a linger time
+/// above zero. So the wake-up's time limit (above the time slice and the linger
+/// time) is never reached by a linger. Pure.
+fn linger_window_of(policy: &WakeUpPolicy, started: Instant) -> LingerWindow {
+    match policy.wake_up_linger.is_zero() {
+        true => LingerWindow::Closed,
+        false => LingerWindow::OpenUntil(started + policy.wake_up_time_slice),
     }
 }
 
@@ -1589,8 +1589,8 @@ mod tests {
         }
     }
 
-    /// A run of the body may keep the claim only while the time slice has
-    /// time left and the linger time is above zero.
+    /// A suspend may keep the claim only while the time slice has time left
+    /// and the linger time is above zero.
     #[test]
     fn the_linger_window_is_open_only_within_the_time_slice() {
         let policy = |linger_ms: u64| {
@@ -1603,18 +1603,13 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(
-            linger_window_of(&policy(2_000), Duration::from_secs(1)),
-            LingerWindow::Open
-        );
-        assert_eq!(
-            linger_window_of(&policy(2_000), Duration::from_secs(10)),
-            LingerWindow::Closed
-        );
-        assert_eq!(
-            linger_window_of(&policy(0), Duration::ZERO),
-            LingerWindow::Closed
-        );
+        let started = Instant::now();
+        let window = linger_window_of(&policy(2_000), started);
+        assert!(window.is_open_at(started + Duration::from_secs(1)));
+        assert!(!window.is_open_at(started + Duration::from_secs(10)));
+        let no_linger = linger_window_of(&policy(0), started);
+        assert_eq!(no_linger, LingerWindow::Closed);
+        assert!(!no_linger.is_open_at(started));
     }
 
     #[tokio::test]

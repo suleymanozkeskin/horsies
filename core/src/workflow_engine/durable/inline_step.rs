@@ -540,7 +540,8 @@ where
         if end.says_that_the_attempt_stopped() {
             // A time limit that passes in this wait passed in the step's own code.
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            work.all_ended(grace_left).await;
+            work.all_ended(wake_up.work.time_to_the_later_rounds(grace_left))
+                .await;
         }
         let begun = BegunInlineAttempt {
             req,

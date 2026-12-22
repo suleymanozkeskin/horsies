@@ -48,7 +48,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle};
-use crate::worker::executor::child_host::WakeUpBodyScope;
+use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::durable::body_panic::{legacy_result, settle_ended_body, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
@@ -277,11 +277,11 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
     }
     let cancel = tokio_util::sync::CancellationToken::new();
     // The body of a dry replay holds no seat: nothing waits for its work.
-    let work = WakeUpBodyScope::new(
-        inputs.run.workflow_run_id,
-        std::time::Duration::ZERO,
-        cancel.clone(),
-    );
+    let no_time = WakeUpTime {
+        left: std::time::Duration::ZERO,
+        cancel_grace: std::time::Duration::ZERO,
+    };
+    let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
         pool: Arc::clone(inputs.pool),
         log: inputs.log,

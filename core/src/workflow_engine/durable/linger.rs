@@ -39,6 +39,8 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Instant;
+
 use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
@@ -47,15 +49,33 @@ use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
-/// Whether the host lets a turn of a wake-up linger at its suspend.
+/// Until when the host lets a turn of a wake-up linger at its suspend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LingerWindow {
-    /// The wake-up's time slice has time left and its linger time is above
-    /// zero: a suspend at awaited steps in flight keeps the claim.
-    Open,
-    /// The time slice passed, or the linger time is zero: every suspend
-    /// commits.
+    /// The linger time of the wake-up is above zero, and its time slice ends at
+    /// this time: a suspend before it, at awaited steps in flight, keeps the
+    /// claim. The engine compares the time at the suspend, and not at the start of
+    /// the body: a long step of the body, or the wait for work that it left, can
+    /// take the rest of the slice.
+    OpenUntil(Instant),
+    /// The linger time is zero: every suspend commits.
     Closed,
+}
+
+impl LingerWindow {
+    /// Whether a suspend at the time `now` may keep the claim. Pure.
+    pub(crate) fn is_open_at(self, now: Instant) -> bool {
+        match self {
+            Self::OpenUntil(slice_ends_at) => now < slice_ends_at,
+            Self::Closed => false,
+        }
+    }
+
+    /// A window that is open for `time` from now.
+    #[cfg(test)]
+    pub(crate) fn open_for(time: std::time::Duration) -> Self {
+        Self::OpenUntil(Instant::now() + time)
+    }
 }
 
 /// What a wake-up that keeps its claim at a suspend waits for.

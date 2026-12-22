@@ -365,7 +365,7 @@ impl InlineAttemptScope {
     /// its host reports a wake-up that does not stop as stuck, and the worker
     /// kills the child.
     pub(crate) async fn all_ended(&self, grace: Duration) {
-        match self.scope.rounds_after_the_first(grace).await {
+        match self.scope.later_rounds_at(Instant::now() + grace).await {
             RoundsEnd::Ended => {}
             RoundsEnd::Stuck => self.scope.wait_all_ended().await,
         }
@@ -1495,6 +1495,19 @@ pub(super) enum RoundsEnd {
     Stuck,
 }
 
+/// When the work that code of a wake-up left is asked to stop.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LeftWorkTime {
+    /// The cancel grace of that work.
+    pub(super) grace: Duration,
+    /// The grace of the work of code that ended by itself ends at this time at the
+    /// latest: the rounds after it are over at the time limit of the wake-up.
+    pub(super) grace_ends_by: Instant,
+    /// The later rounds of stopped work come at this time at the latest: they are
+    /// over before the host of the wake-up gives up.
+    pub(super) later_rounds_by: Instant,
+}
+
 /// Whose code runs in a scope.
 #[derive(Debug, Clone)]
 enum Occupant {
@@ -1608,29 +1621,35 @@ impl RunScope {
     /// nothing of that work is alive, or when the work did not stop after its
     /// cancel rounds.
     ///
-    /// - The code ended by itself: its work has `grace` from that end. Then the
-    ///   scope closes and the rounds come, as after a queued run. `stop`, the
-    ///   stop of the wake-up, ends the grace at once.
+    /// - The code ended by itself: its work has its cancel grace from that end.
+    ///   Then the scope closes and the rounds come, as after a queued run.
+    ///   `stop`, the stop of the wake-up, ends the grace at once.
     /// - The code was stopped: the first round came with the stop
-    ///   ([`Self::stop_work`]), and the other ones come `grace` later.
+    ///   ([`Self::stop_work`]), and the other ones come after the grace.
+    ///
+    /// `time` holds the grace, and the latest times of both.
     pub(super) async fn end_left_work(
         &self,
-        grace: Duration,
+        time: LeftWorkTime,
         stop: &CancellationToken,
     ) -> RoundsEnd {
         let state = self.shared.lock().state;
         match state {
-            ScopeState::CodeEnded { at } => match self.grace_until(at + grace, stop).await {
-                GraceEnd::WorkEnded => return RoundsEnd::Ended,
-                GraceEnd::Passed => {
-                    self.close();
-                    return self.end_in_rounds().await;
+            ScopeState::CodeEnded { at } => {
+                let grace_ends_at = (at + time.grace).min(time.grace_ends_by);
+                match self.grace_until(grace_ends_at, stop).await {
+                    GraceEnd::WorkEnded => return RoundsEnd::Ended,
+                    GraceEnd::Passed => {
+                        self.close();
+                        return self.end_in_rounds().await;
+                    }
+                    GraceEnd::CutByAStop => self.stop_work(),
                 }
-                GraceEnd::CutByAStop => self.stop_work(),
-            },
+            }
             ScopeState::Open | ScopeState::Closed => {}
         }
-        self.rounds_after_the_first(grace).await
+        let rounds_at = (Instant::now() + time.grace).min(time.later_rounds_by);
+        self.later_rounds_at(rounds_at).await
     }
 
     /// The cancel grace of the work that ended code left: it ends with that
@@ -1661,10 +1680,10 @@ impl RunScope {
         }
     }
 
-    /// The cancel rounds after the first one, which came: work that is alive
-    /// `grace` later is asked again ([`Self::end_in_rounds`]).
-    pub(super) async fn rounds_after_the_first(&self, grace: Duration) -> RoundsEnd {
-        match self.wait_done(grace).await {
+    /// The cancel rounds after the first one, which came: work that is alive at
+    /// the time `at` is asked again ([`Self::end_in_rounds`]).
+    async fn later_rounds_at(&self, at: Instant) -> RoundsEnd {
+        match self.wait_done_by(at).await {
             WorkWait::Done => RoundsEnd::Ended,
             WorkWait::StillAlive => self.end_in_rounds().await,
         }

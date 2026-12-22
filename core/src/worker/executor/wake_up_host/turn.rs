@@ -238,7 +238,7 @@ impl<'a> Turn<'a> {
             phase: self.phase.clone(),
             cancel: cancel.clone(),
             wake_up_deadline: self.deadline,
-            linger: linger_window_of(&self.hosted.policy, self.started.elapsed()),
+            linger: linger_window_of(&self.hosted.policy, self.started),
             steps_recorded_before: self.steps_recorded,
         };
         let raw_future = body_factory(context);

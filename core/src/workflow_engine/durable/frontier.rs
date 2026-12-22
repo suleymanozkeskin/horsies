@@ -63,7 +63,7 @@ use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle, HostedCode};
 use crate::refusal::BoundedText;
 use crate::test_runtime::{crash_site, CrashPoint};
-use crate::worker::executor::child_host::WakeUpBodyScope;
+use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
@@ -696,8 +696,8 @@ pub struct DurableRunOptions {
     /// Shared cache of retention class ids and published value name ids for
     /// durable context wire calls.
     pub(crate) registry_cache: Arc<DurableRegistryCache>,
-    /// Whether a suspend at awaited steps in flight keeps the claim
-    /// ([`LingerWindow::Open`]) or commits ([`LingerWindow::Closed`]).
+    /// Until when a suspend at awaited steps in flight keeps the claim
+    /// ([`LingerWindow::OpenUntil`]). With [`LingerWindow::Closed`] it commits.
     pub linger: LingerWindow,
     /// The steps that the earlier turns of this wake-up recorded: a wake-up
     /// that lingered runs the engine again, and every count that this turn
@@ -5281,7 +5281,10 @@ where
 {
     let work = Arc::new(WakeUpBodyScope::new(
         begun.workflow_run_id,
-        options.cancel_grace,
+        WakeUpTime {
+            left: options.wake_up_time_limit,
+            cancel_grace: options.cancel_grace,
+        },
         options.cancel.clone(),
     ));
     let written = Box::pin(run_and_write_end(
@@ -5303,7 +5306,9 @@ where
 /// runs. The next call of the body then stops it, and the end of such a run waits.
 /// It has no result that work could hold back. And its end starts what must not
 /// run beside the body: the end hooks, what waits for the run, and the next run in
-/// its place of a run limit.
+/// its place of a run limit. The same holds when that body makes no other call and
+/// gives an end: the end of the command stays, and it waits
+/// ([`settle_run_not_active`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EndOrder {
     /// At once: the body gave the end of the run, and no code of the run starts
@@ -6159,24 +6164,15 @@ where
                         // A command moved the run into its ending while its body
                         // ran. An ending keeps its first end: the new segment is
                         // dropped, and the ending drains, as for a return.
-                        Ok(SegmentTransitionOutcome::RunInItsEnding) => {
-                            let steps_vec: Vec<RecordedStepRow> =
-                                ctx.cursor.steps().cloned().collect();
-                            Ok(DurableWakeUpReport {
-                                outcome: drive_ending_drain(
-                                    &pool,
-                                    log,
-                                    &leaves,
-                                    begun,
-                                    &steps_vec,
-                                    ctx.codec.as_ref(),
-                                    total_steps_recorded,
-                                    Some(&options.notice_pump),
-                                )
-                                .await?,
-                                segment: loaded_segment,
-                            })
-                        }
+                        Ok(SegmentTransitionOutcome::RunInItsEnding) => Ok(DurableWakeUpReport {
+                            outcome: settle_run_not_active(
+                                &ctx,
+                                HeldRunNotActive::Ending,
+                                total_steps_recorded,
+                            )
+                            .await?,
+                            segment: loaded_segment,
+                        }),
                         Ok(SegmentTransitionOutcome::WakeUpAbsent) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::WakeUpAbsent,
                             segment: loaded_segment,
@@ -6406,17 +6402,7 @@ async fn settle_durable_terminal_return(
         ReturnMeets::RunInItsEnding => {
             roll_back(tx, deadline).await?;
             drop(conn);
-            drive_ending_drain(
-                pool,
-                log,
-                leaves,
-                begun,
-                &steps_vec,
-                ctx.codec.as_ref(),
-                steps_recorded,
-                notice_pump,
-            )
-            .await
+            settle_run_not_active(ctx, HeldRunNotActive::Ending, steps_recorded).await
         }
         // No open step: the return ends the run in the transaction that
         // holds the run row since its state was read.
@@ -6591,9 +6577,14 @@ pub(super) fn held_run_state(
     }
 }
 
-/// The engine rule for a wake-up whose fence found its run not active under
-/// the held claim: a paused run yields the wake-up without new work, and an
-/// ending run drains its ending.
+/// The engine rule for a wake-up that found its run not active under the held
+/// claim, at a call of its body or at the write of the end that the body gave: a
+/// paused run yields the wake-up without new work, and an ending run drains its
+/// ending.
+///
+/// A command moved the run into that ending while the body ran. The drain can end
+/// the run, so it waits until nothing of the body runs any more, whatever end the
+/// body gave ([`EndOrder`]).
 pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
     ctx: &DurableContext,
     state: HeldRunNotActive,
@@ -6622,6 +6613,11 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
             )
         }
         HeldRunNotActive::Ending => {
+            {
+                // A time limit that passes in this wait passed in the code of the run.
+                let _user_phase = ctx.phase.enter(WakeUpPhase::ReplayOrUserCode);
+                ctx.body_work().all_ended().await;
+            }
             let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
             drive_ending_drain(
                 &ctx.pool,
@@ -8013,7 +8009,7 @@ struct SuspendFacts {
 }
 
 /// The end of a turn whose body suspended at `sig`: with the window
-/// `linger` open, the linger reading decides whether the wake-up keeps its
+/// `linger` open now, the linger reading decides whether the wake-up keeps its
 /// claim (nothing is committed); otherwise the suspend commits now.
 async fn suspend_or_linger(
     pool: &CorePool,
@@ -8024,9 +8020,9 @@ async fn suspend_or_linger(
     sig: &DurableSuspendSignal,
     facts: SuspendFacts,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let reading = match linger {
-        LingerWindow::Open => read_linger(pool, log, steps_leaf, begun, sig.step_seq).await?,
-        LingerWindow::Closed => LingerReading::Suspend,
+    let reading = match linger.is_open_at(Instant::now()) {
+        true => read_linger(pool, log, steps_leaf, begun, sig.step_seq).await?,
+        false => LingerReading::Suspend,
     };
     match reading {
         LingerReading::Linger(wait) => Ok(DurableTurnOutcome::Lingering {

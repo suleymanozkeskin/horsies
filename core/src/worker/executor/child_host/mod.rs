@@ -158,4 +158,4 @@ pub use run_work::{
     MAX_RUN_WORK,
 };
 pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};
-pub(crate) use wake_up_body_scope::WakeUpBodyScope;
+pub(crate) use wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};

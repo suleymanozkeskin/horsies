@@ -19,6 +19,10 @@
 //! The work that code left has a cancel grace first when that code ended by
 //! itself, as the work of a queued run has. The work of code that was stopped is
 //! asked to stop at once.
+//!
+//! The cancel rounds are over before the host of the wake-up gives up. So an end
+//! that waits for them is written, however late the code ended and however long
+//! the grace of its task is ([`WakeUpTime`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -36,11 +40,33 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::run_work::{Alive, InlineAttemptScope, RoundsEnd, RunScope};
+use super::run_work::{Alive, InlineAttemptScope, LeftWorkTime, RoundsEnd, RunScope};
 use crate::core::task::TaskAttempt;
+use crate::worker::executor::protocol::STUCK_REPORT_DELAY;
+
+/// The time between the last cancel round of stopped work and the moment at which
+/// the host gives up: the engine writes the end of the wake-up in it. Engine
+/// tuning: the end is one short transaction. With less time a slow commit comes too
+/// late, and the worker records a killed child in place of the cause of a
+/// quarantine. With more time stopped work is asked again sooner. The value changes
+/// no promise: the worker ends a wake-up whose end was not written.
+const END_WRITE_TIME: Duration = Duration::from_secs(1);
+
+/// The time of one run of the code of a wake-up, as its host counts it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WakeUpTime {
+    /// What is left of the time limit of the wake-up now. The stop of the wake-up
+    /// comes then, if it did not come before.
+    pub(crate) left: Duration,
+    /// The cancel grace of the wake-up policy. The host waits so long after the
+    /// time limit, and then it gives up: it reports the wake-up as stuck. The work
+    /// that the body or the builder left has the same grace.
+    pub(crate) cancel_grace: Duration,
+}
 
 /// The scope of one piece of code of the wake-up, and the cancel grace of the
 /// work that this code leaves.
@@ -60,19 +86,24 @@ pub(crate) struct WakeUpBodyScope {
     attempts: Mutex<Vec<ScopeOfCode>>,
     /// The stop of the wake-up: its time limit, or the stop of the worker.
     stop: CancellationToken,
+    /// The latest end of the grace of work whose code ended by itself: the cancel
+    /// rounds take [`STUCK_REPORT_DELAY`], and are over at the time limit.
+    graces_end_by: Instant,
+    /// The latest time of the later rounds of stopped work: after them the engine
+    /// has [`END_WRITE_TIME`] before the host gives up.
+    later_rounds_by: Instant,
     /// Set when the left work ended, or did not stop after its cancel rounds.
     rounds_over: OnceCell<()>,
 }
 
 impl WakeUpBodyScope {
     /// The scope of one run of the code of a wake-up of the workflow run
-    /// `workflow_run_id`, which `stop` stops. The work that this code leaves has
-    /// the cancel grace `cancel_grace`. The scope holds no work.
-    pub(crate) fn new(
-        workflow_run_id: Uuid,
-        cancel_grace: Duration,
-        stop: CancellationToken,
-    ) -> Self {
+    /// `workflow_run_id`, which starts now, has the time `time`, and is stopped by
+    /// `stop`. The scope holds no work.
+    pub(crate) fn new(workflow_run_id: Uuid, time: WakeUpTime, stop: CancellationToken) -> Self {
+        let WakeUpTime { left, cancel_grace } = time;
+        let now = Instant::now();
+        let until_the_host_gives_up = left.saturating_add(cancel_grace);
         Self {
             own: ScopeOfCode {
                 scope: RunScope::of_wake_up(workflow_run_id),
@@ -80,8 +111,21 @@ impl WakeUpBodyScope {
             },
             attempts: Mutex::new(Vec::new()),
             stop,
+            graces_end_by: now + left.saturating_sub(STUCK_REPORT_DELAY),
+            later_rounds_by: now
+                + until_the_host_gives_up.saturating_sub(STUCK_REPORT_DELAY + END_WRITE_TIME),
             rounds_over: OnceCell::new(),
         }
+    }
+
+    /// The time from now to the later cancel rounds of stopped code of the wake-up
+    /// that has `grace` left of its cancel grace. The rounds come sooner when the
+    /// host would give up before they are over.
+    pub(crate) fn time_to_the_later_rounds(&self, grace: Duration) -> Duration {
+        grace.min(
+            self.later_rounds_by
+                .saturating_duration_since(Instant::now()),
+        )
     }
 
     fn attempts(&self) -> MutexGuard<'_, Vec<ScopeOfCode>> {
@@ -156,7 +200,12 @@ impl WakeUpBodyScope {
     async fn end_left_work(&self) {
         let scopes = self.scopes();
         let ends = scopes.iter().map(|code| {
-            let end = code.scope.end_left_work(code.cancel_grace, &self.stop);
+            let time = LeftWorkTime {
+                grace: code.cancel_grace,
+                grace_ends_by: self.graces_end_by,
+                later_rounds_by: self.later_rounds_by,
+            };
+            let end = code.scope.end_left_work(time, &self.stop);
             Box::pin(async move {
                 let _ended_or_stuck: RoundsEnd = end.await;
             }) as End<'_>
@@ -195,7 +244,6 @@ async fn each_ended(mut ends: Vec<End<'_>>) {
 #[cfg(test)]
 mod tests {
     use tokio::task::JoinHandle;
-    use tokio::time::Instant;
 
     use super::*;
     use crate::core::task::TaskAttemptRefused;
@@ -209,9 +257,15 @@ mod tests {
     const LAST_WORK: Duration = Duration::from_secs(1);
     /// Longer than the cancel rounds after the grace.
     const ROUNDS: Duration = Duration::from_secs(1);
+    /// The time of the wake-ups: longer than each grace and each piece of code.
+    const TIME_LIMIT: Duration = Duration::from_secs(60);
 
     fn scope_with(stop: &CancellationToken) -> WakeUpBodyScope {
-        WakeUpBodyScope::new(Uuid::from_u128(1), GRACE, stop.clone())
+        let time = WakeUpTime {
+            left: TIME_LIMIT,
+            cancel_grace: GRACE,
+        };
+        WakeUpBodyScope::new(Uuid::from_u128(1), time, stop.clone())
     }
 
     fn wake_up_scope() -> WakeUpBodyScope {
@@ -412,6 +466,56 @@ mod tests {
         );
         code.end();
         over.await;
+    }
+
+    /// The grace of a task is longer than the time of the wake-up. The work that
+    /// an inline step of it left obeys its first cancel: it is asked so early that
+    /// the wake-up is over before its time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_grace_that_is_longer_than_the_wake_up_ends_before_its_time_limit() {
+        let wake_up = wake_up_scope();
+        let started = Instant::now();
+        let body = async {
+            let attempt = wake_up.attempt(attempt_facts(), TIME_LIMIT * 2);
+            attempt.run_body(async { host_code() }).await
+        };
+        let code = wake_up.run_body(body).await;
+        let _host = tokio::spawn(async move {
+            let _rounds = code.stop_round_after(0).await;
+            code.end();
+        });
+        wake_up.all_ended().await;
+        assert!((TIME_LIMIT - ROUNDS..TIME_LIMIT).contains(&started.elapsed()));
+    }
+
+    /// Work that never stops, of a body that ended shortly before the time limit.
+    /// After a return its rounds are over at the time limit. After a stop they are
+    /// over while the engine still has the time to write an end.
+    #[tokio::test(start_paused = true)]
+    async fn the_rounds_after_a_late_end_are_over_before_the_host_gives_up() {
+        const SHORTLY: Duration = Duration::from_secs(1);
+        for (is_stopped, over_by) in [
+            (false, TIME_LIMIT),
+            (true, TIME_LIMIT + GRACE - END_WRITE_TIME),
+        ] {
+            let wake_up = wake_up_scope();
+            let started = Instant::now();
+            let body = async {
+                tokio::time::sleep(TIME_LIMIT - SHORTLY).await;
+                host_code()
+            };
+            let code = wake_up.run_body(body).await;
+            if is_stopped {
+                wake_up.body_was_stopped();
+            }
+            wake_up.rounds_over().await;
+            let over = started.elapsed();
+            assert!(
+                over <= over_by + STUCK_REPORT_DELAY / 10,
+                "stopped: {is_stopped}: the rounds are over after {over:?}"
+            );
+            assert!(code.stop_rounds() > 1, "the work was asked again");
+        }
     }
 
     /// The attempts of three inline steps left work. The wake-up is over after
