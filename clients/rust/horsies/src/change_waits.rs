@@ -27,11 +27,11 @@ use crate::error_codec::EndWire;
 use crate::json_values::value_of_json;
 use crate::outcomes::{ReplyNotComing, ReplyNotComingCause, StepError};
 use crate::reasons::*;
-use crate::recorded_calls::{value_of_another_run, OtherRun};
-use crate::refusal_map::{from_any, AnyRefusal, FromAnyRefusal};
+use crate::recorded_calls::{OtherRun, value_of_another_run};
+use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
 use crate::run_ops::StoredError;
 use crate::runs::{ChangeToken, Seen, WorkflowRunState};
-use crate::state_map::{declared_end, end_result_of, EndRead, EndResult};
+use crate::state_map::{EndRead, EndResult, declared_end, end_result_of};
 use crate::wire;
 
 /// The token that a change member waits after.
@@ -752,7 +752,7 @@ mod tests {
     use chrono::TimeZone;
     use horsies_core::catalog::{CancelCause as CoreCancelCause, WorkflowRunState as CoreState};
     use horsies_core::host::{EndFailure, FailureMessage, TaskEndFailure};
-    use horsies_core::values::{encode_stored_bytes, CodecContext, ValueCodec};
+    use horsies_core::values::{CodecContext, ValueCodec, encode_stored_bytes};
     use uuid::Uuid;
 
     use super::*;

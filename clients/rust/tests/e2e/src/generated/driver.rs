@@ -11,11 +11,11 @@ use horsies::{
 };
 use serde_json::Value;
 
-use crate::generated::case_model::{canonical_run, Case, Event, EventKind, Fault, RootStart, Run};
-use crate::generated::logs::{with_logs, SendRecord};
-use crate::generated::observe::{index_runs, open_run_count, PaletteRef, RunHandle};
+use crate::generated::case_model::{Case, Event, EventKind, Fault, RootStart, Run, canonical_run};
+use crate::generated::logs::{SendRecord, with_logs};
+use crate::generated::observe::{PaletteRef, RunHandle, index_runs, open_run_count};
 use crate::generated::palette::PaletteOps;
-use crate::generated::palette_types::{PaletteNodeValue, RunIn, GEN_ASK, GEN_NOTE, GEN_TIGHT};
+use crate::generated::palette_types::{GEN_ASK, GEN_NOTE, GEN_TIGHT, PaletteNodeValue, RunIn};
 
 pub const TIME_UNIT_SECONDS: u64 = 3600;
 pub const SETTLE_STEP_SECONDS: u64 = 90;
