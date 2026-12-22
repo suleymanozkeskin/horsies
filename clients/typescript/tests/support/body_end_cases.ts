@@ -48,7 +48,7 @@ const ACTS = [
   "LEAVES_WORK_THAT_NEVER_ENDS",
 ] as const;
 
-const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP", "SAME_WAKE_UP"] as const;
+const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP", "NEXT_WAKE_UP_WITH_NO_BODY", "SAME_WAKE_UP"] as const;
 const BESIDE = ["NOTHING", "A_RUN_WITH_TIME"] as const;
 const CHILD = ["STAYS", "REPLACED"] as const;
 

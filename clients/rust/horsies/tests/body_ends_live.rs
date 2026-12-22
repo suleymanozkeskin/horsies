@@ -202,6 +202,8 @@ enum Then {
     Nothing,
     Retry,
     NextWakeUp,
+    /// Another wake-up runs no code of the function and ends the run as cancelled.
+    NextWakeUpWithNoBody,
     /// The wake-up runs the body again.
     SameWakeUp,
 }
@@ -1045,12 +1047,12 @@ impl BlockingDurableFunction for BlockingSleeper {
 async fn lines_until_the_step(job: &Job) -> Lines {
     let mut lines = Lines::of_next_body(job);
     if lines.is_first() {
-        let own_code = match job.does {
-            Does::NeverEnds => WITHOUT_END,
-            _ => WAKE_UP_TIME_LIMIT / 3,
+        let (own_code, at_the_drop) = match job.does {
+            Does::NeverEnds => (WITHOUT_END, WITHOUT_END),
+            _ => (WAKE_UP_TIME_LIMIT / 3, GOES_ON),
         };
+        lines.go_on_at_the_drop(at_the_drop);
         lines.go_on_for(own_code).await;
-        lines.go_on_at_the_drop(GOES_ON);
     }
     lines
 }
@@ -1335,6 +1337,8 @@ enum Crew {
     ForADrain,
     /// One child of each kind. The shared ones have two seats.
     OfTwoSeats,
+    /// Two children of each kind, and no run waits for a seat: a waiting one ends each linger at once.
+    WithFreeSeats,
 }
 
 impl Crew {
@@ -1343,6 +1347,7 @@ impl Crew {
             Self::ForAllCases => "all",
             Self::ForADrain => "drain",
             Self::OfTwoSeats => "two_seats",
+            Self::WithFreeSeats => "free_seats",
         }
     }
 
@@ -1351,13 +1356,14 @@ impl Crew {
             "all" => Self::ForAllCases,
             "drain" => Self::ForADrain,
             "two_seats" => Self::OfTwoSeats,
+            "free_seats" => Self::WithFreeSeats,
             other => panic!("{CREW_VARIABLE} is {other}"),
         }
     }
 
     const fn workers(self) -> usize {
         match self {
-            Self::ForAllCases | Self::OfTwoSeats => 1,
+            Self::ForAllCases | Self::OfTwoSeats | Self::WithFreeSeats => 1,
             Self::ForADrain => 2,
         }
     }
@@ -1365,7 +1371,7 @@ impl Crew {
     /// The seats of each shared child.
     const fn seats(self) -> usize {
         match self {
-            Self::ForAllCases | Self::ForADrain => 1,
+            Self::ForAllCases | Self::ForADrain | Self::WithFreeSeats => 1,
             Self::OfTwoSeats => 2,
         }
     }
@@ -1373,7 +1379,12 @@ impl Crew {
     /// Whether `case` runs with this crew. Pure.
     fn runs(self, case: &Case) -> bool {
         match self {
-            Self::ForAllCases => case.stop != Stop::WorkerDrain && case.beside == Beside::Nothing,
+            Self::ForAllCases => {
+                case.stop != Stop::WorkerDrain
+                    && case.beside == Beside::Nothing
+                    && case.then != Then::SameWakeUp
+            }
+            Self::WithFreeSeats => case.then == Then::SameWakeUp,
             Self::ForADrain => case.stop == Stop::WorkerDrain,
             Self::OfTwoSeats => {
                 case.beside == Beside::ARunWithTime || IN_TWO_SEATS.contains(&case.id.as_str())
@@ -1392,13 +1403,14 @@ impl Crew {
                 of_the_kind + SPARE_CHILDREN
             }
             Self::ForADrain | Self::OfTwoSeats => 1,
+            Self::WithFreeSeats => 2,
         }
     }
 
     /// The name of the check `name` with this crew.
     fn name(self, name: &str) -> String {
         match self {
-            Self::ForAllCases | Self::ForADrain => name.to_owned(),
+            Self::ForAllCases | Self::ForADrain | Self::WithFreeSeats => name.to_owned(),
             Self::OfTwoSeats => format!("{name}_in_a_child_with_two_seats"),
         }
     }
@@ -1416,7 +1428,7 @@ impl Crew {
     fn groups(self, cases: Vec<Case>) -> Vec<Vec<Case>> {
         match self {
             Self::ForAllCases => cases.into_iter().map(|case| vec![case]).collect(),
-            Self::ForADrain | Self::OfTwoSeats => SeatKind::ALL
+            Self::ForADrain | Self::OfTwoSeats | Self::WithFreeSeats => SeatKind::ALL
                 .iter()
                 .map(|kind| {
                     let of_the_kind = |case: &&Case| SeatKind::of(case.body) == *kind;
@@ -2191,6 +2203,7 @@ fn wrong_ends(case: &Case, end: &str, ends: &[RecordedEnd], bodies: usize) -> Ve
         Then::Nothing => codes == [first] && bodies == 1,
         Then::Retry => codes == [first, "COMPLETED"] && bodies == 2,
         Then::NextWakeUp => codes.first() == Some(&first) && codes.len() >= 2 && bodies >= 2,
+        Then::NextWakeUpWithNoBody => codes == [first, "CANCELLED"] && bodies == 1,
         Then::SameWakeUp => codes == [first] && bodies == 2,
     };
     if !as_the_list_says {
@@ -2199,7 +2212,7 @@ fn wrong_ends(case: &Case, end: &str, ends: &[RecordedEnd], bodies: usize) -> Ve
             case.end, case.then
         ));
     }
-    let completes = case.end != "CANCELLED";
+    let completes = case.end != "CANCELLED" && case.then != Then::NextWakeUpWithNoBody;
     if completes != (end == "COMPLETED") {
         problems.push(format!("the run ended {end}"));
     }
@@ -2268,6 +2281,11 @@ fn went_on(case: &Case, first: &Body) -> bool {
         (Some(Stopped::Request(at) | Stopped::Cancel(at)), _) => *at,
         // Nothing tells the body of a database step that its timeout passed.
         (None, BodyOf::DatabaseStep) => first.first + micros(SHORT_TIMEOUT),
+        // The worker kills a child whose only thread task passed its deadline, at that deadline. The body may see no
+        // request before.
+        (None, BodyOf::SharedThreadTask) if first.end == BodyEnd::WithItsProcess => {
+            return first.last + micros(ENDS_SOON) >= first.first + micros(SHORT_TIMEOUT);
+        }
         (None, _) => return false,
     };
     match first.end {
@@ -2377,6 +2395,25 @@ async fn on_a_worker_that_drains(case: &Case) -> Result<(), String> {
     stage.result_of(&problems, &bodies)
 }
 
+/// Runs `case`, whose wake-up lingers and runs its body again. The worker has free seats and no run waits for one.
+async fn on_a_worker_with_free_seats(case: &Case) -> Result<(), String> {
+    let mut stage = Stage::start(Crew::WithFreeSeats).await;
+    let run = stage.begin(case).await?;
+    let end = stage.end_of(&run).await?;
+    let ends = stage.recorded_ends(case, &run, &end).await?;
+    let first = stage.first_body_over(case).await?;
+    let child_stays = process_exists(first.pid);
+    let mut problems = stage.stop_all().await;
+    let bodies = stage.bodies_of_case(case);
+    problems.extend(wrong_ends(case, &end, &ends, bodies.len()));
+    problems.extend(bodies_beside_each_other(&bodies, 1));
+    problems.extend(wrong_row(case, &first));
+    if child_stays != (case.child == ChildAfter::Stays) {
+        problems.push(format!("the child stays: {child_stays}"));
+    }
+    stage.result_of(&problems, &bodies)
+}
+
 /// What is wrong with the child of `first`, the first body of `case`, whose worker drained. `all` are the bodies of all
 /// workers. The child ends with its worker, so it stayed when the body reached its end in it. A worker that drains
 /// takes no other run. Pure.
@@ -2422,6 +2459,7 @@ async fn live(checks: &mut Checks) {
     let draining = asked_for(checks, Crew::ForADrain);
     let others = asked_for(checks, Crew::ForAllCases);
     let in_two_seats = asked_for(checks, Crew::OfTwoSeats);
+    let lingering = asked_for(checks, Crew::WithFreeSeats);
     let drains = async {
         let mut results: Vec<CaseResult> = Vec::new();
         for case in draining {
@@ -2430,12 +2468,22 @@ async fn live(checks: &mut Checks) {
         }
         results
     };
-    let (drains, others, in_two_seats) = tokio::join!(
+    let lingers = async {
+        let mut results: Vec<CaseResult> = Vec::new();
+        for case in lingering {
+            let result = on_a_worker_with_free_seats(&case).await;
+            results.push((case.id, result));
+        }
+        results
+    };
+    let (drains, lingers, others, in_two_seats) = tokio::join!(
         drains,
+        lingers,
         when_any(Crew::ForAllCases, others),
         when_any(Crew::OfTwoSeats, in_two_seats),
     );
-    for (name, result) in drains.into_iter().chain(others).chain(in_two_seats) {
+    let first = drains.into_iter().chain(lingers);
+    for (name, result) in first.chain(others).chain(in_two_seats) {
         checks.report(&name, result);
     }
 }
@@ -2658,6 +2706,24 @@ fn a_wake_up_that_runs_its_body_again_has_one_end() -> Result<(), String> {
     has(&ends_with(&["SUSPENDED", "COMPLETED"], 2), 1)
 }
 
+fn a_cancelled_run_ends_in_a_wake_up_with_no_body() -> Result<(), String> {
+    let case = case_of("durable_body_goes_on_after_the_cancel_of_its_run");
+    let ends_with = |codes: &[&str], bodies: usize| -> Vec<String> {
+        let ends: Vec<RecordedEnd> = codes
+            .iter()
+            .map(|code| RecordedEnd {
+                code: (*code).to_owned(),
+                at: 0,
+            })
+            .collect();
+        wrong_ends(&case, "CANCELLED", &ends, bodies)
+    };
+    has(&ends_with(&["SUSPENDED", "CANCELLED"], 1), 0)?;
+    // The run ended beside its first body, or its function ran again.
+    has(&ends_with(&["CANCELLED"], 1), 1)?;
+    has(&ends_with(&["SUSPENDED", "CANCELLED"], 2), 1)
+}
+
 fn a_body_that_has_no_neighbour_all_the_time_is_a_problem() -> Result<(), String> {
     let first = body_with("1000 START, 4000 END");
     let beside = |lines: &str| -> Vec<String> {
@@ -2713,7 +2779,12 @@ fn a_case_in_two_seats_goes_on_in_a_child_that_stays() -> Result<(), String> {
 }
 
 fn the_client_accepts_the_definitions_and_the_settings() -> Result<(), String> {
-    for crew in [Crew::ForAllCases, Crew::ForADrain, Crew::OfTwoSeats] {
+    for crew in [
+        Crew::ForAllCases,
+        Crew::ForADrain,
+        Crew::OfTwoSeats,
+        Crew::WithFreeSeats,
+    ] {
         let no_server = "postgres://postgres@127.0.0.1:1/none".to_owned();
         if let Err(invalid) = Client::create(definitions(), worker_config(no_server, crew)) {
             return Err(format!("{crew:?}: {:?}", invalid.problems));
@@ -2729,7 +2800,7 @@ fn main() {
     if let Ok(url) = std::env::var(URL_VARIABLE) {
         return runtime().block_on(serve(url));
     }
-    let with_no_worker: [(&str, CheckWithNoWorker); 16] = [
+    let with_no_worker: [(&str, CheckWithNoWorker); 17] = [
         (
             "bodies_one_after_the_other_are_no_problem",
             bodies_one_after_the_other_are_no_problem,
@@ -2769,6 +2840,10 @@ fn main() {
         (
             "a_line_after_the_recorded_end_is_a_problem",
             a_line_after_the_recorded_end_is_a_problem,
+        ),
+        (
+            "a_cancelled_run_ends_in_a_wake_up_with_no_body",
+            a_cancelled_run_ends_in_a_wake_up_with_no_body,
         ),
         (
             "a_wake_up_that_runs_its_body_again_has_one_end",

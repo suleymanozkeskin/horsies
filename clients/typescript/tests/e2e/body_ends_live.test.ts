@@ -349,6 +349,10 @@ function nextOf({ body }: BodyEndCase, codes: readonly string[], bodies: number,
     return runEnd === "COMPLETED" ? next : `${next} AND ${runEnd}`;
   }
 
+  if (body === "DURABLE_BODY" && codes.length > 1) {
+    return codes.length === 2 && runEnd === "CANCELLED" ? "NEXT_WAKE_UP_WITH_NO_BODY" : `WAKE-UPS ${codes.join(", ")}`;
+  }
+
   return "NOTHING";
 }
 
