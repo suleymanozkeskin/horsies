@@ -322,7 +322,7 @@ pub(super) fn recorded_call_refusal_of<E: RefusalOf>(
 ///
 /// Panics (a defect, with the step and the refusal): a deployment cause with
 /// no deploy code.
-fn deployment_code_of<E: RefusalOf + std::fmt::Display>(
+pub(super) fn deployment_code_of<E: RefusalOf + std::fmt::Display>(
     step_seq: i32,
     call: CallName,
     refusal: E,
@@ -639,7 +639,8 @@ fn start_step_write(
     })
 }
 
-async fn open_call_savepoint(
+/// Opens the savepoint of a call's apply.
+pub(super) async fn open_call_savepoint(
     tx: &mut Transaction<'_>,
     ctx: &DurableContext,
     deadline: WorkDeadline,
@@ -653,7 +654,7 @@ async fn open_call_savepoint(
 
 /// An applied call keeps its rows and closes its savepoint, so the writes
 /// after it run in the top transaction.
-async fn release_call(
+pub(super) async fn release_call(
     tx: &mut Transaction<'_>,
     ctx: &DurableContext,
     deadline: WorkDeadline,
@@ -668,7 +669,7 @@ async fn release_call(
 /// A refused call wrote nothing that stays: its partial rows roll back to the
 /// savepoint, which then closes, so the writes after it run in the top
 /// transaction.
-async fn roll_back_call(
+pub(super) async fn roll_back_call(
     tx: &mut Transaction<'_>,
     ctx: &DurableContext,
     deadline: WorkDeadline,

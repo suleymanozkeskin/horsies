@@ -63,6 +63,10 @@ mod handler_child_boot;
 mod handler_child_served_tests;
 pub use handler_child_boot::HandlerChildEnd;
 mod child_exits;
+#[cfg(test)]
+mod children_failure_tests;
+#[cfg(test)]
+mod claim_release_tests;
 pub(crate) mod claimed;
 mod claimed_ahead;
 #[cfg(test)]
@@ -122,6 +126,8 @@ mod services;
 #[cfg(test)]
 mod settle_call_site_tests;
 mod snapshots;
+#[cfg(all(test, feature = "metrics-endpoint"))]
+mod steps_metric_tests;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
@@ -175,7 +181,7 @@ use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::PlacementRefused;
-use crate::worker::executor::slots::ChildrenStartFailed;
+use crate::worker::executor::slots::{ChildrenServeFailed, ChildrenStartFailed};
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
 use crate::worker::liveness::{LivenessTimingError, SchemaStop};
@@ -487,6 +493,15 @@ pub enum WorkerRunEnd {
         death: ServiceLoopDeath,
         stopped: WorkerStopped,
     },
+    /// The children could not serve on while the worker served: no
+    /// replacement child can start, or the first child of a kind that was
+    /// down at the start is over its memory limit. The worker stopped
+    /// gracefully, as for any stop, and `failure` states the cause. The
+    /// answer of `serve` is the refusal that the same cause has at a start.
+    ChildrenFailed {
+        failure: ChildrenServeFailed,
+        stopped: WorkerStopped,
+    },
     /// A beat read a schema chain that serves only builds newer than this
     /// one: the claim gate closed, the watchdog killed the held children, and
     /// the worker stopped with no drain. `stop` states the versions. The
@@ -514,6 +529,9 @@ pub enum WorkerRunEnd {
 /// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
 ///   panicked while the worker served; the worker stopped gracefully, and
 ///   the end names the first loop that died.
+/// - `Ok(`[`WorkerRunEnd::ChildrenFailed`]`)`: the children could not serve
+///   on: no replacement child can start, or a late kind of child is over its
+///   memory limit. The worker stopped gracefully; the end names the cause.
 /// - `Ok(`[`WorkerRunEnd::SchemaStopped`]`)`: a beat read a schema chain
 ///   whose highest `min_compatible_version` is above the schema version of
 ///   this build. The worker stopped fail-closed at once (it never drains):

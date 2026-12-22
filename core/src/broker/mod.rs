@@ -14,6 +14,7 @@ mod end_kind_tests;
 pub mod enqueue_task;
 pub mod error;
 pub mod expiry_and_orphans;
+pub(crate) mod failed_rows;
 #[cfg(test)]
 mod first_send_race_tests;
 pub mod history_reads;
@@ -53,6 +54,7 @@ pub mod task_waits;
 pub mod terminalization;
 pub(crate) mod value_tree_root;
 pub mod wait_limit;
+pub(crate) mod wait_wakes;
 #[cfg(test)]
 mod worker_state_read_tests;
 pub mod workflow_history;

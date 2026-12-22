@@ -78,8 +78,10 @@ fn stop_cause_of(stop: &CancellationToken) -> WorkerStopCause {
 /// The answer of a run that ended without a start refusal. A worker that
 /// stopped for a schema stop answers the schema refusal
 /// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with its versions as numbers). A
-/// service loop that died while the worker served is a defect: the worker
-/// stopped, and the process supervisor restarts the process.
+/// worker that stopped because its children could not serve on answers the
+/// refusal that the same cause has at a start. A service loop that died while
+/// the worker served is a defect: the worker stopped, and the process
+/// supervisor restarts the process.
 fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeStopped, Refusal> {
     match end {
         WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_) => Ok(ServeStopped {
@@ -87,6 +89,9 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             stopped_at: Utc::now(),
         }),
         WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
+        WorkerRunEnd::ChildrenFailed { failure, .. } => {
+            Err(serve_refusal(failure.failure(&SERVE_SITE)))
+        }
         WorkerRunEnd::ServiceLoopDied { death, .. } => {
             tracing::error!(
                 service = death.service.name(),
@@ -130,9 +135,12 @@ impl ClientCore {
     /// Answers: [`ServeStopped`] when the worker stopped gracefully. A worker
     /// whose build is older than the oldest version that the database serves
     /// (a breaking migration applied while it ran) stops at once with no
-    /// drain, and answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. After a
-    /// refusal at or past the registration, the worker row stays registered
-    /// with no beat: a peer's reaper declares it dead.
+    /// drain, and answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. A worker whose
+    /// children cannot serve on (no replacement child can start, or a child of
+    /// a kind that was down at the start is over its memory limit) stops
+    /// gracefully, and answers the `DeployError` that the cause has at a start.
+    /// After a refusal at or past the registration, the worker row stays
+    /// registered with no beat: a peer's reaper declares it dead.
     ///
     /// Errors: the [`Refusal`] of the v9 answer: `InvalidCall`
     /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or

@@ -38,7 +38,7 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{CheckoutClass, CorePool, IsolationLevel, TypedStatement};
-use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
+use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
@@ -733,7 +733,7 @@ async fn a_wake_up_end_whose_database_is_cut_off_is_held_and_sent_again_until_it
     assert!(
         matches!(
             written,
-            HeldWakeUpEndWrite::Written(WakeUpReleaseOutcome::Released)
+            HeldStatementWrite::Written(WakeUpReleaseOutcome::Released)
         ),
         "{written:?}"
     );
@@ -754,7 +754,7 @@ async fn a_wake_up_end_whose_database_is_cut_off_is_held_and_sent_again_until_it
         async move { yield_wake_up(&pool, StatementLog::Off, request_ref).await }
     })
     .await;
-    let HeldWakeUpEndWrite::ReachedSelfStop { stop, sends } = refused else {
+    let HeldStatementWrite::ReachedSelfStop { stop, sends } = refused else {
         panic!("the end reaches its self-stop bound: {refused:?}");
     };
     assert!(sends >= 2, "{sends} sends");

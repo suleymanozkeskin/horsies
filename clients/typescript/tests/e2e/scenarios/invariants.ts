@@ -1250,6 +1250,7 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
     case "LOST_IN_REUSED_CHILD_PROCESS":
       return "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED";
     // The other ends lose no attempt of an inline step with the wake-up (Python `attempt_code_for_wake_up`: None).
+    case "DATABASE_CALL_FAILED":
     case "END_NOT_RECORDED":
     case "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT":
     case "NEW_SEGMENT":

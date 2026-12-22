@@ -52,6 +52,16 @@ fn a_task_run_that_is_no_step_leaves_both_fields_out() {
     );
 }
 
+/// A claim row names the workflow run and holds no step position.
+#[test]
+fn the_record_of_a_claim_names_the_run_and_leaves_the_position_out() {
+    let (run, seq) = fields_in_the_line(LoggedStep::of_claim(Some(RUN)));
+
+    let run_text = WorkflowRunIdText(RUN).to_text().expect("a text form");
+    assert_eq!((run, seq), (run_text.into(), serde_json::Value::Null));
+    assert_eq!(LoggedStep::of_claim(None), LoggedStep::NotAStep);
+}
+
 /// The step is the node of the run that owns it, not of the root run of
 /// its tree.
 #[test]

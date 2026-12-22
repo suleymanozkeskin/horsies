@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -259,6 +259,94 @@ async fn a_blocking_inline_step_body_reads_the_real_attempt_facts_on_its_thread(
         facts.has_cancel_signal,
         "the body reads the cancel signal of its run"
     );
+}
+
+/// How long a blocking body goes on after its stop request.
+const RUNS_ON: Duration = Duration::from_millis(300);
+
+/// A blocking inline body that goes on for [`RUNS_ON`] after its stop
+/// request, as code does that reads the request between two pieces of work.
+struct BlockingBodyThatRunsOn {
+    returned: Arc<AtomicBool>,
+}
+
+impl BlockingTaskFn for BlockingBodyThatRunsOn {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        let stop = crate::worker::executor::child_host::run_cancel_signal()
+            .expect("a blocking inline step reads its cancel signal on its thread");
+        let give_up = std::time::Instant::now() + WAKE_UP_WAIT;
+        while !stop.is_cancelled() && std::time::Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(RUNS_ON);
+        self.returned.store(true, Ordering::SeqCst);
+        RawTaskResult::Ok(ResultBlocks::from_vec(INLINE_OUTPUT.to_vec()))
+    }
+}
+
+/// A blocking inline body runs on after the timeout of its attempt: a thread
+/// cannot be dropped. The step ends with `TASK_TIMEOUT` when the body
+/// returned, not beside it.
+#[tokio::test]
+async fn a_blocking_inline_step_past_its_timeout_ends_after_its_body_returned() {
+    let fx = DurableFixture::new().await;
+    let returned = Arc::new(AtomicBool::new(false));
+    let mut registry = TaskRegistry::new();
+    registry
+        .register(
+            INLINE_TASK,
+            RegisteredTask::Blocking {
+                task: Arc::new(BlockingBodyThatRunsOn {
+                    returned: Arc::clone(&returned),
+                }),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task registers");
+    let code = app_with(registry, BTreeMap::new());
+    let _run = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Option<(DurableStepOutcome, bool)>>> = Arc::new(Mutex::new(None));
+    let at_the_end = Arc::clone(&seen);
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let (returned, at_the_end) = (Arc::clone(&returned), Arc::clone(&at_the_end));
+        Box::pin(async move {
+            let reply = ctx
+                .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
+                    task_name: INLINE_TASK.to_owned(),
+                    plain_input: b"{}".to_vec(),
+                    config: InlineStepConfig {
+                        attempt_timeout: Some(Duration::from_millis(50)),
+                        ..InlineStepConfig::default()
+                    },
+                    end_hooks: Vec::new(),
+                }))
+                .await;
+            let end = (answered_step(reply), returned.load(Ordering::SeqCst));
+            *at_the_end.lock().expect("lock") = Some(end);
+            Ok(DurableBodyResult::Completed(INLINE_OUTPUT.to_vec()))
+        })
+    };
+    let _report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &body,
+    )
+    .await;
+    let (outcome, body_returned) = seen
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the function got the end of its step");
+    assert!(
+        matches!(
+            &outcome,
+            DurableStepOutcome::Failed { error_code, .. }
+                if error_code == crate::catalog::BuiltInCode::TaskTimeout.as_str()
+        ),
+        "{outcome:?}"
+    );
+    assert!(body_returned, "the step ended while its blocking body ran");
 }
 
 fn answered_step(reply: ContextReply) -> DurableStepOutcome {

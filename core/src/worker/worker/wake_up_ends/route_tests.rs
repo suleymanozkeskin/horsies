@@ -1,0 +1,381 @@
+//! Live PostgreSQL tests of the death of a child process that ran one wake-up:
+//! a worker coordinator settles the exit of the child. The record of the dead
+//! wake-up counts the steps that it recorded, and the next claim turn finds
+//! the run on the `ISOLATED` route, with the priority of its start and with the
+//! code of the version that the run moves to. The reconcile of the worker adds
+//! the steps of a wake-up that it releases to the metric.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::broker::claims::ClaimLimit;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
+use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::broker::terminalization::EndBatchOptions;
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    StartWorkflowItemOutcome, WorkflowStartItem,
+};
+use crate::catalog::{ChildProcessExitKind, SeatEndCode};
+use crate::core::lifecycle::ExitFacts;
+use crate::telemetry::catalog::MetricId;
+use crate::telemetry::registry::SampleValue;
+use crate::test_support::telemetry::WatchedTelemetry;
+use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::claim_pass::{
+    PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
+};
+use crate::worker::executor::slots::WakeUpSettlement;
+use crate::worker::finalize_batch::CloseReport;
+use crate::worker::held_ends::{
+    test_held_ends, test_held_ends_watched, HeldEnds, HeldEndsBounds, HeldEndsCapacity,
+};
+use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
+use crate::worker::recovery::ReaperPassOptions;
+use crate::worker::relay::AppOutboxRelays;
+use crate::worker::worker::{
+    ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorConfig,
+};
+use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+use crate::workflow_engine::wake_up::{
+    begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, WakeUpPolicy,
+    WakeUpReleaseOutcome,
+};
+
+/// The durable function of these tests, with versions 1 and 2 on shared async
+/// wake-ups of priority 50.
+const FLOW: &str = "dur.crashes";
+/// A start priority that no version declares.
+const START_PRIORITY: i16 = 7;
+/// The crash limit of the worker: no run of these tests reaches it.
+const CRASH_LIMIT: i16 = 3;
+
+fn version(number: i16) -> WorkflowSpecConfig {
+    WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        version: number,
+        ..WorkflowSpecConfig::graph(FLOW)
+    }
+}
+
+async fn fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(version(1))
+        .with_workflow(version(2));
+    GraphTestHarness::new(cfg).await
+}
+
+/// The worker of `h`, which serves every version on every wake-up route.
+fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
+    coordinator_holding_in(h, test_held_ends())
+}
+
+/// [`coordinator`] whose metrics are those of `watched`.
+fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> WorkerCoordinator {
+    let seat = NonZeroUsize::MIN;
+    let bounds = HeldEndsBounds::of_worker(HeldEndsCapacity::of_count(seat), seat);
+    let held_ends = test_held_ends_watched(seat, bounds, watched.telemetry.clone());
+    coordinator_holding_in(h, held_ends)
+}
+
+/// [`coordinator`] with the held end store `held_ends`.
+fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
+    let versions = h.ids.workflow_versions.values();
+    let served = versions.map(|id| (*id, ExecutionMode::SharedAsync));
+    WorkerCoordinator::new(
+        Arc::clone(&h.pool),
+        Arc::new(session_core_pool_for_test_url(h.db.url(), 2)),
+        StatementLog::Off,
+        None,
+        open_pools_for_test_url(h.db.url()),
+        AppOutboxRelays::none(),
+        WorkerCoordinatorConfig {
+            worker_id: h.ids.worker_id,
+            routes: Vec::new(),
+            isolated_routes: HashMap::new(),
+            registered_bodies: RegisteredTaskBodies::default(),
+            wake_up_routes: h.all_wake_up_routes(),
+            registered_workflow_versions: RegisteredWorkflowVersions::from_ids(served),
+            segment_limits: HashMap::new(),
+            wake_up_policy: Some(WakeUpPolicy::with_crash_limit(CRASH_LIMIT).expect("a policy")),
+            claim_limit: ClaimLimit::from_constant(1),
+            claim_lease: Duration::from_secs(60),
+            max_claim_renew_age: Duration::from_secs(180),
+            end_batch_flushers: NonZeroUsize::MIN,
+            end_batch_queue_capacity: 16,
+            end_batch_options: EndBatchOptions::default(),
+            held_ends,
+            owner_death_span: Duration::from_secs(30),
+            reaper_options: ReaperPassOptions::default(),
+            live_wake_ups: LiveWakeUps::default(),
+        },
+    )
+}
+
+async fn start_with_its_own_priority(h: &GraphTestHarness) -> Uuid {
+    let mut item = WorkflowStartItem::new(FLOW, Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.priority_override = Some(START_PRIORITY);
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("a valid start");
+    let started = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the start");
+    match started.item {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => workflow_run_id,
+        replayed @ StartWorkflowItemOutcome::Replayed { .. } => {
+            panic!("expected a started run, got {replayed:?}")
+        }
+    }
+}
+
+/// The wake-up that the next claim turn of `worker` begins; `None` when the
+/// turn finds none.
+async fn next_wake_up(worker: &WorkerCoordinator) -> Option<PreparedBegunWakeUp> {
+    let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
+    worker
+        .run_wake_up_claim_turn(&modes, 1, Vec::new(), &CancellationToken::new())
+        .await
+        .expect("the claim turn")
+        .ready_to_dispatch
+        .into_iter()
+        .next()
+}
+
+/// Settles the death of a child process that ran only `wake_up`, after
+/// `occupants_done` earlier occupants.
+async fn settle_the_death_of_its_child(
+    worker: &WorkerCoordinator,
+    wake_up: PreparedBegunWakeUp,
+    occupants_done: u64,
+) -> WakeUpSettlement {
+    let run = wake_up.workflow_run_id;
+    let exit_facts =
+        ExitFacts::new(ChildProcessExitKind::OsSignal, Some(11)).expect("valid exit facts");
+    let exited = [ExitedWakeUp {
+        facts: WakeUpOccupantFacts {
+            workflow_run_id: run,
+            workflow_version_id: wake_up.workflow_version_id,
+            workflow_name: FLOW.to_owned(),
+            current_suspect_count: 0,
+            current_placement: 1,
+            is_stuck: false,
+            own_time_limit_passed: false,
+        },
+        wake_up,
+    }];
+    let settled = worker
+        .settle_child_exit(&ChildExitInput {
+            execution_mode: ExecutionMode::SharedAsync,
+            occupants_done,
+            trigger: ChildExitTrigger::UnexpectedDeath { exit_facts },
+            occupants: &[],
+            wake_ups: &exited,
+            loss: "Worker child lost: child died: killed by signal 11",
+            blocked_loop: None,
+        })
+        .await;
+    match settled.wake_up_outcomes.as_slice() {
+        [(ended, settlement)] if *ended == run => *settlement,
+        other => panic!("expected the settlement of the run {run}, got {other:?}"),
+    }
+}
+
+/// Settles the death of a fresh child process that ran only `wake_up`: the
+/// crash is blamed on the wake-up, and its run runs alone from then on.
+async fn blame_the_death_of_its_child(worker: &WorkerCoordinator, wake_up: PreparedBegunWakeUp) {
+    assert_eq!(
+        settle_the_death_of_its_child(worker, wake_up, 0).await,
+        WakeUpSettlement::Released(WakeUpReleaseOutcome::Released)
+    );
+}
+
+async fn stop(worker: WorkerCoordinator, h: GraphTestHarness) {
+    assert_eq!(
+        worker.shutdown().await.batcher,
+        CloseReport::FlushersDrained
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_run_with_its_own_start_priority_is_claimed_again_after_the_death_of_its_child() {
+    let h = fixture().await;
+    let worker = coordinator(&h);
+    let run = start_with_its_own_priority(&h).await;
+    let first = next_wake_up(&worker).await.expect("the first wake-up");
+    assert_eq!(
+        (first.workflow_run_id, first.priority),
+        (run, START_PRIORITY)
+    );
+    blame_the_death_of_its_child(&worker, first).await;
+    let next = next_wake_up(&worker).await;
+    assert_eq!(
+        next.map(|wake_up| {
+            (
+                wake_up.workflow_run_id,
+                wake_up.execution_mode,
+                wake_up.priority,
+            )
+        }),
+        Some((run, ExecutionMode::Isolated, START_PRIORITY)),
+        "a claim reads the entry on the ISOLATED route"
+    );
+    stop(worker, h).await;
+}
+
+/// The wake-up that replays a version move runs the code of the new version.
+/// The one after its crash replays the same move, so it runs that code too.
+#[tokio::test]
+async fn the_wake_up_after_a_crash_in_a_version_move_runs_the_code_of_the_new_version() {
+    let h = fixture().await;
+    let worker = coordinator(&h);
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let moved = h
+        .command(run, WorkflowRunCommandAction::MoveToVersion { version: 2 })
+        .await;
+    assert!(
+        matches!(
+            moved,
+            Ok(CommandAnswer::VersionMoveRecorded { version: 2, .. })
+        ),
+        "{moved:?}"
+    );
+    let version_2 = h.ids.workflow_versions[&(FLOW.to_owned(), 2)];
+    let code_and_move =
+        |wake_up: &PreparedBegunWakeUp| (wake_up.workflow_version, wake_up.pending_version_id);
+
+    let first = next_wake_up(&worker).await.expect("the first wake-up");
+    assert_eq!(code_and_move(&first), (2, Some(version_2)));
+    blame_the_death_of_its_child(&worker, first).await;
+    let next = next_wake_up(&worker)
+        .await
+        .expect("the wake-up after the crash");
+    assert_eq!(next.execution_mode, ExecutionMode::Isolated);
+    assert_eq!(
+        code_and_move(&next),
+        (2, Some(version_2)),
+        "the move to version 2 is replayed with the code of version 2"
+    );
+    stop(worker, h).await;
+}
+
+/// The begun wake-up of `wake_up`, as the engine takes it: a repeated begin of
+/// its claim answers it.
+async fn begun_of(h: &GraphTestHarness, wake_up: &PreparedBegunWakeUp) -> BegunWakeUp {
+    let repeat = BeginWakeUpRequest {
+        workflow_run_id: wake_up.workflow_run_id,
+        retention_class_id: wake_up.retention_class_id,
+        worker_id: wake_up.worker_id,
+        claim_generation: wake_up.claim_generation,
+        served_version_ids: None,
+        crash_limit: Some(CRASH_LIMIT),
+    };
+    match begin_wake_up(&h.pool, StatementLog::Off, &repeat)
+        .await
+        .expect("the repeated begin")
+    {
+        BeginWakeUpOutcome::AlreadyBegun(begun) => begun,
+        other @ (BeginWakeUpOutcome::Begun(_)
+        | BeginWakeUpOutcome::EndedOwedE2 { .. }
+        | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
+        | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
+        | BeginWakeUpOutcome::ReleasedToVersionRoute { .. }
+        | BeginWakeUpOutcome::LostClaim
+        | BeginWakeUpOutcome::RunAbsent
+        | BeginWakeUpOutcome::Defect) => panic!("expected a begun wake-up, got {other:?}"),
+    }
+}
+
+/// A dead child reports no step count. A wake-up that died alone in a fresh
+/// child is released with a blame; one that died in a reused child is kept for
+/// its confirmation. The record of each counts the two steps.
+#[tokio::test]
+async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_it_recorded() {
+    let h = fixture().await;
+    let worker = coordinator(&h);
+    for (occupants_done, seat_end) in [
+        (0, SeatEndCode::CrashedAloneInFreshChildProcess),
+        (1, SeatEndCode::LostInReusedChildProcess),
+    ] {
+        let run = h.start_graph(FLOW, 1, b"{}").await;
+        let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+        assert_eq!(wake_up.workflow_run_id, run);
+        h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
+            .await;
+        let _settled = settle_the_death_of_its_child(&worker, wake_up, occupants_done).await;
+        let record =
+            h.db.client()
+                .query_one(
+                    "SELECT ended_how, steps_recorded FROM horsies.horsies_workflow_run_wake_ups \
+                     WHERE workflow_run_id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("one record of the wake-up");
+        assert_eq!(
+            (record.get::<_, i16>(0), record.get::<_, i32>(1)),
+            (seat_end.to_db_code(), 2)
+        );
+        let moved =
+            h.db.client()
+                .execute(
+                    "UPDATE horsies.horsies_wake_up_queue \
+                 SET due_at = horsies.horsies_now() + interval '1 hour' WHERE workflow_run_id = $1",
+                    &[&run],
+                )
+                .await
+                .expect("hold the run back");
+        assert_eq!(moved, 1);
+    }
+    stop(worker, h).await;
+}
+
+/// A worker that lost sight of a begun wake-up releases it at its reconcile. No
+/// child reported its steps, so the metric gets them from its record.
+#[tokio::test]
+async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric() {
+    let h = fixture().await;
+    let watched = WatchedTelemetry::new();
+    let worker = watched_coordinator(&h, &watched);
+    let _run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
+        .await;
+    let reconciled = worker
+        .reconcile_claimed_wake_ups(&HashSet::new())
+        .await
+        .expect("the reconcile");
+    assert_eq!(reconciled.released_unhosted, 1);
+    assert_eq!(
+        watched.series(MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), SampleValue::Counter(2))]
+    );
+    stop(worker, h).await;
+}

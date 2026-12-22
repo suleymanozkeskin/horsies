@@ -997,8 +997,8 @@ pub struct SeenLoss(ChildLost);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LossSight {
     Seen(SeenLoss),
-    /// The attempt may still run: stale recovery decides, or the slot
-    /// waits for the exit.
+    /// The child may still run its occupants: they wait for the exit
+    /// ([`super::unseen_exit`]).
     NotSeen(ChildLost),
 }
 

@@ -35,13 +35,14 @@
 //!   wake-ups of their own runs (a stop, a deadline), which need a seat of
 //!   the same pool. A slot holds at most two children; its drain clock
 //!   starts at its first stuck occupant, as above.
-//! - At a loss whose exit was seen, a run whose end is its own (a body that
-//!   returned, a lost claim) ends with it; every other run is an occupant
+//! - At a loss, a run whose end is its own (a body that returned, a lost
+//!   claim) ends with it; every other run is an occupant
 //!   of the child's exit, and each gets its share of one report of the
 //!   exit, with the trigger of the exit by the kill the worker sent or the
-//!   cause of the loss ([`super::child_exit`]). When the exit is not seen,
-//!   the end is not known and the slot writes nothing: the seat occupant
-//!   lease bound or the claim lease decides the row.
+//!   cause of the loss ([`super::child_exit`]). When the exit is not seen
+//!   within the kill wait, the occupants keep that verdict and wait for the
+//!   exit, or for the seat lease bound of the child
+//!   ([`super::unseen_exit`]); the slot boots its next child meanwhile.
 //! - A wake-up takes one seat as a run does ([`super::shared_wake_up`]):
 //!   its end frame frees the seat; a stuck wake-up makes the child drain;
 //!   at a loss it is an occupant of the same one report of the exit as the
@@ -52,11 +53,11 @@
 //! - An operator cancel routed to a run ([`CancelBell`]) sends `cancel_run`
 //!   for it while its stop is not reported. The child answers
 //!   `cancel_fired`, then ends the run as cancelled; the end is
-//!   `Cancelled`, and nothing is written. A run that the parent sent the
-//!   cancel to ends as `Cancelled` at every kill or loss of its child, with
-//!   its exit seen or not: the cancel recorded the attempt. A cancelled run
-//!   is never a reason to kill its child while it has time left, so a
-//!   neighbour run is not killed before its own deadline.
+//!   `Cancelled`. A run that the parent sent the cancel to is the
+//!   stop-requested occupant of the exit at every kill or loss of its child:
+//!   the end of its row cancels it. A cancelled run is never a reason to kill
+//!   its child while it has time left, so a neighbour run is not killed
+//!   before its own deadline.
 //! - A stop for a lost claim routed to a run takes the same path with the
 //!   cause `claim_lost`: an async run gets the cancel at its next `await`,
 //!   then the cancel rounds after its grace, and the child closes after the
@@ -69,18 +70,18 @@ use std::sync::Arc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::board::{ChildDrain, DrainClockRun, SlotPhase};
+use super::board::{ChildDrain, DrainClockRun, KilledChild, SlotPhase};
 use super::booting::{boot_child, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
-use super::dispatch::{AttemptEnd, AttemptLog, CancelledEnd, NotRunCause, ReportedEnd};
+use super::dispatch::{AttemptEnd, AttemptLog, NotRunCause, ReportedEnd};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
     check_due_backstop, deadline_state, shared_recycle, Backstop, CancelSend, ChildService,
-    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, LossSight,
-    RunResult, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
-    StopReportFrame, StopStep,
+    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, LoopBlockStep, RunResult,
+    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
+    StopStep,
 };
 use super::shared::{
     Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
@@ -88,7 +89,7 @@ use super::shared::{
 };
 use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
 use super::shared_wake_up::{
-    finish_unknown, finish_with_exit, HeldSeat, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
+    finish_with_exit, HeldSeat, SeatWakeUp, SeatWakeUps, WakeUpFrameNotSent, WakeUpOutOfTurn,
     WakeUpReport, WakeUpStep,
 };
 use crate::broker::registries::ExecutionMode;
@@ -118,7 +119,7 @@ enum Beats {
     /// The runner beats go on while the dispatch is held; dropping it ends
     /// them. The dispatch also carries the stop routed to the run.
     Held { dispatch: HeldDispatch },
-    /// The end was read or a kill was sent.
+    /// The end was read, a kill was sent, or the child was lost.
     Ended,
 }
 
@@ -502,6 +503,11 @@ async fn end_generation(
     // kill that was not delivered, or a loss whose exit is not seen, leaves
     // a child that may still run them.
     let occupants = generation.occupants();
+    let killed = KilledChild {
+        pid: generation.channel.pid(),
+        runs: u32::try_from(generation.occupant_count()).unwrap_or(u32::MAX),
+        stuck: generation.stuck_count(pool.kind),
+    };
     match role {
         SlotRole::Serving => {
             pool.board.set(pool.first + local, SlotPhase::Retiring);
@@ -541,6 +547,8 @@ async fn end_generation(
             ChildLeave::For(reason)
         }
     };
+    pool.board
+        .keep_killed_until_exit(pool.first + local, killed, exit_watch.clone());
     pool.release_after_exit(local, role, occupants, exit_watch);
     match defect {
         Some(defect) => GenerationEnd::Defect(defect),
@@ -1829,14 +1837,17 @@ async fn read_until_exit(generation: &mut Generation) -> ChildLost {
     }
 }
 
-/// End every run of a lost child (Python `_lose_shared_child`,
-/// `_end_all_runs`): with the exit of the child once its exit is seen
-/// ([`end_with_exit`]), else by [`answer_without_seen_exit`].
+/// End every occupant of a lost child (Python `_lose_shared_child`,
+/// `_end_all_runs`): a run of a lost claim now, every other one with the exit
+/// of the child ([`end_with_exit`]) once none of the code of the child can
+/// still write ([`PoolBoard::settle_loss`]).
 ///
 /// A child that held no run and ended with
 /// [`ChildExitCode::CoreStopped`](crate::worker::executor::protocol::ChildExitCode)
 /// is logged at error level once its exit is seen; every other loss logs a
 /// warning.
+///
+/// [`PoolBoard::settle_loss`]: super::board::PoolBoard::settle_loss
 async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: ChildLost) {
     let pid = generation.channel.pid();
     let held = generation.occupant_count();
@@ -1844,27 +1855,24 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
         0 => {}
         _ => warn_lost_shared_child(pid, held, &lost),
     }
-    let (trigger, blocked_loop) =
-        trigger_of_shared_exit(generation.kill, generation.runs.kill(), &lost);
-    let exit = SharedExit {
-        closer: generation.service.close_culprit(),
-        trigger,
-        blocked_loop,
-        backstop: match generation.kill {
-            KillSent::Sent(KillReason::Backstop { run }) => Some(run),
-            KillSent::Sent(_) | KillSent::NotSent => None,
-        },
-        killed: generation.kill,
-        occupants_done: generation.tasks_done,
-    };
-    let seats = generation.runs.drain();
+    end_leases(&mut generation);
+    let mut loss = SharedLoss::of(pool.kind, &generation);
+    let (claim_lost, seats): (Vec<SeatRun<RunHold>>, Vec<SeatRun<RunHold>>) = generation
+        .runs
+        .drain()
+        .into_iter()
+        .partition(|seat| seat.report.stop_sent() == RunStopSent::Sent(StopCause::ClaimLost));
+    loss.note_own_ends(claim_lost.len());
+    for seat in claim_lost {
+        // Nothing is written for a lost claim, so its end waits for no exit.
+        finish(seat, AttemptEnd::ClaimLost(claim_lost_end(loss.killed)));
+    }
     let wake_ups = generation.wake_ups.drain();
-    match LossSight::of(lost) {
-        LossSight::Seen(_) => end_with_exit(pool, &exit, (seats, wake_ups), &lost),
-        LossSight::NotSeen(lost) => {
-            finish_unknown(wake_ups, lost.pid);
-            answer_without_seen_exit(seats, lost, generation.kill);
-        }
+    if !(seats.is_empty() && wake_ups.is_empty()) {
+        pool.board
+            .settle_loss(lost, generation.channel.exit_watch(), move |lost| {
+                end_with_exit(loss, seats, wake_ups, lost);
+            });
     }
     let exit = generation.channel.dispose_lost().await;
     match (held, EndWithoutTask::of(exit)) {
@@ -1874,20 +1882,82 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
     }
 }
 
-/// What the end of the runs of an exited shared child reads of it.
-struct SharedExit {
+/// End the beats and the leases of every occupant of a child: it gets no
+/// lease any more, so its last lease ends, also when its exit is not seen.
+fn end_leases(generation: &mut Generation) {
+    for hold in generation.runs.attached_mut() {
+        hold.beats = Beats::Ended;
+    }
+    generation.wake_ups.end_holds();
+}
+
+/// What the end of the occupants of a lost shared child reads of the loss.
+/// It is taken at the loss and does not change after, also when the exit of
+/// the child is seen later.
+#[derive(Debug, Clone)]
+struct SharedLoss {
+    kind: SharedChildKind,
     /// The run that closed the child at its deadline, if one did.
     closer: CloseCulprit,
-    trigger: ChildExitTrigger,
-    /// Holder location and blocked duration when the child was killed for a
-    /// blocked shared event loop.
-    blocked_loop: Option<super::child_exit::BlockedLoopCause>,
-    /// The run whose backstop killed the frozen child, if one did: it is
-    /// stuck.
-    backstop: Option<RunRef>,
+    /// The kill that the worker sent to the child, if any.
     killed: KillSent,
-    /// The runs that ended on the child before the exit.
+    /// The named cause of that kill.
+    kill: ChildKill,
+    /// The occupants that the child had besides the ones that end with its
+    /// exit: the ones that ended before the loss, and the runs with an end of
+    /// their own at it.
     occupants_done: u64,
+    /// When the child was lost: whether an occupant passed its own limit is
+    /// read at this time.
+    lost_at: Instant,
+}
+
+impl SharedLoss {
+    /// The loss of the child of `generation`, a child of `kind`, now.
+    fn of(kind: SharedChildKind, generation: &Generation) -> Self {
+        Self {
+            kind,
+            closer: generation.service.close_culprit(),
+            killed: generation.kill,
+            kill: generation.runs.kill().clone(),
+            occupants_done: generation.tasks_done,
+            lost_at: Instant::now(),
+        }
+    }
+
+    /// `ended` occupants of the child ended by their own facts at the loss:
+    /// an occupant that ends with the exit was not alone in the child.
+    fn note_own_ends(&mut self, ended: usize) {
+        let ended = u64::try_from(ended).unwrap_or(u64::MAX);
+        self.occupants_done = self.occupants_done.saturating_add(ended);
+    }
+
+    /// The run whose backstop killed the frozen child, if one did: it is
+    /// stuck. Pure.
+    fn backstop(&self) -> Option<RunRef> {
+        match self.killed {
+            KillSent::Sent(KillReason::Backstop { run }) => Some(run),
+            KillSent::Sent(
+                KillReason::BlockedLoop
+                | KillReason::DrainDeadline
+                | KillReason::PastDeadlines
+                | KillReason::MaxDrainTime
+                | KillReason::RegistryClosed
+                | KillReason::SendFailed
+                | KillReason::SlotDefect,
+            )
+            | KillSent::NotSent => None,
+        }
+    }
+}
+
+/// How a run of a lost claim ended with its child, by the kill that the
+/// worker sent to it. Pure.
+fn claim_lost_end(killed: KillSent) -> LostClaimEnd {
+    match killed {
+        KillSent::Sent(_) => LostClaimEnd::ChildKilled,
+        KillSent::NotSent => LostClaimEnd::ChildLost,
+    }
 }
 
 /// The trigger of the exit of a shared child lost by `lost`, by the kill
@@ -1957,28 +2027,26 @@ const fn mode_of(kind: SharedChildKind) -> ExecutionMode {
     }
 }
 
-/// End the runs `seats` and the wake-ups `wake_ups` of a shared child lost
-/// by `lost`, whose exit `exit` was seen: a run whose end is its own (a
-/// body that returned, a lost claim) ends with it; every other run and
-/// every wake-up is an occupant of the exit, and each gets its share of one
-/// report of the exit.
+/// End the runs `seats` and the wake-ups `wake_ups` of a shared child by its
+/// loss `loss`, whose final exit `lost` holds: a run whose body returned ends
+/// with what it returned; every other run and every wake-up is an occupant of
+/// the exit, and each gets its share of one report of the exit.
 fn end_with_exit(
-    pool: &SharedPoolShared,
-    exit: &SharedExit,
-    (seats, wake_ups): (
-        Vec<SeatRun<RunHold>>,
-        Vec<super::shared_wake_up::SeatWakeUp>,
-    ),
+    mut loss: SharedLoss,
+    seats: Vec<SeatRun<RunHold>>,
+    wake_ups: Vec<SeatWakeUp>,
     lost: &ChildLost,
 ) {
-    let now = Instant::now();
     let mut occupants = Vec::with_capacity(seats.len());
     let mut occupant_seats = Vec::with_capacity(seats.len());
     for seat in seats {
-        match own_end_at_exit(&seat.report, exit.killed) {
-            Some(end) => finish(seat, end),
+        match own_end_at_exit(&seat.report, loss.killed) {
+            Some(end) => {
+                loss.note_own_ends(1);
+                finish(seat, end);
+            }
             None => {
-                occupants.push(slot_occupant(&seat, pool.kind, exit, now));
+                occupants.push(slot_occupant(&seat, &loss));
                 occupant_seats.push(seat);
             }
         }
@@ -1988,16 +2056,17 @@ fn end_with_exit(
     }
     let wake_up_occupants = wake_ups
         .iter()
-        .map(|wake_up| wake_up.occupant(now))
+        .map(|wake_up| wake_up.occupant(loss.lost_at))
         .collect();
+    let (trigger, blocked_loop) = trigger_of_shared_exit(loss.killed, &loss.kill, lost);
     let report = ChildExitReport::new_with_blocked_loop(
-        mode_of(pool.kind),
-        exit.occupants_done,
-        exit.trigger,
+        mode_of(loss.kind),
+        loss.occupants_done,
+        trigger,
         occupants,
         wake_up_occupants,
         lost,
-        exit.blocked_loop.clone(),
+        blocked_loop,
     );
     for seat in occupant_seats {
         let share = ChildExitReport::share_of(&report, seat.run.task_id);
@@ -2011,11 +2080,10 @@ fn end_with_exit(
 /// of a lost claim that the parent sent the stop of (no write depends on
 /// it). Pure.
 fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEnd> {
-    match (report, report.stop_sent(), killed) {
+    match (report, report.stop_sent()) {
         (
             RunStopReport::LeftoverCancelReported { returned }
             | RunStopReport::LeftoverStuckReported { returned },
-            _,
             _,
         ) => match AttemptEnd::returned(returned.clone()) {
             ReportedEnd::Attempt(end) => Some(end),
@@ -2023,11 +2091,8 @@ fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEn
             // child's worker code in its place ends the run with the exit.
             ReportedEnd::SeatDefect(_) => None,
         },
-        (_, RunStopSent::Sent(StopCause::ClaimLost), KillSent::Sent(_)) => {
-            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
-        }
-        (_, RunStopSent::Sent(StopCause::ClaimLost), KillSent::NotSent) => {
-            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
+        (_, RunStopSent::Sent(StopCause::ClaimLost)) => {
+            Some(AttemptEnd::ClaimLost(claim_lost_end(killed)))
         }
         (
             _,
@@ -2038,21 +2103,16 @@ fn own_end_at_exit(report: &RunStopReport, killed: KillSent) -> Option<AttemptEn
                 | StopCause::WorkflowStopSteps
                 | StopCause::RunCancel,
             ),
-            _,
         ) => None,
     }
 }
 
-/// The run `seat` of a shared child of `kind` as an occupant of the exit
-/// `exit` at `now`: stuck when it is out of time or its backstop killed
-/// the frozen child; stop requested when the parent sent it the stop of a
-/// stop request; past its own timeout when its deadline passed. Pure.
-fn slot_occupant(
-    seat: &SeatRun<RunHold>,
-    kind: SharedChildKind,
-    exit: &SharedExit,
-    now: Instant,
-) -> SlotOccupant {
+/// The run `seat` of a shared child as an occupant of the exit of the child
+/// lost by `loss`: stuck when it is out of time or its backstop killed the
+/// frozen child; stop requested when the parent sent it the stop of a stop
+/// request; past its own timeout when its deadline had passed at the loss.
+/// Pure.
+fn slot_occupant(seat: &SeatRun<RunHold>, loss: &SharedLoss) -> SlotOccupant {
     let is_stop_requested = match seat.report.stop_sent() {
         RunStopSent::Sent(
             StopCause::OperatorCancel
@@ -2062,13 +2122,13 @@ fn slot_occupant(
         ) => true,
         RunStopSent::Sent(StopCause::ClaimLost) | RunStopSent::NotSent => false,
     };
-    let own_timeout_passed = match deadline_state(seat, exit.closer, now) {
+    let own_timeout_passed = match deadline_state(seat, loss.closer, loss.lost_at) {
         DeadlineState::Passed | DeadlineState::Culprit => true,
         DeadlineState::Pending => false,
     };
     SlotOccupant {
         task_run_id: seat.run.task_id,
-        is_stuck: seat.report.out_of_time(kind) || exit.backstop == Some(seat.run),
+        is_stuck: seat.report.out_of_time(loss.kind) || loss.backstop() == Some(seat.run),
         is_stop_requested,
         own_timeout_passed,
     }
@@ -2082,54 +2142,6 @@ fn warn_lost_shared_child(pid: ProcessId, held: usize, lost: &ChildLost) {
         lost = %lost,
         "lost a shared child",
     );
-}
-
-/// The runs of a child whose exit was not seen after a kill. A run that
-/// the parent sent a stop to ends at once by its stop; every other run's
-/// end is not known, and the slot writes nothing for it: the seat occupant
-/// lease bound or the claim lease decides its row.
-fn answer_without_seen_exit(seats: Vec<SeatRun<RunHold>>, lost: ChildLost, kill: KillSent) {
-    // A run that the parent sent a stop to ends at once: the cancel recorded
-    // its attempt, or its claim is lost, so no write waits for the exit.
-    let (stopped, seats): (Vec<SeatRun<RunHold>>, Vec<SeatRun<RunHold>>) = seats
-        .into_iter()
-        .partition(|seat| seat.report.stop_sent() != RunStopSent::NotSent);
-    for seat in stopped {
-        let end = match (seat.report.stop_sent(), kill) {
-            (
-                RunStopSent::Sent(
-                    StopCause::OperatorCancel
-                    | StopCause::WorkflowEnding
-                    | StopCause::WorkflowStopSteps
-                    | StopCause::RunCancel,
-                ),
-                KillSent::Sent(_),
-            ) => AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
-            (
-                RunStopSent::Sent(
-                    StopCause::OperatorCancel
-                    | StopCause::WorkflowEnding
-                    | StopCause::WorkflowStopSteps
-                    | StopCause::RunCancel,
-                ),
-                KillSent::NotSent,
-            ) => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
-            (RunStopSent::Sent(StopCause::ClaimLost), KillSent::Sent(_)) => {
-                AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
-            }
-            (RunStopSent::Sent(StopCause::ClaimLost), KillSent::NotSent) => {
-                AttemptEnd::ClaimLost(LostClaimEnd::ChildLost)
-            }
-            (RunStopSent::NotSent, _) => {
-                unreachable!("the partition keeps only runs that the parent sent a stop to")
-            }
-        };
-        finish(seat, end);
-    }
-    let unknown = AttemptEnd::EndUnknown { pid: lost.pid };
-    for seat in seats {
-        finish(seat, unknown.clone());
-    }
 }
 
 #[cfg(test)]

@@ -7,7 +7,8 @@
 //! (`refusal_answer`): a command that the state refuses answers 409 with the
 //! cause as its own code (a run that ended is `RUN_ALREADY_ENDED`); a command
 //! whose commit reply was lost answers 503 `OUTCOME_UNKNOWN`: repeat it with
-//! the same `command_id`.
+//! the same `command_id`. A request that gives its `command_id` runs as a
+//! repeat ([`WebState::run_copy`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -39,6 +40,7 @@ use crate::operations::commands::{
 };
 use crate::operations::ops::DrainWorker;
 use crate::operations::reads::ExpectedDefinition;
+use crate::operations::CallCopy;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -143,6 +145,16 @@ fn command_id_of(given: Option<Uuid>) -> Result<CommandId, ApiError> {
     }
 }
 
+/// Which copy of its command a request is. A caller that gives the id may send
+/// the request again after a lost answer, and nothing in the request tells the
+/// two apart, so it is a repeat. A new id is of a first copy.
+const fn copy_of(given: Option<Uuid>) -> CallCopy {
+    match given {
+        Some(_) => CallCopy::Repeat,
+        None => CallCopy::First,
+    }
+}
+
 fn reason_of(text: String) -> Result<OperatorReason, ApiError> {
     OperatorReason::new(text).map_err(|error| ApiError::invalid(error.to_string()))
 }
@@ -152,15 +164,18 @@ fn name_of(kind: &str, raw: String) -> Result<RegisteredName, ApiError> {
     RegisteredName::new(raw).map_err(|error| ApiError::invalid(format!("{kind} name: {error}")))
 }
 
-/// What every command of a request has: its id and its reason.
+/// What every command of a request has: its id, which copy of the command the
+/// request is, and its reason.
 struct CommandHead {
     command_id: CommandId,
+    copy: CallCopy,
     reason: OperatorReason,
 }
 
 fn head_of(body: CommandBody) -> Result<CommandHead, ApiError> {
     Ok(CommandHead {
         command_id: command_id_of(body.command_id)?,
+        copy: copy_of(body.command_id),
         reason: reason_of(body.reason)?,
     })
 }
@@ -198,13 +213,16 @@ async fn task_cancel(
         ScopeText::OnlyIfNotRunning => CancelScope::OnlyIfNotRunning,
     };
     let answer = state
-        .run(CancelTaskRun {
-            run,
-            expected: ExpectedDefinition::Any,
-            scope,
-            command_id: head.command_id,
-            reason: head.reason,
-        })
+        .run_copy(
+            CancelTaskRun {
+                run,
+                expected: ExpectedDefinition::Any,
+                scope,
+                command_id: head.command_id,
+                reason: head.reason,
+            },
+            head.copy,
+        )
         .await?;
     Ok(Json(CommandView::applied(head.command_id, answer)))
 }
@@ -318,46 +336,58 @@ fn workflow_action(name: &str, body: &WorkflowCommandBody) -> Result<WorkflowAct
     }
 }
 
-/// Runs the workflow command `action` on the run of `facts`.
+/// Runs the workflow command `action` on the run of `facts`, as the copy
+/// `copy` of the command.
 async fn run_workflow_action(
     state: &WebState,
     facts: WorkflowCommandFacts,
     action: WorkflowAction,
+    copy: CallCopy,
 ) -> Result<CommandView, ApiError> {
     let command_id = facts.command_id;
     match action {
         WorkflowAction::Pause => {
-            let answer = state.run(PauseWorkflowRun { facts }).await?;
+            let answer = state.run_copy(PauseWorkflowRun { facts }, copy).await?;
             Ok(CommandView::applied(command_id, answer))
         }
         WorkflowAction::Resume => {
-            let answer = state.run(ResumeWorkflowRun { facts }).await?;
+            let answer = state.run_copy(ResumeWorkflowRun { facts }, copy).await?;
             Ok(CommandView::applied(command_id, answer))
         }
         WorkflowAction::Cancel { running_steps } => {
             let answer = state
-                .run(CancelWorkflowRun {
-                    facts,
-                    running_steps,
-                })
+                .run_copy(
+                    CancelWorkflowRun {
+                        facts,
+                        running_steps,
+                    },
+                    copy,
+                )
                 .await?;
             Ok(CommandView::applied(command_id, answer))
         }
         WorkflowAction::Fail { running_steps } => {
             let answer = state
-                .run(FailWorkflowRun {
-                    facts,
-                    running_steps,
-                })
+                .run_copy(
+                    FailWorkflowRun {
+                        facts,
+                        running_steps,
+                    },
+                    copy,
+                )
                 .await?;
             Ok(CommandView::applied(command_id, answer))
         }
         WorkflowAction::Unblock { quarantine } => {
-            let answer = state.run(UnblockWorkflowRun { facts, quarantine }).await?;
+            let answer = state
+                .run_copy(UnblockWorkflowRun { facts, quarantine }, copy)
+                .await?;
             Ok(CommandView::applied(command_id, answer))
         }
         WorkflowAction::MoveToVersion { version } => {
-            let answer = state.run(MoveWorkflowToVersion { facts, version }).await?;
+            let answer = state
+                .run_copy(MoveWorkflowToVersion { facts, version }, copy)
+                .await?;
             Ok(CommandView::version_move(command_id, answer))
         }
     }
@@ -381,7 +411,9 @@ async fn workflow_command(
         command_id: head.command_id,
         reason: head.reason,
     };
-    run_workflow_action(&state, facts, action).await.map(Json)
+    run_workflow_action(&state, facts, action, head.copy)
+        .await
+        .map(Json)
 }
 
 // ---- queues and schedules ----
@@ -411,24 +443,34 @@ async fn queue_command(
     let body: CommandBody = parse_body(&body)?;
     let command = pause_command("queue", &command)?;
     let queue = name_of("queue", queue_name)?;
-    let CommandHead { command_id, reason } = head_of(body)?;
+    let CommandHead {
+        command_id,
+        copy,
+        reason,
+    } = head_of(body)?;
     let answer = match command {
         PauseCommand::Pause => {
             state
-                .run(PauseQueue {
-                    queue,
-                    command_id,
-                    reason,
-                })
+                .run_copy(
+                    PauseQueue {
+                        queue,
+                        command_id,
+                        reason,
+                    },
+                    copy,
+                )
                 .await?
         }
         PauseCommand::Resume => {
             state
-                .run(ResumeQueue {
-                    queue,
-                    command_id,
-                    reason,
-                })
+                .run_copy(
+                    ResumeQueue {
+                        queue,
+                        command_id,
+                        reason,
+                    },
+                    copy,
+                )
                 .await?
         }
     };
@@ -443,24 +485,34 @@ async fn schedule_command(
     let body: CommandBody = parse_body(&body)?;
     let command = pause_command("schedule", &command)?;
     let name = name_of("schedule", name)?;
-    let CommandHead { command_id, reason } = head_of(body)?;
+    let CommandHead {
+        command_id,
+        copy,
+        reason,
+    } = head_of(body)?;
     let answer = match command {
         PauseCommand::Pause => {
             state
-                .run(PauseSchedule {
-                    name,
-                    command_id,
-                    reason,
-                })
+                .run_copy(
+                    PauseSchedule {
+                        name,
+                        command_id,
+                        reason,
+                    },
+                    copy,
+                )
                 .await?
         }
         PauseCommand::Resume => {
             state
-                .run(ResumeSchedule {
-                    name,
-                    command_id,
-                    reason,
-                })
+                .run_copy(
+                    ResumeSchedule {
+                        name,
+                        command_id,
+                        reason,
+                    },
+                    copy,
+                )
                 .await?
         }
     };
@@ -480,13 +532,20 @@ async fn worker_drain(
         .filter(|id| *id >= 1)
         .ok_or_else(|| ApiError::invalid(format!("{raw_id:?} is not a worker id")))?;
     let body: CommandBody = parse_body(&body)?;
-    let CommandHead { command_id, reason } = head_of(body)?;
+    let CommandHead {
+        command_id,
+        copy,
+        reason,
+    } = head_of(body)?;
     let answer = state
-        .run(DrainWorker {
-            worker: WorkerIdText(worker_id),
-            command_id,
-            reason,
-        })
+        .run_copy(
+            DrainWorker {
+                worker: WorkerIdText(worker_id),
+                command_id,
+                reason,
+            },
+            copy,
+        )
         .await?;
     Ok(Json(CommandView::applied(command_id, answer)))
 }

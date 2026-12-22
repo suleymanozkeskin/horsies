@@ -4,17 +4,20 @@
 //! run; both readers take them here, so a missing fact is a defect that names
 //! the run and the column, never a default end or a default policy. The
 //! answer of `horsies_enter_workflow_ending` is read here too
-//! ([`EnterEndingAnswer`]), for every caller of the function.
+//! ([`EnterEndingAnswer`]), for every caller of the function, and so is the
+//! state of a run under its row lock ([`lock_run_state_in`]), for a writer that
+//! acts only on a run in one state.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::broker::core_rows::{column, one_row, RowDecodeError};
+use crate::broker::core_rows::{column, one_row, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
-use crate::db::TypedStatement;
+use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// The facts of a run in ending (state 4 `Ending`) or quarantined while
 /// ending (state 5): the end state that the ending writes and the task policy
@@ -149,6 +152,68 @@ pub(crate) fn ending_command_policy(
              {code}, which is no task policy (1 or 2)"
         ))
     })
+}
+
+/// The statement of [`lock_run_state_in`]: its text names the run leaf.
+const LOCK_RUN_STATE: &str = "run_ending_lock_run_state";
+
+/// The state of a run under its row lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockedRunState {
+    /// The run has no row.
+    NoRow,
+    InState(WorkflowRunState),
+}
+
+/// Locks the row of `run` in its leaf `run_leaf` `FOR UPDATE` and reads its
+/// state: no other transaction changes the state until `tx` ends. The row lock
+/// comes before every advisory lock of `tx`. Writes nothing.
+///
+/// Errors: [`BrokerError`] for a statement that failed or a state outside the
+/// CHECK of the column.
+pub(crate) async fn lock_run_state_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_leaf: &str,
+    run: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<LockedRunState, BrokerError> {
+    let sql = format!(
+        "SELECT state FROM horsies.{run_leaf} \
+         WHERE id = $1 AND retention_class_id = $2 \
+         FOR UPDATE"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        LOCK_RUN_STATE,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&run.workflow_run_id, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Ok(LockedRunState::NoRow);
+    };
+    let code: i16 = row
+        .try_get("state")
+        .map_err(|cause| RowDecodeError::Column {
+            statement: LOCK_RUN_STATE,
+            column: "state",
+            cause,
+        })?;
+    match WorkflowRunState::from_db_code(code) {
+        Some(state) => Ok(LockedRunState::InState(state)),
+        None => Err(RowDecodeError::Shape {
+            statement: LOCK_RUN_STATE,
+            reason: format!(
+                "workflow run {} has the state {code}, outside its CHECK",
+                run.workflow_run_id
+            ),
+        }
+        .into()),
+    }
 }
 
 /// The answer of `horsies_enter_workflow_ending` (`core/baseline/0005_workflow_functions.sql`)

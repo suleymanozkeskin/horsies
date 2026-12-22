@@ -327,6 +327,16 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
     }
 }
 
+/// A worker with no definitions and the cluster settings of
+/// [`reapable_worker_request`]: the newest registration sets them, and with
+/// them the cluster cap.
+fn peer_worker_request(name: &str) -> RegistrationRequest {
+    RegistrationRequest {
+        cluster_settings: reapable_worker_request(name).cluster_settings,
+        ..minimal_worker_request(name)
+    }
+}
+
 fn reapable_worker_request(name: &str) -> RegistrationRequest {
     RegistrationRequest {
         worker: WorkerIdentity {
@@ -532,7 +542,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
     let ids = register_worker(&mut client, &reapable_worker_request("fault-blackhole"))
         .await
         .expect("register target worker");
-    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-reaper"))
+    let reaper_ids = register_worker(&mut client, &peer_worker_request("fault-reaper"))
         .await
         .expect("register peer reaper");
     let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;
@@ -801,7 +811,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     let ids = register_worker(&mut client, &reapable_worker_request("fault-table-lock"))
         .await
         .expect("register target worker");
-    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-lock-reaper"))
+    let reaper_ids = register_worker(&mut client, &peer_worker_request("fault-lock-reaper"))
         .await
         .expect("register peer reaper");
     let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;
@@ -1174,7 +1184,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
     let ids = register_worker(&mut client, &reapable_worker_request("fault-reset-peer"))
         .await
         .expect("register worker");
-    let reaper_ids = register_worker(&mut client, &minimal_worker_request("fault-reset-reaper"))
+    let reaper_ids = register_worker(&mut client, &peer_worker_request("fault-reset-reaper"))
         .await
         .expect("register reaper");
     let (task_run_id, wf_run_id) = seed_claimed_entries_for_worker(&client, &ids).await;

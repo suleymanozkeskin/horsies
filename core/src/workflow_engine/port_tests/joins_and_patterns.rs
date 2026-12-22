@@ -552,10 +552,7 @@ impl HeldGraph {
         let report = reap_unreaped_workers(
             &self.h.pool,
             StatementLog::Off,
-            ReapWorkersOptions {
-                max_workers_per_pass: 16,
-                max_entries_per_step: 64,
-            },
+            ReapWorkersOptions::default(),
             Some(&TaskEndDeadWorkerReleaser::new(
                 crate::broker::pools::open_pools_with_held_pump_for_test_url(self.h.db.url()),
             )),

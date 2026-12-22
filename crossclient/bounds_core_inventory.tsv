@@ -181,6 +181,7 @@ core/src/broker/repeat.rs	FEED_POSITION_TAG_EVENT	u8	1	no
 core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
 core/src/broker/repeat.rs	PREFIX_LEN	usize	3	no
 core/src/broker/repeat.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
+core/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
 core/src/broker/run_limits.rs	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/run_limits.rs	OPERATOR_COMMAND_SET_MAX_OPEN	i16	19	no
 core/src/broker/run_limits.rs	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
@@ -190,6 +191,7 @@ core/src/broker/schedules/fire_list.rs	CURSOR_ENTRY_WORKFLOW_RUN	u8	2	no
 core/src/broker/schedules/fire_list.rs	SCHEDULE_FIRES_CURSOR_LIST_TAG	u8	3	no
 core/src/broker/task_waits.rs	DEFAULT_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/task_waits.rs	MIN_TASK_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
+core/src/broker/terminalization.rs	ERROR_CODE_NOT_REGISTERED_SQLSTATE	&str	"22H02"	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_LIST_TAG	u8	4	no
 core/src/broker/workflow_reads.rs	WORKFLOW_LIST_CURSOR_VERSION	u8	1	no
 core/src/broker/workflow_waits.rs	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
@@ -277,6 +279,7 @@ core/src/core/config/recovery.rs	WAKE_UP_TIME_SLICE_MIN_MICROS	u64	1_000_000	no
 core/src/core/config/retention.rs	CLUSTER_WINDOW_MIN_DAYS	u16	1	no
 core/src/core/config/schedule.rs	CRON_MONTH_FIRST	i64	1	no
 core/src/core/config/schedule.rs	CRON_MONTH_LAST	i64	12	no
+core/src/core/config/schedule.rs	CRON_WEEKDAYS	i64	CRON_WEEKDAY_LAST + 1	no
 core/src/core/config/schedule.rs	CRON_WEEKDAY_FIRST	i64	0	no
 core/src/core/config/schedule.rs	CRON_WEEKDAY_LAST	i64	6	no
 core/src/core/config/schedule.rs	DEFAULT_MAX_CATCH_UP_RUNS	u32	100	no
@@ -449,6 +452,7 @@ core/src/core/history/identity/keys.rs	IDEMPOTENCY_KEY_MAX_BYTES	usize	255	no
 core/src/core/history/identity/keys.rs	IDEMPOTENCY_SCOPE_VERSION	i16	1	no
 core/src/core/history/identity/keys.rs	IDEMPOTENCY_WINDOW_MAX_DAYS	i64	30	no
 core/src/core/history/identity/uuid7.rs	DOMAIN_SCHEDULE_FIRE_ID	&[u8]	b"horsies:0.9:schedule_fire_id"	no
+core/src/core/history/identity/uuid7.rs	MAX_AHEAD_MS	i64	MAX_CLIENT_CLOCK_SKEW_SECS * 1_000	no
 core/src/core/history/identity/uuid7.rs	MAX_COUNTER	u16	(1_u16 << 12) - 1	no
 core/src/core/history/identity/uuid7.rs	MAX_UNIX_MILLISECONDS	i64	(1_i64 << 48) - 1	no
 core/src/core/history/identity/uuid7.rs	RAND_B_MASK	u64	(1_u64 << 62) - 1	no
@@ -813,8 +817,6 @@ core/src/worker/executor/protocol/values.rs	MAX_PROCESS_ID	u32	i32::MAX as u32	n
 core/src/worker/executor/slots/defects.rs	SLOT_DEFECT_LIMIT	u32	3	no
 core/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
 core/src/worker/executor/slots/outcome.rs	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
-core/src/worker/executor/slots/outcome.rs	RELEASE_RESEND_WAIT_STEP	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/slots/outcome.rs	RELEASE_SENDS	u32	3	no
 core/src/worker/executor/slots/scripted.rs	ANSWERING_CHILD_FRAMES	usize	600	no
 core/src/worker/executor/slots/scripted.rs	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
 core/src/worker/executor/slots/scripted.rs	CONCURRENT_TAKERS	usize	32	no
@@ -894,6 +896,7 @@ core/src/worker/probes.rs	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(30)	
 core/src/worker/recovery/failure_log.rs	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
 core/src/worker/recovery/retention_ports.rs	DAY	Duration	Duration::from_secs(86_400)	no
 core/src/worker/recovery/step.rs	RECOVERY_STEP_COUNT	usize	17	no
+core/src/worker/relay/start_of_run.rs	START_BATCHES_SEARCHED	i64	64	no
 core/src/worker/retry.rs	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
 core/src/worker/retry.rs	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
 core/src/worker/retry.rs	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
@@ -924,6 +927,7 @@ core/src/worker_manifest/config_sections.rs	MIN_PAYLOAD_BYTES	u64	1	no
 core/src/worker_manifest/config_sections.rs	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/sections.rs	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
+core/src/workflow_engine/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
 core/src/workflow_engine/durable/database_step.rs	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
@@ -964,7 +968,6 @@ core/src/workflow_engine/hooks/target_ids.rs	HOOK_TARGET_ROWS_MAXIMUM	i64	100_00
 core/src/workflow_engine/lifecycle/record.rs	ID_BYTES	usize	16	no
 core/src/workflow_engine/lifecycle/record.rs	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
 core/src/workflow_engine/lifecycle/record.rs	STEP_BYTES	usize	4	no
-core/src/workflow_engine/lifecycle/transitions.rs	WAKE_UP_ENTRY_WAITS_FOR_PLACE	i16	6	no
 core/src/workflow_engine/quarantine/detail.rs	BUILD_REFUSED_JSON_OVERHEAD	usize	96	no
 core/src/workflow_engine/quarantine/detail.rs	PROBLEM_JSON_OVERHEAD	usize	24	no
 core/src/workflow_engine/quarantine/detail.rs	QUARANTINE_DETAIL_PROBLEMS_KEPT	usize	100	no

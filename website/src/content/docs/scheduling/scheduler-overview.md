@@ -62,6 +62,8 @@ The scheduler wakes at each `check_interval` and reads the schedules whose next 
 | Schedules read in one tick | At most 500. |
 | Fire times that one schedule fires in one transaction | At most 32. A larger backlog drains over several transactions. |
 
+The scheduler goes through the due schedules from the oldest next fire time to the newest. When more schedules are due than one tick reads, the next tick goes on after them. Each due schedule has one turn before any schedule has a second one, so a schedule that cannot fire and a schedule with a long backlog do not hold back the others.
+
 The clock is the database clock. A worker host whose clock is ahead or behind does not move a fire time. A fire time fires at the first tick after it is due. The delay is at most `check_interval` plus the time of the statement.
 
 Each fire is one transaction. It locks the state row of the schedule, plans the due fire times, writes the runs and moves the next fire time. A committed fire time never fires again.
@@ -78,9 +80,13 @@ When more fire times are due than one tick expects, the scheduler fires the newe
 
 `catch_up` is at least 1 and has no named upper bound below 2,147,483,647. A value of 1 makes the schedule fire at most the newest missed fire time after a long stop. A schedule that must not lose a fire time sets a count above the most that it can miss.
 
+Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/horsies/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A closed day takes no new run, and a day that is over and that no worker opened takes none either. A missed fire time of such a day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
+
+Example: a schedule fires each day at 20:00 UTC. It is paused at 19:00 and resumed at 08:00 of the next day. A worker closed the day at night, so the fire time of 20:00 does not fire.
+
 ## Pause and Resume
 
-`app.schedules.pause(name, reason=...)` stops the fires. A paused schedule makes no run. The fire times that pass during the pause are due fire times like any other. `app.schedules.resume(name, reason=...)` ends the pause, and `catch_up` then decides which of the missed fire times fire and which are skipped.
+`app.schedules.pause(name, reason=...)` stops the fires. A paused schedule makes no run. The fire times that pass during the pause are due fire times like any other. `app.schedules.resume(name, reason=...)` ends the pause, and `catch_up` then decides which of the missed fire times fire and which are skipped. A missed fire time of a closed day is refused, as [after downtime](#after-downtime-catch_up).
 
 `fire` by hand works on a paused schedule. It is an explicit command for one fire time.
 
@@ -97,6 +103,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 
 | Cause | Meaning |
 |-------|---------|
+| `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs: the scheduler reached the fire time after its day ended. See [After Downtime](#after-downtime-catch_up). |
 | `RUN_LIMIT_FULL` | The target task has a run limit that refuses when it is full, and the limit has no free place. |
 | `QUEUE_NOT_SERVED_FOR_TASK_MODE` | A worker that serves the queue of the task has no seat for the mode of the task. |
 | `VALUE_OVER_REGISTERED_LIMIT` | The stored input is larger than the limit that the cluster registered. |
@@ -104,7 +111,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 | `LIMIT_KEY_INVALID` | The stored input lacks the run limit key field of the target, or holds a key text that is not in its canonical form. |
 | `STORED_INPUT_UNREADABLE` | The stored input cannot be read. |
 
-A fire whose id range is not open yet is deferred: no refused row is written, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
+A worker opens each day ahead of time. A fire time of a day that is not over and not open yet is deferred, for example at the first start of a worker: no refused row is written, the worker logs one warning, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
 
 - `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`.
 - The feed gets a `ScheduleFireRefusedEvent`.

@@ -58,7 +58,7 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
 | 1 | `CONFIG_INVALID` | Invalid configuration (or an invalid call other than `WORKER_CONFIG_MISSING`), or the object of the locator is not an app. | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncHorsies or Horsies app, got <type>`. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no worker configuration. | `worker refused (<CODE>): <detail>` on stderr. |
-| 3 | `DEPLOYMENT_PROBLEM` | Non-retryable deployment, schema, registration, or child-pool problem. This includes a stored schema that serves only newer builds, at start or while the worker runs. | `worker refused (<CODE>): <detail>` on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | Non-retryable deployment, schema, registration, or child-pool problem. This includes a stored schema that serves only newer builds, and child processes that cannot start, at start or while the worker runs. | `worker refused (<CODE>): <detail>` on stderr. |
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |

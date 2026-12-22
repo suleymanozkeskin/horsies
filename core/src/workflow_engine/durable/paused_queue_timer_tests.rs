@@ -2,7 +2,8 @@
 //! paused queue: the end window enters its ending with the cause of a paused
 //! queue (2), the workflow run deadline with its sibling (17). The same runs on
 //! a queue that is not paused enter ending with the plain causes (19 and 13).
-//! Each run is read to its end in the feed.
+//! Each run is read to its end in the feed. The deadline also ends a run that
+//! stopped at its crash limit, on a paused queue and on one that is not.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,8 +29,12 @@ use crate::broker::queue_pauses::{
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::feed::event::{FeedEvent, WorkflowRunEndCause, WorkflowRunEvent};
+use crate::workflow_engine::lifecycle::tests::{stop_at_the_crash_limit, CRASH_LIMIT};
 use crate::workflow_engine::port_tests::run_end_support::{durable_spec, try_begin_wake_up_of};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use crate::workflow_engine::wake_up::{
+    release_wake_up_unhosted, BeginWakeUpOutcome, BegunWakeUp, WakeUpReleaseOutcome,
+};
 
 const MAIN: &str = "dur.main";
 /// The queue of the wake-ups of `MAIN`.
@@ -110,16 +115,21 @@ async fn drain(h: &GraphTestHarness) {
         let Some(begun) = try_begin_wake_up_of(h, MAIN).await else {
             return;
         };
-        let _report = run_durable_wake_up(
-            Arc::clone(&h.pool),
-            StatementLog::Off,
-            &begun,
-            &DurableRunOptions::for_test_url(h.db.url()),
-            |_ctx| Box::pin(async move { unreachable!("an ending run never replays its body") }),
-        )
-        .await
-        .expect("durable wake-up");
+        run_ending_wake_up(h, &begun).await;
     }
+}
+
+/// Runs the begun wake-up `begun` of a run that is ending.
+async fn run_ending_wake_up(h: &GraphTestHarness, begun: &BegunWakeUp) {
+    let _report = run_durable_wake_up(
+        Arc::clone(&h.pool),
+        StatementLog::Off,
+        begun,
+        &DurableRunOptions::for_test_url(h.db.url()),
+        |_ctx| Box::pin(async move { unreachable!("an ending run never replays its body") }),
+    )
+    .await
+    .expect("durable wake-up");
 }
 
 /// The ending cause that the run row stores, and the state of the run.
@@ -286,6 +296,65 @@ async fn a_run_that_entered_ending_on_a_paused_queue_is_not_entered_again_by_the
     assert_eq!(second, PausedQueueTimerReport::default());
     let (cause, _state) = ending_cause_and_state(&h, run).await;
     assert_eq!(cause, Some(17));
+    h.teardown().await;
+}
+
+/// Begins the due wake-up of a run that its deadline ends, under the crash
+/// limit; panics when the begin does not begin it.
+async fn begin_the_ending(h: &GraphTestHarness) -> BegunWakeUp {
+    match h.claim_and_begin_wake_up(Some(CRASH_LIMIT)).await {
+        Some(BeginWakeUpOutcome::Begun(begun)) => begun,
+        other => panic!("the deadline ends the run: its ending begins, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_run_stopped_at_the_crash_limit_expires_at_a_deadline_that_passes_on_a_paused_queue() {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let run = start_run_with_timer(&h, Timer::Deadline).await;
+    stop_at_the_crash_limit(&h, run).await;
+    pause_wake_up_queue(&h).await;
+    h.advance_clock(PAST_THE_TIMER_SECONDS).await;
+    let report = run_paused_queue_timer_pass(&h.pool, StatementLog::Off, PASS_BATCH)
+        .await
+        .expect("the pass");
+    assert_eq!(report.entered_ending_by_deadline, 1);
+    resume_wake_up_queue(&h).await;
+    let ending = begin_the_ending(&h).await;
+    run_ending_wake_up(&h, &ending).await;
+    let (_cause, state) = ending_cause_and_state(&h, run).await;
+    assert_eq!(state, WorkflowRunState::Expired.to_db_code());
+    h.teardown().await;
+}
+
+/// The worker of the first wake-up of the ending is lost. That is no crash of
+/// the ending, and the crashes of the run's code count no more.
+#[tokio::test]
+async fn a_run_stopped_at_the_crash_limit_expires_at_its_deadline_after_the_loss_of_a_worker() {
+    let h = harness().await;
+    h.install_test_clock().await;
+    let run = start_run_with_timer(&h, Timer::Deadline).await;
+    stop_at_the_crash_limit(&h, run).await;
+    h.advance_clock(PAST_THE_TIMER_SECONDS).await;
+    let lost = begin_the_ending(&h).await;
+    let released = release_wake_up_unhosted(
+        &h.pool,
+        StatementLog::Off,
+        run,
+        lost.retention_class_id,
+        lost.worker_id,
+        lost.claim_generation,
+        None,
+        None,
+    )
+    .await
+    .expect("the release of the lost wake-up");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+    let ending = begin_the_ending(&h).await;
+    run_ending_wake_up(&h, &ending).await;
+    let (_cause, state) = ending_cause_and_state(&h, run).await;
+    assert_eq!(state, WorkflowRunState::Expired.to_db_code());
     h.teardown().await;
 }
 

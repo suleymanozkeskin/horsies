@@ -28,6 +28,9 @@ pub enum LoggedStep {
         workflow_run_id: Uuid,
         step_seq: i64,
     },
+    /// The claim row names the run `workflow_run_id`, and the task run was not
+    /// read: the record names the run and leaves the position out.
+    PositionNotRead { workflow_run_id: Uuid },
 }
 
 impl LoggedStep {
@@ -46,6 +49,15 @@ impl LoggedStep {
         }
     }
 
+    /// The step of a claimed attempt whose task run was not read, from the
+    /// column of its claim row.
+    pub fn of_claim(workflow_run_id: Option<Uuid>) -> Self {
+        match workflow_run_id {
+            Some(workflow_run_id) => Self::PositionNotRead { workflow_run_id },
+            None => Self::NotAStep,
+        }
+    }
+
     /// The value of the field `workflow_run_id`: no value for a task run
     /// that is no step.
     pub fn run_field(self) -> Option<DisplayValue<Uuid>> {
@@ -53,15 +65,18 @@ impl LoggedStep {
             Self::NotAStep => None,
             Self::Step {
                 workflow_run_id, ..
-            } => Some(tracing::field::display(workflow_run_id)),
+            }
+            | Self::PositionNotRead { workflow_run_id } => {
+                Some(tracing::field::display(workflow_run_id))
+            }
         }
     }
 
     /// The value of the field `step_seq`: no value for a task run that is no
-    /// step.
+    /// step, or whose position was not read.
     pub fn seq_field(self) -> Option<i64> {
         match self {
-            Self::NotAStep => None,
+            Self::NotAStep | Self::PositionNotRead { .. } => None,
             Self::Step { step_seq, .. } => Some(step_seq),
         }
     }

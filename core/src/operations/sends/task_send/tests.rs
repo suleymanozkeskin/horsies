@@ -152,6 +152,67 @@ async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_ru
     );
 }
 
+/// The origin of the run `run`, as its state read answers it.
+async fn origin_of(on: &Connected, run: Uuid) -> crate::operations::reads::PublicRunOrigin {
+    let read = crate::operations::reads::ReadTaskState {
+        run: TaskRunId::new(run),
+        expected: crate::operations::reads::ExpectedDefinition::Any,
+    };
+    dispatch(on, read, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
+        .await
+        .expect("read the task state")
+        .run
+        .origin
+}
+
+/// The repeat of a call of a task body, from the same attempt, makes the runs
+/// now, because the first call did not commit.
+#[tokio::test]
+async fn a_repeat_of_a_send_and_of_a_batch_of_a_task_body_records_the_run_that_sent_them() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let sender = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0043);
+    let from_attempt = CallMode {
+        origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(
+            crate::core::lifecycle::AttemptFence {
+                task_run_id: sender,
+                attempt: 1,
+                worker_id: 1,
+                claim_generation: 1,
+            },
+        )),
+        copy: CallCopy::First,
+    };
+    let send = SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("a send");
+    let batch = SendTaskBatch::prepare(
+        &TaskSendBatch::new(vec![item(&fixture, "plain_task", b"{}")]),
+        &config(),
+    )
+    .expect("a batch");
+    for lost_reply in [send.lost_reply(), batch.lost_reply()] {
+        let LostReplyRepair::Repeat(lost) = lost_reply else {
+            panic!("a send is repaired by a repeat");
+        };
+        let repeat = crate::operations::repeat::Repeat::of_text(lost.text().as_str())
+            .expect("the text of the lost call");
+        let _repaired = dispatch(&on, repeat, from_attempt, &FaultSeam::Production)
+            .await
+            .expect("the repeat makes the run");
+        let [RunId::Task(run)] = lost.new_runs().ids() else {
+            panic!("the lost call names one task run: {lost:?}");
+        };
+        assert_eq!(
+            origin_of(&on, run.uuid()).await,
+            crate::operations::reads::PublicRunOrigin::SentByRun {
+                run: RunId::Task(TaskRunId::new(sender)),
+                step: None,
+            },
+            "the repeat of {:?}",
+            lost.call()
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_send_that_fails_its_boundary_check_is_refused_invalid_call_before_dispatch() {
     let fixture = TaskSendFixture::new().await;
@@ -297,6 +358,25 @@ async fn the_lost_reply_of_a_keyed_send_repeats_the_same_call_and_of_an_unkeyed_
         retry_of_lost_reply(batch(vec![keyed, unkeyed]).lost_reply()),
         RetryCondition::OnlyAsRepeat,
         "one item without a key is enough for a repeat only"
+    );
+}
+
+#[test]
+fn the_lost_reply_of_a_keyed_task_rerun_repeats_the_same_call_and_of_an_unkeyed_one_only_as_a_repeat(
+) {
+    let unkeyed = TaskRerunRequest::new(Uuid::from_u128(1), 1, "again");
+    let mut keyed = unkeyed.clone();
+    keyed.once = Some(SendOnce::new("k-rerun", 60).expect("a key"));
+    let rerun = |request: TaskRerunRequest| {
+        RerunTaskRun::prepare(request, "billing_task".to_owned()).expect("prepares")
+    };
+    assert_eq!(
+        retry_of_lost_reply(rerun(keyed).lost_reply()),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        retry_of_lost_reply(rerun(unkeyed).lost_reply()),
+        RetryCondition::OnlyAsRepeat
     );
 }
 

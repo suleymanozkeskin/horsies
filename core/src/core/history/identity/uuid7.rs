@@ -9,9 +9,15 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use uuid::{Uuid, Variant, Version};
 
+use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
+
 const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;
 const MAX_COUNTER: u16 = (1_u16 << 12) - 1;
 const RAND_B_MASK: u64 = (1_u64 << 62) - 1;
+/// The most milliseconds that the last id may be ahead of the clock for the
+/// next id to go on from it: the clock skew that a send accepts. A send
+/// refuses an id that is further ahead.
+const MAX_AHEAD_MS: i64 = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Uuid7Error {
@@ -59,25 +65,27 @@ impl MonotonicUuid7Generator {
         Ok(Uuid::from_u128(value))
     }
 
+    /// The millisecond and the counter of the next id, from one reading of the
+    /// clock: no id waits for the clock.
+    ///
+    /// The ids of a process increase. A clock that stands still or goes back
+    /// keeps the last millisecond, and a used-up counter takes the millisecond
+    /// after it. One case ends the order: when the last millisecond is more
+    /// than [`MAX_AHEAD_MS`] ahead of the clock, the clock was set back that
+    /// far, and the next id takes the time of the clock.
     fn advance(&mut self) -> Result<(i64, u16), Uuid7Error> {
-        let mut now = (self.clock_ms)();
+        let now = (self.clock_ms)();
         validate_milliseconds(now)?;
-        if now > self.last_ms {
-            self.last_ms = now;
-            self.counter = 0;
-            return Ok((now, 0));
-        }
-        if self.counter < MAX_COUNTER {
-            self.counter += 1;
-            return Ok((self.last_ms, self.counter));
-        }
-        while now <= self.last_ms {
-            now = (self.clock_ms)();
-        }
-        validate_milliseconds(now)?;
-        self.last_ms = now;
-        self.counter = 0;
-        Ok((now, 0))
+        let goes_on = (0..=MAX_AHEAD_MS).contains(&(self.last_ms - now));
+        let (milliseconds, counter) = match (goes_on, self.counter < MAX_COUNTER) {
+            (false, _) => (now, 0),
+            (true, true) => (self.last_ms, self.counter + 1),
+            (true, false) => (self.last_ms + 1, 0),
+        };
+        validate_milliseconds(milliseconds)?;
+        self.last_ms = milliseconds;
+        self.counter = counter;
+        Ok((milliseconds, counter))
     }
 }
 
@@ -381,33 +389,83 @@ mod tests {
         );
     }
 
+    /// A clock that reads `first` for the first `readings` readings and `then`
+    /// after them, and the count of its readings.
+    fn clock_that_moves_after(
+        first: i64,
+        readings: usize,
+        then: i64,
+    ) -> (
+        impl FnMut() -> i64 + Send + 'static,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&count);
+        let clock = move || {
+            let reading = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match reading < readings {
+                true => first,
+                false => then,
+            }
+        };
+        (clock, count)
+    }
+
+    fn birth_ms(id: Uuid) -> i64 {
+        uuid7_birth_at(id).expect("a UUIDv7").timestamp_millis()
+    }
+
+    /// The clock stands still while the counter of its millisecond is used up,
+    /// and for 1,000 readings more: a generator that waits for the clock gives
+    /// the id after them the time 9,000.
     #[test]
-    fn an_exhausted_counter_waits_for_the_clock_to_advance() {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let calls_of_clock = std::sync::Arc::clone(&calls);
-        let mut generator = MonotonicUuid7Generator::new(
-            move || {
-                let call = calls_of_clock.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                match call < usize::from(MAX_COUNTER) + 3 {
-                    true => 1_000,
-                    false => 1_001,
-                }
-            },
-            || 0,
-        );
+    fn an_id_after_a_used_up_counter_takes_the_next_millisecond_and_does_not_wait_for_the_clock() {
+        let ids_of_a_millisecond = usize::from(MAX_COUNTER) + 1;
+        let (clock, readings) = clock_that_moves_after(1_000, ids_of_a_millisecond + 1_000, 9_000);
+        let mut generator = MonotonicUuid7Generator::new(clock, || 0);
 
-        let mut previous = generator.mint().unwrap();
-        for _ in 0..=MAX_COUNTER {
-            let current = generator.mint().unwrap();
-            assert!(previous < current);
-            previous = current;
-        }
+        let ids: Vec<Uuid> = (0..=ids_of_a_millisecond)
+            .map(|_| generator.mint().unwrap())
+            .collect();
 
-        assert_eq!(uuid7_birth_at(previous).unwrap().timestamp_millis(), 1_001);
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(birth_ms(ids[ids_of_a_millisecond - 1]), 1_000);
+        assert_eq!(birth_ms(ids[ids_of_a_millisecond]), 1_001);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::SeqCst),
-            usize::from(MAX_COUNTER) + 4,
-            "one reading per mint, then two more that did not move, then the one that did"
+            readings.load(std::sync::atomic::Ordering::SeqCst),
+            ids.len(),
+            "one reading of the clock for each id"
         );
+    }
+
+    #[test]
+    fn a_clock_that_is_set_back_by_more_than_the_accepted_skew_gives_the_next_id_its_time() {
+        let right = 1_796_688_123_456;
+        for (ahead, next_birth) in [
+            (MAX_AHEAD_MS, right + MAX_AHEAD_MS),
+            (MAX_AHEAD_MS + 1, right),
+            (3_600_000, right),
+        ] {
+            let (clock, _readings) = clock_that_moves_after(right + ahead, 1, right);
+            let mut generator = MonotonicUuid7Generator::new(clock, || 0);
+
+            let before = generator.mint().unwrap();
+            let after = generator.mint().unwrap();
+
+            assert_eq!(birth_ms(before), right + ahead);
+            assert_eq!(birth_ms(after), next_birth, "{ahead} ms ahead");
+        }
+    }
+
+    #[test]
+    fn an_id_past_the_last_millisecond_of_the_format_is_refused() {
+        let ids_of_a_millisecond = usize::from(MAX_COUNTER) + 1;
+        let last = MAX_UNIX_MILLISECONDS;
+        let (clock, _readings) = clock_that_moves_after(last, ids_of_a_millisecond + 1, last + 1);
+        let mut generator = MonotonicUuid7Generator::new(clock, || 0);
+        for _ in 0..ids_of_a_millisecond {
+            generator.mint().unwrap();
+        }
+        assert_eq!(generator.mint(), Err(Uuid7Error::ClockOutOfRange));
     }
 }

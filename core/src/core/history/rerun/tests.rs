@@ -3,8 +3,8 @@ use uuid::Uuid;
 
 use super::provenance::{disposition_of, RerunFieldDisposition};
 use super::steps::{
-    prepare_task_rerun_from_source, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
-    TaskRerunRefusal, TaskRerunRequest,
+    prepare_task_rerun_from_source, rerun_retention, PrepareTaskRerunOutcome, RerunRetention,
+    RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
 };
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode, TaskRunStateCode};
@@ -164,6 +164,44 @@ async fn the_provenance_table_matches_the_columns_of_the_schema() {
         .filter(|field| !task_runs.contains(*field) && !attempt_queue.contains(*field))
         .collect();
     assert!(unknown.is_empty(), "fields that are no column: {unknown:?}");
+}
+
+/// The new run of a rerun has no workflow run, so the class of a workflow run
+/// cannot hold it.
+#[test]
+fn a_rerun_of_a_failed_step_run_or_hook_run_takes_the_class_of_its_task_and_any_other_its_source() {
+    for origin in TaskRunOrigin::ALL {
+        let source = sample_run(origin, None);
+        let of_source = RerunRetention::OfSource(source.retention_class_id);
+        let expected = match origin {
+            TaskRunOrigin::WorkflowStep | TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
+                RerunRetention::OfTask
+            }
+            TaskRunOrigin::Send
+            | TaskRunOrigin::ScheduleFire
+            | TaskRunOrigin::Rerun
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun => of_source,
+        };
+        for outcome in [
+            RunEndKind::Failed,
+            RunEndKind::Cancelled,
+            RunEndKind::DeadlinePassed,
+        ] {
+            assert_eq!(
+                rerun_retention(&source, Some(outcome)),
+                expected,
+                "the rerun of a run of {origin:?} that ended as {outcome:?}"
+            );
+        }
+        for refused in [Some(RunEndKind::Completed), None] {
+            assert_eq!(
+                rerun_retention(&source, refused),
+                of_source,
+                "the state of the source refuses the rerun of a run of {origin:?}"
+            );
+        }
+    }
 }
 
 #[test]

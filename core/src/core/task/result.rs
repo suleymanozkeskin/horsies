@@ -208,7 +208,7 @@ impl<T> TaskResult<T> {
     pub fn ok(self) -> Option<T> {
         match self {
             Self::Ok(value) => Some(value),
-            _ => None,
+            Self::Err(_) => None,
         }
     }
 

@@ -1,14 +1,16 @@
 //! Tests of `SignalOrStartWorkflow`: its answers, its repeat, its refusals and
 //! the conversions of its errors.
 
+use uuid::Uuid;
+
 use super::SignalOrStartWorkflow;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };
-use crate::broker::repeat_signal::repeat_signal_or_start;
-use crate::catalog::{DeployCode, TransientCode};
+use crate::broker::repeat_signal::{repeat_signal_or_start, SignalOrStartRepaired};
+use crate::catalog::{DeployCode, EndingTaskPolicy, TransientCode, WorkflowRunState};
 use crate::client::{Connected, FaultSeam};
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::task::send_types::SendOnce;
@@ -24,12 +26,13 @@ use crate::refusal::{
 };
 use crate::refusal::{ContractDefect, DefectCause, Failure};
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
-    SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartError, SignalOrStartRefusal,
-    SignalRefusal, SignalSendAnswer, SignalSendError, SignalValidationError,
+    signal_or_start, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartError,
+    SignalOrStartRefusal, SignalRefusal, SignalSendAnswer, SignalSendError, SignalValidationError,
 };
 use crate::workflow_engine::signals::{SignalOrStartAnswer, SignalOrStartRequest};
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
@@ -187,6 +190,198 @@ async fn a_repeat_of_a_call_that_never_committed_applies_it_now() {
         repaired.answer,
         SignalOrStartAnswer::StartedWithSignal { .. }
     ));
+    h.teardown().await;
+}
+
+// ---- A repeat after the run of its first copy changed ----
+
+/// What the first copy of a call did before its reply was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstCopy {
+    /// The key was free: the copy started its new run with the signal.
+    StartedItsRun,
+    /// The copy signaled the open run that another call started.
+    SignaledTheOpenRun,
+}
+
+/// A call whose first copy committed, and the run that holds its signal.
+struct CommittedCall {
+    op: SignalOrStartWorkflow,
+    run: Uuid,
+}
+
+/// Runs a call of `op` that must answer; returns the run of the answer.
+async fn applied(h: &GraphTestHarness, op: &SignalOrStartWorkflow) -> Uuid {
+    match signal_or_start(&h.pool, StatementLog::Off, None, None, op.prepared())
+        .await
+        .expect("the call answers")
+    {
+        SignalOrStartAnswer::StartedWithSignal {
+            workflow_run_id, ..
+        }
+        | SignalOrStartAnswer::SignaledOpenRun {
+            workflow_run_id, ..
+        } => workflow_run_id,
+    }
+}
+
+/// Commits the first copy of a call with the key `key`, whose window is
+/// `keep_seconds` after the end of its run.
+async fn committed_call(
+    h: &GraphTestHarness,
+    first: FirstCopy,
+    key: &str,
+    keep_seconds: u64,
+) -> CommittedCall {
+    let mut item = keyed_item(h, "dur.sig", key);
+    item.once = Some(SendOnce::new(key, keep_seconds).expect("a key"));
+    let op = operation(&item, b"2");
+    let expected = match first {
+        FirstCopy::StartedItsRun => op.new_run_id(),
+        FirstCopy::SignaledTheOpenRun => applied(h, &operation(&item, b"1")).await,
+    };
+    let run = applied(h, &op).await;
+    assert_eq!(run, expected, "{first:?}");
+    CommittedCall { op, run }
+}
+
+/// Ends a run as completed, as the last write of its wake-up does.
+async fn end_run(h: &GraphTestHarness, run: Uuid) {
+    let status: String =
+        h.db.client()
+            .query_one(
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&run, &h.workflow_class_id],
+            )
+            .await
+            .expect("end the run")
+            .get(0);
+    assert_eq!(status, "ENDED", "the end of {run}");
+}
+
+async fn count_of(h: &GraphTestHarness, sql: &str) -> i64 {
+    h.db.client()
+        .query_one(sql, &[])
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+        .get(0)
+}
+
+/// Repeats the call and asserts that the repeat answers its first copy and
+/// writes no run and no signal.
+async fn assert_repeat_answers_the_first_copy(h: &GraphTestHarness, call: &CommittedCall) {
+    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs";
+    let signals = "SELECT count(*) FROM horsies.horsies_workflow_run_signals";
+    let before = (count_of(h, runs).await, count_of(h, signals).await);
+    let repeat =
+        repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, call.op.prepared()).await;
+    assert!(
+        matches!(
+            repeat,
+            Ok(SignalOrStartRepaired {
+                first_call_committed: true,
+                answer: SignalOrStartAnswer::SignaledOpenRun {
+                    workflow_run_id,
+                    signal: SignalSendAnswer::AlreadyApplied { .. },
+                    ..
+                },
+            }) if workflow_run_id == call.run
+        ),
+        "the first copy wrote its signal to {}, and its repeat answered {repeat:?}",
+        call.run
+    );
+    let after = (count_of(h, runs).await, count_of(h, signals).await);
+    assert_eq!(before, after, "the runs and the signals");
+}
+
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_when_the_run_that_the_copy_signaled_ended_and_its_window_passed(
+) {
+    let h = fixture().await;
+    let call = committed_call(&h, FirstCopy::SignaledTheOpenRun, "sos-passed", 0).await;
+    end_run(&h, call.run).await;
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_when_the_run_that_the_copy_started_ended_and_its_window_passed(
+) {
+    let h = fixture().await;
+    let call = committed_call(&h, FirstCopy::StartedItsRun, "sos-own-passed", 0).await;
+    end_run(&h, call.run).await;
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_when_the_run_of_the_copy_ended_inside_its_window() {
+    let h = fixture().await;
+    for (first, key) in [
+        (FirstCopy::SignaledTheOpenRun, "sos-inside"),
+        (FirstCopy::StartedItsRun, "sos-own-inside"),
+    ] {
+        let call = committed_call(&h, first, key, 3_600).await;
+        end_run(&h, call.run).await;
+        assert_repeat_answers_the_first_copy(&h, &call).await;
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_while_the_run_of_the_copy_is_ending() {
+    let h = fixture().await;
+    for (first, key) in [
+        (FirstCopy::SignaledTheOpenRun, "sos-ending"),
+        (FirstCopy::StartedItsRun, "sos-own-ending"),
+    ] {
+        let call = committed_call(&h, first, key, 0).await;
+        let cancel = WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        };
+        h.command_applies(call.run, cancel).await;
+        assert_eq!(
+            h.read_run(call.run, None).await.run.state,
+            WorkflowRunState::Ending
+        );
+        assert_repeat_answers_the_first_copy(&h, &call).await;
+    }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_when_the_key_names_a_later_run_than_the_one_it_started() {
+    let h = fixture().await;
+    let call = committed_call(&h, FirstCopy::StartedItsRun, "sos-later", 0).await;
+    end_run(&h, call.run).await;
+    let later = committed_call(&h, FirstCopy::StartedItsRun, "sos-later", 0).await;
+    assert_ne!(later.run, call.run, "the key names a later run");
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    end_run(&h, later.run).await;
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_that_finds_no_first_copy_in_the_ended_run_of_the_key_starts_a_run_now() {
+    let h = fixture().await;
+    let ended = committed_call(&h, FirstCopy::StartedItsRun, "sos-none", 0).await;
+    end_run(&h, ended.run).await;
+    let mut item = keyed_item(&h, "dur.sig", "sos-none");
+    item.once = Some(SendOnce::new("sos-none", 0).expect("a key"));
+    let op = operation(&item, b"2");
+    let repeat =
+        repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, op.prepared()).await;
+    assert!(
+        matches!(
+            repeat,
+            Ok(SignalOrStartRepaired {
+                first_call_committed: false,
+                answer: SignalOrStartAnswer::StartedWithSignal { workflow_run_id, .. },
+            }) if workflow_run_id == op.new_run_id()
+        ),
+        "got {repeat:?}"
+    );
     h.teardown().await;
 }
 

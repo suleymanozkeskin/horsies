@@ -6,19 +6,25 @@
 //! each schedule locks `horsies_schedule_state FOR UPDATE` and derives
 //! deterministic UUIDv7 fire IDs `(schedule_name, fire_time)`, guaranteeing at
 //! most one task run per `(schedule, fire_time)` with zero duplicates.
+//!
+//! The scheduler goes over the due schedules in passes: each due schedule has
+//! one turn in a pass, and a tick takes a bounded part of a pass. The loop
+//! pauses when a pass ended and no schedule has more due fire times.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::schedules::{
-    fire_schedule_slot_with_codec, sync_code_schedules, CodeScheduleInput, FireScheduleSlotOutcome,
-    FireSlotOutcome, ScheduleError, SyncCodeSchedulesOutcome, DEFAULT_SCHEDULE_FIRE_BATCH,
-    MAX_SCHEDULE_FIRE_BATCH,
+    fire_schedule_slot_with_codec, sync_code_schedules, CodeScheduleInput, FireDeferral,
+    FireScheduleSlotOutcome, FireSlotOutcome, ScheduleError, SyncCodeSchedulesOutcome,
+    DEFAULT_SCHEDULE_FIRE_BATCH, MAX_SCHEDULE_FIRE_BATCH,
 };
 use crate::core::config::schedule::DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS;
 use crate::core::value_codec::ValueCodec;
@@ -26,7 +32,8 @@ use crate::db::CorePool;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::scheduler::refusals::{count_refused_fires, RefusedFire};
 use crate::worker::scheduler::state::{
-    read_due_schedules, DueScheduleCursor, DEFAULT_DUE_SCAN_BATCH, MAX_DUE_SCAN_BATCH,
+    read_due_schedules, DueScheduleCursor, DueScheduleEntry, DEFAULT_DUE_SCAN_BATCH,
+    MAX_DUE_SCAN_BATCH,
 };
 
 /// Minimum allowed scheduler poll interval in seconds.
@@ -35,7 +42,7 @@ pub const MIN_CHECK_INTERVAL_SECONDS: u32 = 1;
 /// Maximum allowed scheduler poll interval in seconds.
 pub const MAX_CHECK_INTERVAL_SECONDS: u32 = 60;
 
-/// Default maximum schedules processed per scheduler tick.
+/// Default maximum due schedules read per scheduler tick.
 pub const DEFAULT_MAX_SCHEDULES_PER_TICK: usize = 500;
 
 /// Configuration validation error for [`SchedulerConfig`].
@@ -62,7 +69,7 @@ pub struct SchedulerConfig {
     pub due_scan_batch_size: usize,
     /// Maximum due slots fired per schedule in one transaction (`1..=100`).
     pub fire_batch_size: usize,
-    /// Maximum schedules processed during one tick (`>= 1`).
+    /// Maximum due schedules read during one tick (`>= 1`).
     pub max_schedules_per_tick: usize,
 }
 
@@ -166,16 +173,64 @@ pub struct SchedulerTickReport {
     pub slots_fired: usize,
     pub slots_already_fired: usize,
     pub slots_refused: usize,
+    /// Fire times whose id range is not open yet: their schedules stay due.
+    pub slots_deferred: usize,
     /// Schedules that a pause reached between the scan and the fire.
     pub paused_races: usize,
     pub not_due_races: usize,
     pub removed_races: usize,
+    /// The next tick has work that is due now: the pass has schedules left
+    /// that had no turn, or a schedule of the pass has more due fire times.
+    /// A schedule whose fire is deferred or failed has none before the pause.
     pub has_more_due: bool,
     pub failures: Vec<SchedulerTickFailure>,
 }
 
+/// One pass of the scheduler over the due schedules, the oldest next fire
+/// time first. A tick reads a bounded part of the pass, and the next tick goes
+/// on behind it.
+///
+/// Each due schedule has one turn in a pass: one fire transaction. So a
+/// schedule that stays due (its fire is deferred, or fails) and a schedule
+/// with a long backlog never take the turn of another schedule.
+#[derive(Debug, Default)]
+struct DuePass {
+    /// The last due schedule that the pass read; none before its first page.
+    read_to: Option<DueScheduleCursor>,
+    /// The schedules that had their turn: at most one id for each schedule. A
+    /// schedule with a backlog stays due at a later fire time, so the pass can
+    /// read it again.
+    had_turn: HashSet<i32>,
+    /// A schedule that had its turn is due at a later fire time: the next pass
+    /// starts with no pause. A schedule whose fire is deferred or failed stays
+    /// due at the same fire time and does not count.
+    left_due_fire_times: bool,
+}
+
+/// How a tick left its pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TickEnd {
+    /// Each due schedule had its turn.
+    PassEnded,
+    /// The tick read as many schedules as one tick reads.
+    AtItsBound,
+    /// The stop of the scheduler came.
+    Stopped,
+}
+
+/// What a scheduler tick works with.
+struct TickWork<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    notice_pump: Option<&'a Arc<OpenPools>>,
+    config: &'a SchedulerConfig,
+    codec: Option<&'a dyn ValueCodec>,
+    stop: &'a SchedulerStop,
+}
+
 #[cfg(test)]
-/// Execute one bounded scheduler tick against `pool`.
+/// Execute one bounded scheduler tick against `pool`: the start of a pass of
+/// its own.
 ///
 /// Per-schedule failures are isolated, logged, and collected in
 /// [`SchedulerTickReport::failures`] so one failing or misconfigured schedule
@@ -186,81 +241,112 @@ pub(crate) async fn run_scheduler_tick(
     notice_pump: Option<&Arc<OpenPools>>,
     config: &SchedulerConfig,
 ) -> Result<SchedulerTickReport, BrokerError> {
-    run_scheduler_tick_with_refusals(pool, log, notice_pump, config, None)
-        .await
-        .map(|tick| tick.report)
+    let work = TickWork {
+        pool,
+        log,
+        notice_pump,
+        config,
+        codec: None,
+        stop: &SchedulerStop::new(),
+    };
+    work.run(&mut DuePass::default(), &mut Vec::new()).await
 }
 
-/// What one scheduler tick did, with each fire that it refused.
-pub(crate) struct TickWithRefusals {
-    pub(crate) report: SchedulerTickReport,
-    pub(crate) refused: Vec<RefusedFire>,
-}
-
-/// [`run_scheduler_tick`], and the refused fires of the tick in the order
-/// that the tick met them.
-pub(crate) async fn run_scheduler_tick_with_refusals(
-    pool: &CorePool,
-    log: StatementLog,
-    notice_pump: Option<&Arc<OpenPools>>,
-    config: &SchedulerConfig,
-    codec: Option<Arc<dyn ValueCodec>>,
-) -> Result<TickWithRefusals, BrokerError> {
-    let mut refused = Vec::new();
-    let mut report = SchedulerTickReport::default();
-    let mut cursor: Option<DueScheduleCursor> = None;
-
-    while report.schedules_scanned < config.max_schedules_per_tick {
-        let remaining = config.max_schedules_per_tick - report.schedules_scanned;
-        let page_limit = remaining.min(config.due_scan_batch_size);
-        let due_entries = read_due_schedules(pool, log, cursor, page_limit).await?;
-        if due_entries.is_empty() {
-            break;
-        }
-        let fetched_full_page = due_entries.len() == page_limit;
-        cursor = due_entries.last().map(|entry| entry.cursor());
-
-        for entry in due_entries {
-            report.schedules_scanned += 1;
-            fire_due_schedule_guarded(
-                entry.schedule_name_id,
-                fire_schedule_slot_with_codec(
-                    pool,
-                    log,
-                    notice_pump,
-                    entry.schedule_name_id,
-                    config.fire_batch_size,
-                    codec.as_deref(),
-                ),
-                &mut report,
-                &mut refused,
-            )
-            .await;
-        }
-
-        if !fetched_full_page {
-            break;
-        }
-        if report.schedules_scanned >= config.max_schedules_per_tick {
-            report.has_more_due = true;
-            break;
-        }
+impl TickWork<'_> {
+    /// Runs the next tick of `pass` and adds each fire that it refused to
+    /// `refused`, in the order that the tick met them, also when the tick
+    /// fails: a refused fire is committed.
+    ///
+    /// A pass that ended starts again from the oldest due schedule. A stop
+    /// ends the tick between two fire transactions.
+    ///
+    /// Errors: the failed read of a page of due schedules. The next tick of
+    /// the pass reads that page again.
+    async fn run(
+        &self,
+        pass: &mut DuePass,
+        refused: &mut Vec<RefusedFire>,
+    ) -> Result<SchedulerTickReport, BrokerError> {
+        let mut report = SchedulerTickReport::default();
+        let tick_end = 'tick: loop {
+            let unread = self
+                .config
+                .max_schedules_per_tick
+                .saturating_sub(report.schedules_scanned);
+            if unread == 0 {
+                break TickEnd::AtItsBound;
+            }
+            let page_size = unread.min(self.config.due_scan_batch_size);
+            let page = read_due_schedules(self.pool, self.log, pass.read_to, page_size).await?;
+            for due in &page {
+                if self.stop.is_stopped() {
+                    break 'tick TickEnd::Stopped;
+                }
+                report.schedules_scanned += 1;
+                self.give_turn(due, pass, &mut report, refused).await;
+            }
+            if page.len() < page_size {
+                break TickEnd::PassEnded;
+            }
+        };
+        report.has_more_due = match tick_end {
+            TickEnd::PassEnded => std::mem::take(pass).left_due_fire_times,
+            TickEnd::AtItsBound | TickEnd::Stopped => true,
+        };
+        Ok(report)
     }
 
-    Ok(TickWithRefusals { report, refused })
+    /// Gives the due schedule `due` its turn, unless it had one in `pass`.
+    async fn give_turn(
+        &self,
+        due: &DueScheduleEntry,
+        pass: &mut DuePass,
+        report: &mut SchedulerTickReport,
+        refused: &mut Vec<RefusedFire>,
+    ) {
+        pass.read_to = Some(due.cursor());
+        if !pass.had_turn.insert(due.schedule_name_id) {
+            pass.left_due_fire_times = true;
+            return;
+        }
+        let fire = fire_schedule_slot_with_codec(
+            self.pool,
+            self.log,
+            self.notice_pump,
+            due.schedule_name_id,
+            self.config.fire_batch_size,
+            self.codec,
+        );
+        match fire_due_schedule_guarded(due, fire, report, refused).await {
+            DueAfterTurn::MoreFireTimes => pass.left_due_fire_times = true,
+            DueAfterTurn::NothingBeforeThePause => {}
+        }
+    }
+}
+
+/// Whether a schedule has more work right after its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DueAfterTurn {
+    /// More due fire times than the turn decided.
+    MoreFireTimes,
+    /// Nothing, or a fire time that waits (its fire is deferred or failed).
+    NothingBeforeThePause,
 }
 
 /// Runs one schedule's fire future behind a panic boundary so a panic in one
 /// schedule never halts the remaining due schedules in the tick or kills the
 /// scheduler loop.
 async fn fire_due_schedule_guarded<Fut>(
-    schedule_name_id: i32,
+    due: &DueScheduleEntry,
     fire: Fut,
     report: &mut SchedulerTickReport,
     refused: &mut Vec<RefusedFire>,
-) where
+) -> DueAfterTurn
+where
     Fut: std::future::Future<Output = Result<FireScheduleSlotOutcome, ScheduleError>>,
 {
+    let schedule_name_id = due.schedule_name_id;
+    let schedule = due.name.as_str();
     match crate::caught_future::caught(fire).await {
         Ok(Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)) => {
             report.removed_races += 1;
@@ -276,29 +362,19 @@ async fn fire_due_schedule_guarded<Fut>(
             has_more_due,
             ..
         })) => {
-            if has_more_due {
-                report.has_more_due = true;
-            }
             for slot in slots {
-                match slot {
-                    FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
-                    FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
-                    FireSlotOutcome::Refused { cause, .. } => {
-                        report.slots_refused += 1;
-                        refused.push(RefusedFire {
-                            schedule_name_id,
-                            cause,
-                        });
-                    }
-                    FireSlotOutcome::Deferred { .. } => {}
-                }
+                count_slot(due, slot, report, refused);
+            }
+            if has_more_due {
+                return DueAfterTurn::MoreFireTimes;
             }
         }
         Ok(Err(error)) => {
             tracing::warn!(
                 schedule_name_id,
+                schedule,
                 error = %error,
-                "scheduler failed to process schedule {schedule_name_id}: {error}",
+                "scheduler failed to process schedule {schedule}: {error}",
             );
             report.failures.push(SchedulerTickFailure {
                 schedule_name_id,
@@ -309,8 +385,9 @@ async fn fire_due_schedule_guarded<Fut>(
             let cause = panicked.0;
             tracing::error!(
                 schedule_name_id,
+                schedule,
                 cause = %cause,
-                "panic in the fire of schedule {schedule_name_id}: {cause}; continuing with remaining schedules",
+                "panic in the fire of schedule {schedule}: {cause}; continuing with remaining schedules",
             );
             report.failures.push(SchedulerTickFailure {
                 schedule_name_id,
@@ -318,9 +395,61 @@ async fn fire_due_schedule_guarded<Fut>(
             });
         }
     }
+    DueAfterTurn::NothingBeforeThePause
 }
 
-/// Long-running 0.9.0 scheduler loop wrapping [`run_scheduler_tick`] and
+/// Counts one fire time of `due` in `report`, by what the fire did with it. A
+/// refused one goes into `refused`, and a deferred one is logged.
+fn count_slot(
+    due: &DueScheduleEntry,
+    slot: FireSlotOutcome,
+    report: &mut SchedulerTickReport,
+    refused: &mut Vec<RefusedFire>,
+) {
+    match slot {
+        FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
+        FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
+        FireSlotOutcome::Refused { cause, .. } => {
+            report.slots_refused += 1;
+            refused.push(RefusedFire {
+                schedule_name_id: due.schedule_name_id,
+                cause,
+            });
+        }
+        FireSlotOutcome::Deferred {
+            fire_time,
+            deferral,
+        } => {
+            report.slots_deferred += 1;
+            log_deferred_fire(due, fire_time, deferral);
+        }
+    }
+}
+
+/// Logs a deferred fire: one warning for the tick that deferred it first, and
+/// a debug line for each later tick that found its id range not open.
+fn log_deferred_fire(due: &DueScheduleEntry, fire_time: DateTime<Utc>, deferral: FireDeferral) {
+    let schedule = due.name.as_str();
+    let schedule_name_id = due.schedule_name_id;
+    match deferral {
+        FireDeferral::Begun => tracing::warn!(
+            schedule_name_id,
+            schedule,
+            fire_time = %fire_time,
+            "the fire of schedule {schedule} at {fire_time} is deferred: its id range is not open \
+             yet; the schedule stays due, and a later tick fires it",
+        ),
+        FireDeferral::Continued => tracing::debug!(
+            schedule_name_id,
+            schedule,
+            fire_time = %fire_time,
+            "the fire of schedule {schedule} at {fire_time} is still deferred: its id range is not \
+             open yet",
+        ),
+    }
+}
+
+/// Long-running 0.9.0 scheduler loop over the ticks of its passes, and
 /// code-owned schedule synchronization.
 #[derive(Clone)]
 pub struct SchedulerService {
@@ -384,25 +513,34 @@ impl SchedulerService {
         sync_code_schedules(&self.pool, self.log, schedules, codec).await
     }
 
-    /// Run one bounded scheduler tick.
+    /// Run one bounded scheduler tick: the start of a pass of its own.
     pub async fn tick(&self) -> Result<SchedulerTickReport, BrokerError> {
-        let tick = run_scheduler_tick_with_refusals(
-            &self.pool,
-            self.log,
-            Some(&self.notice_pump),
-            &self.config,
-            self.codec.clone(),
-        )
-        .await?;
-        count_refused_fires(&self.pool, self.log, &self.telemetry, &tick.refused).await;
-        Ok(tick.report)
+        self.tick_of(&mut DuePass::default()).await
     }
 
-    /// Run the scheduler loop until [`SchedulerStop::stop`] is signaled.
+    /// Runs the next tick of `pass` and counts the fires that it refused.
+    async fn tick_of(&self, pass: &mut DuePass) -> Result<SchedulerTickReport, BrokerError> {
+        let work = TickWork {
+            pool: &self.pool,
+            log: self.log,
+            notice_pump: Some(&self.notice_pump),
+            config: &self.config,
+            codec: self.codec.as_deref(),
+            stop: &self.stop,
+        };
+        let mut refused = Vec::new();
+        let ticked = work.run(pass, &mut refused).await;
+        count_refused_fires(&self.pool, self.log, &self.telemetry, &refused).await;
+        ticked
+    }
+
+    /// Run the scheduler loop until [`SchedulerStop::stop`] is signaled. A
+    /// tick under way at the stop ends after its fire transaction.
     pub async fn run(&self) {
         let interval = self.config.check_interval();
+        let mut pass = DuePass::default();
         while !self.stop.is_stopped() {
-            let sleep_after = match self.tick().await {
+            let sleep_after = match self.tick_of(&mut pass).await {
                 Ok(report) => !report.has_more_due,
                 Err(error) => {
                     tracing::warn!(
@@ -430,17 +568,25 @@ impl SchedulerService {
 
 #[cfg(test)]
 mod panic_boundary_tests {
-    use chrono::Utc;
-
     use super::*;
+    use crate::broker::schedules::ScheduleFiringState;
+
+    fn due(schedule_name_id: i32) -> DueScheduleEntry {
+        DueScheduleEntry {
+            schedule_name_id,
+            name: format!("schedule.{schedule_name_id}"),
+            next_fire_at: DateTime::<Utc>::UNIX_EPOCH,
+            firing_state: ScheduleFiringState::Firing,
+        }
+    }
 
     #[tokio::test]
     async fn a_panic_in_one_schedule_fire_is_reported_and_does_not_stop_the_remaining_schedules() {
         let mut report = SchedulerTickReport::default();
         let mut refused = Vec::new();
 
-        fire_due_schedule_guarded(
-            101,
+        let after_text_panic = fire_due_schedule_guarded(
+            &due(101),
             async {
                 if true {
                     panic!("boom from str");
@@ -452,8 +598,8 @@ mod panic_boundary_tests {
         )
         .await;
 
-        fire_due_schedule_guarded(
-            102,
+        let after_formatted_panic = fire_due_schedule_guarded(
+            &due(102),
             async {
                 if true {
                     panic!("boom {}", 42);
@@ -465,8 +611,8 @@ mod panic_boundary_tests {
         )
         .await;
 
-        fire_due_schedule_guarded(
-            103,
+        let after_fire = fire_due_schedule_guarded(
+            &due(103),
             async {
                 Ok(FireScheduleSlotOutcome::Processed {
                     slots: vec![FireSlotOutcome::Fired {
@@ -487,6 +633,10 @@ mod panic_boundary_tests {
         )
         .await;
 
+        assert_eq!(
+            [after_text_panic, after_formatted_panic, after_fire],
+            [DueAfterTurn::NothingBeforeThePause; 3]
+        );
         assert_eq!(report.slots_fired, 1);
         assert_eq!(report.failures.len(), 2);
         assert_eq!(report.failures[0].schedule_name_id, 101);

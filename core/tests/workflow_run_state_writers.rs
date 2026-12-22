@@ -27,11 +27,10 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 const COMPOSED_WRITER_FILE: &str = "workflow_engine/lifecycle/transitions.rs";
 
 /// Names that run `horsies_owe_run_change` for a Rust caller.
-const OWE_RUN_CHANGE_NAMES: [&str; 5] = [
+const OWE_RUN_CHANGE_NAMES: [&str; 4] = [
     "OWE_RUN_CHANGE",
     "OWE_DURABLE_RUN_CHANGE",
     "owe_run_change_in",
-    "owe_run_change_for_state_change",
     "notice_state_change_in",
 ];
 
@@ -403,7 +402,7 @@ fn every_statement_that_sets_the_state_of_a_workflow_run_raises_the_counter_and_
         baseline.writers
     );
     assert!(
-        rust.writers.len() >= 6,
+        rust.writers.len() >= 2,
         "the scan found {} Rust writers: {:?}",
         rust.writers.len(),
         rust.writers

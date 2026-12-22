@@ -4,7 +4,8 @@
 //!
 //! - an end deletes the entry, so it waits for a write in flight, and a write
 //!   that waits for an end in flight finds no entry and writes nothing: a
-//!   reader that sees the end sees every chunk;
+//!   reader that sees the end sees every chunk. So does the end of an attempt
+//!   that a retry follows: the entry of the next attempt is a new row;
 //! - a stop request changes no key column of the entry, so it does not wait
 //!   for a write in flight, and the body may still write after it.
 //!
@@ -37,7 +38,9 @@ use crate::broker::task_run_cancel::{
 };
 use crate::broker::terminalization::{
     end_task_run, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
+    EndTaskRunRetry,
 };
+use crate::catalog::SeatEndCode;
 use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -105,25 +108,27 @@ fn appended(outcome: &AppendOutputOutcome, seq: i32) -> bool {
     matches!(outcome, AppendOutputOutcome::Appended { seq: written, .. } if *written == seq)
 }
 
-#[tokio::test]
-async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_the_end_sees_every_chunk(
+/// Ends the attempt of `fence` with `end` while a write of its chunk 2 is in
+/// flight: the end waits for the write and commits after it, and a reader of
+/// the end sees both chunks.
+async fn assert_the_end_waits_for_a_write(
+    fx: &TaskSendFixture,
+    fence: AttemptFence,
+    end: &EndTaskRunItem,
 ) {
-    let fx = TaskSendFixture::new().await;
     let observer = crate::test_support::connect(fx.pool.url()).await;
-    let fence = begun_attempt(&fx, &observer).await;
     let task_run = fence.task_run_id;
-    assert!(appended(&write(&fx, fence, 1).await, 1));
-    let gate = gate_on_chunk(&fx, task_run, 2).await;
-    let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
-    let (second, (during, ended)) = tokio::join!(write(&fx, fence, 2), async {
+    assert!(appended(&write(fx, fence, 1).await, 1));
+    let gate = gate_on_chunk(fx, task_run, 2).await;
+    let (second, (during, ended)) = tokio::join!(write(fx, fence, 2), async {
         let writer = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
-        let during = read_after(&fx, task_run, 0).await;
+        let during = read_after(fx, task_run, 0).await;
         let (ended, ()) = tokio::join!(
             end_task_run(
                 &fx.core,
                 StatementLog::Off,
                 None,
-                &end,
+                end,
                 EndBatchOptions::default(),
                 None
             ),
@@ -144,8 +149,48 @@ async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_t
         matches!(ended, Ok(EndTaskRunItemOutcome::Applied { .. })),
         "got {ended:?}"
     );
-    assert_eq!(read_after(&fx, task_run, 2).await, (vec![], true));
-    assert_eq!(read_after(&fx, task_run, 0).await, (vec![1, 2], true));
+    assert_eq!(read_after(fx, task_run, 2).await, (vec![], true));
+    assert_eq!(read_after(fx, task_run, 0).await, (vec![1, 2], true));
+}
+
+#[tokio::test]
+async fn an_end_that_waits_for_a_write_in_flight_ends_after_it_and_a_reader_of_the_end_sees_every_chunk(
+) {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
+    assert_the_end_waits_for_a_write(&fx, fence, &end).await;
+}
+
+#[tokio::test]
+async fn the_end_of_an_attempt_that_a_retry_follows_waits_for_a_write_in_flight() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let mut item = plain_item(&fx, "output");
+    item.max_attempts = 2;
+    let (task_run, _limit) = sent(&fx, &item).await;
+    let fence = take_entry(&fx, &observer, task_run, 3).await;
+    let end = EndTaskRunItem::worker_failed(
+        fence,
+        fx.period_14d_class,
+        SeatEndCode::BodyEnded,
+        None,
+        "DECLARED_FAILURE",
+        None,
+        None,
+        Some(EndTaskRunRetry {
+            delay: std::time::Duration::ZERO,
+            retry_route_id: None,
+            next_suspect_count: None,
+        }),
+    );
+    assert_the_end_waits_for_a_write(&fx, fence, &end).await;
+    assert_eq!(
+        entry_state(&observer, task_run).await,
+        Some(1),
+        "the next attempt waits"
+    );
 }
 
 #[tokio::test]

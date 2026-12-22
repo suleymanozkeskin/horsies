@@ -13,7 +13,9 @@
 //!   encoded it, for a workflow run until a new segment replaces it.
 //!
 //! An end hook run's input is a reference to its subject, not a value: its
-//! readers resolve it to the end hook input text and never decode it.
+//! readers resolve it to the end hook input text and never decode it. In a
+//! workflow run this holds until a new segment replaces the reference with its
+//! carry, which is a value.
 
 #![deny(
     clippy::too_many_lines,
@@ -52,8 +54,8 @@ pub(crate) struct StoredInputOwner<'a> {
 pub(crate) enum StoredInputForm {
     /// A value: decode it with this context.
     Value(CodecContext),
-    /// An end hook run's reference to its subject: resolve it to the end
-    /// hook input text; never decode it.
+    /// An end hook run's reference to its subject, stored until a new segment
+    /// of the run: resolve it to the end hook input text; never decode it.
     SubjectReference,
 }
 
@@ -76,7 +78,8 @@ impl StoredInputOwner<'_> {
                 "workflow run {} has origin 2 and no schedule name, outside its CHECK",
                 self.workflow_run_id
             ),
-            (WorkflowOrigin::ScheduleFire, false, _)
+            (WorkflowOrigin::EndHook, true, _) => StoredInputForm::SubjectReference,
+            (WorkflowOrigin::ScheduleFire | WorkflowOrigin::EndHook, false, _)
             | (
                 WorkflowOrigin::CallerStart
                 | WorkflowOrigin::ChildStart
@@ -86,7 +89,6 @@ impl StoredInputOwner<'_> {
                 _,
                 _,
             ) => StoredInputForm::Value(tree),
-            (WorkflowOrigin::EndHook, _, _) => StoredInputForm::SubjectReference,
         }
     }
 }
@@ -186,9 +188,24 @@ mod pure_tests {
                 StoredInputForm::Value(tree)
             );
         }
+    }
+
+    #[test]
+    fn a_hook_run_resolves_its_reference_in_its_first_segment_and_decodes_its_carry_in_a_later_one()
+    {
+        for segment in [None, Some(1)] {
+            assert_eq!(
+                owner(WorkflowOrigin::EndHook, segment, None).input_form(),
+                StoredInputForm::SubjectReference
+            );
+        }
         assert_eq!(
-            owner(WorkflowOrigin::EndHook, None, None).input_form(),
-            StoredInputForm::SubjectReference
+            owner(WorkflowOrigin::EndHook, Some(2), None).input_form(),
+            StoredInputForm::Value(CodecContext::new(
+                CodecRole::Input,
+                CodecRoot::workflow_run(Uuid::from_u128(2)),
+            )),
+            "a new segment's carry replaced the reference"
         );
     }
 

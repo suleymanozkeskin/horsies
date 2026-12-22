@@ -4,10 +4,11 @@
 //!
 //! - A wait writes no row. Every state change of a workflow run and every
 //!   published value owes the notice `run_change` with the run id as payload;
-//!   the wait subscribes to it, reads the run once, and reads it again at each
-//!   notice, after each gap of the listener, and at each bounded slice
-//!   (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE`). With no listener (a caller behind
-//!   a transaction pooler) only the slice wakes it.
+//!   the wait reads the run once, and reads it again when its subscription to
+//!   that notice is made, at each notice, after each gap of the listener, and
+//!   at each bounded slice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE`). With no
+//!   listener (a caller behind a transaction pooler), or while the LISTEN
+//!   hangs, only the slice wakes it ([`crate::broker::wait_wakes`]).
 //! - A read takes no lock: one statement reads the fact and, for a published
 //!   value, the value in the same snapshot.
 //! - The token of a state wait is the `state_change_seq` of the run; the token
@@ -38,21 +39,20 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_CHANGE_CHANNEL};
+use crate::broker::process_listener::{ProcessListener, RUN_CHANGE_CHANNEL};
 use crate::broker::published_values::{
     read_workflow_published_snapshot, PublishedValueData, PublishedValueError, RunPublishedValue,
     WorkflowPublishedSnapshotOutcome,
 };
 use crate::broker::wait_limit::WaitLimit;
+use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunLocation,
 };
 use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{
-    CorePool, ParameterType, PayloadFilter, TypedStatement, WakeEvent, WakeSubscription,
-};
+use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// The bytes of a [`ChangeToken`]: the run id (16), a kind byte (1), the count
 /// (4) and the value name id (4; 0 for a state token).
@@ -203,13 +203,22 @@ pub enum ChangeAfter {
     Token(ChangeToken),
 }
 
+impl ChangeAfter {
+    /// The versions between this one and the version `stored` of the same
+    /// fact: the `skipped` of an answer that saw `stored`. 0 with no token.
+    /// Pure.
+    pub(crate) fn skipped_before(self, stored: i32) -> u32 {
+        seen_count_of(self).skipped_before(stored)
+    }
+}
+
 /// One caller wait for a change of a workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeWaitRequest<'a> {
     pub workflow_run_id: Uuid,
     pub fact: ChangeWaitedFact<'a>,
     pub after: ChangeAfter,
-    /// The longest wait (`None`: no limit; zero is refused before any read).
+    /// The longest wait (`None`: no limit; zero reads once).
     pub max_wait: Option<Duration>,
     /// The slice between two reads when no notice arrives (at least
     /// `MIN_WORKFLOW_WAIT_REPOLL_SLICE`).
@@ -365,15 +374,16 @@ enum WatchedKind<'a> {
 }
 
 /// Waits for a change of a workflow run: the state of the run, or one of its
-/// published values. Subscribes to `run_change` (when a listener is given),
-/// reads, and reads again at each notice, gap and slice until the fact is past
-/// the token, the run ended with no newer publish, or the limit passes.
+/// published values. Reads, and reads again when the subscription to
+/// `run_change` is made (when a listener is given), at each notice, gap and
+/// slice until the fact is past the token, the run ended with no newer
+/// publish, or the limit passes. The last read begins at the limit.
 ///
 /// The wait writes no row and holds no pooled connection across a wait.
 ///
-/// Errors: a zero limit (before any read); a failed read; a value name that
-/// the workflow does not declare. A listener that cannot subscribe or that
-/// stops is not an error: the wait reads at each slice.
+/// Errors: a failed read; a value name that the workflow does not declare. A
+/// listener that cannot subscribe or that stops is not an error: the wait
+/// reads at each slice.
 pub async fn wait_workflow_run_change(
     pool: &CorePool,
     listener: Option<&ProcessListener>,
@@ -411,8 +421,27 @@ pub async fn wait_workflow_run_change(
         seen: seen_count_of(request.after),
         codec,
     };
-    let mut subscription = subscribe_run_change(listener, id, deadline).await;
-    watch_rounds(&watch, &mut subscription, request, deadline).await
+    let pace = WaitPace {
+        first_read_at: Instant::now(),
+        deadline,
+        slice: request.effective_repoll_slice(),
+    };
+    let mut rereads = Rereads::of_run(listener, id, &[RUN_CHANGE_CHANNEL], pace);
+    loop {
+        let state = match read_once(&watch).await? {
+            Read::Answer(outcome) => return Ok(outcome),
+            Read::Pending(state) => state,
+        };
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => {
+                return Ok(ChangeWaitOutcome::TimedOut {
+                    workflow_run_id: id,
+                    state,
+                })
+            }
+        }
+    }
 }
 
 /// The count that the token of a request holds.
@@ -463,84 +492,6 @@ fn token_refusal(
         | (WatchedKind::PublishedValue { .. }, ChangeSeen::StateChangeSeq(_)) => {
             Some(ChangeWaitOutcome::TokenOfAnotherFact { workflow_run_id })
         }
-    }
-}
-
-/// Subscribes to the `run_change` notices of one run, within the wait's limit.
-/// `None`: no listener was given, the subscription failed (the wait then reads
-/// at each slice), or the limit passed during it (the first read answers).
-async fn subscribe_run_change(
-    listener: Option<&ProcessListener>,
-    workflow_run_id: Uuid,
-    deadline: Option<Instant>,
-) -> Option<WakeSubscription> {
-    let listener = listener?;
-    let channel = fixed_channel(RUN_CHANGE_CHANNEL);
-    let filter = PayloadFilter::Payload(workflow_run_id.to_string());
-    let subscribe = listener.subscribe_wake(channel, filter);
-    let subscribed = match deadline {
-        None => subscribe.await,
-        Some(at) => match tokio::time::timeout_at(at, subscribe).await {
-            Ok(subscribed) => subscribed,
-            Err(_elapsed) => return None,
-        },
-    };
-    match subscribed {
-        Ok(subscription) => Some(subscription),
-        Err(cause) => {
-            tracing::warn!(
-                workflow_run_id = %workflow_run_id,
-                error = %cause,
-                "a change wait cannot subscribe to run_change ({cause}): it reads at each slice"
-            );
-            None
-        }
-    }
-}
-
-/// The rounds of one wait: a read, then a wait for the next notice, gap or slice.
-async fn watch_rounds(
-    watch: &Watch<'_>,
-    subscription: &mut Option<WakeSubscription>,
-    request: &ChangeWaitRequest<'_>,
-    deadline: Option<Instant>,
-) -> Result<ChangeWaitOutcome, ChangeWaitError> {
-    let slice = request.effective_repoll_slice();
-    loop {
-        let state = match read_once(watch).await? {
-            Read::Answer(outcome) => return Ok(outcome),
-            Read::Pending(state) => state,
-        };
-        let wait_for = match deadline {
-            None => slice,
-            Some(at) => {
-                let now = Instant::now();
-                if now >= at {
-                    return Ok(ChangeWaitOutcome::TimedOut {
-                        workflow_run_id: watch.run.workflow_run_id,
-                        state,
-                    });
-                }
-                at.saturating_duration_since(now).min(slice)
-            }
-        };
-        wait_for_wake(subscription, wait_for).await;
-    }
-}
-
-/// Waits for one wake event or the end of the slice. A stopped listener ends the
-/// subscription: the wait reads at each slice from then on.
-async fn wait_for_wake(subscription: &mut Option<WakeSubscription>, wait_for: Duration) {
-    let Some(active) = subscription.as_mut() else {
-        tokio::time::sleep(wait_for).await;
-        return;
-    };
-    tokio::select! {
-        event = active.recv() => match event {
-            WakeEvent::Notified | WakeEvent::Gap => {}
-            WakeEvent::Stopped => *subscription = None,
-        },
-        () = tokio::time::sleep(wait_for) => {}
     }
 }
 

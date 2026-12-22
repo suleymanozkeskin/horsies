@@ -1714,7 +1714,7 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (21 codes).
+/// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
     Suspended,
@@ -1738,6 +1738,9 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody
+    /// is blamed.
+    DatabaseCallFailed,
 }
 
 /// An event of a workflow run (its history; the feed holds the same events).

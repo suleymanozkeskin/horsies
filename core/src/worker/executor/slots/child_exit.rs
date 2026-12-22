@@ -263,9 +263,10 @@ impl PartialEq for WakeUpExitShare {
 
 impl Eq for WakeUpExitShare {}
 
-/// The exit facts of a lost child whose exit was seen: a protocol
-/// violation is its own exit kind, with no value; every other loss is the
-/// exit that the spawner reaped. Pure.
+/// The exit facts of a lost child: a protocol violation is its own exit
+/// kind, with no value; every other loss is the exit that the spawner reaped,
+/// or an exit that was not seen until the seat lease of the child ended.
+/// Pure.
 pub fn exit_facts_of(lost: &ChildLost) -> ExitFacts {
     match lost.cause {
         LossCause::ProtocolViolation | LossCause::ProtocolMismatch(_) => ExitFacts {
@@ -280,8 +281,8 @@ pub fn exit_facts_of(lost: &ChildLost) -> ExitFacts {
     }
 }
 
-/// The trigger of a lost child whose exit was seen, for a loss that no
-/// named kill of its slot caused: a child that ended itself is an
+/// The trigger of the exit of a lost child, for a loss that no named kill
+/// of its slot caused: a child that ended itself is an
 /// unexplained death, or a lease end when it exited with the seat occupant
 /// lease code; a slot defect is a seat defect; a kill of the worker that
 /// its slot did not send (the liveness self-stop) and the end of the
@@ -299,6 +300,35 @@ pub fn trigger_of_loss(lost: &ChildLost) -> ChildExitTrigger {
         LossCause::SlotDefect => ChildExitTrigger::SeatDefect { exit_facts },
         LossCause::KilledByParent | LossCause::SpawnerStopped => {
             ChildExitTrigger::WorkerShutdown { exit_facts }
+        }
+    }
+}
+
+/// The rule of the trigger of the exit of a lost isolated child. The slot
+/// chooses it at the loss; the trigger is read from the loss that the
+/// occupant ends with, whose exit can be seen later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LossTrigger {
+    /// By the cause of the loss ([`trigger_of_loss`]).
+    OfCause,
+    /// The child no longer read its socket, and the worker killed it: an
+    /// unexplained death.
+    SocketNotRead,
+    /// The worker killed the child for its stuck occupant.
+    StuckOccupant,
+}
+
+impl LossTrigger {
+    /// The trigger of the exit of the child lost by `lost`. Pure.
+    pub(super) fn of(self, lost: &ChildLost) -> ChildExitTrigger {
+        match self {
+            Self::OfCause => trigger_of_loss(lost),
+            Self::SocketNotRead => ChildExitTrigger::UnexpectedDeath {
+                exit_facts: exit_facts_of(lost),
+            },
+            Self::StuckOccupant => ChildExitTrigger::DrainingKill {
+                exit_facts: exit_facts_of(lost),
+            },
         }
     }
 }

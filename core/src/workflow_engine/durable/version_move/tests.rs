@@ -1,8 +1,9 @@
 //! Live PostgreSQL tests of the version move: the command and its records and
 //! refusals, the replay that moves the run or refuses the move (also for a
 //! signal that arrived after the move was recorded), the move of a
-//! quarantined run that its unblock replays, the move to ending, and the
-//! recorded move of a durable function.
+//! quarantined run that its unblock replays, the move to ending, the
+//! recorded move of a durable function, and the wake-up that a move owes: on
+//! which version's route it waits, with which priority and until when.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,10 +15,12 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::MoveDifference;
+use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -28,13 +31,15 @@ use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::CorePool;
 use crate::workflow_engine::durable::recorded_calls::RecordedWorkflowCommand;
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableTaskRequest, DurableTurnOutcome,
-    DurableWakeUpReport,
+    run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
+    DurableSleepRequest, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, LingerWait,
+    LingerWindow,
 };
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
     CommandValidationError, QuarantineId, WorkflowRunCommand, WorkflowRunCommandAction,
 };
+use crate::workflow_engine::port_tests::run_end_support::try_begin_wake_up_of;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -42,6 +47,7 @@ use crate::workflow_engine::signals::{
     prepare_signal, send_signal, SignalDedup, SignalDelivery, SignalMatchKey, SignalSendAnswer,
     SignalSendRequest, SignalSender,
 };
+use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 type BodyFuture<'a> = DurableBodyFuture<'a>;
 
@@ -53,8 +59,8 @@ fn durable(name: &str, version: i16) -> WorkflowSpecConfig {
     }
 }
 
-/// `dur.mv` versions 1 and 2 (no run limit) and 3 (a WAIT run limit);
-/// `dur.boss` commands other runs.
+/// `dur.mv` versions 1 and 2 (no run limit), 3 (a WAIT run limit) and 4
+/// (another wake-up priority); `dur.boss` commands other runs.
 async fn fixture() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_run_limit(RunLimitDeclaration {
@@ -75,6 +81,7 @@ async fn fixture() -> GraphTestHarness {
                 })
                 .with_step_definitions(vec![WaitTarget::Task("t.a".to_owned())]),
         )
+        .with_workflow(durable("dur.mv", 4).with_wake_ups_on("default", 20))
         .with_workflow(durable("dur.boss", 1));
     GraphTestHarness::new(cfg).await
 }
@@ -676,6 +683,7 @@ async fn a_move_to_a_version_that_does_not_accept_a_buffered_signal_is_refused_a
             CommandError::Refused(refusal) => refusal,
             other @ (CommandError::Absent(_)
             | CommandError::Invalid(_)
+            | CommandError::CommandIdReused { .. }
             | CommandError::OutcomeUnknown { .. }
             | CommandError::Broker(_)) => panic!("expected a refusal, got {other:?}"),
         }),
@@ -956,5 +964,263 @@ async fn a_refused_move_yields_when_paused_and_drains_when_ending() {
         h.read_run(run, None).await.run.state,
         WorkflowRunState::Cancelled
     );
+    h.teardown().await;
+}
+
+/// The move put the wake-up on the route of version 4 with the priority of
+/// version 4. The refusal gives it the route and the priority of version 1.
+#[tokio::test]
+async fn a_claim_finds_the_run_after_a_refused_move_to_a_version_of_another_wake_up_priority() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let _first = turn(&h, records_the_time).await;
+    let _recorded = move_to(&h, run, 4).await.expect("recorded");
+    let refused = turn(&h, starts_a_task).await;
+    assert!(
+        matches!(
+            refused.outcome,
+            DurableTurnOutcome::VersionMoveRefused { .. }
+        ),
+        "{:?}",
+        refused.outcome
+    );
+    let next = try_begin_wake_up_of(&h, "dur.mv").await;
+    assert_eq!(
+        next.map(|begun| (begun.workflow_run_id, begun.pending_version_id)),
+        Some((run, None)),
+        "a claim on the route of version 1 finds the run"
+    );
+    h.teardown().await;
+}
+
+/// A code that records the time and then sleeps for an hour.
+fn records_the_time_and_sleeps(ctx: &mut DurableContext) -> BodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
+            .await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// [`records_the_time_and_sleeps`], with `move_command` sent before the sleep.
+fn is_moved_before_it_sleeps(
+    pool: Arc<CorePool>,
+    move_command: WorkflowRunCommand,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx| {
+        Box::pin(async move {
+            let _now = ctx.now().await?;
+            let recorded = send(&pool, &move_command).await.expect("the move");
+            assert!(matches!(
+                recorded,
+                CommandAnswer::VersionMoveRecorded { .. }
+            ));
+            ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
+                .await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+/// The version of the route on which the wake-up of `run` waits, and whether
+/// the wake-up is due.
+async fn waits_on_version_and_is_due(h: &GraphTestHarness, run: Uuid) -> (i16, bool) {
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT v.version, q.due_at <= horsies.horsies_now() \
+             FROM horsies.horsies_wake_up_queue q \
+             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+             JOIN horsies.horsies_workflow_versions v \
+               ON v.workflow_version_id = r.workflow_version_id \
+             WHERE q.workflow_run_id = $1 AND q.state = 1",
+            &[&run],
+        )
+        .await
+        .expect("the waiting wake-up entry of the run");
+    (row.get(0), row.get(1))
+}
+
+/// Gives `run` a deadline in one hour.
+async fn set_a_deadline(h: &GraphTestHarness, run: Uuid) {
+    let set =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET deadline = horsies.horsies_now() + interval '1 hour' WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("set the deadline");
+    assert_eq!(set, 1);
+}
+
+/// [`records_the_time_then_raises`], with `move_command` sent before the error.
+fn is_moved_before_it_raises(
+    pool: Arc<CorePool>,
+    move_command: WorkflowRunCommand,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx| {
+        Box::pin(async move {
+            let recorded = send(&pool, &move_command).await.expect("the move");
+            assert!(matches!(
+                recorded,
+                CommandAnswer::VersionMoveRecorded { .. }
+            ));
+            records_the_time_then_raises(ctx).await
+        })
+    }
+}
+
+/// A quarantined run keeps one wake-up entry, for its deadline. The workers of
+/// version 1 can be gone when the deadline passes.
+#[tokio::test]
+async fn the_deadline_of_a_quarantined_run_waits_on_the_route_of_the_version_that_it_moves_to() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    set_a_deadline(&h, run).await;
+    let stopped = turn(&h, records_the_time_then_raises).await;
+    assert!(
+        matches!(stopped.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        stopped.outcome
+    );
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (1, false));
+    let _recorded = move_to(&h, run, 4).await.expect("recorded");
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (4, false));
+    h.teardown().await;
+}
+
+/// The same when the move came first: the wake-up that quarantines the run
+/// still runs the code of version 1, on the route of version 1.
+#[tokio::test]
+async fn the_deadline_of_a_run_that_is_quarantined_with_a_pending_move_waits_on_the_new_version() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    set_a_deadline(&h, run).await;
+    let body = is_moved_before_it_raises(Arc::clone(&h.pool), command(&h, run, 4));
+    let stopped = turn(&h, body).await;
+    assert!(
+        matches!(stopped.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        stopped.outcome
+    );
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (4, false));
+    h.teardown().await;
+}
+
+/// A wake-up that lingers runs the engine again for the inbox item of a move.
+/// That run consumes the item, and its code is still the code of version 1. The
+/// move does not wait for the timer at which the code suspends.
+#[tokio::test]
+async fn a_move_that_reaches_a_lingering_wake_up_is_replayed_at_once_and_not_at_the_next_timer() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let begun = h.begin_next_wake_up_of("dur.mv").await;
+    let options = DurableRunOptions {
+        linger: LingerWindow::Open,
+        ..DurableRunOptions::for_test_url(h.db.url())
+    };
+    let pool = Arc::clone(&h.pool);
+    let moved_in_its_body = is_moved_before_it_sleeps(pool, command(&h, run, 2));
+    let pool = Arc::clone(&h.pool);
+    let first = run_durable_wake_up(pool, StatementLog::Off, &begun, &options, moved_in_its_body)
+        .await
+        .expect("the first run of the engine");
+    assert!(
+        matches!(
+            first.outcome,
+            DurableTurnOutcome::Lingering {
+                wait: LingerWait::InboxHasItems,
+                ..
+            }
+        ),
+        "{:?}",
+        first.outcome
+    );
+    let again = records_the_time_and_sleeps;
+    let pool = Arc::clone(&h.pool);
+    let second = run_durable_wake_up(pool, StatementLog::Off, &begun, &options, again)
+        .await
+        .expect("the second run of the engine");
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        second.outcome
+    );
+    assert_eq!(count(&h, VERSION_MOVE_INBOX_ROWS, run).await, 0);
+    assert_eq!(
+        waits_on_version_and_is_due(&h, run).await,
+        (2, true),
+        "the pending move is due at once on the route of version 2"
+    );
+    let _replayed = turn(&h, records_the_time_and_sleeps).await;
+    assert_eq!(versions_of(&h, run).await, (version_id(&h, 2), None));
+    h.teardown().await;
+}
+
+/// The begin of the claim `claim_generation` of `run`, by a worker that serves
+/// every version.
+fn begin_of(h: &GraphTestHarness, run: Uuid, claim_generation: i64) -> BeginWakeUpRequest {
+    BeginWakeUpRequest {
+        workflow_run_id: run,
+        retention_class_id: h.workflow_class_id,
+        worker_id: h.ids.worker_id,
+        claim_generation,
+        served_version_ids: None,
+        crash_limit: None,
+    }
+}
+
+/// A worker that lost the reply of a begin sends the begin again. The wake-up
+/// began for the code of version 1, so the second answer names no later move.
+#[tokio::test]
+async fn a_repeated_begin_names_no_move_that_was_recorded_after_the_first_one() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let first = h.begin_next_wake_up_of("dur.mv").await;
+    assert_eq!(first.pending_version_id, None);
+    let _recorded = move_to(&h, run, 2).await.expect("recorded");
+    let repeat = begin_of(&h, run, first.claim_generation);
+    let second = begin_wake_up(&h.pool, StatementLog::Off, &repeat)
+        .await
+        .expect("the second begin");
+    assert_eq!(second, BeginWakeUpOutcome::AlreadyBegun(first));
+    h.teardown().await;
+}
+
+/// A move that is cleared between the claim on the route of version 2 and the
+/// begin leaves the run on version 1: none of the code of version 2 runs.
+#[tokio::test]
+async fn a_move_that_is_cleared_after_the_claim_gives_the_wake_up_back_to_version_1() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    let _recorded = move_to(&h, run, 2).await.expect("recorded");
+    let claim = ClaimWakeUpsRequest {
+        worker_id: h.ids.worker_id,
+        routes: h.all_wake_up_routes(),
+        limit: ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
+    };
+    let claimed = claim_wake_ups(&h.pool, StatementLog::Off, &claim)
+        .await
+        .expect("the claim")
+        .claimed;
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].workflow_version, 2);
+    let cleared = move_to(&h, run, 1).await;
+    assert!(matches!(cleared, Ok(CommandAnswer::Applied { .. })));
+    let begin = begin_of(&h, run, claimed[0].claim_generation);
+    let begun = begin_wake_up(&h.pool, StatementLog::Off, &begin)
+        .await
+        .expect("the begin");
+    assert_eq!(
+        begun,
+        BeginWakeUpOutcome::ReleasedToVersionRoute {
+            target_version_id: version_id(&h, 1)
+        }
+    );
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (1, true));
     h.teardown().await;
 }

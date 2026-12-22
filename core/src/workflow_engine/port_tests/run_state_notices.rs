@@ -1,7 +1,8 @@
 //! Live PostgreSQL tests of the writers that change the state of a workflow run
-//! outside the lifecycle commands: each one raises `state_change_seq` and owes
-//! the notice `run_change` in its own transaction, and the begin of a wake-up
-//! ends an active run whose deadline or end window is due.
+//! outside the lifecycle commands: each one raises `state_change_seq`, owes the
+//! notice `run_change` and wakes the durable runs that wait for the state, in
+//! its own transaction, and the begin of a wake-up ends an active run whose
+//! deadline or end window is due.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,20 +15,23 @@
 
 use uuid::Uuid;
 
+use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{WorkflowRunState, WorkflowStateChangeCause};
+use crate::workflow_engine::change_waiters::run_change_waiter_pass;
 use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::port_tests::run_end_support::pump_graph_of;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::wake_up::BeginWakeUpOutcome;
 
 /// The parent commands that a pause and a resume of a parent write into the inbox of a child.
-const PARENT_PAUSE_COMMAND: i16 = 8;
-const PARENT_RESUME_COMMAND: i16 = 7;
+pub(super) const PARENT_PAUSE_COMMAND: i16 = 8;
+pub(super) const PARENT_RESUME_COMMAND: i16 = 7;
 
 /// A graph of one task step.
 async fn graph_harness() -> GraphTestHarness {
@@ -101,7 +105,7 @@ fn one_change_after(before: ChangeFacts) -> ChangeFacts {
 
 /// Writes the command of a parent into the inbox of `run` and arms its wake-up, as the
 /// cascade of a parent does.
-async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command: i16) {
+pub(super) async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command: i16) {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
@@ -206,6 +210,89 @@ async fn a_parent_pause_and_resume_of_a_durable_run_raise_the_counter_and_owe_th
         one_change_after(paused),
         "the resume"
     );
+    h.teardown().await;
+}
+
+/// Registers a wait of the run `waiter` for the state of `run`: it has seen the
+/// state that the run has now.
+async fn wait_for_the_state_of(h: &GraphTestHarness, run: Uuid, waiter: Uuid) {
+    let registered =
+        h.db.client()
+            .execute(
+                "INSERT INTO horsies.horsies_run_change_waiters ( \
+                     target_id, waiter_run_id, waiter_step_seq, value_name_id, \
+                     seen_state_change_seq, seen_publish_count, waiter_retention_class_id, \
+                     target_kind, fact_kind \
+                 ) \
+                 SELECT t.id, w.id, 1, 0, t.state_change_seq, NULL, w.retention_class_id, \
+                        2::smallint, 2::smallint \
+                 FROM horsies.horsies_workflow_runs t, horsies.horsies_workflow_runs w \
+                 WHERE t.id = $1 AND w.id = $2",
+                &[&run, &waiter],
+            )
+            .await
+            .expect("register the wait");
+    assert_eq!(registered, 1);
+}
+
+/// Runs the next due wake-up of the run under test: a run of `wf.main` or of
+/// `dur.w`.
+async fn run_next_wake_up(h: &GraphTestHarness, form: WorkflowForm) {
+    match form {
+        WorkflowForm::Graph => {
+            let _outcome = pump_graph_of(h, "wf.main").await.expect("a due wake-up");
+        }
+        WorkflowForm::DurableFunction => {
+            let _report = h.durable_turn_of("dur.w", yields).await;
+        }
+    }
+}
+
+/// The pause and the resume of the parent of `run` each wake a durable run that
+/// waits for the state of `run`.
+async fn a_parent_command_wakes_a_waiter(h: &GraphTestHarness, form: WorkflowForm, run: Uuid) {
+    let waiter = h.start_graph("wf.child", 1, b"{}").await;
+    for (command, reached) in [
+        (PARENT_PAUSE_COMMAND, WorkflowRunState::Paused),
+        (PARENT_RESUME_COMMAND, WorkflowRunState::Active),
+    ] {
+        wait_for_the_state_of(h, run, waiter).await;
+        send_parent_command(h, run, command).await;
+        run_next_wake_up(h, form).await;
+        assert_eq!(state_of(h, run).await, reached);
+        let pass = run_change_waiter_pass(&h.pool, StatementLog::Off)
+            .await
+            .expect("the change waiter pass");
+        assert_eq!(
+            pass.waiters_woken, 1,
+            "the change to {reached:?} wakes its waiter"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_parent_pause_and_resume_of_a_run_that_is_not_built_yet_wake_the_waiters_of_its_state() {
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    a_parent_command_wakes_a_waiter(&h, WorkflowForm::Graph, run).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_parent_pause_and_resume_of_a_built_graph_run_wake_the_waiters_of_its_state() {
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    run_next_wake_up(&h, WorkflowForm::Graph).await;
+    a_parent_command_wakes_a_waiter(&h, WorkflowForm::Graph, run).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_parent_pause_and_resume_of_a_durable_run_wake_the_waiters_of_its_state() {
+    let h = durable_harness().await;
+    let run = h.start_graph("dur.w", 1, b"{}").await;
+    run_next_wake_up(&h, WorkflowForm::DurableFunction).await;
+    a_parent_command_wakes_a_waiter(&h, WorkflowForm::DurableFunction, run).await;
     h.teardown().await;
 }
 

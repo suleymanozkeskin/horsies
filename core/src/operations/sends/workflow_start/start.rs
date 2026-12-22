@@ -23,13 +23,16 @@ use crate::broker::repeat::{
 use crate::client::Connected;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::sends::workflow_start::lost::{batch_record, repeat_answer, start_record};
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
     LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
-use crate::refusal::{Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId};
+use crate::refusal::{
+    Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
+};
 use crate::refusal_set;
 use crate::workflow_engine::start::{
     prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
@@ -37,7 +40,7 @@ use crate::workflow_engine::start::{
 };
 use crate::workflow_engine::start_statement::{
     start_workflow_batch_with_lineage, start_workflow_with_lineage, StartLineage, StartMode,
-    StartWorkflowAnswer, StartWorkflowBatchAnswer,
+    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
 };
 
 /// The start lineage of `origin`: a caller starts with origin 1; a queued
@@ -60,6 +63,7 @@ fn start_lineage_of(origin: CallOrigin) -> StartLineage {
 pub struct StartWorkflow {
     prepared: PreparedWorkflowStart,
     record: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl StartWorkflow {
@@ -98,7 +102,18 @@ impl StartWorkflow {
         let record = start_record(&prepared, form).map_err(|failure| {
             refusal_at_prepare(CallName::Start, target, failure, Self::REFUSALS)
         })?;
-        Ok(Self { prepared, record })
+        Ok(Self {
+            prepared,
+            record,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The start of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The prepared start.
@@ -148,6 +163,10 @@ impl CoreOperation for StartWorkflow {
     ];
     type Answer = Answered<StartWorkflowAnswer>;
 
+    /// The key names no run, or a later one, when the run of the lost copy
+    /// ended and its window passed.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         run_target(&self.prepared)
     }
@@ -158,42 +177,72 @@ impl CoreOperation for StartWorkflow {
 
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
         Box::pin(async move {
-            let site = CallSite {
-                call: Self::CALL,
-                access: StatementAccess::Writes,
-                lost_reply: LostReplyRepair::Repeat(self.record.clone()),
-            };
-            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let log = on.statement_log();
-            let drain = NoticeDrain::Pump(&pools);
-            let lineage = start_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => start_workflow_with_lineage(
-                    pools.main(),
-                    log,
-                    drain,
-                    &self.prepared,
-                    lineage,
-                    StartMode::Fresh,
-                )
-                .await
-                .map(Answered::first_copy)
-                .map_err(|error| error.failure(&site)),
-                CallCopy::Repeat => {
-                    let outcome = repeat_workflow_start_with_lineage(
-                        pools.main(),
-                        log,
-                        drain,
-                        &self.prepared,
-                        lineage,
-                    )
-                    .await
-                    .map_err(|error| error.failure(&site))?;
-                    let (answer, committed) = repeat_answer(outcome, &self.record)?;
-                    Ok(Answered::repeated(answer, committed))
-                }
+                CallCopy::First => self.apply_first(on, mode.origin).await,
+                CallCopy::Repeat => self.apply_repeat(on, mode.origin).await,
             }
         })
+    }
+}
+
+impl StartWorkflow {
+    fn site(&self) -> CallSite {
+        CallSite {
+            call: Self::CALL,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::Repeat(self.record.clone()),
+        }
+    }
+
+    /// Starts the run. A start whose run id is only old, because the call
+    /// retried for long, goes on with no test of the clock.
+    async fn apply_first(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Answered<StartWorkflowAnswer>, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let start = |mode: StartMode| {
+            start_workflow_with_lineage(
+                pools.main(),
+                on.statement_log(),
+                NoticeDrain::Pump(&pools),
+                &self.prepared,
+                start_lineage_of(origin),
+                mode,
+            )
+        };
+        let started = match start(StartMode::Fresh).await {
+            Err(StartWorkflowError::ClientClockSkewTooLarge {
+                id_time, db_now, ..
+            }) if self.ids.are_only_old(id_time, db_now) => start(StartMode::Repeat).await,
+            started => started,
+        };
+        started
+            .map(Answered::first_copy)
+            .map_err(|error| error.failure(&site))
+    }
+
+    /// Finds the first copy by the pre-assigned run id, or starts the run now.
+    async fn apply_repeat(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Answered<StartWorkflowAnswer>, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let outcome = repeat_workflow_start_with_lineage(
+            pools.main(),
+            on.statement_log(),
+            NoticeDrain::Pump(&pools),
+            &self.prepared,
+            start_lineage_of(origin),
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
+        let (answer, committed) = repeat_answer(outcome, &self.record)?;
+        Ok(Answered::repeated(answer, committed))
     }
 }
 
@@ -208,6 +257,7 @@ impl NoWaitOperation for StartWorkflowBatch {}
 pub struct StartWorkflowBatch {
     prepared: PreparedWorkflowStartBatch,
     record: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl StartWorkflowBatch {
@@ -251,7 +301,18 @@ impl StartWorkflowBatch {
                 Self::REFUSALS,
             )
         })?;
-        Ok(Self { prepared, record })
+        Ok(Self {
+            prepared,
+            record,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The start batch of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The prepared batch.
@@ -277,6 +338,9 @@ impl CoreOperation for StartWorkflowBatch {
     ];
     type Answer = Answered<StartWorkflowBatchAnswer>;
 
+    /// As for one start ([`StartWorkflow`]).
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget
     }
@@ -287,41 +351,70 @@ impl CoreOperation for StartWorkflowBatch {
 
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
         Box::pin(async move {
-            let site = CallSite {
-                call: Self::CALL,
-                access: StatementAccess::Writes,
-                lost_reply: LostReplyRepair::Repeat(self.record.clone()),
-            };
-            let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let log = on.statement_log();
-            let drain = NoticeDrain::Pump(&pools);
-            let lineage = start_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => start_workflow_batch_with_lineage(
-                    pools.main(),
-                    log,
-                    drain,
-                    &self.prepared,
-                    lineage,
-                    StartMode::Fresh,
-                )
-                .await
-                .map(Answered::first_copy)
-                .map_err(|error| error.failure(&site)),
-                CallCopy::Repeat => {
-                    let outcome = repeat_workflow_start_batch_with_lineage(
-                        pools.main(),
-                        log,
-                        drain,
-                        &self.prepared,
-                        lineage,
-                    )
-                    .await
-                    .map_err(|error| error.failure(&site))?;
-                    let (answer, committed) = repeat_answer(outcome, &self.record)?;
-                    Ok(Answered::repeated(answer, committed))
-                }
+                CallCopy::First => self.apply_first(on, mode.origin).await,
+                CallCopy::Repeat => self.apply_repeat(on, mode.origin).await,
             }
         })
+    }
+}
+
+impl StartWorkflowBatch {
+    fn site(&self) -> CallSite {
+        CallSite {
+            call: Self::CALL,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::Repeat(self.record.clone()),
+        }
+    }
+
+    /// Starts the runs, as [`StartWorkflow`] starts one.
+    async fn apply_first(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Answered<StartWorkflowBatchAnswer>, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let start = |mode: StartMode| {
+            start_workflow_batch_with_lineage(
+                pools.main(),
+                on.statement_log(),
+                NoticeDrain::Pump(&pools),
+                &self.prepared,
+                start_lineage_of(origin),
+                mode,
+            )
+        };
+        let started = match start(StartMode::Fresh).await {
+            Err(StartWorkflowError::ClientClockSkewTooLarge {
+                id_time, db_now, ..
+            }) if self.ids.are_only_old(id_time, db_now) => start(StartMode::Repeat).await,
+            started => started,
+        };
+        started
+            .map(Answered::first_copy)
+            .map_err(|error| error.failure(&site))
+    }
+
+    /// Finds the first copy by the run ids, or starts the runs now.
+    async fn apply_repeat(
+        &self,
+        on: &Connected,
+        origin: CallOrigin,
+    ) -> Result<Answered<StartWorkflowBatchAnswer>, Failure> {
+        let site = self.site();
+        let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+        let outcome = repeat_workflow_start_batch_with_lineage(
+            pools.main(),
+            on.statement_log(),
+            NoticeDrain::Pump(&pools),
+            &self.prepared,
+            start_lineage_of(origin),
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
+        let (answer, committed) = repeat_answer(outcome, &self.record)?;
+        Ok(Answered::repeated(answer, committed))
     }
 }

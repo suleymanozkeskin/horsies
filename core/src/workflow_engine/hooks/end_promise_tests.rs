@@ -212,10 +212,7 @@ async fn a_hook_task_run_whose_worker_dies_ends_by_the_crash_rules_of_a_plain_ta
     let report = reap_unreaped_workers(
         &h.pool,
         StatementLog::Off,
-        ReapWorkersOptions {
-            max_workers_per_pass: 16,
-            max_entries_per_step: 64,
-        },
+        ReapWorkersOptions::default(),
         Some(&TaskEndDeadWorkerReleaser::new(
             crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
         )),
@@ -269,10 +266,7 @@ async fn a_hook_workflow_run_whose_worker_dies_in_its_wake_up_is_released_by_the
     let report = reap_unreaped_workers(
         &h.pool,
         StatementLog::Off,
-        ReapWorkersOptions {
-            max_workers_per_pass: 16,
-            max_entries_per_step: 64,
-        },
+        ReapWorkersOptions::default(),
         Some(&TaskEndDeadWorkerReleaser::new(
             crate::broker::pools::open_pools_with_held_pump_for_test_url(h.db.url()),
         )),

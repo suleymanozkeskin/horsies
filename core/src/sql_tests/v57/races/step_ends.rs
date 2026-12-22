@@ -1,9 +1,11 @@
-//! Races of a graph run's wake-up against the end of one of its steps and
-//! against a second copy of itself. A step's end takes lock S of the run and
-//! writes its 'step ended' item; a wake-up takes the run row and lock X of
-//! the run before any in-flight write and reads its inbox after both locks,
-//! so it waits for an end that holds lock S and then records that end. A
-//! second copy of a wake-up waits for the run row and records nothing more.
+//! Races of a graph run's wake-up against the end of one of its steps,
+//! against the begin of one, and against a second copy of itself. A step's
+//! end takes lock S of the run and writes its 'step ended' item; a wake-up
+//! takes the run row and lock X of the run before any in-flight write and
+//! reads its inbox after both locks, so it waits for an end that holds lock S
+//! and then records that end. A begin that commits while the wake-up waits is
+//! later than the start of the wake-up's transaction. A second copy of a
+//! wake-up waits for the run row and records nothing more.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,6 +20,7 @@ use uuid::Uuid;
 
 use super::harness::{count, in_flight_tables_written, wait_until_blocked_by, Holder, LockWait};
 use super::support::{checkout_statement, pid_in};
+use crate::broker::claims::BeginAttemptOutcome;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::broker::terminalization::{
@@ -30,6 +33,7 @@ use crate::db::IsolationLevel;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
+use crate::workflow_engine::port_tests::run_end_support::{begin_claimed, claim_without_begin};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome, WorkflowSpecConfig,
 };
@@ -212,6 +216,61 @@ async fn a_step_end_item_that_commits_while_the_wake_up_waits_for_the_run_lock_i
         WorkflowRunState::Completed,
         "the one wake-up recorded both ends"
     );
+    h.teardown().await;
+}
+
+/// A wake-up that records a failed step stops the other running step of its
+/// run. The attempt of that step begins here while the wake-up waits for the
+/// row of its run, so after the start of its transaction: its stop request
+/// is not before its begin.
+#[tokio::test]
+async fn a_stop_of_a_step_that_began_while_the_wake_up_waited_is_requested_after_the_begin() {
+    let h = step_ends_fixture().await;
+    let run = h.start_graph(TWO_STEPS, 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let failing = h.claim_and_begin_one_task().await.expect("a step runs");
+    let claimed = claim_without_begin(&h).await;
+    h.finish_running_attempt(&failing, TaskHandlerOutcome::fail("BOOM", "no"), None)
+        .await;
+    let begun = h.begin_next_wake_up_of(TWO_STEPS).await;
+    let observer = h.db.connect().await;
+    let row = Holder::connect(h.db.url()).await;
+    row.begin().await;
+    let _locked = row
+        .query(
+            "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 FOR UPDATE",
+            &[&run],
+        )
+        .await;
+    let (wake_up, ()) = tokio::join!(
+        execute_graph_wake_up(
+            &h.pool,
+            StatementLog::Off,
+            None,
+            &begun,
+            &h.builders,
+            h.wake_up_options.clone(),
+            None,
+        ),
+        async {
+            let _waits = wait_until_blocked_by(&observer, row.pid(), LockWait::Row).await;
+            let began = begin_claimed(&h, &claimed).await;
+            assert!(
+                matches!(began, BeginAttemptOutcome::Begun { .. }),
+                "the attempt begins while the wake-up waits: {began:?}"
+            );
+            row.rollback().await;
+        }
+    );
+    assert!(wake_up.is_ok(), "the stop request fails: {wake_up:?}");
+    let requested_after_the_begin = count(
+        &observer,
+        "SELECT count(*) FROM horsies.horsies_attempt_queue \
+         WHERE task_run_id = $1 AND state = 5 AND stop_requested_at >= begun_at",
+        &[&claimed.task_run_id],
+    )
+    .await;
+    assert_eq!(requested_after_the_begin, 1);
     h.teardown().await;
 }
 

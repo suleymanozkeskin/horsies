@@ -232,6 +232,7 @@ pub enum ReasonCode {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -518,6 +519,7 @@ impl ReasonCode {
         ReasonCode::TaskTimeout,
         ReasonCode::TaskStuck,
         ReasonCode::InlineStepStoppedByWakeUpTimeLimit,
+        ReasonCode::InlineStepStoppedByDatabaseFailure,
         ReasonCode::AttemptCrashedItsChildProcess,
         ReasonCode::AttemptLostWithSharedChildProcess,
         ReasonCode::AttemptLostWhenReusedChildProcessDied,
@@ -828,6 +830,9 @@ impl ReasonCode {
             ReasonCode::InlineStepStoppedByWakeUpTimeLimit => {
                 "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
             }
+            ReasonCode::InlineStepStoppedByDatabaseFailure => {
+                "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+            }
             ReasonCode::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
             ReasonCode::AttemptLostWithSharedChildProcess => {
                 "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
@@ -932,6 +937,7 @@ pub enum FailureCause {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -1272,6 +1278,7 @@ into_reason_code!(BuiltInCode {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -1340,6 +1347,7 @@ into_reason_code!(FailureCause {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -1571,12 +1579,12 @@ catalog_codes!(
 
 code_parts!(BuiltInCode => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    FailedOutcomeReturned, UnhandledMaybeOutcome, TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError,
-    WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed,
+    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut,
+    UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, TaskException, WorkerCrashed, DatabaseError,
+    WorkerResolutionError, WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed,
     RunRecoveryLimitReached, ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused,
     GraphContextMissingId, NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound,
     ResultNotAvailable, ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled,
@@ -2799,6 +2807,7 @@ pub enum NodeEndFailure {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -2856,17 +2865,17 @@ pub enum NodeEndFailure {
 
 code_set!(NodeEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError, WorkerSerializationError,
-    ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed, RunRecoveryLimitReached,
-    ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused, GraphContextMissingId,
-    NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound, ResultNotAvailable,
-    ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled, TaskExpired,
-    RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet, RunOutputSkipped, ValueTooLargeToRecord,
-    ValueTooLargeToPublish, FailedByOperator, FailedByRun,
+    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError,
+    WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed,
+    RunRecoveryLimitReached, ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused,
+    GraphContextMissingId, NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound,
+    ResultNotAvailable, ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled,
+    TaskExpired, RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet, RunOutputSkipped,
+    ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_drain`.
@@ -7477,6 +7486,7 @@ pub enum StepEndFailure {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -7531,16 +7541,17 @@ pub enum StepEndFailure {
 
 code_set!(StepEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome, TaskException, WorkerCrashed,
-    DatabaseError, WorkerResolutionError, WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed,
-    ChildGraphLoadFailed, RunRecoveryLimitReached, ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete,
-    StartRefused, GraphContextMissingId, NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound,
-    NodeNotFound, ResultNotAvailable, ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode,
-    TaskCancelled, TaskExpired, RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet,
-    RunOutputSkipped, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError, WorkerSerializationError,
+    ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed, RunRecoveryLimitReached,
+    ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused, GraphContextMissingId,
+    NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound, ResultNotAvailable,
+    ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled, TaskExpired,
+    RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet, RunOutputSkipped, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 
 /// The `Cancelled` codes of the calls of profile `task_run_end`.
@@ -7580,6 +7591,7 @@ pub enum TaskRunEndFailure {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -7632,16 +7644,16 @@ pub enum TaskRunEndFailure {
 
 code_set!(TaskRunEndFailure => FailureCause {
     UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, TaskException, WorkerCrashed, DatabaseError, WorkerResolutionError,
-    WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed, ChildGraphLoadFailed,
-    RunRecoveryLimitReached, ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete, StartRefused,
-    GraphContextMissingId, NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound, NodeNotFound,
-    ResultNotAvailable, ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode, TaskCancelled,
-    TaskExpired, RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet, RunOutputSkipped,
-    ValueTooLargeToRecord, ValueTooLargeToPublish,
+    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop,
+    NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome, TaskException, WorkerCrashed,
+    DatabaseError, WorkerResolutionError, WorkerSerializationError, ResultDeserializationError, RunEnqueueFailed,
+    ChildGraphLoadFailed, RunRecoveryLimitReached, ChildGraphDepthLimitReached, TaskBlockedLoop, RunStartIncomplete,
+    StartRefused, GraphContextMissingId, NodeNotInContext, NoTypeAvailable, WaitTimeout, TaskNotFound, RunNotFound,
+    NodeNotFound, ResultNotAvailable, ResultNotReady, AsyncContext, InvalidInput, WaitInsideTask, UnknownCustomCode,
+    TaskCancelled, TaskExpired, RunExpired, RunFailed, RunCancelled, ChildRunFailed, RunSuccessCaseNotMet,
+    RunOutputSkipped, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.

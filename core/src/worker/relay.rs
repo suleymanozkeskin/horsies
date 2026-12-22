@@ -13,6 +13,10 @@
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
 //!   for separate app-DB outbox rows), before any apply advisory locks or
 //!   in-flight rows.
+//! - The held commands of one caller's transaction are applied in the order of
+//!   their calls: a relay passes over a transaction while another relay holds
+//!   its oldest queued command. Two relays apply the commands of two
+//!   transactions at the same time.
 //! - The relay lock of a separate app database (`LOCK_NS_APP_OUTBOX_RELAY`,
 //!   second key `hashtext(<app database name>)`): the transaction that
 //!   applies an outbox row tries it in the statement of its slot claim,
@@ -33,6 +37,9 @@
 //!   `MAX_CLIENT_CLOCK_SKEW_SECS` still apply cleanly. Every kind comes from
 //!   either source: a held row on the horsies database or an outbox row of a
 //!   separate app database.
+//! - A held signal whose run does not exist stays queued while a queued
+//!   command can still make that run (the `start_of_run` module). It is not a
+//!   failure, and the pass goes on with the next command.
 //! - The values of a held signal are stored encoded with the call id as their
 //!   codec root; the apply decodes them with the app's value codec (the
 //!   relay's argument) and encodes them again for the receiving run's tree.
@@ -76,7 +83,6 @@ use crate::broker::outbox::{
     CallerCommandKind, DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind,
     OutboxError, TaskRerunCommandPayload,
 };
-#[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
@@ -89,6 +95,8 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
+#[cfg(test)]
+mod caller_order_tests;
 mod outbox_names;
 #[cfg(test)]
 mod outbox_names_tests;
@@ -96,6 +104,7 @@ mod pass;
 #[cfg(test)]
 mod relay_lock_tests;
 mod signal_apply;
+mod start_of_run;
 mod wake;
 #[cfg(test)]
 mod wake_tests;
@@ -110,38 +119,65 @@ pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutbox
 #[cfg(test)]
 pub(crate) use pass::{apply_outbox_row_to_horsies, fetch_app_outbox_page, PassPosition};
 pub(crate) use pass::{relay_app_outbox, relay_same_db_commands};
-pub use pass::{RelayFailedStep, RelayFailure};
+pub use pass::{RelayFailedStep, RelayFailure, WaitingSignal};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 
-/// Locks the oldest queued held command: the first command of a relay pass,
-/// with the database time of the read (the pass reads no command queued
-/// after it).
+/// Locks the oldest queued held command that a relay pass can take: the first
+/// command of the pass, with the database time of the read (the pass reads no
+/// command queued after it).
+///
+/// The commands of one caller's transaction have one `queued_at`, the start
+/// of that transaction, and ascending ids in the order of the calls. The
+/// statement looks only at the oldest queued command of each transaction:
+/// while another relay holds that command, the other commands of the
+/// transaction are left to that relay, which reads the next one after its
+/// commit. So the commands of one transaction are applied in the order of
+/// their calls, and two relays apply the commands of two transactions at the
+/// same time.
+///
+/// `state = 1` is the queued state, as `applied_at IS NULL` is. The outer
+/// read tests it on the locked row, and it finds the row by its primary key.
 static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_first_queued_caller_command",
-    "SELECT command_id, queued_at, kind, payload, horsies.horsies_now() AS read_at \
-     FROM horsies.horsies_caller_commands \
-     WHERE applied_at IS NULL \
-       AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
-     ORDER BY queued_at ASC, command_id ASC \
+    "SELECT c.command_id, c.queued_at, c.kind, c.payload, horsies.horsies_now() AS read_at \
+     FROM ( \
+         SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
+         FROM horsies.horsies_caller_commands q \
+         WHERE q.applied_at IS NULL \
+           AND q.kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
+         ORDER BY q.queued_at ASC, q.command_id ASC \
+     ) AS oldest \
+     JOIN horsies.horsies_caller_commands c ON c.command_id = oldest.command_id \
+     WHERE c.state = 1 \
+     ORDER BY oldest.queued_at ASC \
      LIMIT 1 \
-     FOR UPDATE SKIP LOCKED",
+     FOR UPDATE OF c SKIP LOCKED",
     &[],
 );
 
-/// Locks the next queued held command of a relay pass: after the last
-/// command the pass read (`$1`, `$2`), queued at or before the time of the
-/// pass's first read (`$3`).
+/// Locks the next queued held command that a relay pass can take: after the
+/// last command the pass read (`$1`, `$2`), queued at or before the time of
+/// the pass's first read (`$3`). It looks at the transactions as
+/// [`LOCK_FIRST_QUEUED_CALLER_COMMAND`] does, after the last command: a
+/// command that the pass read and that stays queued does not hold back the
+/// later commands of its transaction in this pass.
 static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_next_queued_caller_command",
-    "SELECT command_id, queued_at, kind, payload \
-     FROM horsies.horsies_caller_commands \
-     WHERE applied_at IS NULL \
-       AND kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
-       AND (queued_at, command_id) > ($1, $2) \
-       AND queued_at <= $3 \
-     ORDER BY queued_at ASC, command_id ASC \
+    "SELECT c.command_id, c.queued_at, c.kind, c.payload \
+     FROM ( \
+         SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
+         FROM horsies.horsies_caller_commands q \
+         WHERE q.applied_at IS NULL \
+           AND q.kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
+           AND (q.queued_at, q.command_id) > ($1, $2) \
+           AND q.queued_at <= $3 \
+         ORDER BY q.queued_at ASC, q.command_id ASC \
+     ) AS oldest \
+     JOIN horsies.horsies_caller_commands c ON c.command_id = oldest.command_id \
+     WHERE c.state = 1 \
+     ORDER BY oldest.queued_at ASC \
      LIMIT 1 \
-     FOR UPDATE SKIP LOCKED",
+     FOR UPDATE OF c SKIP LOCKED",
     &[
         ParameterType::Timestamptz,
         ParameterType::Uuid,
@@ -287,6 +323,10 @@ pub enum OutboxApplyOutcome {
     /// the command yet, a key moved in every try, or the command row exists
     /// in another state. Keep the app-database outbox row for the next pass.
     TransientDeferred,
+    /// Nothing committed and no failure: the row is a signal to
+    /// `workflow_run_id`, which does not exist while a queued command can
+    /// still make it. Keep the app-database outbox row; the pass goes on.
+    WaitsForStart { workflow_run_id: Uuid },
     /// Another relay holds the relay lock of the app database: it applies a
     /// row of the same outbox now. Nothing was written and nothing waited;
     /// the outbox row stays, and the pass over that app database ends.
@@ -332,6 +372,10 @@ pub struct RelayPassReport {
     /// Commands that stopped the pass for a transient reason and stay queued:
     /// 0 or 1, because the pass stops at the first.
     pub transient_deferred: usize,
+    /// The signals whose receiving run does not exist while a queued command
+    /// can still make it, in pass order. Each stays queued; the pass went on
+    /// after each.
+    pub waiting_for_start: Vec<WaitingSignal>,
     /// The commands that failed with an error that retrying does not clear,
     /// in pass order. Each stays queued; the pass went on after each.
     pub failed: Vec<RelayFailure>,
@@ -347,6 +391,16 @@ impl RelayPassReport {
     /// Total commands finalized (applied, replayed, refused, or crash-cleaned).
     pub const fn total_processed(&self) -> usize {
         self.applied + self.replayed + self.refused + self.already_applied_cleaned
+    }
+
+    /// Whether the relay passes again at once. After a pass that ended at its
+    /// bound more commands may be queued. After a pass that answered a
+    /// command while a signal waits for its start, the answered command may
+    /// be that start. Every other pass waits for the next wake, so commands
+    /// that stay queued at every pass never keep a relay busy. Pure.
+    pub(crate) fn asks_for_another_pass(&self) -> bool {
+        self.total_processed() >= RELAY_BATCH
+            || (self.total_processed() > 0 && !self.waiting_for_start.is_empty())
     }
 }
 
@@ -396,6 +450,9 @@ enum InnerTxApplyResult {
     /// Nothing to commit and no failure: the command stays queued for a later
     /// pass (no partition range covers an id yet, or a key moved in every try).
     Transient,
+    /// Nothing to commit and no failure: the command is a signal whose run
+    /// does not exist, and a queued command can still make it.
+    WaitsForStart { workflow_run_id: Uuid },
 }
 
 /// Deletes one already-committed outbox row from the table of `outbox` on
@@ -456,6 +513,7 @@ async fn apply_outbox_names_command(
     pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
+    start_queues: start_of_run::StartQueues<'_>,
     command_id: Uuid,
     kind: CallerCommandKind,
     payload: &[u8],
@@ -543,6 +601,7 @@ async fn apply_outbox_names_command(
                 codec,
                 command_id,
                 kind: HeldSignalKind::Signal,
+                start_queues,
                 deadline,
             };
             signal_apply::apply_signal_command(tx, &apply, command, HeldCallOrigin::Caller).await
@@ -553,6 +612,7 @@ async fn apply_outbox_names_command(
                 codec,
                 command_id,
                 kind: HeldSignalKind::SignalOrStart,
+                start_queues,
                 deadline,
             };
             let command = crate::broker::outbox::HeldSignalCommand::SignalOrStart { start, values };
@@ -566,6 +626,7 @@ async fn apply_command_inside_locked_tx(
     pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
+    start_queues: start_of_run::StartQueues<'_>,
     command_id: Uuid,
     kind_raw: i16,
     payload: Option<&[u8]>,
@@ -586,6 +647,7 @@ async fn apply_command_inside_locked_tx(
             pool,
             log,
             codec,
+            start_queues,
             command_id,
             kind,
             payload_bytes,
@@ -603,6 +665,7 @@ async fn apply_command_inside_locked_tx(
                 codec,
                 command_id,
                 kind: signal_kind,
+                start_queues,
                 deadline,
             };
             return signal_apply::apply_held_signal_command(tx, &apply, payload_bytes).await;
@@ -1598,7 +1661,7 @@ mod tests {
         assert_eq!(fetched[0].command_id, id1);
         let first_apply = apply_outbox_row_to_horsies(
             &fx.core,
-            outbox.database(),
+            (&app_pool, &outbox),
             StatementLog::Off,
             None,
             None,

@@ -218,6 +218,8 @@ pub enum BuiltInCode {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    /// The end of an inline step was not written, because a database call of its wake-up failed.
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,

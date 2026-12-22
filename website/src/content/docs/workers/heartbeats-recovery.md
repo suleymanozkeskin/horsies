@@ -69,6 +69,8 @@ Then the reaper settles the work of the dead worker:
 
 A claim that a worker does not renew expires after `claim_lease` (default 60 s). A lease expiry pass returns such a claim to the queue in the same way. A worker that stops also gives back each run that it claimed and did not begin.
 
+The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
+
 ## Settings
 
 The Python names are in the first column. For the TypeScript and Rust forms, see [Client Forms](#client-forms).

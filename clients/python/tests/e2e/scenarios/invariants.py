@@ -874,6 +874,7 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
+            | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
         ):
             return None
 

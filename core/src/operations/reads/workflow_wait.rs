@@ -310,24 +310,27 @@ async fn change_wait(
     }
 }
 
-/// The answer of a state change wait: the detail of the run is read after the
-/// wake.
-async fn state_answer(
+/// The answer of a state change wait that was given `after`. The detail of the
+/// run is read after the wake, and the run can have changed again since. So
+/// the state, the token and the skipped count are of that one read: a next
+/// wait with the token never gives the same state change again.
+pub(super) async fn state_answer(
     on: &Connected,
     ctx: &ReadContext,
     call: CallName,
-    run: WorkflowRunId,
+    (run, after): (WorkflowRunId, ChangeAfter),
     waited: ChangeWaitOutcome,
 ) -> Result<StateChangeAnswer, Failure> {
     match waited {
-        ChangeWaitOutcome::StateChanged { token, skipped, .. } => {
+        ChangeWaitOutcome::StateChanged { .. } => {
             let detail = workflow_detail(on, ctx, call, run, &ExpectedDefinition::Any).await?;
             let state =
                 PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())?;
+            let seen = detail.state_change_seq;
             Ok(StateChangeAnswer::Changed(Seen {
                 value: Box::new(state),
-                token,
-                skipped,
+                token: ChangeToken::of_state_change_seq(run.uuid(), seen),
+                skipped: after.skipped_before(seen),
             }))
         }
         ChangeWaitOutcome::TimedOut { state, .. } => Ok(StateChangeAnswer::TimedOut { state }),
@@ -342,16 +345,17 @@ async fn state_answer(
 async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer, Failure> {
     let call = CallName::WaitChange;
     let ctx = ReadContext::open(on, call)?;
+    let after = ChangeAfter::NotSeenYet;
     let asked = ChangeAsked {
         call,
         run: op.run,
         expected: &op.expected,
         fact: ChangeWaitedFact::State,
-        after: ChangeAfter::NotSeenYet,
+        after,
         max_wait: op.max_wait.get(),
     };
     let waited = change_wait(on, &ctx, &asked).await?;
-    state_answer(on, &ctx, call, op.run, waited).await
+    state_answer(on, &ctx, call, (op.run, after), waited).await
 }
 
 async fn wait_change_after(
@@ -360,16 +364,17 @@ async fn wait_change_after(
 ) -> Result<StateChangeAnswer, Failure> {
     let call = CallName::WaitChange;
     let ctx = ReadContext::open(on, call)?;
+    let after = ChangeAfter::Token(op.after);
     let asked = ChangeAsked {
         call,
         run: op.run,
         expected: &op.expected,
         fact: ChangeWaitedFact::State,
-        after: ChangeAfter::Token(op.after),
+        after,
         max_wait: op.max_wait.get(),
     };
     let waited = change_wait(on, &ctx, &asked).await?;
-    state_answer(on, &ctx, call, op.run, waited).await
+    state_answer(on, &ctx, call, (op.run, after), waited).await
 }
 
 async fn wait_workflow_published(

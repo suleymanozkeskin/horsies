@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::claimed::QueueNames;
 use super::{AppDefinitions, WakeUpPolicyRefused};
 use crate::broker::claims::WakeUpClaimRouteInput;
-use crate::broker::registries::{ExecutionMode, RegisteredIds, SegmentStepLimit};
+use crate::broker::registries::{RegisteredIds, SegmentStepLimit};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
 use crate::worker::executor::slots::route::ClaimPlan;
@@ -70,12 +70,10 @@ fn crash_limit_of(limit: u32) -> i16 {
 
 /// The wake-up claims of a worker: each wake-up route of the registration
 /// whose mode the children serve, with the priority of its queue; the
-/// `ISOLATED` wake-up route of each workflow version; the versions it
-/// serves with their declared mode.
+/// versions it serves with their declared mode.
 #[derive(Debug, Clone, Default)]
 pub(super) struct WakeUpClaimSetup {
     pub(super) routes: Vec<WakeUpClaimRouteInput>,
-    pub(super) isolated_routes: HashMap<i32, i32>,
     pub(super) versions: RegisteredWorkflowVersions,
     pub(super) segment_limits: HashMap<(String, i16), SegmentStepLimit>,
 }
@@ -103,9 +101,6 @@ pub(super) fn wake_up_claim_setup_of(
     for (&(queue_id, version_id, mode), &route_id) in &ids.wake_up_routes {
         if !setup.versions.contains(version_id) {
             continue;
-        }
-        if mode == ExecutionMode::Isolated {
-            let _first = setup.isolated_routes.insert(version_id, route_id);
         }
         let priority = inputs
             .queue_names
