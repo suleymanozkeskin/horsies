@@ -15,6 +15,7 @@ import type {
   DeployError,
   Err,
   FeedPosition,
+  BatchItemRefused,
   InvalidCall,
   InvalidCallCode,
   NameKind,
@@ -37,16 +38,36 @@ import type {
 
 export { HorsiesDefect };
 
-/** The reason of a read whose stored value does not decode into the declared type: `RUN_VALUE_UNREADABLE`. The
- * value in the database is unchanged; a deployment change (a type that fits it) lets the same read work. */
-export function makeValueUnreadable(call: CallName, failure: SchemaFailure): DeployError<"RUN_VALUE_UNREADABLE"> {
-  return {
-    kind: "DEPLOY_ERROR",
-    code: "RUN_VALUE_UNREADABLE",
-    retry: "AFTER_DEPLOYMENT_CHANGE",
-    subject: { call },
-    detail: failure.message,
-  };
+/** The code of a read whose stored value does not decode: `RUN_ERROR_CODE_UNKNOWN` for an error that the definition of
+ * the reader does not declare, `RUN_VALUE_UNREADABLE` for any other value that does not fit its declared type. */
+type ValueUnreadableCode = "RUN_VALUE_UNREADABLE" | "RUN_ERROR_CODE_UNKNOWN";
+
+function valueUnreadableCodeOf(failure: SchemaFailure): ValueUnreadableCode {
+  switch (failure.kind) {
+    case "ERROR_CODE_NOT_DECLARED":
+      return "RUN_ERROR_CODE_UNKNOWN";
+    case "VALUE_DOES_NOT_FIT":
+    case "MEMBER_MISSING":
+    case "BYTES_NOT_JSON":
+    case "HOOK_INPUT_MALFORMED":
+    case "ERROR_DATA_NOT_STORED":
+      return "RUN_VALUE_UNREADABLE";
+  }
+}
+
+/** The reason of a read whose stored value does not decode into the declared type. The value in the database is
+ * unchanged; a deployment change (a type that fits it, a definition that declares the error) lets the same read work. */
+export function makeValueUnreadable(call: CallName, failure: SchemaFailure): DeployError<ValueUnreadableCode> {
+  return unreadable(call, valueUnreadableCodeOf(failure), failure.message);
+}
+
+/** The reason of a read whose stored value does not decode, for a read that knows no declared error. */
+export function makeRunValueUnreadable(call: CallName, detail: string): DeployError<"RUN_VALUE_UNREADABLE"> {
+  return unreadable(call, "RUN_VALUE_UNREADABLE", detail);
+}
+
+function unreadable<Code extends ValueUnreadableCode>(call: CallName, code: Code, detail: string): DeployError<Code> {
+  return { kind: "DEPLOY_ERROR", code, retry: "AFTER_DEPLOYMENT_CHANGE", subject: { call }, detail };
 }
 
 /** Facts of `RunAlreadyEnded` that the core may not have sent. */
@@ -131,6 +152,20 @@ export function makeInvalidCall(
     subject,
     detail,
     ...(field !== undefined ? { field } : {}),
+  };
+}
+
+/** The reason of a batch that wrote nothing because the client refuses one item before the call: the index of the item
+ * from 0, and its check. The core gives the same reason for an item that fails a check of the core. */
+export function makeBatchItemRefused(item: number, cause: InvalidCall): BatchItemRefused {
+  return {
+    kind: "BATCH_ITEM_REFUSED",
+    code: "BATCH_ITEM_REFUSED",
+    retry: "AFTER_CALL_CHANGE",
+    subject: cause.subject,
+    detail: `item ${item}: ${cause.detail}`,
+    item,
+    cause,
   };
 }
 
@@ -547,8 +582,6 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
           recordText(p, "workflow_run"),
         ),
       };
-    case "GRAPH_RUN_REFUSES_END_REQUEST":
-      return { kind: "DEFECT", wireCode: "GRAPH_RUN_REFUSES_END_REQUEST", subject, detail };
     case "SIGNAL_DEDUP_KEY_CONFLICT":
       return {
         kind: "SIGNAL_DEDUP_KEY_CONFLICT",
@@ -619,8 +652,6 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         detail,
         openSteps: recordCount(p, "open_steps"),
       };
-    case "VERSION_MOVE_OF_GRAPH_RUN":
-      return { kind: "DEFECT", wireCode: "VERSION_MOVE_OF_GRAPH_RUN", subject, detail };
     case "VERSION_MOVE_CHANGES_RUN_LIMIT":
       return {
         kind: "VERSION_MOVE_CHANGES_RUN_LIMIT",

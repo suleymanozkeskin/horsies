@@ -2,7 +2,7 @@
 // horsies-core text-form parsers and formatters via the native bridge.
 
 import type { LostRunsFacts, ParsedLostCall } from "./results.ts";
-import { getAddon, unwrapSync, type DeferredVerbName } from "./bridge.ts";
+import { getAddon, unwrapSync, type DeferredVerbName, type NativeTextOutcome } from "./bridge.ts";
 import {
   err,
   HorsiesDefect,
@@ -48,6 +48,10 @@ import type {
   WorkflowRunIdApi,
   WorkflowRunRef as WorkflowRunRefType,
 } from "./types.ts";
+
+/** The prefix of the text form of a task run id and of a workflow run id (`TextFormKind::prefix` of the core). */
+export const TASK_RUN_ID_PREFIX = "tr_";
+export const WORKFLOW_RUN_ID_PREFIX = "wr_";
 
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
 const UTF8_ENCODER: TextEncoder = new TextEncoder();
@@ -229,7 +233,7 @@ export function makeTaskRunIdFromUuid(uuid: string): TaskRunIdType {
 
 /** Build a branded `TaskRunId` from a validated or wire text form (or UUID). */
 export function makeTaskRunIdFromWire(textOrUuid: string): TaskRunIdType {
-  if (textOrUuid.startsWith("tr_")) {
+  if (textOrUuid.startsWith(TASK_RUN_ID_PREFIX)) {
     const parsed = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(textOrUuid));
 
     return makeTaskRunIdRaw(textOrUuid, parsed.value ?? undefined);
@@ -263,7 +267,7 @@ export function taskRunIdToUuid(id: TaskRunIdType): string {
 
   const text = id.toText();
 
-  if (text.startsWith("tr_")) {
+  if (text.startsWith(TASK_RUN_ID_PREFIX)) {
     const parsed = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(text));
 
     if (parsed.ok && typeof parsed.value === "string") {
@@ -284,7 +288,7 @@ export function makeWorkflowRunIdFromUuid(uuid: string): WorkflowRunIdType {
 
 /** Build a branded `WorkflowRunId` from a wire text form or UUID. */
 export function makeWorkflowRunIdFromWire(textOrUuid: string): WorkflowRunIdType {
-  if (textOrUuid.startsWith("wf_")) {
+  if (textOrUuid.startsWith(WORKFLOW_RUN_ID_PREFIX)) {
     const parsed = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(textOrUuid));
 
     return makeWorkflowRunIdRaw(textOrUuid, parsed.value ?? undefined);
@@ -318,7 +322,7 @@ export function workflowRunIdToUuid(id: WorkflowRunIdType): string {
 
   const text = id.toText();
 
-  if (text.startsWith("wf_")) {
+  if (text.startsWith(WORKFLOW_RUN_ID_PREFIX)) {
     const parsed = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(text));
 
     if (parsed.ok && typeof parsed.value === "string") {
@@ -412,6 +416,49 @@ export function makeChangeToken(text: string): ChangeTokenType {
       return text;
     },
   });
+}
+
+/**
+ * What a change token names: the run, the wait that made the token (`STATE` or `PUBLISHED`), and the position that the
+ * wait saw (the state change number, or the publish count).
+ */
+export type ChangeTokenFacts =
+  | { readonly kind: "STATE" | "PUBLISHED"; readonly runUuid: string; readonly position: number }
+  | { readonly kind: "NOT_READABLE"; readonly detail: string };
+
+/** The facts that `token` names. A token whose text the core cannot read names none. */
+export function changeTokenFacts(token: ChangeTokenType): ChangeTokenFacts {
+  const facts = unwrapSync("changeTokenFacts", () => getAddon().changeTokenFacts(token.toText()));
+
+  if (!facts.ok) {
+    return { kind: "NOT_READABLE", detail: facts.detail ?? "the core gave no detail" };
+  }
+
+  if ((facts.kind !== "STATE" && facts.kind !== "PUBLISHED") || typeof facts.runUuid !== "string" || typeof facts.position !== "number") {
+    throw new HorsiesDefect("ChangeToken", "core fact missing: the facts of a change token name no kind, no run or no position");
+  }
+
+  return { kind: facts.kind, runUuid: facts.runUuid, position: facts.position };
+}
+
+/** The token of a state wait that saw the state change number `stateChangeSeq` of the run `runUuid`. */
+export function makeStateChangeToken(runUuid: string, stateChangeSeq: number): ChangeTokenType {
+  return changeTokenOfText(unwrapSync("formatStateChangeToken", () => getAddon().formatStateChangeToken(runUuid, stateChangeSeq)));
+}
+
+/** The token of a wait that saw the publish number `publishCount` of the value `valueNameId` of the run `runUuid`. */
+export function makePublishedChangeToken(runUuid: string, valueNameId: number, publishCount: number): ChangeTokenType {
+  return changeTokenOfText(
+    unwrapSync("formatPublishedChangeToken", () => getAddon().formatPublishedChangeToken(runUuid, valueNameId, publishCount)),
+  );
+}
+
+function changeTokenOfText(formatted: NativeTextOutcome): ChangeTokenType {
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("ChangeToken", `the core cannot write the text of a change token: ${formatted.detail ?? "no detail"}`);
+  }
+
+  return makeChangeToken(formatted.value);
 }
 
 export function makePageCursor(text: string): PageCursorType {
@@ -520,11 +567,13 @@ export function makeErrorDataErased(): ErrorDataErased {
   return Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
 }
 
-export function makeEncodedError(code: string, data?: Uint8Array | ErrorDataErased): EncodedError {
+/** The error `code` of the app, for a reader that knows no declaration of it. `data`: its stored data as text, or erased;
+ * absent for an error with no data. */
+export function makeEncodedError(code: string, data?: EncodedValue | ErrorDataErased): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    ...(data === undefined ? {} : { data: data instanceof Uint8Array ? makeEncodedValue(data) : data }),
+    ...(data === undefined ? {} : { data }),
   });
 }
 
