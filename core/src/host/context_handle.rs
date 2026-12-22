@@ -2,8 +2,9 @@
 //!
 //! [`DurableContextHandle`] is the type that a durable body holds. Cloning it
 //! shares the context. Its invariants live here: one context call at a time
-//! ([`CallLatch`], [`CallInFlight`]) and the suspend flag that the engine reads
-//! after a pending poll ([`SuspendFlag`]).
+//! ([`CallLatch`], [`CallInFlight`]), no call after the end of the body
+//! ([`DurableContextHandle::close`]), and the suspend flag that the engine
+//! reads after a pending poll ([`SuspendFlag`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -28,6 +29,7 @@ use crate::host::body_end::{
 };
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, RecordSlot, WorkflowRunOrigin,
 };
@@ -137,9 +139,19 @@ impl SuspendFlag {
     }
 }
 
+/// Whether the body of a context gave its end.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum BodyState {
+    #[default]
+    Runs,
+    /// The body gave its end: the context takes no call any more.
+    Ended,
+}
+
 /// What the calls of a body made of the seal of its context.
 #[derive(Debug, Default)]
 struct SealRecord {
+    body: BodyState,
     /// The step at which a stop (the time limit or a cancel) ended a call.
     stopped_at: Option<i32>,
     /// The detail of the first call after the suspend, when the body made one.
@@ -164,6 +176,15 @@ impl SealRecord {
             (None, FailureSlot::Settled) => Some(DurableBodyError::LostClaim),
             (None, FailureSlot::Clear) => None,
         }
+    }
+
+    /// The reply of a call that comes after the body gave its end: code that
+    /// the body left behind made it. It gets what ended the wake-up. When the
+    /// body ended well, that is the lost claim: the wake-up writes its end, and
+    /// its claim is over. Pure.
+    fn reply_after_the_body(&self) -> DurableBodyError {
+        self.reply_of_a_later_call()
+            .unwrap_or(DurableBodyError::LostClaim)
     }
 }
 
@@ -206,6 +227,8 @@ pub struct ContextCell {
     workflow_run_id: Uuid,
     facts: BodyFacts,
     context: Mutex<DurableContext>,
+    /// The scope of the body: each call runs as a part of its code.
+    work: Arc<WakeUpBodyScope>,
     services: HostServices,
     latch: Arc<CallLatch>,
     suspend: SuspendFlag,
@@ -339,6 +362,7 @@ impl DurableContextHandle {
                     origin: context.origin().clone(),
                     root_origin: context.root_origin().clone(),
                 },
+                work: context.body_work(),
                 context: Mutex::new(context),
                 services: HostServices::new(code),
                 latch: CallLatch::new(),
@@ -406,16 +430,47 @@ impl DurableContextHandle {
         }
     }
 
-    /// Takes the latch of a context call.
+    /// Begins a context call: takes the latch.
     ///
-    /// Errors: [`CallWhileAnotherRuns`] when a call holds it. The seal of the
-    /// context keeps the refusal, so the run quarantines also when the body
-    /// handles it. The call that runs goes on to its end.
-    pub fn begin_call(&self) -> Result<CallInFlight, CallWhileAnotherRuns> {
-        self.inner
-            .latch
-            .begin_call()
-            .inspect_err(|refused| self.inner.keep_second_call(refused))
+    /// Errors:
+    /// - [`CallError::AnotherCallRuns`] when a call holds the latch. The seal of
+    ///   the context keeps the refusal, so the run quarantines also when the
+    ///   body handles it. The call that runs goes on to its end.
+    /// - [`SealRecord::reply_after_the_body`] when the body gave its end
+    ///   ([`Self::close`]). The seal keeps nothing of such a call: it changes no
+    ///   end of a wake-up, also when it comes beside the last call of the body.
+    fn begin_call(&self) -> Result<CallInFlight, CallError> {
+        // The end of the body is read, and the latch taken, under one lock: no
+        // call begins after the close.
+        let record = self.inner.seal_record();
+        let body = record.body;
+        let begun = match body {
+            BodyState::Ended => return Err(CallError::Body(record.reply_after_the_body())),
+            BodyState::Runs => self.inner.latch.begin_call(),
+        };
+        drop(record);
+        begun.map_err(|refused| {
+            self.inner.keep_second_call(&refused);
+            CallError::from(refused)
+        })
+    }
+
+    /// Closes the context: the body gave its end. From now on no call begins,
+    /// so code that the body left behind changes neither the journal nor the
+    /// end of the wake-up. The call that runs now (the body dropped its
+    /// awaitable, or left work made it) goes on to its end, and this function
+    /// waits for it. A second close changes nothing.
+    pub(crate) async fn close(&self) {
+        self.inner.seal_record().body = BodyState::Ended;
+        loop {
+            // Made before the read, so an end between the two is seen. A loop,
+            // because the call before the last one can tell its end late.
+            let released = self.inner.latch.released();
+            if !self.inner.latch.is_held() {
+                return;
+            }
+            released.await;
+        }
     }
 
     /// Whether a context call is in flight.
@@ -461,12 +516,18 @@ impl DurableContextHandle {
     /// The client tells the body by a panic. Code of the app can take that
     /// panic (a call in another task gives it to the body as a value), and a
     /// body that goes on would hide the record behind another value.
+    ///
+    /// After the body gave its end, code that it left behind read the record:
+    /// the end of the wake-up stays as it is.
     pub fn keep_unreadable_record(
         &self,
         record: UnreadableRecord,
         declared_type: &BoundedText,
         cause: &BoundedText,
     ) {
+        if self.inner.seal_record().body == BodyState::Ended {
+            return;
+        }
         let detail =
             unreadable_record_detail(record, self.place_of_the_last_call(), declared_type, cause);
         let _seen_by_the_body = self
@@ -487,8 +548,7 @@ impl DurableContextHandle {
         &self.inner.context
     }
 
-    /// The seal of the context, read under its lock. Waits for a call that
-    /// still runs after its awaitable was dropped.
+    /// The seal of the context, read under its lock.
     ///
     /// A failure that ends the wake-up moves out of the context here: the
     /// body end settles once.
@@ -521,8 +581,9 @@ impl DurableContextHandle {
     }
 
     /// The one rule of a body end: what the end of the body means, from how
-    /// the host's body ended and the seal of the context. It waits for a call
-    /// that still runs.
+    /// the host's body ended and the seal of the context. A host calls it when
+    /// its body ended. It closes the context first, so it waits for the call
+    /// that still runs, and no later call changes the answer.
     ///
     /// Raises the defect `SuspendTokenWithoutSuspend` for a suspend end with
     /// no suspend armed and no stop.
@@ -530,6 +591,7 @@ impl DurableContextHandle {
         &self,
         end: HostBodyEnd,
     ) -> Result<DurableBodyResult, DurableBodyError> {
+        self.close().await;
         let place = self.place_of_the_last_call();
         settle_by_seal(end, self.seal().await, place)
     }
@@ -537,11 +599,10 @@ impl DurableContextHandle {
     /// The steps that the segment can still record. A synchronous read: no I/O
     /// and no codec.
     ///
-    /// Errors: the defect text as a quarantine when a call is in flight.
+    /// Errors: the defect text as a quarantine when a call is in flight; what
+    /// ended the wake-up, after the body gave its end.
     pub fn segment_steps_left(&self) -> Result<u32, DurableBodyError> {
-        let _in_flight = self
-            .begin_call()
-            .map_err(CallWhileAnotherRuns::body_error)?;
+        let _in_flight = self.begin_call().map_err(CallError::into_body_error)?;
         let context = self
             .inner
             .context
@@ -562,9 +623,7 @@ impl DurableContextHandle {
         carry: Vec<u8>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
-        let _in_flight = self
-            .begin_call()
-            .map_err(CallWhileAnotherRuns::body_error)?;
+        let _in_flight = self.begin_call().map_err(CallError::into_body_error)?;
         if let Some(ended) = self.inner.seal_record().reply_of_a_later_call() {
             return Err(ended);
         }
@@ -590,9 +649,7 @@ impl DurableContextHandle {
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         let own = {
-            let _in_flight = self
-                .begin_call()
-                .map_err(CallWhileAnotherRuns::body_error)?;
+            let _in_flight = self.begin_call().map_err(CallError::into_body_error)?;
             let context = self
                 .inner
                 .context
@@ -616,12 +673,14 @@ impl DurableContextHandle {
     /// Runs one context call to its end on a task of the wake-up, not on the
     /// caller's future. A caller that drops its awaitable loses the answer
     /// only: the call commits or fails as a whole, and the latch releases at
-    /// its end.
+    /// its end. The task runs as a part of the code of the wake-up, so the body
+    /// of a database step enters its work into the wake-up.
     ///
     /// Errors: the call's own; the defect text as a quarantine when another
     /// call is in flight; the failure or the stop that ended the wake-up
-    /// already, for a call after it ([`SealRecord::reply_of_a_later_call`]):
-    /// such a call does not run.
+    /// already, for a call after it ([`SealRecord::reply_of_a_later_call`]);
+    /// what ended the wake-up, for a call after the body gave its end. A call
+    /// that gets one of the last three does not run.
     pub(crate) async fn run_call<R, F>(&self, call: F) -> Result<R, CallError>
     where
         R: Send + 'static,
@@ -638,14 +697,14 @@ impl DurableContextHandle {
         let crash_plan = self.inner.crash_plan.clone();
         let task = tokio::spawn(crate::test_runtime::with_crash_plan(
             crash_plan,
-            async move {
+            self.inner.work.run_call(async move {
                 let _in_flight = in_flight;
                 let mut context = cell.context.lock().await;
                 let result = call(&mut context).await;
                 let last_step_seq = context.cursor().next_seq().saturating_sub(1);
                 cell.last_step_seq.store(last_step_seq, Ordering::Release);
                 cell.observe(result)
-            },
+            }),
         ));
         match task.await {
             Ok(result) => result.map_err(CallError::Body),
@@ -745,6 +804,28 @@ mod tests {
         assert!(matches!(
             settled.reply_of_a_later_call(),
             Some(DurableBodyError::LostClaim)
+        ));
+    }
+
+    #[test]
+    fn a_call_after_the_end_of_the_body_gets_what_ended_the_wake_up_else_the_lost_claim() {
+        let ended_well = SealRecord {
+            body: BodyState::Ended,
+            ..SealRecord::default()
+        };
+        assert!(matches!(
+            ended_well.reply_after_the_body(),
+            DurableBodyError::LostClaim
+        ));
+
+        let stopped = SealRecord {
+            body: BodyState::Ended,
+            stopped_at: Some(4),
+            ..SealRecord::default()
+        };
+        assert!(matches!(
+            stopped.reply_after_the_body(),
+            DurableBodyError::WakeUpTimeLimit { step_seq: 4 }
         ));
     }
 }

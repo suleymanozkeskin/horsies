@@ -63,6 +63,7 @@ use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle, HostedCode};
 use crate::refusal::BoundedText;
 use crate::test_runtime::{crash_site, CrashPoint};
+use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
@@ -71,7 +72,9 @@ use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::child_cascade::{
     deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
 };
-use crate::workflow_engine::durable::body_panic::{settle_raw_body_end, CaughtBody};
+use crate::workflow_engine::durable::body_panic::{
+    run_body_to_its_end, settle_ended_body, CaughtBody,
+};
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
     DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
@@ -79,7 +82,7 @@ use crate::workflow_engine::durable::database_step::{
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineAttemptFacts,
     InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest, LostInlineLeaves,
-    LostInlineRun, RunStepCounters,
+    LostInlineRun, RunStepCounters, WakeUpOfInlineStep,
 };
 use crate::workflow_engine::durable::linger::{read_linger, LingerReading, LingerWindow};
 use crate::workflow_engine::durable::origin::{
@@ -683,6 +686,9 @@ pub struct DurableRunOptions {
     pub(crate) phase: WakeUpPhaseTracker,
     /// Cancellation token fired on wake-up time limit or parent cancel.
     pub cancel: CancellationToken,
+    /// The cancel grace of the wake-up policy: the time that the work which the
+    /// body left has to end.
+    pub cancel_grace: Duration,
     /// The pools of the notice pump, poked after committing notices.
     pub(crate) notice_pump: Arc<OpenPools>,
     /// The worker's hook target ids for this database, shared by its wake-ups.
@@ -710,6 +716,9 @@ impl DurableRunOptions {
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
+            cancel_grace: Duration::from_micros(
+                crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+            ),
             notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(DurableRegistryCache::new()),
@@ -1232,6 +1241,9 @@ pub struct DurableContext {
     pub(super) phase: WakeUpPhaseTracker,
     pub(super) wake_up_deadline: Instant,
     pub(super) cancel: CancellationToken,
+    /// The scope of the body: it holds the work of the body, of its calls and of
+    /// its inline steps.
+    pub(super) work: Arc<WakeUpBodyScope>,
     pub(super) notice_pump: Arc<OpenPools>,
     pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
@@ -1276,6 +1288,11 @@ impl DurableContext {
     /// The shared registry cache of retention classes and published value names.
     pub(crate) fn registry_cache(&self) -> &Arc<DurableRegistryCache> {
         &self.registry_cache
+    }
+
+    /// The scope of the body that uses this context.
+    pub(crate) fn body_work(&self) -> Arc<WakeUpBodyScope> {
+        Arc::clone(&self.work)
     }
 
     /// The step sequence number that the next newly written step will take.
@@ -4081,14 +4098,18 @@ impl DurableContext {
             end_hooks,
         };
 
+        let wake_up = WakeUpOfInlineStep {
+            phase: &self.phase,
+            deadline: self.wake_up_deadline,
+            cancel: &self.cancel,
+            work: &self.work,
+        };
         let out = execute_inline_step(
             &self.pool,
             self.log,
             self.codec.as_ref(),
             &req,
-            &self.phase,
-            self.wake_up_deadline,
-            &self.cancel,
+            &wake_up,
             body,
         )
         .await?;
@@ -5201,7 +5222,8 @@ pub(super) fn stop_pending_signal(
 /// 3. Otherwise constructs [`DurableContext`] and invokes `body(&mut ctx)`,
 ///    enforcing `DURABLE_SUSPEND_SWALLOWED`, `JOURNAL_MISMATCH`,
 ///    `STEP_INPUT_CHANGED`, `SEGMENT_FULL`, `new_segment`, completion/failure,
-///    and clean wake-up release.
+///    and clean wake-up release ([`EndOrder`] beside the work that the body
+///    left).
 pub(crate) async fn run_durable_wake_up<F>(
     pool: Arc<CorePool>,
     log: StatementLog,
@@ -5256,6 +5278,9 @@ pub(crate) async fn run_hosted_wake_up(
 
 /// The wake-up driver: everything of a wake-up except the way that the body
 /// runs. `drive` starts the body over the handle of the wake-up's context.
+///
+/// It gives its report when nothing of the code of the body runs any more, nor
+/// the work that this code left: the caller gives the seat to another run then.
 async fn run_driven_wake_up<F, Body>(
     pool: Arc<CorePool>,
     log: StatementLog,
@@ -5263,6 +5288,123 @@ async fn run_driven_wake_up<F, Body>(
     options: &DurableRunOptions,
     code: CodeAccess,
     drive: F,
+) -> Result<DurableWakeUpReport, BrokerError>
+where
+    F: FnOnce(DurableContextHandle) -> Body,
+    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
+{
+    let work = Arc::new(WakeUpBodyScope::new(
+        begun.workflow_run_id,
+        options.cancel_grace,
+        options.cancel.clone(),
+    ));
+    let written = Box::pin(run_and_write_end(
+        pool, log, begun, options, code, drive, &work,
+    ));
+    let report = written.await;
+    // A time limit that passes in this wait passed in the code of the run.
+    let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
+    work.all_ended().await;
+    report
+}
+
+/// When the end of a wake-up is written, beside the work that its body left. An
+/// end after which the same work can start again waits for that work. The end of
+/// the run does not: work that does not stop never holds back a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndOrder {
+    /// At once: no code of the run starts again after this end.
+    BeforeTheWorkEnded,
+    /// When the work ended, or when it did not stop after its cancel rounds. An
+    /// operator can let a quarantined run go on, so the end waits; but work that
+    /// does not stop must not hide the cause of the quarantine. The rest: an
+    /// operator who lets the run go on before the worker ended the child of such
+    /// work starts the next wake-up beside it.
+    AfterTheRounds,
+    /// When the work ended: the next wake-up of the run can start at once, on
+    /// each worker.
+    AfterTheWorkEnded,
+}
+
+impl EndOrder {
+    /// The order of the end of a body that ended with `ended`. Pure.
+    fn of(ended: &Result<DurableBodyResult, DurableBodyError>) -> Self {
+        match ended {
+            Ok(
+                DurableBodyResult::Completed(_)
+                | DurableBodyResult::Failed { .. }
+                | DurableBodyResult::CancelledByEndRequest(_),
+            )
+            | Err(
+                DurableBodyError::WorkflowFailed { .. }
+                | DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Ending,
+                },
+            ) => Self::BeforeTheWorkEnded,
+            Err(
+                DurableBodyError::Quarantine(_)
+                | DurableBodyError::NewSegment(_)
+                | DurableBodyError::InvalidCall(_)
+                | DurableBodyError::DatabaseFailureOfCall { .. },
+            ) => Self::AfterTheRounds,
+            Ok(DurableBodyResult::NewSegment { .. } | DurableBodyResult::Yield)
+            | Err(
+                DurableBodyError::Suspend(_)
+                | DurableBodyError::WakeUpTimeLimit { .. }
+                | DurableBodyError::LostClaim
+                | DurableBodyError::RunNotActive {
+                    state: HeldRunNotActive::Paused,
+                }
+                | DurableBodyError::RunAbsent
+                | DurableBodyError::CallDeferred { .. }
+                | DurableBodyError::VersionMoveRefused(_)
+                | DurableBodyError::VersionMoveSuperseded
+                | DurableBodyError::Broker(_),
+            ) => Self::AfterTheWorkEnded,
+        }
+    }
+
+    /// Waits until an end of this order may be written, beside `work`.
+    async fn wait_for(self, work: &WakeUpBodyScope) {
+        match self {
+            Self::BeforeTheWorkEnded => {}
+            Self::AfterTheRounds => work.rounds_over().await,
+            Self::AfterTheWorkEnded => work.all_ended().await,
+        }
+    }
+}
+
+/// The end of a body, with the refusal of an end that came too early: a body
+/// that returned (also a declared failure) after a suspend that it caught, or
+/// before the last recorded step, quarantines the run. Any other end is
+/// unchanged. Pure.
+fn refuse_early_return(
+    cursor: &ReplayCursor,
+    ended: Result<DurableBodyResult, DurableBodyError>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    match &ended {
+        Ok(_) | Err(DurableBodyError::WorkflowFailed { .. }) => {}
+        Err(_) => return ended,
+    }
+    match cursor.verify_body_return_complete() {
+        Ok(()) => ended,
+        Err(mismatch) => Err(DurableBodyError::Quarantine(mismatch.detail)),
+    }
+}
+
+/// Runs the body of the wake-up as the code of the scope `work`, and writes the
+/// end of the wake-up in its order beside the work that the body left
+/// ([`EndOrder`]).
+///
+/// Errors: as [`run_durable_wake_up`].
+async fn run_and_write_end<F, Body>(
+    pool: Arc<CorePool>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    options: &DurableRunOptions,
+    code: CodeAccess,
+    drive: F,
+    work: &Arc<WakeUpBodyScope>,
 ) -> Result<DurableWakeUpReport, BrokerError>
 where
     F: FnOnce(DurableContextHandle) -> Body,
@@ -5624,6 +5766,7 @@ where
         phase: options.phase.clone(),
         wake_up_deadline,
         cancel: options.cancel.clone(),
+        work: Arc::clone(work),
         notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
@@ -5637,14 +5780,16 @@ where
 
     // Phase 2: execute user durable function body over the deterministic replay cursor.
     let handle = DurableContextHandle::with_code(context, code);
-    let raw_end = {
+    let ended = {
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
-        CaughtBody::watching(drive(handle.clone()), handle.clone()).await
+        let body = CaughtBody::watching(async { drive(handle.clone()).await }, handle.clone());
+        run_body_to_its_end(body, &handle, work).await
     };
     // The engine writes the end of the turn: a time limit that passes from here
-    // on did not pass in the code of the run.
+    // on did not pass in the code of the run, but for the wait for the work that
+    // the body left.
     let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
-    let body_res = settle_raw_body_end(&handle, raw_end).await;
+    let body_res = settle_ended_body(&handle, ended).await;
     let mut ctx = handle.context().lock().await;
     // A refusal of `new_segment` that no call wrote yet is written now.
     let body_res = match (ctx.write_staged_segment_refusals().await, body_res) {
@@ -5655,6 +5800,11 @@ where
     // A wake-up that replays a pending version settles the move first.
     let body_res = settle_move_replay(&mut ctx, body_res).await;
     let body_res = refuse_undeclarable_end_code(body_res);
+    let body_res = refuse_early_return(&ctx.cursor, body_res);
+    {
+        let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
+        EndOrder::of(&body_res).wait_for(work).await;
+    }
 
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
@@ -5852,29 +6002,6 @@ where
             error_message,
             error_data,
         }) => {
-            // Check for swallowed suspend or unconsumed steps BEFORE failing the run!
-            if let Err(mismatch) = ctx.cursor.verify_body_return_complete() {
-                let written = quarantine_durable_run(
-                    &pool,
-                    log,
-                    begun,
-                    &mismatch.detail,
-                    total_steps_recorded,
-                    Some(&options.notice_pump),
-                )
-                .await?;
-                let outcome = Box::pin(settle_quarantine_write(
-                    &ctx,
-                    written,
-                    mismatch.reason(),
-                    total_steps_recorded,
-                ))
-                .await?;
-                return Ok(DurableWakeUpReport {
-                    outcome,
-                    segment: loaded_segment,
-                });
-            }
             let outcome = settle_durable_terminal_return(
                 &pool,
                 log,
@@ -5898,31 +6025,6 @@ where
             })
         }
         Ok(body_val) => {
-            // CRITICAL: Check for swallowed suspend signal (user caught Suspend and returned Ok)
-            // OR early return with unconsumed recorded steps!
-            if let Err(mismatch) = ctx.cursor.verify_body_return_complete() {
-                let written = quarantine_durable_run(
-                    &pool,
-                    log,
-                    begun,
-                    &mismatch.detail,
-                    total_steps_recorded,
-                    Some(&options.notice_pump),
-                )
-                .await?;
-                let outcome = Box::pin(settle_quarantine_write(
-                    &ctx,
-                    written,
-                    mismatch.reason(),
-                    total_steps_recorded,
-                ))
-                .await?;
-                return Ok(DurableWakeUpReport {
-                    outcome,
-                    segment: loaded_segment,
-                });
-            }
-
             match body_val {
                 DurableBodyResult::Completed(plain_output) => {
                     let (intended_end, output, error) =

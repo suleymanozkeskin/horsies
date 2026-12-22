@@ -11,6 +11,9 @@
 //!   client, so the child fails loud.
 //!   The builder runs in the user code phase of the wake-up, the rest of
 //!   the graph engine in its database phase.
+//! - The code of a host program can leave work behind. A wake-up is over when
+//!   nothing of its code runs any more, nor the work that the code left
+//!   ([`WakeUpBodyScope`]).
 //! - A durable wake-up may linger: the engine keeps its claim at a suspend
 //!   whose awaited steps are in flight, and the host runs the engine again
 //!   at the wake that the worker routes, or commits the suspend at the end
@@ -58,12 +61,14 @@ use uuid::Uuid;
 use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
+use super::wake_up_body_scope::WakeUpBodyScope;
 use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
+use crate::caught_future::{caught, Panicked};
 use crate::client::{AttemptAppFacts, FaultSeam};
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
@@ -488,6 +493,7 @@ pub(super) async fn run_wake_up_turn(
         code_version: frame.workflow_version,
         app_code: Arc::clone(code),
         codec: engine_codec_of(code),
+        cancel_grace: hosted.policy.cancel_grace,
         last: last.clone(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
@@ -667,6 +673,9 @@ struct WakeUpTurn {
     /// wake-up frame's checked declaration.
     max_steps_per_segment: Option<SegmentStepLimit>,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    /// The cancel grace of the wake-up policy: the time that the work which the
+    /// code of the wake-up left has to end.
+    cancel_grace: Duration,
     last: LastTransaction,
 }
 
@@ -701,6 +710,7 @@ async fn durable_turn(
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),
         cancel: context.cancel.clone(),
+        cancel_grace: turn.cancel_grace,
         notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),
         registry_cache: Arc::clone(&turn.core.registry_cache),
@@ -809,13 +819,19 @@ async fn decision_without_end(
 /// Runs the graph engine for the wake-up of `turn`, with the graph builder
 /// of the child for the version (`builder`), and gives the host its
 /// decision. The engine runs in the database phase of the wake-up; the
-/// builder, at the run's first wake-up, in its user code phase.
+/// builder, at the run's first wake-up, in its user code phase. The graph goes
+/// on beside the work that its builder left; the decision waits for that work.
 async fn graph_turn(
     turn: WakeUpTurn,
     builder: Arc<dyn GraphBuilder>,
     context: WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
-    let builders = builders_of(&turn, builder, &context.phase);
+    let work = Arc::new(WakeUpBodyScope::new(
+        turn.begun.workflow_run_id,
+        turn.cancel_grace,
+        context.cancel.clone(),
+    ));
+    let builders = builders_of(&turn, builder, &context.phase, &work);
     let options = GraphWakeUpOptions {
         hook_targets: Arc::clone(&turn.core.hook_targets),
         ..GraphWakeUpOptions::default()
@@ -835,6 +851,11 @@ async fn graph_turn(
         ))
         .await
     };
+    {
+        // A time limit that passes in this wait passed in the code of the run.
+        let _user = context.phase.enter(WakeUpPhase::ReplayOrUserCode);
+        work.all_ended().await;
+    }
     match report {
         Ok(report) => graph_decision(&report, &turn, &context),
         Err(error) => match is_transient_wake_up_db_error(&error) {
@@ -851,34 +872,54 @@ async fn graph_turn(
 }
 
 /// The builders that the graph engine reads for the wake-up of `turn`:
-/// the child's builder of the version, run in the user code phase of
-/// `phase`.
+/// the child's builder of the version, run as the code of the wake-up of the
+/// scope `work`, in the user code phase of `phase`.
 fn builders_of(
     turn: &WakeUpTurn,
     builder: Arc<dyn GraphBuilder>,
     phase: &WakeUpPhaseTracker,
+    work: &Arc<WakeUpBodyScope>,
 ) -> GraphBuilderRegistry {
     let mut builders = GraphBuilderRegistry::new();
-    let phased = UserCodePhase {
+    let of_wake_up = BuilderOfWakeUp {
         builder,
         phase: phase.clone(),
+        work: Arc::clone(work),
     };
-    builders.register(turn.code_name.clone(), turn.code_version, Arc::new(phased));
+    let of_wake_up = Arc::new(of_wake_up);
+    builders.register(turn.code_name.clone(), turn.code_version, of_wake_up);
     builders
 }
 
-/// A graph builder that runs in the user code phase of its wake-up, so a
-/// time limit in the builder names the user code.
-struct UserCodePhase {
+/// A graph builder that runs as the code of its wake-up: in the user code
+/// phase, so a time limit in the builder names the user code, and in the scope
+/// of the wake-up, which waits for the work that the builder left.
+struct BuilderOfWakeUp {
     builder: Arc<dyn GraphBuilder>,
     phase: WakeUpPhaseTracker,
+    work: Arc<WakeUpBodyScope>,
 }
 
-impl GraphBuilder for UserCodePhase {
+impl GraphBuilder for BuilderOfWakeUp {
+    /// A build that fails quarantines the run, and an operator can let it build
+    /// again. So its end waits for the work of the builder, but not for work
+    /// that does not stop after its cancel rounds.
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
         Box::pin(async move {
             let _user = self.phase.enter(WakeUpPhase::ReplayOrUserCode);
-            self.builder.build(ctx).await
+            let building = caught(async { self.builder.build(ctx).await });
+            match self.work.run_body(building).await {
+                Ok(Ok(blueprint)) => Ok(blueprint),
+                Ok(Err(failure)) => {
+                    self.work.rounds_over().await;
+                    Err(failure)
+                }
+                // The panic goes on to the engine, which quarantines the run.
+                Err(Panicked(text)) => {
+                    self.work.rounds_over().await;
+                    std::panic::resume_unwind(Box::new(text))
+                }
+            }
         })
     }
 }

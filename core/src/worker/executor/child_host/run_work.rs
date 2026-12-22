@@ -41,6 +41,12 @@
 //! a blocking body reads them from its thread, which [`in_blocking_run`]
 //! marks while the body runs.
 //!
+//! The code of a wake-up (its durable body and the calls of its context, or
+//! its graph builder) has a scope of the same kind (`wake_up_body_scope.rs`).
+//! The work of that code belongs to its wake-up, as the work of a task body
+//! belongs to its run. That code is no attempt: [`run_task_attempt`] and
+//! [`run_fencing_token`] refuse in it, and no stop fires its cancel signal.
+//!
 //! A host program that runs task code outside the Rust runtime (for example
 //! a JavaScript event loop) takes the handle of the run in the async body
 //! ([`current_run`]) and keeps it. Any thread may use the handle to register
@@ -71,6 +77,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use super::frame_writer::FrameWriter;
@@ -158,7 +165,8 @@ fn blocking_run() -> BlockingRun {
 /// body, and a thread that a blocking body starts have no run: read the
 /// token in the body and pass it on.
 ///
-/// Errors: [`FencingTokenRefused::NotInARun`].
+/// Errors: [`FencingTokenRefused::NotInARun`], also in the code of a wake-up,
+/// which is no attempt.
 pub fn run_fencing_token() -> Result<FencingToken, FencingTokenRefused> {
     match run_task_attempt() {
         Ok(attempt) => Ok(attempt.fencing_token()),
@@ -172,11 +180,13 @@ pub fn run_fencing_token() -> Result<FencingToken, FencingTokenRefused> {
 /// thread of a blocking body. Every read in one run gives the same facts.
 /// Pure read.
 ///
-/// Errors: [`TaskAttemptRefused::NotInARun`].
+/// Errors: [`TaskAttemptRefused::NotInARun`], also in the code of a wake-up,
+/// which is no attempt.
 pub fn run_task_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
-    RUN_SCOPE
-        .try_with(|scope| scope.attempt.clone())
-        .or_else(|_outside_async_run| blocking_run_attempt())
+    match RUN_SCOPE.try_with(RunScope::attempt_facts) {
+        Ok(facts) => facts,
+        Err(_outside_async_run) => blocking_run_attempt(),
+    }
 }
 
 /// The attempt facts of the blocking body that runs on the calling thread.
@@ -297,9 +307,10 @@ pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F
     output
 }
 
-/// One attempt of an inline step, on the seat of its wake-up. Its body and the
-/// work that the body starts belong to the attempt, as they belong to the run
-/// of a task.
+/// One attempt of an inline step, on the seat of its wake-up
+/// ([`WakeUpBodyScope::attempt`](super::WakeUpBodyScope::attempt)). Its body and
+/// the work that the body starts belong to the attempt, as they belong to the
+/// run of a task.
 ///
 /// The attempt is over when nothing of it is alive. The drop of a body does
 /// not end all of it: the body of a host program runs on the loop of the host,
@@ -321,15 +332,21 @@ impl InlineAttemptScope {
     /// Runs `body` as the body of the attempt: it reads the attempt facts
     /// ([`run_task_attempt`]) and the cancel signal ([`run_cancel_signal`]).
     ///
-    /// When `body` ends, and when this future is dropped, the attempt takes no
-    /// new work and the first cancel round asks the work alive to stop. The
-    /// body itself is dropped after that round, so a host that cancels its
-    /// code at the drop counts one cancel, not two.
+    /// - A body that ended by itself: the work that it left runs on. That work
+    ///   has the cancel grace of the task, and the end of the wake-up waits for
+    ///   it.
+    /// - A body that was stopped (the signal of the attempt fired, or this
+    ///   future is dropped): the attempt takes no new work, and the first cancel
+    ///   round asks the work alive to stop. The body itself is dropped after
+    ///   that round, so a host that cancels its code at the drop counts one
+    ///   cancel, not two.
     pub(crate) async fn run_body<F: Future>(&self, body: F) -> F::Output {
-        let running = RUN_SCOPE.scope(self.scope.clone(), body);
-        tokio::pin!(running);
-        let _stops_work = StopsWorkAtDrop(&self.scope);
-        running.await
+        let output = self.scope.run_code(body).await;
+        match self.scope.cancel_state() {
+            SignalState::Fired { cause: _ } => self.scope.stop_work(),
+            SignalState::NotFired | SignalState::EndPath => {}
+        }
+        output
     }
 
     /// Fires the cancel signal of the attempt with `cause`, so its body and its
@@ -340,32 +357,32 @@ impl InlineAttemptScope {
         self.scope.fire_cancel(cause)
     }
 
-    /// Waits until nothing of the attempt is alive. Call it after the body
-    /// ended or was dropped. Work that is alive `grace` later is asked again
-    /// in the other cancel rounds of a run.
+    /// Waits until nothing of the attempt is alive, whose body was stopped. Work
+    /// that is alive `grace` later is asked again in the other cancel rounds of
+    /// a run.
     ///
     /// The wait has no bound of its own. The wake-up of the attempt has one:
     /// its host reports a wake-up that does not stop as stuck, and the worker
     /// kills the child.
     pub(crate) async fn all_ended(&self, grace: Duration) {
-        if self.scope.wait_done(grace).await == WorkWait::Done {
-            return;
-        }
-        match self.scope.end_in_rounds().await {
+        match self.scope.rounds_after_the_first(grace).await {
             RoundsEnd::Ended => {}
             RoundsEnd::Stuck => self.scope.wait_all_ended().await,
         }
     }
+
+    /// The scope of the attempt, for the wake-up that waits for its work.
+    pub(super) fn run_scope(&self) -> RunScope {
+        self.scope.clone()
+    }
 }
 
-/// Stops the work of a run when it is dropped: the run takes no new work, and
-/// one cancel round asks the work alive to stop.
+/// Stops the work of a scope when it is dropped ([`RunScope::stop_work`]).
 struct StopsWorkAtDrop<'a>(&'a RunScope);
 
 impl Drop for StopsWorkAtDrop<'_> {
     fn drop(&mut self) {
-        self.0.close();
-        self.0.abort_alive();
+        self.0.stop_work();
     }
 }
 
@@ -1347,11 +1364,29 @@ enum PollTiming {
     Timed(RunPolls),
 }
 
-/// Whether the run takes new work.
+/// Whether the code of a scope runs, and whether the scope takes new work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScopeState {
     Open,
+    /// The code of an inline attempt or of a wake-up ended by itself at `at`:
+    /// the work that it left has its cancel grace from then on, and can start
+    /// new work.
+    CodeEnded {
+        at: Instant,
+    },
+    /// The scope takes no new work.
     Closed,
+}
+
+/// How the cancel grace of left work ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraceEnd {
+    /// The work ended in it, and the scope is closed.
+    WorkEnded,
+    /// It passed, and work is alive.
+    Passed,
+    /// The wake-up of the work was stopped.
+    CutByAStop,
 }
 
 /// How a piece of work can be aborted. The handle comes right after the
@@ -1460,20 +1495,45 @@ pub(super) enum RoundsEnd {
     Stuck,
 }
 
-/// The work of one run, its cancel signal and its fencing token.
+/// Whose code runs in a scope.
+#[derive(Debug, Clone)]
+enum Occupant {
+    /// One attempt of a task or of an inline step, with its facts.
+    Attempt(TaskAttempt),
+    /// The code of one wake-up of this workflow run: its durable body and the
+    /// calls of its context, or its graph builder.
+    WakeUp { workflow_run_id: uuid::Uuid },
+}
+
+/// The work of one run or of one wake-up, its cancel signal, and whose code it
+/// is.
 #[derive(Clone)]
 pub(super) struct RunScope {
     shared: Arc<ScopeShared>,
     timing: PollTiming,
     cancel: RunCancelSignal,
-    attempt: TaskAttempt,
+    occupant: Occupant,
 }
 
 impl RunScope {
     /// A run of the attempt `attempt` with a new cancel signal, whose polls
     /// are not timed (an isolated child).
     pub(super) fn new(attempt: TaskAttempt) -> Self {
-        Self::with_timing(PollTiming::Untimed, attempt, RunCancelSignal::new())
+        Self::with_timing(
+            PollTiming::Untimed,
+            Occupant::Attempt(attempt),
+            RunCancelSignal::new(),
+        )
+    }
+
+    /// The code of a wake-up of the workflow run `workflow_run_id`. The polls
+    /// of that code are timed where its engine runs, not here.
+    pub(super) fn of_wake_up(workflow_run_id: uuid::Uuid) -> Self {
+        Self::with_timing(
+            PollTiming::Untimed,
+            Occupant::WakeUp { workflow_run_id },
+            RunCancelSignal::new(),
+        )
     }
 
     /// A run of the attempt `attempt` in an isolated child, with a new cancel
@@ -1481,7 +1541,7 @@ impl RunScope {
     pub(super) fn isolated(attempt: TaskAttempt, writer: FrameWriter, task_id: uuid::Uuid) -> Self {
         Self::with_timing(
             PollTiming::Untimed,
-            attempt,
+            Occupant::Attempt(attempt),
             RunCancelSignal::reporting_latch(writer, task_id),
         )
     }
@@ -1491,10 +1551,10 @@ impl RunScope {
     /// seat makes the signal before the start write, so a `cancel_run` that
     /// comes before the body starts reaches it.
     pub(super) fn timed(polls: RunPolls, attempt: TaskAttempt, cancel: RunCancelSignal) -> Self {
-        Self::with_timing(PollTiming::Timed(polls), attempt, cancel)
+        Self::with_timing(PollTiming::Timed(polls), Occupant::Attempt(attempt), cancel)
     }
 
-    fn with_timing(timing: PollTiming, attempt: TaskAttempt, cancel: RunCancelSignal) -> Self {
+    fn with_timing(timing: PollTiming, occupant: Occupant, cancel: RunCancelSignal) -> Self {
         Self {
             shared: Arc::new(ScopeShared {
                 work: Mutex::new(ScopeWork {
@@ -1506,13 +1566,144 @@ impl RunScope {
             }),
             timing,
             cancel,
-            attempt,
+            occupant,
         }
     }
 
-    /// The attempt facts of the run.
+    /// Runs `code` as the code of this scope: it reads the handle, the signal
+    /// and the facts of the scope. The work that `code` leaves runs on after its
+    /// end ([`Self::end_left_work`]).
+    ///
+    /// A drop of this future before that end stops the work
+    /// ([`Self::stop_work`]). `code` is dropped after it, so a host that cancels
+    /// its code at the drop counts one cancel, not two.
+    pub(super) async fn run_code<F: Future>(&self, code: F) -> F::Output {
+        let running = self.within(code);
+        tokio::pin!(running);
+        let stops_work = StopsWorkAtDrop(self);
+        let output = running.await;
+        // The code ended by itself: its work goes on.
+        std::mem::forget(stops_work);
+        self.note_code_ended();
+        output
+    }
+
+    /// Notes that the code of the scope ended by itself now.
+    fn note_code_ended(&self) {
+        let mut work = self.shared.lock();
+        match work.state {
+            ScopeState::Open => work.state = ScopeState::CodeEnded { at: Instant::now() },
+            ScopeState::CodeEnded { at: _ } | ScopeState::Closed => {}
+        }
+    }
+
+    /// The code of the scope was stopped: the scope takes no new work, and the
+    /// first cancel round asks the work alive to stop.
+    pub(super) fn stop_work(&self) {
+        self.close();
+        self.abort_alive();
+    }
+
+    /// Ends the work that the code of this scope left. It gives an end when
+    /// nothing of that work is alive, or when the work did not stop after its
+    /// cancel rounds.
+    ///
+    /// - The code ended by itself: its work has `grace` from that end. Then the
+    ///   scope closes and the rounds come, as after a queued run. `stop`, the
+    ///   stop of the wake-up, ends the grace at once.
+    /// - The code was stopped: the first round came with the stop
+    ///   ([`Self::stop_work`]), and the other ones come `grace` later.
+    pub(super) async fn end_left_work(
+        &self,
+        grace: Duration,
+        stop: &CancellationToken,
+    ) -> RoundsEnd {
+        let state = self.shared.lock().state;
+        match state {
+            ScopeState::CodeEnded { at } => match self.grace_until(at + grace, stop).await {
+                GraceEnd::WorkEnded => return RoundsEnd::Ended,
+                GraceEnd::Passed => {
+                    self.close();
+                    return self.end_in_rounds().await;
+                }
+                GraceEnd::CutByAStop => self.stop_work(),
+            },
+            ScopeState::Open | ScopeState::Closed => {}
+        }
+        self.rounds_after_the_first(grace).await
+    }
+
+    /// The cancel grace of the work that ended code left: it ends with that
+    /// work, at `until`, or with `stop`.
+    async fn grace_until(&self, until: Instant, stop: &CancellationToken) -> GraceEnd {
+        tokio::select! {
+            biased;
+            waited = self.close_when_idle_by(until) => match waited {
+                WorkWait::Done => GraceEnd::WorkEnded,
+                WorkWait::StillAlive => GraceEnd::Passed,
+            },
+            () = stop.cancelled() => GraceEnd::CutByAStop,
+        }
+    }
+
+    /// Waits until no work of the scope is alive, at most until `until`, and
+    /// closes the scope then. `Done`: the scope is closed with nothing alive.
+    async fn close_when_idle_by(&self, until: Instant) -> WorkWait {
+        loop {
+            match self.wait_done_by(until).await {
+                WorkWait::StillAlive => return WorkWait::StillAlive,
+                WorkWait::Done => match self.close_when_idle() {
+                    Alive::Nothing => return WorkWait::Done,
+                    // A piece came between the last end and the close.
+                    Alive::Work { .. } => {}
+                },
+            }
+        }
+    }
+
+    /// The cancel rounds after the first one, which came: work that is alive
+    /// `grace` later is asked again ([`Self::end_in_rounds`]).
+    pub(super) async fn rounds_after_the_first(&self, grace: Duration) -> RoundsEnd {
+        match self.wait_done(grace).await {
+            WorkWait::Done => RoundsEnd::Ended,
+            WorkWait::StillAlive => self.end_in_rounds().await,
+        }
+    }
+
+    /// `part`, as a part of the code of this scope. The end of the part changes
+    /// nothing in the scope.
+    pub(super) fn within<F: Future>(&self, part: F) -> impl Future<Output = F::Output> {
+        RUN_SCOPE.scope(self.clone(), part)
+    }
+
+    /// Runs `part` on the calling thread as a part of the code of this scope.
+    pub(super) fn within_now<R>(&self, part: impl FnOnce() -> R) -> R {
+        RUN_SCOPE.sync_scope(self.clone(), part)
+    }
+
+    /// The attempt facts, as the code of the scope reads them.
+    ///
+    /// Errors: [`TaskAttemptRefused::NotInARun`] for the code of a wake-up.
+    fn attempt_facts(&self) -> Result<TaskAttempt, TaskAttemptRefused> {
+        match &self.occupant {
+            Occupant::Attempt(attempt) => Ok(attempt.clone()),
+            Occupant::WakeUp { workflow_run_id: _ } => Err(TaskAttemptRefused::NotInARun),
+        }
+    }
+
+    /// The attempt facts of the run, for the seat that runs it.
+    ///
+    /// # Panics
+    ///
+    /// For the code of a wake-up: it is no attempt, and no seat runs it as one.
     pub(super) fn task_attempt(&self) -> TaskAttempt {
-        self.attempt.clone()
+        match &self.occupant {
+            Occupant::Attempt(attempt) => attempt.clone(),
+            Occupant::WakeUp { workflow_run_id } => panic!(
+                "a seat asked for the attempt facts of a wake-up of workflow run \
+                 {workflow_run_id}, which is no attempt"
+            ),
+        }
     }
 
     /// The cancel signal of the run, for the thread of a blocking body.
@@ -1555,12 +1746,12 @@ impl RunScope {
         let mut work = self.shared.lock();
         match (work.state, work.alive.len() >= MAX_RUN_WORK) {
             (ScopeState::Closed, _) => return Err(WorkRefused::RunEnded),
-            (ScopeState::Open, true) => {
+            (ScopeState::Open | ScopeState::CodeEnded { at: _ }, true) => {
                 return Err(WorkRefused::TooMuchWork {
                     bound: MAX_RUN_WORK,
                 })
             }
-            (ScopeState::Open, false) => {}
+            (ScopeState::Open | ScopeState::CodeEnded { at: _ }, false) => {}
         }
         let id = work.next_id;
         work.next_id = work.next_id.saturating_add(1);
@@ -1703,7 +1894,11 @@ impl RunScope {
 
     /// Wait until no work of the run is alive, at most `bound`.
     pub(super) async fn wait_done(&self, bound: Duration) -> WorkWait {
-        let until = Instant::now() + bound;
+        self.wait_done_by(Instant::now() + bound).await
+    }
+
+    /// Wait until no work of the run is alive, at most until `until`.
+    async fn wait_done_by(&self, until: Instant) -> WorkWait {
         loop {
             let ended = self.shared.ended.notified();
             tokio::pin!(ended);
@@ -1796,8 +1991,9 @@ pub enum WorkStopCause {
     /// child, the body ended after an operator cancel.
     RunCancelled { cause: CancelCause },
     /// The body returned before any cancel, and work that it left was alive
-    /// after the grace for left work: 1 s in an isolated child, the run's
-    /// cancel grace in a shared async child.
+    /// after the cancel grace of the run. The code of a wake-up that was stopped
+    /// (a suspend, a failure that ended the wake-up) has no grace: its work is
+    /// asked at once.
     LeftWork,
 }
 
@@ -1890,14 +2086,20 @@ impl HostStop {
 /// any thread. It stays valid after the run ended; each method then answers
 /// `RunEnded`.
 ///
+/// The code of a wake-up (a durable body, a step body that a call of its
+/// context runs, a graph builder) takes such a handle too: the work belongs to
+/// the wake-up, whose end is written when nothing of it is alive.
+///
 /// The handle gives no cancel signal. A host whose work must see the
 /// deadline or an operator cancel when they fire reads
 /// [`run_cancel_signal`] in the async body too and keeps it next to the
 /// handle: the stop request of host-held work
 /// ([`HostWork::stop_requested`]) comes only at the cancel rounds, after the
-/// cancel grace, and at the stop of left work. An inline step attempt has its
-/// first cancel round when its body ended or is dropped: after the cancel
-/// grace at the timeout of the attempt, and at once at a stop of its wake-up.
+/// cancel grace, and at the stop of left work. The first cancel round of an
+/// inline step attempt that is stopped comes when its body ended or is dropped:
+/// after the cancel grace at the timeout of the attempt, and at once at a stop
+/// of its wake-up. The work of a body that ended by itself has the cancel grace
+/// first, in an inline step and in a wake-up too.
 #[derive(Clone)]
 pub struct RunHandle {
     scope: RunScope,
@@ -1906,13 +2108,14 @@ pub struct RunHandle {
 impl fmt::Debug for RunHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunHandle")
-            .field("attempt", &self.scope.attempt)
+            .field("occupant", &self.scope.occupant)
             .finish_non_exhaustive()
     }
 }
 
 /// The handle of the current run, taken by its async body or by work that
-/// the body started with [`spawn_in_run`]. Pure read.
+/// the body started with [`spawn_in_run`], or of the current wake-up, taken by
+/// its code. Pure read.
 ///
 /// Errors: [`RunHandleRefused::NotInAnAsyncRun`] outside such code, and on
 /// the thread of a blocking body.
@@ -2977,11 +3180,40 @@ mod inline_attempt_tests {
         assert_eq!(*rounds_before.lock().expect("the note"), Some(1));
     }
 
+    /// Runs a body that starts host code and returns after a stop of its
+    /// attempt.
+    async fn host_code_of_a_stopped_body(attempt: &InlineAttemptScope) -> HostWork {
+        attempt
+            .run_body(async {
+                let _fired: Fire = attempt.fire(CancelCause::Deadline);
+                host_code()
+            })
+            .await
+    }
+
+    /// The work of a body that ended by itself runs on, and nothing asks it to
+    /// stop at that end.
     #[tokio::test]
-    async fn an_attempt_whose_body_ended_takes_no_new_work() {
+    async fn the_work_of_a_body_that_ended_by_itself_is_not_asked_at_its_end() {
+        let attempt = attempt_scope();
+        let (run, code) = attempt
+            .run_body(async {
+                let run = current_run().expect("the body runs in its attempt");
+                (run, host_code())
+            })
+            .await;
+        assert_eq!(code.stop_rounds(), 0);
+        assert!(run.register_host_work("next part").is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_attempt_whose_body_was_stopped_takes_no_new_work() {
         let attempt = attempt_scope();
         let run = attempt
-            .run_body(async { current_run().expect("the body runs in its attempt") })
+            .run_body(async {
+                let _fired: Fire = attempt.fire(CancelCause::Deadline);
+                current_run().expect("the body runs in its attempt")
+            })
             .await;
         assert_eq!(
             run.register_host_work("late").err(),
@@ -2996,12 +3228,12 @@ mod inline_attempt_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_attempt_is_over_after_its_host_code_which_is_asked_again_after_the_grace() {
+    async fn a_stopped_attempt_is_over_after_its_host_code_which_is_asked_again_after_the_grace() {
         const GRACE: Duration = Duration::from_secs(5);
         const AFTER_THE_ROUNDS: Duration = Duration::from_secs(60);
         let attempt = attempt_scope();
-        let code = attempt.run_body(async { host_code() }).await;
-        assert_eq!(code.stop_rounds(), 1, "the end of the body asks once");
+        let code = host_code_of_a_stopped_body(&attempt).await;
+        assert_eq!(code.stop_rounds(), 1, "the stop asks once");
         let ended_at = Instant::now();
         let host = tokio::spawn(async move {
             let _rounds = code.stop_round_after(1).await;

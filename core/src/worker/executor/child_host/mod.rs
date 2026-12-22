@@ -20,7 +20,9 @@
 //! handle of a run in its async body ([`current_run`]) and registers the work
 //! that it runs there as host-held work ([`RunHandle::register_host_work`]):
 //! the cancel rounds ask such work to stop and do not drop it, and the run
-//! keeps its seat until the host ends it. A host that runs that code on an
+//! keeps its seat until the host ends it. The code of a wake-up (a durable
+//! body, a graph builder) takes such a handle too: the wake-up keeps its seat
+//! until nothing of it is alive. A host that runs that code on an
 //! event loop of its own gives the child its [`HostLoop`]
 //! ([`EventLoopWatch::Host`]): a block of that loop is reported with
 //! `loop_blocked`, as a blocked poll of a Rust future is. The host brackets
@@ -78,6 +80,7 @@ mod run_lease;
 mod run_work;
 mod seats;
 mod shared_wake_ups;
+mod wake_up_body_scope;
 mod wake_up_seat;
 mod workflows;
 
@@ -155,3 +158,4 @@ pub use run_work::{
     MAX_RUN_WORK,
 };
 pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};
+pub(crate) use wake_up_body_scope::WakeUpBodyScope;

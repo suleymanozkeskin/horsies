@@ -1,9 +1,15 @@
-//! The panic of a durable function body: the body raised. The engine catches
-//! it in the poll that panicked and quarantines the run with
-//! `WORKFLOW_CODE_RAISED` (where: the durable function body), in the
-//! engine's own transaction, as for any other error that the body raised.
-//! The wake-up ends with the quarantine (seat end 5); it never ends as a
-//! crash of its child process, which no exit facts back.
+//! The run of a durable function body to its end, and the panic of a body.
+//!
+//! - The body runs as the code of its wake-up ([`run_body_to_its_end`]): the
+//!   work that it leaves belongs to the wake-up, and code that it left behind
+//!   does not use its context any more.
+//! - A panic says that the body raised. The engine catches it in the poll that
+//!   panicked, or in the drop of a body that the engine ends (a destructor of
+//!   the body panicked). It quarantines the run with `WORKFLOW_CODE_RAISED`
+//!   (where: the durable function body), in the engine's own transaction, as for
+//!   any other error that the body raised. The wake-up ends with the quarantine
+//!   (seat end 5); it never ends as a crash of its child process, which no exit
+//!   facts back.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,6 +28,7 @@ use std::task::{Context, Poll};
 
 use crate::host::{DurableContextHandle, DurableSuspendToken, HostBodyEnd};
 use crate::refusal::BoundedText;
+use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 
@@ -43,8 +50,24 @@ pub(super) enum RawBodyEnd {
     Panicked(String),
 }
 
-/// A durable function body whose panic is caught in the poll that panicked.
-/// The body is not polled after its panic.
+/// How the drop of a body went. The drop runs the destructors of the values
+/// that the body holds, which are code of the app.
+#[derive(Debug)]
+enum BodyDrop {
+    Done,
+    /// A destructor panicked; the text is the panic's.
+    Panicked(String),
+}
+
+/// How a body ended, and how its drop went.
+#[derive(Debug)]
+pub(super) struct EndedBody {
+    end: RawBodyEnd,
+    drop: BodyDrop,
+}
+
+/// A durable function body whose panic is caught, in the poll or in the drop
+/// that panicked. The body is not polled after its panic.
 pub(super) struct CaughtBody<Body> {
     body: Pin<Box<Body>>,
     watched: Option<DurableContextHandle>,
@@ -66,6 +89,90 @@ impl<Body> CaughtBody<Body> {
         Self {
             body: Box::pin(body),
             watched: Some(handle),
+        }
+    }
+
+    /// Drops the body, which ended with `end`.
+    fn dropped(self, end: RawBodyEnd) -> EndedBody {
+        let Self { body, watched: _ } = self;
+        let drop = match std::panic::catch_unwind(AssertUnwindSafe(|| std::mem::drop(body))) {
+            Ok(()) => BodyDrop::Done,
+            Err(payload) if crate::test_runtime::is_crash_payload(payload.as_ref()) => {
+                std::panic::resume_unwind(payload)
+            }
+            Err(payload) => BodyDrop::Panicked(panic_text(payload.as_ref())),
+        };
+        EndedBody { end, drop }
+    }
+}
+
+impl<Body> CaughtBody<Body>
+where
+    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
+{
+    /// Runs the body to its end and drops it, outside of a wake-up (a dry
+    /// replay).
+    pub(super) async fn run_and_drop(mut self) -> EndedBody {
+        let end = (&mut self).await;
+        self.dropped(end)
+    }
+}
+
+/// Runs `body`, the durable body over the context `handle`, as the code of the
+/// wake-up of the scope `work`, and drops it.
+///
+/// - A body that gave its end closes the context: code that it left behind
+///   records nothing from then on. The call that still runs (the body dropped
+///   its awaitable) goes on to its end first. The work that the body left has
+///   its cancel grace.
+/// - A body that a suspend, a stop or a failure ended was stopped: its work is
+///   asked to stop, and then the body is dropped.
+/// - A body that the engine finds pending on a sealed context gave no end. The
+///   code of a host program can go on after its suspend, and the context answers
+///   its calls as calls after the suspend. So the engine waits for that code
+///   before it decides the end, but not for code that does not stop after its
+///   cancel rounds.
+///
+/// Not done: the wait for the work of a body that gave its end
+/// ([`WakeUpBodyScope::all_ended`]).
+pub(super) async fn run_body_to_its_end<Body>(
+    mut body: CaughtBody<Body>,
+    handle: &DurableContextHandle,
+    work: &WakeUpBodyScope,
+) -> EndedBody
+where
+    Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
+{
+    let end = work
+        .run_body(async {
+            let end = (&mut body).await;
+            // The crash of a test runtime is the death of its process: nothing
+            // waits after it.
+            handle.raise_recorded_crash();
+            if end.is_given_by_the_body() {
+                handle.close().await;
+            }
+            end
+        })
+        .await;
+    if handle.suspend_is_armed() {
+        work.body_was_stopped();
+    }
+    let is_given = end.is_given_by_the_body();
+    let ended = work.run_now(|| body.dropped(end));
+    if !is_given {
+        work.rounds_over().await;
+    }
+    ended
+}
+
+impl RawBodyEnd {
+    /// Whether the body gave this end: it returned, raised or panicked. A body
+    /// that is pending on a sealed context gave none. Pure.
+    fn is_given_by_the_body(&self) -> bool {
+        match self {
+            Self::Finished(_) | Self::SuspendToken | Self::Panicked(_) => true,
+            Self::SealedPending => false,
         }
     }
 }
@@ -115,7 +222,51 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 /// The meaning of how a body ended, by the one rule of the engine
 /// ([`DurableContextHandle::settle_body_end`]). A body that finished with an
 /// error gives that error: the error is the answer of a call of the body.
-pub(super) async fn settle_raw_body_end(
+///
+/// A panic in the drop of the body quarantines the run, as a panic of the body
+/// does. A failure or a stop that ended the wake-up before it stays its end.
+pub(super) async fn settle_ended_body(
+    handle: &DurableContextHandle,
+    ended: EndedBody,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let EndedBody { end, drop } = ended;
+    let settled = settle_raw_body_end(handle, end).await;
+    match drop {
+        BodyDrop::Done => settled,
+        BodyDrop::Panicked(text) => after_a_panic_in_the_drop(settled, &text),
+    }
+}
+
+/// The end of a body that settled as `settled`, and whose drop panicked with
+/// `text`. Pure.
+fn after_a_panic_in_the_drop(
+    settled: Result<DurableBodyResult, DurableBodyError>,
+    text: &str,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    match settled {
+        Ok(_) | Err(DurableBodyError::Suspend(_) | DurableBodyError::WorkflowFailed { .. }) => {
+            Err(DurableBodyError::Quarantine(body_panicked(text)))
+        }
+        Err(
+            earlier @ (DurableBodyError::Quarantine(_)
+            | DurableBodyError::NewSegment(_)
+            | DurableBodyError::InvalidCall(_)
+            | DurableBodyError::WakeUpTimeLimit { .. }
+            | DurableBodyError::LostClaim
+            | DurableBodyError::RunNotActive { .. }
+            | DurableBodyError::RunAbsent
+            | DurableBodyError::CallDeferred { .. }
+            | DurableBodyError::VersionMoveRefused(_)
+            | DurableBodyError::VersionMoveSuperseded
+            | DurableBodyError::Broker(_)
+            | DurableBodyError::DatabaseFailureOfCall { .. }),
+        ) => Err(earlier),
+    }
+}
+
+/// The meaning of the end `end` of a body, without its drop
+/// ([`settle_ended_body`]).
+async fn settle_raw_body_end(
     handle: &DurableContextHandle,
     end: RawBodyEnd,
 ) -> Result<DurableBodyResult, DurableBodyError> {
@@ -195,6 +346,46 @@ mod tests {
         assert!(matches!(
             legacy_result(CaughtBody::new(returning).await),
             Ok(DurableBodyResult::Completed(_))
+        ));
+    }
+
+    /// A value whose destructor panics with its text, with no panic hook.
+    struct PanicsInItsDrop;
+
+    impl Drop for PanicsInItsDrop {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new("the file did not close"));
+        }
+    }
+
+    /// The panic of a destructor is caught in the drop of the body, and is the
+    /// error of a body that suspended or returned. A failure that ended the
+    /// wake-up before it stays the end.
+    #[tokio::test]
+    async fn a_panic_in_the_drop_of_a_body_is_a_panic_of_the_body() {
+        let held = PanicsInItsDrop;
+        let pending = CaughtBody::new(async move {
+            let _held = held;
+            std::future::pending::<Result<DurableBodyResult, DurableBodyError>>().await
+        });
+        let text = match pending.dropped(RawBodyEnd::SealedPending).drop {
+            BodyDrop::Panicked(text) => text,
+            BodyDrop::Done => panic!("the destructor of the body panics"),
+        };
+        assert_eq!(text, "the file did not close");
+
+        let returned = Ok(DurableBodyResult::Completed(b"1".to_vec()));
+        match after_a_panic_in_the_drop(returned, &text) {
+            Err(DurableBodyError::Quarantine(detail)) => {
+                let rendered =
+                    crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+                assert!(rendered.contains("the file did not close"), "{rendered}");
+            }
+            other => panic!("the panic quarantines: {other:?}"),
+        }
+        assert!(matches!(
+            after_a_panic_in_the_drop(Err(DurableBodyError::LostClaim), &text),
+            Err(DurableBodyError::LostClaim)
         ));
     }
 }

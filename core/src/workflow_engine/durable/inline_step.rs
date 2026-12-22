@@ -19,11 +19,16 @@
 //!   is dropped when the cancel grace of its task passed, as the body of a task
 //!   run is. The grace ends before the time limit of the wake-up, and a wake-up
 //!   that has no time left gives none ([`run_body_in`]).
-//! - No attempt starts beside the work of the attempt before it. The drop of a
-//!   body asks its work to stop. The end of a stopped attempt, and an end that
-//!   starts another attempt, are written when nothing of the attempt runs any
-//!   more ([`InlineAttemptScope::all_ended`]). Work that does not stop makes
-//!   its wake-up a stuck occupant of its seat.
+//! - No attempt starts beside the work of the attempt before it. The end of a
+//!   stopped attempt says that the attempt stopped, so it is written when
+//!   nothing of the attempt runs any more ([`InlineAttemptScope::all_ended`]).
+//!   The end of a body that ended by itself is written at once: work that the
+//!   body left never holds back its result. The next attempt runs in a later
+//!   wake-up, and this wake-up suspends when nothing of its code and of the work
+//!   that the code left runs any more ([`WakeUpBodyScope::all_ended`]). So the
+//!   next attempt begins at the later of its retry time and the end of that
+//!   work. Work that does not stop makes its wake-up a stuck occupant of its
+//!   seat.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -77,7 +82,7 @@ use crate::db::{
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
-use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope};
+use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope, WakeUpBodyScope};
 use crate::worker::executor::protocol::{WakeUpPhase, STUCK_REPORT_DELAY};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{
@@ -366,25 +371,35 @@ fn checked_step_attempt_facts(
     })
 }
 
+/// What an inline step uses of the wake-up that runs it.
+pub(crate) struct WakeUpOfInlineStep<'a> {
+    pub(crate) phase: &'a WakeUpPhaseTracker,
+    /// The time limit of the wake-up.
+    pub(crate) deadline: Instant,
+    /// The stop of the wake-up.
+    pub(crate) cancel: &'a CancellationToken,
+    /// The scope of the body that makes the call. It makes the scope of each
+    /// attempt, so the wake-up waits for the work that the attempt leaves.
+    pub(crate) work: &'a WakeUpBodyScope,
+}
+
 /// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
 /// `horsies_end_task_run_batch`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_inline_step<F, Fut>(
     pool: &CorePool,
     log: StatementLog,
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
-    phase: &WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: &CancellationToken,
+    wake_up: &WakeUpOfInlineStep<'_>,
     mut body: F,
 ) -> Result<InlineStepOutcome, DurableBodyError>
 where
     F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
+    let phase = wake_up.phase;
     let max_attempts = req.config.retry.max_attempts();
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
@@ -478,14 +493,15 @@ where
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
         let time = WakeUpTimeLeft {
-            limit: wake_up_deadline,
-            stop: cancel,
+            limit: wake_up.deadline,
+            stop: wake_up.cancel,
         };
-        let work = InlineAttemptScope::new(attempt_facts_of(req, task_run_id, attempt)?);
         let bounds = InlineAttemptBounds {
             timeout: req.config.attempt_timeout,
             cancel_grace: cancel_grace_of(&stored_options),
         };
+        let facts = attempt_facts_of(req, task_run_id, attempt)?;
+        let work = wake_up.work.attempt(facts, bounds.cancel_grace);
         let ended_body = if time.is_over() {
             bounds.ended_with(BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody))
         } else {
@@ -521,7 +537,7 @@ where
         };
         let _end_phase = phase.enter(end_phase);
         let end = attempt_end_of(codec, req, attempt, body_outcome)?;
-        if end.follows_the_end_of_all_work() {
+        if end.says_that_the_attempt_stopped() {
             // A time limit that passes in this wait passed in the step's own code.
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             work.all_ended(grace_left).await;
@@ -737,19 +753,17 @@ enum InlineAttemptEnd {
 }
 
 impl InlineAttemptEnd {
-    /// Whether this end is written only when nothing of its attempt runs any
-    /// more: the end of a stopped attempt, because it says that the attempt
-    /// stopped, and an end that starts another attempt, because no attempt
-    /// starts beside the work of the one before it. The end of a body that
-    /// ended, and that no attempt follows, waits for nothing: work that does
-    /// not stop never costs the result of its attempt. Pure.
-    fn follows_the_end_of_all_work(&self) -> bool {
+    /// Whether this is the end of a stopped attempt. It says that the attempt
+    /// stopped, so it is written when nothing of the attempt runs any more. The
+    /// end of a body that ended by itself is written at once, also when another
+    /// attempt follows: its retry delay counts from that end, and the wake-up
+    /// waits for the work that the body left before it suspends. Pure.
+    fn says_that_the_attempt_stopped(&self) -> bool {
         match self {
             Self::Succeeded(_) => false,
-            Self::Failed(failure) => match (failure.cause, failure.after) {
-                (InlineFailureCause::AttemptTimeout | InlineFailureCause::WakeUpStopped, _)
-                | (InlineFailureCause::BodyEnded, AfterFailure::RetryAfter(_)) => true,
-                (InlineFailureCause::BodyEnded, AfterFailure::EndStep) => false,
+            Self::Failed(failure) => match failure.cause {
+                InlineFailureCause::AttemptTimeout | InlineFailureCause::WakeUpStopped => true,
+                InlineFailureCause::BodyEnded => false,
             },
         }
     }

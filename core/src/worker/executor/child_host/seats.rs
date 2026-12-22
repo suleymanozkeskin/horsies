@@ -2,9 +2,9 @@
 //!
 //! - Isolated: one task at a time; the parent holds the deadline. A body
 //!   that returns while work it started with `spawn_in_run` is alive sends
-//!   `body_returned`; the child waits 1 s for that work, aborts it in
-//!   rounds, writes the marker and sends `left_work_ended`, or sends
-//!   `left_work_stuck` for work that did not stop.
+//!   `body_returned`; the child waits the cancel grace of the task for that
+//!   work, aborts it in rounds, writes the marker and sends
+//!   `left_work_ended`, or sends `left_work_stuck` for work that did not stop.
 //! - Shared async: up to `seats` async bodies at once on the child's
 //!   runtime. At the deadline the run's cancel signal fires and
 //!   `deadline_fired` is sent; the run ends as a timeout whatever its body

@@ -74,12 +74,15 @@ use crate::workflow_engine::wake_up::{
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The cancel grace of a wake-up in a runtime: the default of a worker.
+const WAKE_UP_CANCEL_GRACE: std::time::Duration =
+    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS);
+
 /// The time after which a durable wake-up that gave no end is stuck: its time
 /// limit, and the cancel grace that the host of a child process gives to a
 /// stopped wake-up.
-const WAKE_UP_STUCK_AFTER: std::time::Duration = WAKE_UP_TIME_LIMIT.saturating_add(
-    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
-);
+const WAKE_UP_STUCK_AFTER: std::time::Duration =
+    WAKE_UP_TIME_LIMIT.saturating_add(WAKE_UP_CANCEL_GRACE);
 
 /// The text of the end of an attempt whose child died in its body.
 const CHILD_DIED_TEXT: &str =
@@ -190,8 +193,9 @@ fn overran_time_limit(workflow_run_id: Uuid) -> StepError {
 }
 
 /// Runs the durable wake-up `run` of `workflow_run_id`, for at most
-/// [`WAKE_UP_STUCK_AFTER`]. A step whose code does not stop gives its wake-up
-/// no end, and this runtime has no child process that ends with the code.
+/// [`WAKE_UP_STUCK_AFTER`]. A body or a step whose code does not stop gives its
+/// wake-up no end, and this runtime has no child process that ends with the
+/// code.
 ///
 /// Errors: [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
 async fn run_until_stuck<T>(
@@ -431,6 +435,7 @@ impl Stepper<'_> {
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
             phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
+            cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(
