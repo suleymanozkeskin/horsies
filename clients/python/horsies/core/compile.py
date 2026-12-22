@@ -959,13 +959,12 @@ def _default_child_launch() -> BridgeDict:
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
-        return {'command': {'program': sys.executable, 'args': locator_args}, 'preload': None, 'log_level': 'INFO'}
+        return {'command': {'program': sys.executable, 'args': locator_args}, 'log_level': 'INFO'}
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     rerun_args = child_launch_arguments(entry)
     child_args = rerun_args if rerun_args is not None else ['-m', 'horsies.core.worker.child_main']
     return {
         'command': {'program': sys.executable, 'args': child_args},
-        'preload': None,
         'log_level': 'INFO',
     }
 

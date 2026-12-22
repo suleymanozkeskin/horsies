@@ -16,8 +16,8 @@
 //!   forwarder thread (`logging`).
 //! - Every client operation crosses the boundary via wire calls (`client`,
 //!   `attempt`, `durable_context`, `test_runtime`).
-//! - Child processes serve through `serve_child_blocking` (`child`) and Linux
-//!   preload parents speak the preload frame protocol (`frames`).
+//! - Child processes serve through `serve_child_blocking` (`child`); one that
+//!   cannot load its app reports it with a `boot_failed` frame (`frames`).
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.

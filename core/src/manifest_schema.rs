@@ -51,12 +51,11 @@ use crate::worker_manifest::{
     ChildCommandManifest, ChildLaunchManifest, ChildProgram, ChildStartHookManifest, ClaimLease,
     ClaimLimitsManifest, ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers,
     HandlerManifest, Isolated, IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit,
-    MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
-    PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest,
-    SchedulerChoice, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
-    TaskLimit, WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest,
-    WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest,
-    WORKER_MANIFEST_VERSION,
+    MetricsEndpoint, ParentPoolManifest, PayloadLimit, PayloadManifest, PoolMaxSize,
+    QueueConcurrency, QueueRetention, Queues, RecoveryManifest, RetentionManifest, SchedulerChoice,
+    SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread, TaskLimit,
+    WakeUpCrashLimitChoice, WorkerClaimManifest, WorkerDatabaseManifest, WorkerEndedSpans,
+    WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WORKER_MANIFEST_VERSION,
 };
 
 /// An inclusive integer range with the name of its constants
@@ -406,7 +405,6 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <SharedThread as ManifestItem>::ITEM,
         <ParentPoolManifest as ManifestItem>::ITEM,
         <ClaimLimitsManifest as ManifestItem>::ITEM,
-        <Preload as ManifestItem>::ITEM,
         <ParentCpu as ManifestItem>::ITEM,
         <WorkerProfileManifest as ManifestItem>::ITEM,
         <ProfileRequest as ManifestItem>::ITEM,
@@ -428,7 +426,6 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <EventHandlers as ManifestItem>::ITEM,
         <WorkerEndedSpans as ManifestItem>::ITEM,
         <ChildCommandManifest as ManifestItem>::ITEM,
-        <PreloadLaunch as ManifestItem>::ITEM,
         <ChildProgram as ManifestItem>::ITEM,
         <ChildStartHookManifest as ManifestItem>::ITEM,
         <WorkerLogLevel as ManifestItem>::ITEM,

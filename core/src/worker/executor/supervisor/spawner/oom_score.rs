@@ -3,9 +3,8 @@
 //! Every child that the spawner starts with `exec` writes
 //! [`CHILD_OOM_SCORE_ADJ`] to its own `/proc/self/oom_score_adj` in the
 //! forked process, before `exec`, so before its program runs any code. The
-//! task children of every client, the preload process and the handler child
-//! start this way. A child forked from the preload process inherits the
-//! value of the preload process. The worker keeps its own value: a process
+//! task children of every client and the handler child start this way. The
+//! worker keeps its own value: a process
 //! may raise its own value without a privilege, but a value below its floor
 //! needs `CAP_SYS_RESOURCE`, and the worker does not try to lower its own.
 //!

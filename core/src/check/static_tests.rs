@@ -31,9 +31,9 @@ use crate::broker::registries::{
 use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, RecycleSettings,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, IsolatedProcessesSettings, RecycleSettings, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
 use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
@@ -120,7 +120,6 @@ fn clean_worker() -> WorkerSettings {
             args: Vec::new(),
         },
         program: crate::worker_manifest::ChildProgram::Host,
-        preload: PreloadSettings::NoPreload,
         log_level: crate::worker_manifest::WorkerLogLevel::Info,
     };
     WorkerSettings {

@@ -19,7 +19,7 @@ tags: [migration, 0.9.0, breaking-changes, renames, database]
 | `TaskResult[T, TaskError]`, `TaskError` with a free code | `TaskResult[T, E]` with declared errors: `class CardDeclined(horsies.Error, code="CARD_DECLINED")`. A body returns `Ok(value)` or `Err(error)`. |
 | `timeout_ms` | `timeout=timedelta(...)`, 1 s to 49.7 days |
 | `execution=Execution.SHARED_ASYNC`, `SHARED_THREAD` or `ISOLATED` | `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of the body (`async def` or `def`) chooses the seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/). |
-| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)`. There is no `preload` option: each child process is a new process that imports the app |
+| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)`. There is no `preload` option: each child process is a new process that imports the app, and no child ends with exit code 76 |
 | `.send()` returns a result; `handle.get()` waits | `await app.send(...)` returns `Sent`, `NotSent` or `MaybeSent`. `await app.wait(run, max_wait=)` returns `Completed`, the declared error, `NotCompleted`, `StillOpen` or `NotRead`. |
 | `RetryPolicy` | `Retry.exponential(...)`, `Retry.fixed(...)`, `Retry.none()` with `on=` |
 | `TaskNode`, `WorkflowSpec` | `@horsies.graph(...)` with a builder over `GraphBuilder`, and `@horsies.durable_function(...)` |

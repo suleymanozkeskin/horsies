@@ -176,8 +176,8 @@ pub(crate) use crate::core::task::{
     FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 
-// The parent-child frame codec, for the Python child program and the
-// preload process: they speak it through `horsies._core`.
+// The parent-child frame codec, for the child programs of the Python and
+// TypeScript clients: they speak it through their native modules.
 pub use crate::worker::executor::protocol as frame_protocol;
 
 // How the core ends the process from its own threads.

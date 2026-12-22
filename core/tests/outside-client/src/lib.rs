@@ -28,7 +28,7 @@ use horsies_core::check::{
 };
 use horsies_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings, SendsAndStarts,
+    MetricsPort, OtlpEndpoint, RecycleSettings, SchedulerSettings, SendsAndStarts,
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
@@ -464,7 +464,6 @@ pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: child.clone(),
         program: ChildProgram::Host,
-        preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
     WorkerSettings {

@@ -13,7 +13,7 @@ use super::*;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::children::{
-    attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, PreloadProgram, WorkerChildren,
+    attempt_end, ChildLaunch, ChildrenStopped, PoolFacts, WorkerChildren,
 };
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
@@ -40,7 +40,6 @@ fn launch(command: ChildCommand) -> ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
         command,
-        preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,

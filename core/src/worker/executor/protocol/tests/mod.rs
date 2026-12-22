@@ -121,13 +121,6 @@ fn assert_parent_bytes(frame: &ParentFrame, expected: &[u8]) {
     assert_eq!(&decode_parent_bytes(expected).unwrap(), frame);
 }
 
-fn assert_preload_bytes(frame: &PreloadFrame, expected: &[u8]) {
-    let bytes = encode_preload_frame(frame).unwrap().to_bytes();
-    assert_eq!(bytes, expected);
-    let (meta, body) = split(expected);
-    assert_eq!(&decode_preload_frame(&meta, &body).unwrap(), frame);
-}
-
 fn malformed_child(bytes: &[u8]) -> MalformedFrame {
     match decode_child_bytes(bytes) {
         Err(ChildFrameRefusal::Malformed(malformed)) => malformed,
@@ -337,34 +330,6 @@ fn text_is_escaped_as_python_escapes_it() {
             r#"{"kind":"loop_blocked","culprit":{"kind":"unknown"},"blocked_micros":1000,"where":"äö \"q\"\n"}"#,
             b"",
         ),
-    );
-}
-
-#[test]
-fn preload_frames_have_the_python_bytes() {
-    assert_preload_bytes(
-        &PreloadFrame::PreloadReady {
-            pid: ProcessId::new(4242).unwrap(),
-        },
-        &hex(PY_PRELOAD_READY),
-    );
-    assert_preload_bytes(
-        &PreloadFrame::ChildForked {
-            pid: ProcessId::new(4243).unwrap(),
-        },
-        &hex(PY_CHILD_FORKED),
-    );
-    assert_preload_bytes(
-        &PreloadFrame::ForkFailed {
-            reason: PreloadReason::new("fork: EAGAIN".to_owned()).unwrap(),
-        },
-        &hex(PY_FORK_FAILED),
-    );
-    assert_preload_bytes(
-        &PreloadFrame::PreloadRefused {
-            reason: PreloadReason::new("threads running: 2".to_owned()).unwrap(),
-        },
-        &hex(PY_PRELOAD_REFUSED),
     );
 }
 
@@ -1542,18 +1507,6 @@ fn a_negative_or_fractional_number_is_refused() {
         MalformedFrame::OutOfBounds {
             field: "rss_mb".to_owned(),
         },
-    );
-}
-
-#[test]
-fn a_preload_frame_carries_no_body() {
-    let (meta, _) = split(&hex(PY_PRELOAD_READY));
-    assert_eq!(
-        decode_preload_frame(&meta, b"x"),
-        Err(MalformedFrame::UnexpectedBody {
-            kind: "preload",
-            body_bytes: 1,
-        }),
     );
 }
 

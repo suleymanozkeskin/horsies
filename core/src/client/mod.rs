@@ -42,9 +42,8 @@ pub use config::{
 // processes start: the check builds the worker manifest of it.
 pub use worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, ParentCpu,
-    PreloadImports, PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    SchedulerSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
-    WorkflowPolicySettings,
+    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, SchedulerSettings,
+    SharedProcessSettings, SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
