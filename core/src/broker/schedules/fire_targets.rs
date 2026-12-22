@@ -1,6 +1,6 @@
 //! The fire of one fire time of a schedule, for both targets: a task target
 //! sends a task run; a workflow target starts a root workflow run of the
-//! workflow's newest registered version (a graph run is built by its first
+//! version that the schedule declares (a graph run is built by its first
 //! wake-up, so the scheduler runs no user code).
 //!
 //! One fire rule for every target: the run's id is the fixed fire id of
@@ -294,7 +294,7 @@ async fn load_probe_scope_in_tx(
 }
 
 /// Reads what a fire of `def` makes runs of: the task's fire metadata, or
-/// the workflow's newest version with its run limit.
+/// the workflow's declared version with its run limit.
 ///
 /// Errors: `ScheduleTargetNotRegistered` (no queued task of the id, no
 /// version of the workflow); `InputFieldRunLimitNotSupported` (the target's

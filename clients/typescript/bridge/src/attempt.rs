@@ -347,7 +347,7 @@ fn attempt_origin_json(origin: &AttemptOrigin) -> String {
 fn root_origin_json(origin: &RootOrigin) -> String {
     match origin {
         RootOrigin::Known(inner) => attempt_origin_json(inner),
-        RootOrigin::NoLongerStored => json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+        RootOrigin::NoLongerStored => json!({ "kind": "NO_LONGER_STORED" }).to_string(),
     }
 }
 
@@ -410,6 +410,14 @@ mod tests {
         assert_eq!(
             stop_request_of(None, None, &RunStopRequest::NotRequested),
             None
+        );
+    }
+
+    #[test]
+    fn a_root_origin_that_is_no_longer_stored_is_not_fabricated_as_sent_by_caller() {
+        assert_eq!(
+            root_origin_json(&RootOrigin::NoLongerStored),
+            r#"{"kind":"NO_LONGER_STORED"}"#
         );
     }
 }

@@ -351,14 +351,14 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
     }
 }
 
-/// The root origin of a task attempt. A root origin that is no longer stored is the origin of the attempt.
-fn root_origin_of(
-    origin: &horsies_core::host::RootOrigin,
-    own: &horsies_core::host::AttemptOrigin,
-) -> Origin {
+/// The root origin of a task attempt. A root origin that is no longer stored is a defect.
+fn root_origin_of(origin: &horsies_core::host::RootOrigin) -> Origin {
     match origin {
         horsies_core::host::RootOrigin::Known(known) => attempt_origin_of(known),
-        horsies_core::host::RootOrigin::NoLongerStored => attempt_origin_of(own),
+        horsies_core::host::RootOrigin::NoLongerStored => crate::link::defect(
+            "attempt.root_origin".to_owned(),
+            "core fact missing: this attempt names no root origin".to_owned(),
+        ),
     }
 }
 
@@ -405,7 +405,7 @@ impl Attempt {
     pub fn origin(&self) -> &Origin {
         &self.facts.origin
     }
-    /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         &self.facts.root_origin
     }
@@ -587,51 +587,8 @@ impl Attempt {
             operation_key: attempt.operation_key(),
             worker,
             origin: attempt_origin_of(attempt.origin()),
-            root_origin: root_origin_of(attempt.root_origin(), attempt.origin()),
+            root_origin: root_origin_of(attempt.root_origin()),
             progress_run,
-        }
-    }
-
-    /// The facts of an inline step, which runs in the seat of a wake-up: it has the step's task run and no output.
-    fn facts_of_inline_step(inline: &horsies_core::operations::InlineStepFence) -> AttemptFacts {
-        let core_run = inline.step_task_run;
-        AttemptFacts {
-            run: TaskRunId::of_core(core_run),
-            number: 1,
-            fencing_token: 1,
-            operation_key: core_run.uuid().to_string(),
-            worker: AttemptWorker::Worker(WorkerId::of_core(
-                horsies_core::text_forms::WorkerIdText(inline.wake_up.worker_id),
-            )),
-            origin: Origin::SentByRun {
-                run: RunId::Workflow(WorkflowRunId::of_core(inline.workflow_run)),
-                step: None,
-            },
-            root_origin: Origin::SentByCaller,
-            progress_run: ProgressRun::InlineStep,
-        }
-    }
-
-    /// The facts of an attempt that has only its fence: the run, the attempt number, the worker, the claim generation
-    /// as the fencing token, and the tree root as the operation key. The fence holds no origin and no retention class:
-    /// the origin is `SentByCaller` and the progress writes are a defect (`ProgressRun::ClassNotGiven`).
-    fn facts_of_fence_attempt(queued: &horsies_core::operations::QueuedAttempt) -> AttemptFacts {
-        let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
-        let number = crate::link::narrowed::<_, u32>("Attempt", queued.fence.attempt);
-        AttemptFacts {
-            run: TaskRunId::of_core(core_run),
-            number,
-            fencing_token: crate::link::narrowed::<_, u64>(
-                "Attempt",
-                queued.fence.claim_generation,
-            ),
-            operation_key: queued.tree_root.to_string(),
-            worker: AttemptWorker::Worker(WorkerId::of_core(
-                horsies_core::text_forms::WorkerIdText(queued.fence.worker_id),
-            )),
-            origin: Origin::SentByCaller,
-            root_origin: Origin::SentByCaller,
-            progress_run: ProgressRun::ClassNotGiven,
         }
     }
 
@@ -643,44 +600,41 @@ impl Attempt {
         };
         let facts = match horsies_core::host::run_task_attempt() {
             Ok(attempt) => Attempt::facts_of_task_attempt(&attempt),
-            Err(_) => match handle.fence() {
-                horsies_core::client::HeldFence::Here(
-                    horsies_core::operations::CallOrigin::InlineStep(inline),
-                ) => Attempt::facts_of_inline_step(&inline),
-                horsies_core::client::HeldFence::Here(
-                    horsies_core::operations::CallOrigin::Attempt(queued),
-                ) => Attempt::facts_of_fence_attempt(&queued),
-                other => crate::link::defect(
-                    "Attempt".to_owned(),
-                    format!(
-                        "the attempt has no facts in this scope ({other:?}); a body runs inside a worker child or the test runtime"
-                    ),
+            Err(missing) => crate::link::defect(
+                "Attempt".to_owned(),
+                format!(
+                    "the attempt has no core lineage in this scope ({missing}); a body runs inside a worker child, inline step scope, or the test runtime"
                 ),
-            },
+            ),
         };
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
 
     /// The attempt of a stand-in body of the test runtime: the facts are the ones of the run that the test runtime
-    /// gave in `view`; an inline step keeps the facts of its fence.
+    /// gave in `view`.
     pub(crate) fn of_stand_in(
         handle: horsies_core::client::AttemptHandle,
         view: &horsies_core::testing::AttemptView,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
     ) -> Attempt {
         use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
-        let facts = match handle.fence() {
+        let Ok(number) = u32::try_from(view.attempt) else {
+            crate::link::defect(
+                "Attempt".to_owned(),
+                format!("the test runtime gave the attempt number {}", view.attempt),
+            )
+        };
+        let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
+        let (worker, progress_run) = match handle.fence() {
             horsies_core::client::HeldFence::Here(
                 horsies_core::operations::CallOrigin::InlineStep(inline),
-            ) => Attempt::facts_of_inline_step(&inline),
+            ) => (
+                AttemptWorker::Worker(WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
+                    inline.wake_up.worker_id,
+                ))),
+                ProgressRun::InlineStep,
+            ),
             _ => {
-                let Ok(number) = u32::try_from(view.attempt) else {
-                    crate::link::defect(
-                        "Attempt".to_owned(),
-                        format!("the test runtime gave the attempt number {}", view.attempt),
-                    )
-                };
-                let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
                 let retention_class = match RetentionClassId::new(view.retention_class_id) {
                     Ok(retention_class) => retention_class,
                     Err(refused) => crate::link::defect(
@@ -691,21 +645,24 @@ impl Attempt {
                         ),
                     ),
                 };
-                let origin = attempt_origin_of(&view.origin);
-                AttemptFacts {
-                    run: TaskRunId::of_core(core_run),
-                    number,
-                    fencing_token: u64::from(number),
-                    operation_key: view.operation_key.to_string(),
-                    worker: AttemptWorker::RanOnTestRuntime,
-                    root_origin: root_origin_of(&view.root_origin, &view.origin),
-                    origin,
-                    progress_run: ProgressRun::Claimed(AttemptRun {
+                (
+                    AttemptWorker::RanOnTestRuntime,
+                    ProgressRun::Claimed(AttemptRun {
                         run: core_run,
                         retention_class,
                     }),
-                }
+                )
             }
+        };
+        let facts = AttemptFacts {
+            run: TaskRunId::of_core(core_run),
+            number,
+            fencing_token: u64::from(number),
+            operation_key: view.operation_key.to_string(),
+            worker,
+            root_origin: root_origin_of(&view.root_origin),
+            origin: attempt_origin_of(&view.origin),
+            progress_run,
         };
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
@@ -2918,5 +2875,17 @@ mod first_of_tests {
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "wait_first_list");
+    }
+
+    #[test]
+    fn a_root_origin_that_is_no_longer_stored_is_a_defect() {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            root_origin_of(&horsies_core::host::RootOrigin::NoLongerStored)
+        }));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "attempt.root_origin");
     }
 }

@@ -420,9 +420,8 @@ CREATE TABLE horsies_hook_targets (
 -- (a sent run is not waited for) and nothing for an end hook target (its subject ended before it starts). A graph has
 -- step_definitions only. The registration then reads horsies_limit_wait_cycle and refuses a result that is not NULL
 -- (RUN_LIMIT_WAIT_CYCLE). an edge of kind 1 to a workflow stores lowest_target_version, the newest version of the
--- target when this version registered (1 if the target had no version then): a start takes the newest version
--- and a version is never deleted, so a run of this version creates runs of that version of the target or of a later
--- one only. horsies_limit_wait_cycle resolves a workflow target of kind 1 to the versions at or above it and of kind
+-- target when this version registered (1 if the target had no version then): a start runs the version it names
+-- (a child may run a version at or above the lowest known at registration) and a version is never deleted. horsies_limit_wait_cycle resolves a workflow target of kind 1 to the versions at or above it and of kind
 -- 2 to every version, and it reads the edges of the source versions only.
 CREATE TABLE horsies_workflow_version_waits (
     workflow_version_id integer NOT NULL,
@@ -3005,7 +3004,7 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- it wrote its rows, and refuses a result that is not NULL (RUN_LIMIT_WAIT_CYCLE). The recursion is finite: reach is
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
 -- it follows the edges of the source versions only, the versions whose runs can make a wait now
---   - the newest registered version of each workflow (a new start, a child and a fire take it)
+--   - the newest registered version of each workflow (a new version's default start edge and run-limit check cover it)
 --   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's reap): a worker
 --     takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups.
 -- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that
