@@ -20,11 +20,11 @@ use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     ConfigSites, DatabaseSettings, ExitDrain, IsolatedProcessesSettings, LogFormat, MetricsPort,
-    NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
-    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, ProcessExit,
+    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -319,24 +319,6 @@ fn parse_workflow_policy(dict: Option<&Bound<'_, PyDict>>) -> PyResult<WorkflowP
 
 fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings> {
     let command = parse_command(&req_dict(dict, "command")?)?;
-    let preload = match opt_dict(dict, "preload")? {
-        None => PreloadSettings::NoPreload,
-        Some(p) => {
-            let imports = match req_str(&p, "imports")?.as_str() {
-                "LIBRARY" => PreloadImports::Library,
-                "APP" => PreloadImports::App,
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown preload imports {other:?}"
-                    )))
-                }
-            };
-            PreloadSettings::Preload {
-                imports,
-                command: parse_command(&req_dict(&p, "command")?)?,
-            }
-        }
-    };
     let log_level = match req_str(dict, "log_level")?.as_str() {
         "DEBUG" => WorkerLogLevel::Debug,
         "INFO" => WorkerLogLevel::Info,
@@ -352,7 +334,6 @@ fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings>
     Ok(ChildLaunchSettings {
         command,
         program: ChildProgram::Host,
-        preload,
         log_level,
     })
 }

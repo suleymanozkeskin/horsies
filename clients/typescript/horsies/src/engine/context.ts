@@ -137,6 +137,7 @@ import {
   replySchemaTypeText,
   schemaTypeText,
   encodeSchemaBytes,
+  encodeSegmentInput,
   reviveCancelledStep,
   completed,
   notCompleted,
@@ -3575,7 +3576,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       );
     }
 
-    const carry = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.newSegment", "the carried input");
+    const carry = encodedOrDefect(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
     const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
 
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>

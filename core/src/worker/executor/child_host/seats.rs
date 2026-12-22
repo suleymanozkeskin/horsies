@@ -1684,7 +1684,14 @@ impl PollWatch {
                     HostPass::Blocked {
                         blocked_ms,
                         culprit,
-                    } => writer.send_blocking(thread_watch.host_loop_frame(blocked_ms, culprit)),
+                    } => {
+                        let place = host_watch.place();
+                        writer.send_blocking(thread_watch.host_loop_frame(
+                            blocked_ms,
+                            culprit,
+                            place.as_deref(),
+                        ));
+                    }
                 }
             })?;
         Ok(watch)
@@ -1693,8 +1700,15 @@ impl PollWatch {
     /// The `loop_blocked` frame of a host loop that has not turned for
     /// `blocked_ms`, not counting the end-path time that the host
     /// bracketed. The culprit is the run of the held task, or the held
-    /// wake-up, while it is in flight on a seat; else none is named.
-    pub(super) fn host_loop_frame(&self, blocked_ms: u64, culprit: HostCulprit) -> ChildFrame {
+    /// wake-up, while it is in flight on a seat; else none is named. The
+    /// location is `place`, the source line that holds the loop, or a fixed
+    /// text when the host cannot tell.
+    pub(super) fn host_loop_frame(
+        &self,
+        blocked_ms: u64,
+        culprit: HostCulprit,
+        place: Option<&str>,
+    ) -> ChildFrame {
         let culprit = match culprit {
             HostCulprit::Unknown => LoopCulprit::Unknown,
             HostCulprit::Run(task_id) => lock_runs(&self.runs)
@@ -1720,7 +1734,7 @@ impl PollWatch {
         ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit,
             blocked_micros: micros_of_millis(blocked_ms),
-            location: BlockedWhere::cut(HOST_LOOP_LOCATION),
+            location: BlockedWhere::cut(place.unwrap_or(HOST_LOOP_LOCATION)),
         })
     }
 

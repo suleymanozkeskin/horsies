@@ -83,6 +83,7 @@ The first line has the severity, the code, the subject in parentheses and the de
 | 2 | The check listed at least one problem. |
 | 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
 
 ### `--live`
 
@@ -123,14 +124,14 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | The worker stopped after a stop signal or a drain request (`STOPPED`). |
-| 1 | The worker was refused for its configuration (`CONFIG_INVALID`), or the command threw before the worker started. |
+| 1 | The worker was refused for its configuration (`CONFIG_INVALID`). |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). |
 | 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). |
 | 4 | The database could not be reached (a transient refusal, `DATABASE_UNREACHABLE`). |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
-| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. |
+| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. The stack and `WORKER_DEFECT: <error>` are on stderr. |
 
 A process supervisor that does not start the worker again after a refusal must start it again after 70 (systemd: `RestartPreventExitStatus=1 2 3 64`).
 

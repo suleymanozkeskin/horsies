@@ -1341,18 +1341,38 @@ pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
 }
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
+    /// A sample for the check input of a graph that a run end hook starts: a run with the input `input` that ended with
+    /// `end`. `run` has an id of zeros, the name `sample_of_a_check` and version 1.
+    pub fn for_check(
+        input: In,
+        end: Result<T, StepError<E, DurableRunEndReason>>,
+    ) -> RunEndHookInput<In, T, E> {
+        unimplemented!("API design crate")
+    }
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
     }
 }
 
 impl<In, T> GraphRunEndHookInput<In, T> {
+    /// A sample for the check input of a graph that the run end hook of a graph starts, as [`RunEndHookInput::for_check`].
+    pub fn for_check(
+        input: In,
+        end: Result<T, StepError<NoError, GraphRunEndReason>>,
+    ) -> GraphRunEndHookInput<In, T> {
+        unimplemented!("API design crate")
+    }
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
     }
 }
 
 impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
+    /// A sample for the check input of a graph that a step end hook starts: step 1 of a run with an id of zeros, with the
+    /// input `input`, that ended with `end`.
+    pub fn for_check(input: In, end: StepEnd<T, E, N>) -> StepEndHookInput<In, T, E, N> {
+        unimplemented!("API design crate")
+    }
     pub fn end_kind(&self) -> StepEndKind {
         unimplemented!("API design crate")
     }

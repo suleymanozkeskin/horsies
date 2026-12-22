@@ -68,6 +68,33 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'raises `AttributeError` for a dunder name: `hasattr`, `copy` and `pickle` probe objects and need it.',
     ),
     Boundary(
+        'core/codec.py',
+        'ValueCodecBridgeAdapter.encode',
+        'the bridge calls it: the exception of the codec of the user, and a `TypeError` for an answer that is no `bytes`, '
+        'go on to the bridge, which gives the core their type. The core answers VALUE_CODEC_REFUSED.',
+    ),
+    Boundary(
+        'core/codec.py',
+        'ValueCodecBridgeAdapter.decode',
+        'the bridge calls it: the exception of the codec of the user, and a `TypeError` for an answer that is no `bytes`, '
+        'go on to the bridge, which gives the core their type. The core answers VALUE_CODEC_REFUSED.',
+    ),
+    Boundary(
+        'core/compile.py',
+        '_wrap_graph_builder._run_builder',
+        'a bare `raise` forwards the exception of the builder of the user to the bridge after it is in the log.',
+    ),
+    Boundary(
+        'core/worker/serve_end.py',
+        'end_of_the_worker',
+        'raises the `CancelledError` that `serve` got: asyncio needs it after the worker stopped.',
+    ),
+    Boundary(
+        '_outcome_support.py',
+        '_FieldOfTheInstanceDict.__get__',
+        'raises `AttributeError` for a field that the instance does not have, as Python does: `hasattr` and `getattr` need it.',
+    ),
+    Boundary(
         '_context_calls.py',
         'AsyncWorkflowContext.record',
         'a bare `raise` forwards the exception of the user function `compute` after the failure is recorded.',
@@ -131,11 +158,6 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'core/docs_fetcher.py',
         '_move_back',
         'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
-    ),
-    Boundary(
-        'core/worker/preload_main.py',
-        '_double_fork_child',
-        'a bare `raise` forwards the `OSError` of `os.fork` after the pipe is closed.',
     ),
 )
 

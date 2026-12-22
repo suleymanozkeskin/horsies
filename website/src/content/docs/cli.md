@@ -63,6 +63,7 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 5 | `SELF_STOPPED_BY_LIVENESS` | Self-stop triggered by the worker liveness watchdog. | Error line on stderr. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
 | 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker, for example a service loop that stopped. The same command again can succeed. | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 
 A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
@@ -72,7 +73,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. See [Deployment Topology](/horsies/operations/deployment-topology/).
+Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. A supervisor that leaves a refused worker down (`RestartPreventExitStatus=1 2 3 6 64` of systemd) still starts a crashed one again. See [Deployment Topology](/horsies/operations/deployment-topology/).
 
 ### Exit Codes of a Child Process
 
@@ -85,7 +86,6 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
-| 76 | A child that the preload process forked did not reparent to the worker. No worker of this version starts a preload process: each child is a new process that imports the app, so no child gives this code. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | A shared thread child exceeded its memory limit and exited itself. |
@@ -147,6 +147,7 @@ The exit status comes from the closed `CheckExitCode` set of the core:
 | 3 | A transient cause stopped the live check. |
 | 5 | The import of the app failed. |
 | 64 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
+| 70 | The check did not come to its end: an exception stopped it. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. A CI job that accepts findings (1) does not accept this code. |
 
 The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`. A finding has a code from another closed set, for example `SYNCHRONOUS_REPLICATION_OFF`.
 

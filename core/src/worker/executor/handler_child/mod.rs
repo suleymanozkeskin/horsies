@@ -41,7 +41,7 @@ use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{InitFrame, RssReading, MAX_EVENTS_PER_FRAME};
 use crate::worker::executor::supervisor::boot::SLOT_DOWN_MAX_DELAY;
 use crate::worker::executor::supervisor::{
-    ChildCommand, ChildSource, SpawnFuture, SpawnerHandle, CHILD_STOP_TIMEOUT,
+    ChildCommand, ChildSource, SpawnerHandle, CHILD_STOP_TIMEOUT,
 };
 
 mod forward;
@@ -216,16 +216,6 @@ impl HandlerChildMetrics {
     }
 }
 
-/// Where the handler child comes from: a spawn by `exec`, never a fork from
-/// the preload process, which holds the import of the task children.
-struct ExecSpawns(SpawnerHandle);
-
-impl ChildSource for ExecSpawns {
-    fn spawn(&self, command: ChildCommand) -> SpawnFuture<'_> {
-        Box::pin(self.0.spawn_exec(command))
-    }
-}
-
 /// The stop of the supervision: the token that ends a boot, a wait or a
 /// write, and the time until which the writer may still write.
 #[derive(Clone)]
@@ -305,7 +295,7 @@ impl HandlerChildRun {
         metrics: HandlerChildMetrics,
         spawner: SpawnerHandle,
     ) -> Self {
-        let source: Arc<dyn ChildSource> = Arc::new(ExecSpawns(spawner.clone()));
+        let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
         Self::start_from_source(config, queue, spans, metrics, spawner, source)
     }
 

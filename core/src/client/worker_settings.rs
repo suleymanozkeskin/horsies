@@ -180,38 +180,14 @@ impl SchedulerSettings {
     }
 }
 
-/// What a preload parent imports before it forks child processes (Linux).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreloadImports {
-    /// Library code only: each child process imports the app itself.
-    Library,
-    /// Library and app: the child processes share the app's module state.
-    App,
-}
-
-/// Whether the child processes start from a preload parent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PreloadSettings {
-    /// Every child process starts with `exec`.
-    NoPreload,
-    /// A preload parent started with `command` imports `imports` and forks
-    /// the child processes.
-    Preload {
-        imports: PreloadImports,
-        command: ChildCommand,
-    },
-}
-
-/// How each child process of this client starts: its program, its preload
-/// parent and its log level. Not a v9 setting: each client knows its own
-/// program (the Rust client: `host::child_command` and
-/// [`ChildProgram::Host`]).
+/// How each child process of this client starts: its program and its log
+/// level. Not a v9 setting: each client knows its own program (the Rust
+/// client: `host::child_command` and [`ChildProgram::Host`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildLaunchSettings {
     /// The program and its first arguments. Each part is UTF-8 text.
     pub command: ChildCommand,
     pub program: ChildProgram,
-    pub preload: PreloadSettings,
     pub log_level: WorkerLogLevel,
 }
 

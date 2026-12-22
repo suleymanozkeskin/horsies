@@ -38,7 +38,6 @@ fn launch() -> ChildLaunch {
             program: PathBuf::from("/usr/bin/python3"),
             args: vec!["-m".into(), "horsies.core.worker.child_main".into()],
         },
-        preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Python(PythonProgram {
             app_locator: "app.main:app".to_owned(),
             imports: vec!["app.tasks".to_owned()],
@@ -517,84 +516,6 @@ fn the_stop_reports_of_the_pools_join_their_killed_tasks() {
         ]),
         PoolStopReport::Drained
     );
-}
-
-fn preload_command() -> ChildCommand {
-    ChildCommand {
-        program: PathBuf::from("/usr/bin/python3"),
-        args: vec!["-m".into(), "horsies.core.worker.preload_main".into()],
-    }
-}
-
-fn launch_with_preload() -> ChildLaunch {
-    ChildLaunch {
-        notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
-        preload: PreloadProgram::Command(preload_command()),
-        ..launch()
-    }
-}
-
-fn preload_of(path: ChildSpawnPath) -> PreloadPlan {
-    match path {
-        ChildSpawnPath::FromPreload(plan) => *plan,
-        ChildSpawnPath::ExecEachChild => panic!("the profile and the program have a preload"),
-    }
-}
-
-/// Python `SlotPool._start_preload`: the mode of the profile, the preload
-/// command of the child program, and the init frame of the first kind of
-/// child of the profile.
-#[test]
-fn the_preload_plan_takes_the_mode_the_command_and_the_init_frame_of_the_first_kind() {
-    let mut document: serde_json::Value = serde_json::from_str(ALL_KINDS).expect("test JSON");
-    document["preload"] = serde_json::json!("library");
-    let all_kinds = profile(document);
-    let workload = WorkerWorkloadKind::WithWorkflows;
-    let facts = facts_of(8, workload);
-    let plan = preload_of(child_spawn_path(&all_kinds, &launch_with_preload(), &facts));
-    assert_eq!(plan.mode, PreloadMode::Library);
-    assert_eq!(plan.command, preload_command());
-    let isolated = isolated_pool_config(&all_kinds, &launch_with_preload(), &facts)
-        .expect("isolated children");
-    assert_eq!(plan.init, isolated.init);
-
-    let threads_only = profile(serde_json::json!({
-        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 8},
-        "preload": "app",
-    }));
-    let plan = preload_of(child_spawn_path(
-        &threads_only,
-        &launch_with_preload(),
-        &facts,
-    ));
-    assert_eq!(plan.mode, PreloadMode::App);
-    let threads = shared_thread_pool_config(&threads_only, &launch_with_preload(), &facts)
-        .expect("shared thread children");
-    assert_eq!(plan.init, threads.init);
-}
-
-/// A profile that asks for no preload, or a child program with no preload
-/// process: every child starts with `exec`.
-#[test]
-fn every_child_starts_with_exec_for_a_profile_or_a_program_without_a_preload() {
-    let no_preload = profile(serde_json::json!({
-        "isolated": {"kind": "isolated_children", "count": 1},
-        "preload": "no_preload",
-    }));
-    let library = profile(serde_json::json!({
-        "isolated": {"kind": "isolated_children", "count": 1},
-        "preload": "library",
-    }));
-    for (profile, launch) in [(no_preload, launch_with_preload()), (library, launch())] {
-        assert!(matches!(
-            child_spawn_path(
-                &profile,
-                &launch,
-                &facts_of(8, WorkerWorkloadKind::TasksOnly)
-            ),
-            ChildSpawnPath::ExecEachChild
-        ));
-    }
 }
 
 /// The init frame of a shared thread child carries the `recycle.above` of

@@ -955,7 +955,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, 64 and 70)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -972,6 +972,8 @@ class WorkerExitCode(Enum):
     """Exit code 6: importing the module of the app raised."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
+    WORKER_DEFECT = "WORKER_DEFECT"
+    """Exit code 70: a defect ended the worker (EX_SOFTWARE of sysexits.h). A restart can repair it."""
 
 # --- Events (for `app.history`, `app.feed`, and `ops.on_notice`)
 

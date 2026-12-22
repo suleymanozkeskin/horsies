@@ -1,5 +1,5 @@
-//! The parent-child protocol: one codec for the worker parent, the preload
-//! process and every child, Python or Rust.
+//! The parent-child protocol: one codec for the worker parent and
+//! every child, Python, Rust or TypeScript.
 //!
 //! A frame is a header, JSON metadata and a raw body:
 //!
@@ -249,7 +249,6 @@ mod lineage_frame;
 mod metadata;
 mod notice_frames;
 mod parent_frames;
-mod preload_frames;
 mod reader;
 mod run_workflow;
 mod timing;
@@ -270,9 +269,8 @@ pub use bounds::{
     MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MICROS, MAX_CHILD_POOL_CONNECTIONS,
     MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
     MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_NAME_CHARS,
-    MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS,
-    MAX_RUN_LEASE_MICROS, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
-    MIN_CANCEL_GRACE_MICROS,
+    MAX_LEFTOVER_TASK_NAMES, MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MICROS,
+    MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD, MIN_CANCEL_GRACE_MICROS,
 };
 pub use child_frames::END_WORK_BOUND;
 pub use child_frames::{
@@ -289,8 +287,7 @@ pub use exit_codes::{
     ChildExitCode, BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
     CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, ENGINE_PANICKED_EXIT_CODE,
     MEMORY_LIMIT_EXIT_CODE, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
-    REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SEAT_LOST_EXIT_CODE,
-    STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE, SEAT_LOST_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 pub use header::{
     parse_header, BodySlices, EncodedFrame, FrameBody, FrameEncodeError, FrameOverBound,
@@ -309,9 +306,6 @@ pub use parent_frames::{
     RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
     SharedWork, StartHookLimit, StoredOptionsRefusal, WakeUpCancelCause, WakeUpFrame,
 };
-pub use preload_frames::{
-    decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
-};
 pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
@@ -322,8 +316,8 @@ pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
     EnvelopeBlocks, FailureDetail, HandlerName, HeldEnvelope, LeftoverName, LoopHoldsTasks,
-    NameCountMismatch, PreloadReason, ProcessId, RefusalReason, ResultEnvelopeText, RssMb,
-    RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
+    NameCountMismatch, ProcessId, RefusalReason, ResultEnvelopeText, RssMb, RssReading, StuckWork,
+    StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child

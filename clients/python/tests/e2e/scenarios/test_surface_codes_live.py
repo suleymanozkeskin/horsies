@@ -171,7 +171,10 @@ async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scena
         assert isinstance(created, horsies.Ok), created
         async with created.value as app_codec:
             outcome = await app_codec.send(prog.echo, sc.Label(label='REFUSE_ME'))
-            _deploy_refusal(outcome, horsies.DeployCode.VALUE_CODEC_REFUSED)
+            refused = _deploy_refusal(outcome, horsies.DeployCode.VALUE_CODEC_REFUSED)
+            # The text of the exception can hold a part of the value: it is in the log, and the refusal names the type.
+            assert 'value codec raised ValueError during encode' in refused.detail, refused
+            assert 'the test codec refuses' not in refused.detail, refused
             outcome = await app_codec.schedules.create(
                 'surface_codes_codec_schedule',
                 prog.schedule_task,

@@ -31,6 +31,10 @@ pub enum CheckExitCode {
     AppImportRaised,
     /// The command line was called wrong: `EX_USAGE` of `sysexits.h` (`64`).
     UsageInvalid,
+    /// The check did not come to an end: a defect stopped it. `EX_SOFTWARE` of
+    /// `sysexits.h` (`70`), the number that a crashed `worker` command gives
+    /// too. A CI job that accepts findings does not accept it.
+    CheckCrashed,
 }
 
 /// Why a check command could not list anything.
@@ -44,13 +48,14 @@ pub enum NotRunCause {
 
 impl CheckExitCode {
     /// Every variant.
-    pub const ALL: [CheckExitCode; 6] = [
+    pub const ALL: [CheckExitCode; 7] = [
         CheckExitCode::Passed,
         CheckExitCode::Findings,
         CheckExitCode::Problems,
         CheckExitCode::Transient,
         CheckExitCode::AppImportRaised,
         CheckExitCode::UsageInvalid,
+        CheckExitCode::CheckCrashed,
     ];
 
     /// The exit status of the process. Pure.
@@ -62,6 +67,7 @@ impl CheckExitCode {
             CheckExitCode::Transient => 3,
             CheckExitCode::AppImportRaised => 5,
             CheckExitCode::UsageInvalid => 64,
+            CheckExitCode::CheckCrashed => 70,
         }
     }
 
@@ -74,6 +80,7 @@ impl CheckExitCode {
             CheckExitCode::Transient => "TRANSIENT",
             CheckExitCode::AppImportRaised => "APP_IMPORT_RAISED",
             CheckExitCode::UsageInvalid => "USAGE_INVALID",
+            CheckExitCode::CheckCrashed => "CHECK_CRASHED",
         }
     }
 
@@ -123,6 +130,7 @@ mod tests {
                 (CheckExitCode::Transient, 3),
                 (CheckExitCode::AppImportRaised, 5),
                 (CheckExitCode::UsageInvalid, 64),
+                (CheckExitCode::CheckCrashed, 70),
             ]
         );
     }

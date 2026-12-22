@@ -269,7 +269,6 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
             | WorkerSettingField::ShutdownWaitLimit
             | WorkerSettingField::Queue { .. }
             | WorkerSettingField::LaunchCommand
-            | WorkerSettingField::PreloadCommand
             | WorkerSettingField::Cluster(_)
             | WorkerSettingField::MetricsPort => &sites.worker,
         };

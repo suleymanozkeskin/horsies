@@ -732,37 +732,6 @@ impl<'de> Deserialize<'de> for DrainTimeout {
     }
 }
 
-/// What a preload parent imports before it forks children. Linux only.
-/// Elsewhere, and when a preload parent is down, children start with `exec`.
-///
-/// The default is `NoPreload`: the value of a profile that does not set
-/// `preload` (`WorkerProfile::default()`, or a config text without the key).
-/// A child that starts by exec runs the app program again. The Python client does not
-/// use this default: it writes the value of its own model (default
-/// `library`) into each worker manifest, and the manifest has no default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChildPreload {
-    /// Library code only. Each child imports the app itself.
-    Library,
-    /// Library and app. Children share module state from the app's import.
-    App,
-    /// No preload parent. Every child starts with `exec`.
-    #[default]
-    NoPreload,
-}
-
-impl ChildPreload {
-    /// The config value, as the JSON form writes it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Library => "library",
-            Self::App => "app",
-            Self::NoPreload => "no_preload",
-        }
-    }
-}
-
 /// Where the worker process runs.
 #[derive(
     Debug,
@@ -805,8 +774,6 @@ impl ParentCpu {
 /// - `claim`: the claim limits.
 /// - `drain_timeout`: how long a stopping worker waits for running tasks.
 ///   Set it below the stop window of the supervisor.
-/// - `preload`: what a Linux worker imports once before it forks children.
-///   Default `NoPreload` ([`ChildPreload`]).
 /// - `parent_cpu`: where the worker process runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -824,8 +791,6 @@ pub struct WorkerProfile {
     #[serde(default = "default_drain_timeout")]
     pub drain_timeout: DrainTimeout,
     #[serde(default)]
-    pub preload: ChildPreload,
-    #[serde(default)]
     pub parent_cpu: ParentCpu,
 }
 
@@ -838,7 +803,6 @@ impl Default for WorkerProfile {
             pool: ParentPool::default(),
             claim: ClaimLimits::default(),
             drain_timeout: default_drain_timeout(),
-            preload: ChildPreload::default(),
             parent_cpu: ParentCpu::default(),
         }
     }
@@ -1066,7 +1030,7 @@ fn describe_parent_pool(profile: &WorkerProfile) -> String {
 pub fn describe_worker_profile(profile: &WorkerProfile) -> String {
     format!(
         "{}, {}, {}, {}, claim per queue per pass: {}, claimed per worker: {}, \
-         drain_timeout={}s, preload={}, parent_cpu={}",
+         drain_timeout={}s, parent_cpu={}",
         describe_isolated(profile.isolated),
         describe_shared_async(profile.shared_async),
         describe_shared_thread(profile.shared_thread),
@@ -1074,7 +1038,6 @@ pub fn describe_worker_profile(profile: &WorkerProfile) -> String {
         describe_task_limit(profile.claim.per_queue_per_pass),
         describe_task_limit(profile.claim.claimed_per_worker),
         profile.drain_timeout.get().as_secs_f64(),
-        profile.preload.as_str(),
         profile.parent_cpu.as_str(),
     )
 }
@@ -1802,9 +1765,7 @@ mod tests {
     }
 
     /// Python `test_worker_profile.py::TestDefaults` and
-    /// `::TestDrainTimeoutBounds::test_profile_defaults`, except `preload`:
-    /// the core's default is `NoPreload` (a child that starts by exec), and
-    /// Python writes its own default, `library`, into each worker manifest.
+    /// `::TestDrainTimeoutBounds::test_profile_defaults`.
     #[test]
     fn an_empty_profile_has_the_core_defaults() {
         let profile = parsed(json!({}));
@@ -1829,7 +1790,6 @@ mod tests {
             TaskLimitSetting::NoTaskLimit {}
         );
         assert_eq!(profile.drain_timeout.get(), Duration::from_secs(300));
-        assert_eq!(profile.preload, ChildPreload::NoPreload);
         assert_eq!(profile.parent_cpu, ParentCpu::Shared);
     }
 
@@ -1895,7 +1855,6 @@ mod tests {
             "shared_thread": {"kind": "no_shared_thread_children"},
             "pool": {"max_size": {"kind": "pool_size", "connections": 12}},
             "claim": {"per_queue_per_pass": {"kind": "task_limit", "tasks": 2}},
-            "preload": "no_preload",
             "parent_cpu": "OWN_CORE",
         }));
 
@@ -1933,9 +1892,7 @@ mod tests {
         );
         assert_eq!(profile.resolved_parent_pool().get(), 12);
         assert_eq!(profile.claim.per_queue_per_pass, task_limit(2));
-        assert_eq!(profile.preload, ChildPreload::NoPreload);
         assert_eq!(profile.parent_cpu, ParentCpu::OwnCore);
-        assert_eq!(parsed(json!({"preload": "app"})).preload, ChildPreload::App);
 
         let written = serde_json::to_value(profile).expect("a profile serializes");
         assert_eq!(parsed(written), profile);
@@ -1959,7 +1916,7 @@ mod tests {
             json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 4,
                 "executor": {"kind": "executor_threads", "threads": 8}}}),
             json!({"isolated": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 1}}),
-            json!({"preload": "everything"}),
+            json!({"preload": "library"}),
             json!({"parent_cpu": "shared"}),
         ];
         for document in refused {
@@ -2521,7 +2478,6 @@ mod tests {
             isolated: IsolatedSetting::IsolatedChildren(isolated_children),
             drain_timeout: DrainTimeout::try_from(Duration::from_secs(90))
                 .expect("90 s is a drain timeout"),
-            preload: ChildPreload::App,
             parent_cpu: ParentCpu::OwnCore,
             ..WorkerProfile::default()
         };
@@ -2533,7 +2489,7 @@ mod tests {
              pre_ping off), shared_async=none, shared_thread=none, \
              pool=5 \
              connections (derived from 8 seats), claim per queue per pass: 4 tasks, claimed per \
-             worker: no limit, drain_timeout=90s, preload=app, parent_cpu=OWN_CORE",
+             worker: no limit, drain_timeout=90s, parent_cpu=OWN_CORE",
         );
         assert!(describe_worker_profile(&WorkerProfile::default()).starts_with("isolated=none, "));
     }

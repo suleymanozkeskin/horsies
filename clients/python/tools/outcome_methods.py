@@ -7,8 +7,22 @@ EXTRA_FIELDS_OF_A_LOST_WRITE: tuple[str, ...] = (
     '_decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)',
 )
 
-TO_TEXT = """\
-    def to_text(self) -> str:
+TYPE_PARAMETER_OF_A_LOST_WRITE: dict[str, str] = {
+    'MaybeSent': 'R',
+    'MaybeBatchSent': 'R',
+    'MaybeStarted': 'R',
+    'MaybeBatchStarted': 'R',
+    'MaybeSignaled': 'S',
+    'MaybeRerun': 'R',
+}
+"""The first type parameter of each class of a write whose reply was lost, as the stub names it."""
+
+
+def to_text_of(name: str) -> str:
+    """The source of `to_text`. Only a lost reply has a text: an outcome that no call can tell (`OutcomeUnknowable`, from
+    `app.repeat` and `app.call_answer`) has none, and a type checker refuses the call."""
+    return f"""\
+    def to_text(self: {name}[{TYPE_PARAMETER_OF_A_LOST_WRITE[name]}, LostReply]) -> str:
         if self._text is None:
             raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text"""
@@ -19,11 +33,11 @@ SENT_TYPE_MARKER = """\
 
 EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
     name: EXTRA_FIELDS_OF_A_LOST_WRITE
-    for name in ('MaybeSent', 'MaybeBatchSent', 'MaybeStarted', 'MaybeBatchStarted', 'MaybeSignaled', 'MaybeRerun')
+    for name in TYPE_PARAMETER_OF_A_LOST_WRITE
 }
 
 METHODS: dict[tuple[str, str], str] = {
-    **{(name, 'to_text'): TO_TEXT for name in EXTRA_FIELDS},
+    **{(name, 'to_text'): to_text_of(name) for name in EXTRA_FIELDS},
     ('MaybeSignaled', '_sent_type'): SENT_TYPE_MARKER,
     ('MaybeSignaledOrStarted', '_sent_type'): SENT_TYPE_MARKER,
 }

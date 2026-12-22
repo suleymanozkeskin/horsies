@@ -258,6 +258,7 @@ horsies worker app.ts
 | 3 | The live check did not run for a transient cause. |
 | 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.
 

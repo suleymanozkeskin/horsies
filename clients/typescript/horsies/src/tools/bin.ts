@@ -12,6 +12,7 @@ import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
+import { thrownText } from "../native/call/thrown-facts.ts";
 import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
 import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
@@ -127,13 +128,12 @@ function writeReport(report: RenderedCheckReport): number {
   return report.exitCode;
 }
 
-/** Writes a thrown value to standard error, with its stack when it has one. */
-function writeErrorText(error: unknown): void {
-  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-}
-
 /** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
 const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
+
+/** The exit status of a check that an error ended (`CHECK_CRASHED`): `EX_SOFTWARE` of sysexits.h. It is a constant here, because
+ * the addon that has the statuses of the core can be the part that failed. */
+const CHECK_CRASHED_EXIT_STATUS = 70;
 
 /** The exit status of a child that cannot serve, when its failure was reported before. */
 const CHILD_NOT_SERVED_EXIT_STATUS = 1;
@@ -273,7 +273,7 @@ async function run(): Promise<number | CommandEnd> {
   }
 
   const { checkChildMode, serveChildProcess } = await import("../engine/child_host.ts");
-  const { loadCheckExits, renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
+  const { loadCheckExits } = await import("./check-exit.ts");
   const exits = loadCheckExits();
   const childMode = checkChildMode();
 
@@ -357,53 +357,61 @@ async function run(): Promise<number | CommandEnd> {
     return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : exits.appImportRaised;
   }
 
+  return command === "check" ? runCheck(mod, modulePath, live, exits) : runWorker(mod, modulePath);
+}
+
+/** Runs the check of the app or the definitions of the module and writes its report. Gives its exit status. */
+async function runCheck(mod: Record<string, unknown>, modulePath: string, live: boolean, exits: CheckExits): Promise<number> {
+  const { renderLiveCheckReport, renderStaticCheckReport } = await import("./check-exit.ts");
   const served = appExportOf(mod);
+  const { check } = await import("../engine/app.ts");
+  const exported = definitionsExportOf(mod);
+  const definitions = served?.definitions ?? exported?.definitions;
 
-  if (command === "check") {
-    const { check } = await import("../engine/app.ts");
-    const exported = definitionsExportOf(mod);
-    const definitions = served?.definitions ?? exported?.definitions;
+  if (definitions === undefined) {
+    process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
 
-    if (definitions === undefined) {
-      process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
+    return exits.appImportRaised;
+  }
 
-      return exits.appImportRaised;
-    }
+  if (exported !== undefined && exported.definitions !== definitions) {
+    process.stderr.write(
+      `horsies check: the export '${exported.name}' of ${modulePath} is not the value that its app was created with. `
+        + "A worker serves the definitions of the app, and this check reads those.\n",
+    );
+  }
 
-    if (exported !== undefined && exported.definitions !== definitions) {
-      process.stderr.write(
-        `horsies check: the export '${exported.name}' of ${modulePath} is not the value that its app was created with. `
-          + "A worker serves the definitions of the app, and this check reads those.\n",
+  const result = check(definitions);
+
+  switch (result.kind) {
+    case "ERR":
+      return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), []));
+    case "OK": {
+      const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
+
+      if (live) {
+        return await runLiveCheck(served, modulePath, exits, staticFindings, renderLiveCheckReport);
+      }
+
+      return writeReport(
+        renderStaticCheckReport(
+          true,
+          result.value.definitions,
+          result.value.buildersRun,
+          staticFindings,
+          toReportDefaults(result.value.defaults),
+        ),
       );
     }
 
-    const result = check(definitions);
-
-    switch (result.kind) {
-      case "ERR":
-        return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), []));
-      case "OK": {
-        const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
-
-        if (live) {
-          return await runLiveCheck(served, modulePath, exits, staticFindings, renderLiveCheckReport);
-        }
-
-        return writeReport(
-          renderStaticCheckReport(
-            true,
-            result.value.definitions,
-            result.value.buildersRun,
-            staticFindings,
-            toReportDefaults(result.value.defaults),
-          ),
-        );
-      }
-
-      default:
-        return result satisfies never;
-    }
+    default:
+      return result satisfies never;
   }
+}
+
+/** Serves the app of the module to the end of its worker. Gives its exit status, or its whole end after a stop. */
+async function runWorker(mod: Record<string, unknown>, modulePath: string): Promise<number | CommandEnd> {
+  const served = appExportOf(mod);
 
   if (served === undefined) {
     process.stderr.write(`horsies worker: no Horsies 'app' export found in ${modulePath}\n`);
@@ -413,15 +421,7 @@ async function run(): Promise<number | CommandEnd> {
 
   const { app } = served;
   const listenedBefore = moduleListensToStopSignals();
-  let result: Awaited<ReturnType<typeof app.serve>>;
-
-  try {
-    result = await app.serve();
-  } catch (error) {
-    writeErrorText(error);
-
-    return WORKER_DEFECT_EXIT_STATUS;
-  }
+  const result = await app.serve();
 
   switch (result.kind) {
     case "ERR":
@@ -440,6 +440,26 @@ async function run(): Promise<number | CommandEnd> {
 /** The limits of this process when `run` gives an exit status only. A child has the arguments of the worker command. */
 const LIMITS_OF_COMMAND = process.argv[2] === "check" ? LIMITS_OF_CHECK : LIMITS_WITHOUT_STOP;
 
+/** The exit status of a command that an error ended before it came to its own end. */
+interface Crash {
+  /** The word before the error on the last line of stderr. */
+  readonly name: string;
+  readonly exitStatus: number;
+}
+
+/** The crash of the command of this process. The status of a check and of a worker is no other status of the command: 1 is
+ * a check that lists findings only, and a worker that was refused for its settings. */
+function crashOfCommand(command: string | undefined): Crash {
+  switch (command) {
+    case "check":
+      return { name: "CHECK_CRASHED", exitStatus: CHECK_CRASHED_EXIT_STATUS };
+    case "worker":
+      return { name: "WORKER_DEFECT", exitStatus: WORKER_DEFECT_EXIT_STATUS };
+    default:
+      return { name: "horsies", exitStatus: 1 };
+  }
+}
+
 run()
   .then((ended) => {
     if (typeof ended === "number") {
@@ -448,7 +468,9 @@ run()
       endProcess(ended.exitStatus, ended.limits);
     }
   })
-  .catch((error: unknown) => {
-    writeErrorText(error);
-    endProcess(1, LIMITS_OF_COMMAND);
+  .catch((cause: unknown) => {
+    const crash = crashOfCommand(process.argv[2]);
+
+    process.stderr.write(`${cause instanceof Error ? cause.stack ?? cause.message : String(cause)}\n${crash.name}: ${thrownText(cause)}\n`);
+    endProcess(crash.exitStatus, LIMITS_OF_COMMAND);
   });

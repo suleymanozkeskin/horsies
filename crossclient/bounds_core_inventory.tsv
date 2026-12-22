@@ -678,23 +678,21 @@ core/src/worker/executor/protocol/bounds.rs	16	MAX_BOOT_ERROR_NAME_CHARS	usize	2
 core/src/worker/executor/protocol/bounds.rs	18	MAX_BOOT_DETAIL_CHARS	usize	2000	no
 core/src/worker/executor/protocol/bounds.rs	20	MAX_BLOCKED_WHERE_CHARS	usize	500	no
 core/src/worker/executor/protocol/bounds.rs	24	MAX_FAILURE_DETAIL_CHARS	usize	64 * 1024	no
-core/src/worker/executor/protocol/bounds.rs	27	MAX_PRELOAD_REASON_CHARS	usize	4096	no
-core/src/worker/executor/protocol/bounds.rs	30	MAX_REFUSAL_REASON_CHARS	usize	4096	no
-core/src/worker/executor/protocol/bounds.rs	34	MAX_EVENTS_PER_FRAME	usize	256	no
-core/src/worker/executor/protocol/bounds.rs	49	MAX_EVENT_WIRE_BYTES	usize	66 * 1024	no
-core/src/worker/executor/protocol/bounds.rs	52	MAX_EVENT_HANDLERS	usize	32	yes
-core/src/worker/executor/protocol/bounds.rs	55	MAX_HANDLER_NAME_CHARS	usize	255	no
-core/src/worker/executor/protocol/bounds.rs	63	MAX_SEATS_PER_SHARED_ASYNC_CHILD	u64	1000	no
-core/src/worker/executor/protocol/bounds.rs	65	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
-core/src/worker/executor/protocol/bounds.rs	67	MAX_CHILD_POOL_CONNECTIONS	u64	1000	no
-core/src/worker/executor/protocol/bounds.rs	69	MAX_EXECUTOR_THREADS	u64	256	no
+core/src/worker/executor/protocol/bounds.rs	27	MAX_REFUSAL_REASON_CHARS	usize	4096	no
+core/src/worker/executor/protocol/bounds.rs	31	MAX_EVENTS_PER_FRAME	usize	256	no
+core/src/worker/executor/protocol/bounds.rs	46	MAX_EVENT_WIRE_BYTES	usize	66 * 1024	no
+core/src/worker/executor/protocol/bounds.rs	49	MAX_EVENT_HANDLERS	usize	32	yes
+core/src/worker/executor/protocol/bounds.rs	52	MAX_HANDLER_NAME_CHARS	usize	255	no
+core/src/worker/executor/protocol/bounds.rs	60	MAX_SEATS_PER_SHARED_ASYNC_CHILD	u64	1000	no
+core/src/worker/executor/protocol/bounds.rs	62	MAX_SEATS_PER_SHARED_THREAD_CHILD	u64	256	no
+core/src/worker/executor/protocol/bounds.rs	64	MAX_CHILD_POOL_CONNECTIONS	u64	1000	no
+core/src/worker/executor/protocol/bounds.rs	66	MAX_EXECUTOR_THREADS	u64	256	no
 core/src/worker/executor/protocol/child_frames.rs	319	END_WORK_BOUND	u64	END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1)	no
-core/src/worker/executor/protocol/exit_codes.rs	11	PARENT_GONE_EXIT_CODE	i32	71	no
-core/src/worker/executor/protocol/exit_codes.rs	13	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
-core/src/worker/executor/protocol/exit_codes.rs	15	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
-core/src/worker/executor/protocol/exit_codes.rs	18	STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE	i32	74	no
-core/src/worker/executor/protocol/exit_codes.rs	20	BOOT_FAILED_EXIT_CODE	i32	75	no
-core/src/worker/executor/protocol/exit_codes.rs	22	REPARENT_FAILED_EXIT_CODE	i32	76	no
+core/src/worker/executor/protocol/exit_codes.rs	13	PARENT_GONE_EXIT_CODE	i32	71	no
+core/src/worker/executor/protocol/exit_codes.rs	15	BAD_PARENT_FRAME_EXIT_CODE	i32	72	no
+core/src/worker/executor/protocol/exit_codes.rs	17	BAD_ARGUMENTS_EXIT_CODE	i32	73	no
+core/src/worker/executor/protocol/exit_codes.rs	20	STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE	i32	74	no
+core/src/worker/executor/protocol/exit_codes.rs	22	BOOT_FAILED_EXIT_CODE	i32	75	no
 core/src/worker/executor/protocol/exit_codes.rs	24	PROTOCOL_MISMATCH_EXIT_CODE	i32	78	no
 core/src/worker/executor/protocol/exit_codes.rs	29	CORE_STOPPED_EXIT_CODE	i32	80	no
 core/src/worker/executor/protocol/exit_codes.rs	32	MEMORY_LIMIT_EXIT_CODE	i32	81	no
@@ -713,7 +711,7 @@ core/src/worker/executor/protocol/timing.rs	12	LOOP_BLOCK_LIMIT	Duration	Duratio
 core/src/worker/executor/protocol/timing.rs	17	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
 core/src/worker/executor/protocol/timing.rs	24	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/protocol/timing.rs	30	END_WORK_PER_BYTE	u64	16	no
-core/src/worker/executor/protocol/values.rs	119	MAX_PROCESS_ID	u32	i32::MAX as u32	no
+core/src/worker/executor/protocol/values.rs	117	MAX_PROCESS_ID	u32	i32::MAX as u32	no
 core/src/worker/executor/slots/defects.rs	30	SLOT_DEFECT_LIMIT	u32	3	no
 core/src/worker/executor/slots/outcome.rs	75	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
 core/src/worker/executor/slots/outcome.rs	78	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
@@ -746,30 +744,22 @@ core/src/worker/executor/supervisor/channel.rs	79	JOINED_WRITE_BODY_BYTES	usize	
 core/src/worker/executor/supervisor/channel.rs	82	FRAME_WRITE_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/supervisor/channel.rs	176	MAILBOX_FRAMES_PER_SEAT	usize	5	no
 core/src/worker/executor/supervisor/channel.rs	179	MAILBOX_FRAMES_PER_CHILD	usize	2	no
-core/src/worker/executor/supervisor/exit_watch.rs	27	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/supervisor/exit_watch.rs	164	KQUEUE_EVENTS	usize	64	no
+core/src/worker/executor/supervisor/exit_watch.rs	23	POLLED_EXIT_INTERVAL	Duration	Duration::from_millis(50)	no
+core/src/worker/executor/supervisor/exit_watch.rs	144	KQUEUE_EVENTS	usize	64	no
 core/src/worker/executor/supervisor/socket.rs	12	SOCKET_BUFFER_BYTES	libc::c_int	4 << 20	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	35	CHILD_OOM_SCORE_ADJ	i16	1000	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	45	WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE	i16	500	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	56	ERRNO_BYTES	usize	std::mem::size_of::<i32>()	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	58	RECORD_CAPACITY	usize	1 + ERRNO_BYTES	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	60	READ_CAPACITY	usize	RECORD_CAPACITY + 1	no
-core/src/worker/executor/supervisor/spawner/oom_score.rs	62	READ_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/spawner/preload.rs	58	PRELOAD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	61	PRELOAD_FORK_TIMEOUT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	64	PRELOAD_STOP_TIMEOUT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	67	PRELOAD_RESTART_DELAY	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/supervisor/spawner/preload.rs	70	PRELOAD_RESTART_LIMIT	u32	5	no
-core/src/worker/executor/supervisor/spawner/preload.rs	74	ORPHAN_SWEEP_LIMIT	u32	64	no
-core/src/worker/executor/supervisor/spawner/preload.rs	78	PRELOAD_READS_PER_PASS	u32	16	no
-core/src/worker/executor/supervisor/spawner/preload.rs	978	SEND_ATTEMPTS	u32	3	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	34	CHILD_OOM_SCORE_ADJ	i16	1000	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	44	WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE	i16	500	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	55	ERRNO_BYTES	usize	std::mem::size_of::<i32>()	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	57	RECORD_CAPACITY	usize	1 + ERRNO_BYTES	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	59	READ_CAPACITY	usize	RECORD_CAPACITY + 1	no
+core/src/worker/executor/supervisor/spawner/oom_score.rs	61	READ_ATTEMPTS	u32	3	no
 core/src/worker/executor/supervisor/spawner/standard_outputs.rs	31	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
-core/src/worker/executor/supervisor/spawner.rs	63	IDLE_WAIT	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/supervisor/spawner.rs	65	MAX_QUEUED_REQUESTS	usize	4096	no
-core/src/worker/executor/supervisor/spawner.rs	67	MAX_LIVE_CHILDREN	usize	8192	no
-core/src/worker/executor/supervisor/spawner.rs	69	WAKE_WRITE_ATTEMPTS	u32	3	no
-core/src/worker/executor/supervisor/spawner.rs	72	WAKE_DRAIN_BYTES	usize	64	no
-core/src/worker/executor/supervisor/spawner.rs	73	WAKE_DRAIN_READS	u32	16	no
+core/src/worker/executor/supervisor/spawner.rs	57	IDLE_WAIT	Duration	Duration::from_secs(1)	no
+core/src/worker/executor/supervisor/spawner.rs	59	MAX_QUEUED_REQUESTS	usize	4096	no
+core/src/worker/executor/supervisor/spawner.rs	61	MAX_LIVE_CHILDREN	usize	8192	no
+core/src/worker/executor/supervisor/spawner.rs	63	WAKE_WRITE_ATTEMPTS	u32	3	no
+core/src/worker/executor/supervisor/spawner.rs	66	WAKE_DRAIN_BYTES	usize	64	no
+core/src/worker/executor/supervisor/spawner.rs	67	WAKE_DRAIN_READS	u32	16	no
 core/src/worker/executor/wake_up_host.rs	85	PHASE_REPLAY_OR_USER_CODE	u8	0	no
 core/src/worker/executor/wake_up_host.rs	86	PHASE_INLINE_STEP	u8	1	no
 core/src/worker/executor/wake_up_host.rs	87	PHASE_DATABASE_STEP_USER_SQL	u8	2	no
@@ -824,12 +814,12 @@ core/src/worker/served_app.rs	28	NAMED_DIFFERENCES	usize	5	no
 core/src/worker_manifest/config_sections.rs	31	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/config_sections.rs	34	MIN_PAYLOAD_BYTES	u64	1	no
 core/src/worker_manifest/sections.rs	34	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
-core/src/worker_manifest.rs	62	WORKER_MANIFEST_VERSION	u32	1	no
-core/src/worker_manifest.rs	65	MIN_DRAIN_TIMEOUT_MICROS	u64	1	no
-core/src/worker_manifest.rs	68	MAX_DRAIN_TIMEOUT_MICROS	u64	MAX_DRAIN_TIMEOUT.as_micros() as u64	no
-core/src/worker_manifest.rs	72	MAX_QUEUE_PRIORITY	u32	100	no
-core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
-core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	61	WORKER_MANIFEST_VERSION	u32	1	no
+core/src/worker_manifest.rs	64	MIN_DRAIN_TIMEOUT_MICROS	u64	1	no
+core/src/worker_manifest.rs	67	MAX_DRAIN_TIMEOUT_MICROS	u64	MAX_DRAIN_TIMEOUT.as_micros() as u64	no
+core/src/worker_manifest.rs	71	MAX_QUEUE_PRIORITY	u32	100	no
+core/src/worker_manifest.rs	678	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
+core/src/worker_manifest.rs	942	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	69	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	61	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
@@ -926,10 +916,7 @@ clients/python/bridge/src/bridge/completion_queue.rs	52	MAX_DRAIN_BATCH	usize	4_
 clients/python/bridge/src/bridge/completion_queue.rs	56	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	10	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	15	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-clients/python/bridge/src/encode/text.rs	117	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/walk.rs	44	WIDE_CHUNK_CHARS	usize	BLOCK_BYTES / 4	no
-clients/python/bridge/src/encode/walk.rs	72	MAX_SEGMENT_CHARS	usize	40	no
-clients/python/bridge/src/encode/walk.rs	77	MAX_POSITION_CHARS	usize	256	no
+clients/python/bridge/src/encode/text.rs	79	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/python/bridge/src/logging/forwarder.rs	40	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/forwarder.rs	43	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/levels.rs	15	DEFAULT_THRESHOLD	u8	30	no
@@ -943,9 +930,6 @@ clients/python/bridge/src/logging/names.rs	43	COUNT	usize	18	no
 clients/python/bridge/src/process_core.rs	48	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
 clients/python/bridge/src/process_core.rs	52	MAX_BLOCKING_THREADS	usize	16	yes
 clients/python/bridge/src/process_core.rs	61	ABORT_LOG_DRAIN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
-clients/python/bridge/src/test_allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
-clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
-clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
 clients/typescript/bridge/src/call/callback.rs	73	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	392	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback.rs	397	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no

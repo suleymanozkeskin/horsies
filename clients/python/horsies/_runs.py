@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, Self, final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -228,6 +228,7 @@ class _WorkflowRunRefBase:
     """The data that a durable-function ref and a graph ref share: the id, the name, the version and the definition."""
 
     __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition')
+    _form: ClassVar[RunForm]
     _id: WorkflowRunId
     _workflow_name: str | None
     _workflow_version: int | None
@@ -286,6 +287,7 @@ class DurableRunRef[In, T, E](_WorkflowRunRefBase):
     `move_to_version`. Made by `durable_function.ref(id)` or returned by a start."""
 
     __slots__ = ()
+    _form: ClassVar[RunForm] = RunForm.DURABLE_FUNCTION
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
@@ -302,6 +304,7 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
     """Typed reference to a graph run (`In`, `T`). A graph declares no errors."""
 
     __slots__ = ()
+    _form: ClassVar[RunForm] = RunForm.GRAPH
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
@@ -1613,7 +1616,7 @@ class RegisteredWorkflow:
 
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, 64 and 70)."""
 
     STOPPED = 'STOPPED'
     CONFIG_INVALID = 'CONFIG_INVALID'
@@ -1623,6 +1626,7 @@ class WorkerExitCode(Enum):
     SELF_STOPPED_BY_LIVENESS = 'SELF_STOPPED_BY_LIVENESS'
     MODULE_IMPORT_FAILED = 'MODULE_IMPORT_FAILED'
     USAGE_INVALID = 'USAGE_INVALID'
+    WORKER_DEFECT = 'WORKER_DEFECT'
 
 
 WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
@@ -1634,6 +1638,7 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.SELF_STOPPED_BY_LIVENESS: 5,
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
     WorkerExitCode.USAGE_INVALID: 64,
+    WorkerExitCode.WORKER_DEFECT: 70,
 }
 
 

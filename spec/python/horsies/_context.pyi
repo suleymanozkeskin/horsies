@@ -316,50 +316,78 @@ class AsyncWorkflowContext:
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
+    async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` members, which all end. A wait with `until` takes a `ChangeOf` member too, wakes
+        early on `on_signal`, and gives `TimeReached` when `until` comes first."""
+    @overload
     async def wait_all[A, S = Never](
         self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> tuple[A] | S | TimeReached:
-        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
-        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`."""
+        until: timedelta | datetime,
+    ) -> tuple[A] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B](self, a: Pending[A], b: Pending[B], /) -> tuple[A, B]: ...
     @overload
     async def wait_all[A, B, S = Never](
-        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C](self, a: Pending[A], b: Pending[B], c: Pending[C], /) -> tuple[A, B, C]: ...
     @overload
     async def wait_all[A, B, C, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /
+    ) -> tuple[A, B, C, D]: ...
     @overload
     async def wait_all[A, B, C, D, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /
+    ) -> tuple[A, B, C, D, E]: ...
     @overload
     async def wait_all[A, B, C, D, E, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /
+    ) -> tuple[A, B, C, D, E, F]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
+        g: Pending[G], /
+    ) -> tuple[A, B, C, D, E, F, G]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, H](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
+        g: Pending[G], h: Pending[H], /
+    ) -> tuple[A, B, C, D, E, F, G, H]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, H, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
     @overload
     async def wait_all_list[A, S = Never](
@@ -535,6 +563,11 @@ class GraphBuilder:
 @final
 class RunEndHookInput[In, T, E]:
     """The input of a workflow-run end hook: the run, its input, and how it ended."""
+    @classmethod
+    def for_check(cls, *, input: In, end: ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]) -> RunEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a run end hook starts, for example
+        `RunEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`. `run` is a ref with an id of zeros and no
+        workflow name. A sample is no input of a call."""
     @property
     def run(self) -> DurableRunRef[In, T, E] | GraphRunRef[In, T]: ...
     @property
@@ -548,6 +581,13 @@ class RunEndHookInput[In, T, E]:
 class StepEndHookInput[In, T, E]:
     """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
     (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step)."""
+    @classmethod
+    def for_check(
+        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+    ) -> StepEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a step end hook starts, for example
+        `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
+        A sample is no input of a call."""
     @property
     def run(self) -> WorkflowRunId: ...
     @property

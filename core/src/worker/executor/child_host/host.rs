@@ -557,6 +557,19 @@ fn seats_of(kind: TaskChild) -> usize {
     usize::try_from(seats).unwrap_or(usize::MAX).max(1)
 }
 
+/// Hands the event loop of the host program the size of its default executor:
+/// in a shared async child, the size that the worker computed from the seats.
+/// The loop of another child keeps the executor of its host language.
+fn size_host_executor(kind: TaskChild, event_loop: &EventLoopWatch) {
+    match (kind, event_loop) {
+        (TaskChild::SharedAsync(_), EventLoopWatch::Host(host)) => {
+            host.set_executor_threads(runtime_threads(kind));
+        }
+        (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _)
+        | (TaskChild::SharedAsync(_), EventLoopWatch::RuntimeOnly) => {}
+    }
+}
+
 /// The runtime threads of a task child.
 fn runtime_threads(kind: TaskChild) -> NonZeroUsize {
     let threads = match kind {
@@ -1061,6 +1074,7 @@ fn boot_and_serve_tasks(
             );
         }
     };
+    size_host_executor(kind, &app.host.event_loop);
     let start_hook = app.code.take_child_start();
     match run_task_start_hook(runtime, start_hook, init.start_hook, kind) {
         Ok(()) => {}

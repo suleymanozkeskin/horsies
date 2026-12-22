@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::mem::ManuallyDrop;
+use std::num::NonZeroUsize;
 use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -23,7 +24,8 @@ use std::sync::Arc;
 use horsies_core::host::{
     child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts,
     ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, LoopSpanDefect, CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LoopSpanDefect,
+    CHILD_MODE_ARGUMENT,
 };
 use horsies_core::process_exit::{ExitDrain, ProcessExit};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -43,6 +45,45 @@ fn span_err(err: LoopSpanDefect) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
+/// The Python object that answers the questions of the core about the loop
+/// (`horsies/core/worker/child_loop.py`, `LoopOfTheChild`).
+struct PyLoopProgram {
+    object: Py<PyAny>,
+}
+
+impl PyLoopProgram {
+    /// What `call` gives for the object. An exception goes to
+    /// `sys.unraisablehook`: a question about the loop never ends the child.
+    fn ask<T>(&self, call: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Option<T> {
+        Python::try_attach(|py| {
+            let object = self.object.bind(py);
+            match call(object) {
+                Ok(answer) => Some(answer),
+                Err(error) => {
+                    error.write_unraisable(py, Some(object));
+                    None
+                }
+            }
+        })
+        .flatten()
+    }
+}
+
+impl HostLoopProgram for PyLoopProgram {
+    fn set_executor_threads(&self, threads: NonZeroUsize) {
+        let _set_or_reported = self.ask(|object| {
+            object
+                .call_method1("set_executor_threads", (threads.get(),))
+                .map(drop)
+        });
+    }
+
+    fn place(&self) -> Option<String> {
+        self.ask(|object| object.call_method0("place")?.extract::<Option<String>>())
+            .flatten()
+    }
+}
+
 /// Event loop watchdog handle driven from the Python child's `asyncio` loop.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreHostLoop {
@@ -57,10 +98,18 @@ impl CoreHostLoop {
 
 #[pymethods]
 impl CoreHostLoop {
+    /// The loop of `program`, an object with the methods
+    /// `set_executor_threads(threads)` and `place()`. With no `program` the
+    /// core asks nothing about the loop.
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (program=None))]
+    fn new(program: Option<Py<PyAny>>) -> Self {
+        let inner = match program {
+            Some(object) => HostLoop::of_program(Arc::new(PyLoopProgram { object })),
+            None => HostLoop::new(),
+        };
         Self {
-            inner: Arc::new(HostLoop::new()),
+            inner: Arc::new(inner),
         }
     }
 

@@ -72,7 +72,7 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::children::{
     child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
-    ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
+    ChildLaunch, PoolFacts, WorkerChildren,
 };
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
@@ -105,7 +105,7 @@ use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker::worker_state::HandlerChildSnapshotState;
 use crate::worker_manifest::{
     ChildCommandManifest, ChildProgram as ManifestChildProgram, ChildStartHookManifest, ClaimLease,
-    EventHandlers, PreloadLaunch, SchedulerChoice, WorkerLogLevel, WorkerManifest,
+    EventHandlers, SchedulerChoice, WorkerLogLevel, WorkerManifest,
 };
 use crate::workflow_engine::wake_up::WakeUpPolicy;
 
@@ -266,10 +266,6 @@ fn launch_of(
     let launch = &manifest.child_launch;
     ChildLaunch {
         command: command_of(&launch.command),
-        preload: match &launch.preload {
-            PreloadLaunch::Command { command } => PreloadProgram::Command(command_of(command)),
-            PreloadLaunch::NoPreloadProgram => PreloadProgram::NoPreloadProgram,
-        },
         program: match &launch.program {
             ManifestChildProgram::Python {
                 app_locator,

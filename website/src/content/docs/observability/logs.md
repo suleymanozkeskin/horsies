@@ -86,6 +86,32 @@ The core names these fields to find a record again:
 - A log call of the core names ids, counts and codes.
 - Every core log call that names a task run uses `task_run_id`.
 
+## A Body That Raises
+
+In Python, a body that raises writes one ERROR record to the logger `horsies.worker`, in the process that ran it. The record names the body and its run, and it holds the traceback. The stored end of the run holds only the type and the text of the exception, so this record is the place that shows the line that failed.
+
+```text
+the body of the task 'explode' (task run tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A, attempt 1) raised ValueError
+Traceback (most recent call last):
+  File "/srv/app/tasks.py", line 35, in explode
+    raise ValueError("bad input: " + input)
+ValueError: bad input: x
+```
+
+- The bodies are the body of a task, of a database step task and of a durable function, and the builder of a graph. Each attempt that raises writes its own record.
+- The record sets the fields `task_run_id` and `attempt`, or `workflow_run_id`.
+- The record shows the exceptions that led to the last one, and the exceptions of an exception group. A pydantic `ValidationError` shows its fields and its rules, and no refused value.
+- The record goes to Python `logging` with each format of `Telemetry`. A process with no `logging` setup writes it to stderr.
+
+In TypeScript, a body that throws writes the same facts to stderr of its process, as text with each format of `telemetry`:
+
+```text
+horsies: the body of the task "explode" (task run tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A, attempt 1) threw Error: bad input: x
+    at explode (/srv/app/tasks.ts:35:9)
+```
+
+It shows the stack, the `cause` of the error and the errors of an `AggregateError`.
+
 ## The Context of a Task Body
 
 The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run` is the id of the task run and `attempt.number` is the attempt number:

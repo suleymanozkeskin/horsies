@@ -61,6 +61,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
+| 70 | `WORKER_DEFECT` | A defect ended the worker. The same command again can succeed. The traceback and `WORKER_DEFECT: <type>: <text>` are on stderr. |
 
 An example of exit 3:
 
@@ -81,7 +82,6 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, threads of the task loop still ran. The child left without waiting for them. |
 | 75 | The child start failed, after a report that names the cause. |
-| 76 | A child that the preload process forked did not reparent to the worker. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | The resident memory of a shared thread child went above its `recycle_above_memory_bytes` limit. The child ended itself. |
@@ -134,6 +134,7 @@ check passed: 2 definitions, 0 builders
 | 3 | A transient cause stopped the live check. |
 | 5 | The import of the app failed. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
+| 70 | An exception stopped the check. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. |
 
 The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
 

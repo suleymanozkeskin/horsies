@@ -14,8 +14,6 @@ enum Isolated
 enum MemoryLimit
 enum MetricsEndpoint
 enum PoolMaxSize
-enum Preload
-enum PreloadLaunch
 enum QueueConcurrency
 enum Queues
 enum SchedulerChoice

@@ -680,6 +680,12 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::WorkerStartRefused {
             refusal: BoundedText::new("the profile is not given"),
         },
+        DefectCause::CallerDriverFailed {
+            message: BoundedText::new("cannot encode a set"),
+        },
+        DefectCause::TestRuntimeStepFailed {
+            message: BoundedText::new("the begun task `pay` has no body"),
+        },
     ]
 }
 

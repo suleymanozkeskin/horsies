@@ -84,8 +84,8 @@ such a text."""
 # SAFETY: the keys are classes of the wire, and the values are the types of their members: the standard library has no type for a type expression.
 _FIELDS_OF_A_REF: Final[Mapping[object, Mapping[str, object]]] = {
     TaskRunRef: {'id': TaskRunId, 'task_name': str | None},
-    DurableRunRef: {'id': WorkflowRunId, 'workflow_name': str | None, 'workflow_version': int | None},
-    GraphRunRef: {'id': WorkflowRunId, 'workflow_name': str | None, 'workflow_version': int | None},
+    DurableRunRef: {'id': WorkflowRunId, 'form': Literal['DURABLE_FUNCTION'], 'workflow_name': str | None, 'workflow_version': int | None},
+    GraphRunRef: {'id': WorkflowRunId, 'form': Literal['GRAPH'], 'workflow_name': str | None, 'workflow_version': int | None},
 }
 """The members of the JSON object of each run ref. Its type arguments are not in the object."""
 

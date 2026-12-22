@@ -1,7 +1,7 @@
 """Extension bridge tests and the three Python `run_child_host` proofs (p4-binding-design §4.1).
 
 Proofs:
-1. Preload fork before tokio starts: importing `horsies` leaves `core_state() == 'not_started'`,
+1. Fork before tokio starts: importing `horsies` leaves `core_state() == 'not_started'`,
    forking before core starts leaves the child clean, and core starts cleanly inside the child.
 2. Child signal disposition: `SIGINT` is `SIG_IGN` and `SIGTERM` is a Python no-op handler, so
    the child survives both while a grandchild spawned via `exec` resets `SIGTERM` to `SIG_DFL`.
@@ -51,7 +51,7 @@ def test_core_bridge_defect_class_and_errors() -> None:
         _core.encode_user_value(float('nan'))
 
 
-def test_proof_1_preload_fork_before_tokio_starts() -> None:
+def test_proof_1_fork_before_tokio_starts() -> None:
     """Proof 1: `import horsies` does not start tokio; `os.fork()` works cleanly before core starts."""
     script = """
 import os
@@ -75,7 +75,7 @@ else:
     _, status = os.waitpid(pid, 0)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f'child exited abnormally: {status}'
     assert core.core_state() == 'not_started', f'parent state after waitpid: {core.core_state()}'
-print('PRELOAD_FORK_PROOF_OK')
+print('FORK_PROOF_OK')
 """
     proc = subprocess.run(
         [sys.executable, '-c', script],
@@ -86,7 +86,7 @@ print('PRELOAD_FORK_PROOF_OK')
         check=False,
     )
     assert proc.returncode == 0, f'fork proof failed:\nstdout={proc.stdout}\nstderr={proc.stderr}'
-    assert 'PRELOAD_FORK_PROOF_OK' in proc.stdout
+    assert 'FORK_PROOF_OK' in proc.stdout
 
 
 def test_proof_2_child_signal_disposition_and_exec_reset() -> None:

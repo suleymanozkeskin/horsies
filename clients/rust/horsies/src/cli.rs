@@ -17,6 +17,7 @@
 //! reads the command line: the child host ends the process. In any other process `run` reads the process arguments.
 
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 
 use horsies_core::check::{
@@ -320,9 +321,26 @@ fn report_serve(
     }
 }
 
-/// The `check` command: the static check, and with the database scope the live check when the static check found no
-/// problem. The static answer of a live check is not printed when it passed.
+/// The `check` command. A panic that goes through the check ends it as crashed: its exit code is no code of a check that
+/// came to its end. A build whose panics abort ends the process with the signal instead.
 fn run_check(app: &dyn CliApp, scope: CheckScope, streams: &mut Streams<'_>) -> CheckExitCode {
+    match catch_unwind(AssertUnwindSafe(|| check_to_its_end(app, scope, streams))) {
+        Ok(code) => code,
+        Err(payload) => {
+            let cause = crate::panics::payload_text(payload.as_ref());
+            streams.complain(&format!("CHECK_CRASHED: {cause}\n"));
+            CheckExitCode::CheckCrashed
+        }
+    }
+}
+
+/// The static check, and with the database scope the live check when the static check found no problem. The static answer
+/// of a live check is not printed when it passed.
+fn check_to_its_end(
+    app: &dyn CliApp,
+    scope: CheckScope,
+    streams: &mut Streams<'_>,
+) -> CheckExitCode {
     let static_answer = app.check_definitions();
     match (scope, &static_answer) {
         (CheckScope::Definitions, _) | (CheckScope::DefinitionsAndDatabase, Err(_)) => {
@@ -405,6 +423,7 @@ fn execute(
 ///   output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it.
+/// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
@@ -941,6 +960,39 @@ mod tests {
             assert!(stderr.contains("prog: error:"), "{line}: {stderr}");
         }
         assert!(app.calls.borrow().is_empty());
+    }
+
+    /// An app whose check panics.
+    struct PanickingApp;
+
+    impl CliApp for PanickingApp {
+        fn check_definitions(&self) -> Result<CheckPassed, InvalidConfig> {
+            panic!("the check broke")
+        }
+        fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+            panic!("the live check broke")
+        }
+        fn serve(&self) -> Result<WorkerStopped, ServeReason> {
+            stopped()
+        }
+    }
+
+    #[test]
+    fn a_check_that_panics_exits_70_and_names_the_cause() {
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let status = execute(
+            &PanickingApp,
+            "prog",
+            &words("check"),
+            &mut Streams {
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+            },
+        );
+        let stderr = String::from_utf8(stderr).expect("UTF-8 output");
+        assert_eq!((status, stdout.is_empty()), (70, true), "{stderr}");
+        assert_eq!(stderr, "CHECK_CRASHED: the check broke\n");
     }
 
     #[test]

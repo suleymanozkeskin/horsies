@@ -79,7 +79,6 @@ fn one_shared_async_child(max_drain_time_micros: u64) -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }
@@ -423,7 +422,6 @@ fn mixed_profile_of_seven_seats() -> Value {
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
         "drain_timeout_micros": 5_000_000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
 }

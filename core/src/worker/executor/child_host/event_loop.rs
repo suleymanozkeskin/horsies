@@ -46,14 +46,16 @@
 //! blocked loop:
 //! - The watch reads the loop at each pass of the child's watch thread,
 //!   every 250 ms; Python reads every 100 ms. A block of 5 s gives about 19
-//!   samples (Python: about 48), and the report comes at most 5.25 s after
-//!   the last turn.
+//!   samples (Python: about 48), and the report comes at most 5.45 s after
+//!   the last turn: 5.25 s, and up to 0.2 s for the source line of the host
+//!   program ([`HostLoopProgram::place`]).
 //! - In a shared async child the poll watch of the Rust futures and this
 //!   watch can each send a `loop_blocked` frame in the same pass. The parent
 //!   kills the child at the first frame and takes no action at the second
 //!   (`AlreadyKilled`).
 
 use std::fmt;
+use std::num::NonZeroUsize;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -315,6 +317,38 @@ impl LoopClock {
     }
 }
 
+/// What the core asks of the host program about its event loop.
+pub trait HostLoopProgram: Send + Sync {
+    /// Gives the loop its default executor of `threads` threads: the size
+    /// that the worker computed from the seats of the child. A shared async
+    /// child calls it once at its boot, before its first start hook.
+    fn set_executor_threads(&self, threads: NonZeroUsize);
+
+    /// Where the loop stands now, for the report of a block: a source line of
+    /// the host language, or `None` when the host cannot tell. The core calls
+    /// it on a thread of its own and does not wait longer than
+    /// [`LOOP_PLACE_WAIT`]: a loop can block with a lock of the host runtime
+    /// held.
+    fn place(&self) -> Option<String>;
+}
+
+/// The longest wait for [`HostLoopProgram::place`] before the report of a
+/// block goes out with no source line. It delays the kill of the blocked child
+/// by at most this time, so the report still comes within 5.5 s of the last
+/// turn. Engine tuning: a shorter wait loses the line on a busy host, and no
+/// result depends on it.
+pub(super) const LOOP_PLACE_WAIT: Duration = Duration::from_millis(200);
+
+/// Name of the thread that asks the host program where its loop stands.
+const LOOP_PLACE_THREAD_NAME: &str = "horsies-loop-place";
+
+/// The program behind a host loop.
+enum LoopProgram {
+    /// The host answers no question about its loop.
+    NotAsked,
+    Asked(Arc<dyn HostLoopProgram>),
+}
+
 /// The event loop of a host program, as the host reports it: its last turn,
 /// the run whose code it runs now, and the spans of end-path work that the
 /// block measure leaves out. Every method is a short write or read, safe
@@ -322,6 +356,7 @@ impl LoopClock {
 pub struct HostLoop {
     clock: LoopClock,
     record: Mutex<LoopRecord>,
+    program: LoopProgram,
 }
 
 impl Default for HostLoop {
@@ -336,8 +371,46 @@ impl HostLoop {
         Self::with_clock(LoopClock::Wall(Instant::now()))
     }
 
+    /// A loop as [`Self::new`], of a program that the core can ask.
+    pub fn of_program(program: Arc<dyn HostLoopProgram>) -> Self {
+        Self {
+            program: LoopProgram::Asked(program),
+            ..Self::new()
+        }
+    }
+
+    /// Hands the size of the default executor to the program of the loop.
+    pub(super) fn set_executor_threads(&self, threads: NonZeroUsize) {
+        match &self.program {
+            LoopProgram::NotAsked => {}
+            LoopProgram::Asked(program) => program.set_executor_threads(threads),
+        }
+    }
+
+    /// Where the loop stands now, as its program says within
+    /// [`LOOP_PLACE_WAIT`]. `None`: the program is not asked, cannot tell, or
+    /// gave no answer in time; its thread is then left behind.
+    fn place(&self) -> Option<String> {
+        let program = match &self.program {
+            LoopProgram::NotAsked => return None,
+            LoopProgram::Asked(program) => Arc::clone(program),
+        };
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let asked = std::thread::Builder::new()
+            .name(LOOP_PLACE_THREAD_NAME.to_owned())
+            .spawn(move || {
+                // The receiver is gone only after the wait passed.
+                let _late = sender.send(program.place());
+            });
+        match asked {
+            Ok(_thread) => receiver.recv_timeout(LOOP_PLACE_WAIT).ok().flatten(),
+            Err(_no_thread) => None,
+        }
+    }
+
     fn with_clock(clock: LoopClock) -> Self {
         Self {
+            program: LoopProgram::NotAsked,
             clock,
             record: Mutex::new(LoopRecord {
                 last_turn_ms: 0,
@@ -659,12 +732,81 @@ impl HostWatch {
             Self::Watching { host, state } => state.pass(host.read()),
         }
     }
+
+    /// Where the watched loop stands now ([`HostLoop::place`]).
+    pub(super) fn place(&self) -> Option<String> {
+        match self {
+            Self::NotWatched => None,
+            Self::Watching { host, .. } => host.place(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    /// A program whose answer takes `answer_after`.
+    struct Program {
+        answer_after: Duration,
+        threads: Mutex<Vec<usize>>,
+    }
+
+    impl Program {
+        fn answering_after(answer_after: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                answer_after,
+                threads: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl HostLoopProgram for Program {
+        fn set_executor_threads(&self, threads: NonZeroUsize) {
+            self.threads
+                .lock()
+                .expect("no panic holds the lock")
+                .push(threads.get());
+        }
+
+        fn place(&self) -> Option<String> {
+            std::thread::sleep(self.answer_after);
+            Some("app/tasks.py:12 in fetch".to_owned())
+        }
+    }
+
+    #[test]
+    fn the_place_of_a_loop_is_what_its_program_says_in_time() {
+        let quick = HostLoop::of_program(Program::answering_after(Duration::ZERO));
+        assert_eq!(quick.place().as_deref(), Some("app/tasks.py:12 in fetch"));
+        assert_eq!(HostLoop::new().place(), None);
+    }
+
+    /// A loop can block with the lock of the host runtime held: the report
+    /// does not wait for the answer.
+    #[test]
+    fn a_program_that_does_not_answer_in_time_gives_no_place() {
+        let stuck = HostLoop::of_program(Program::answering_after(4 * LOOP_PLACE_WAIT));
+        let asked = Instant::now();
+        assert_eq!(stuck.place(), None);
+        assert!(
+            asked.elapsed() < 3 * LOOP_PLACE_WAIT,
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_program_of_a_loop_gets_the_size_of_its_executor() {
+        let program = Program::answering_after(Duration::ZERO);
+        let host = HostLoop::of_program(Arc::clone(&program) as Arc<dyn HostLoopProgram>);
+        host.set_executor_threads(NonZeroUsize::new(3).expect("3 is not zero"));
+        assert_eq!(
+            *program.threads.lock().expect("no panic holds the lock"),
+            [3]
+        );
+    }
 
     /// The time between two passes of the child's watch thread.
     const PASS_MS: u64 = 250;

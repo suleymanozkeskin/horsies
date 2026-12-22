@@ -191,6 +191,7 @@ The CLI has no installation reset.
 | 3 | A live check that a transient fault stopped. Run it again. |
 | 5 | The module raised on import, or exports no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack is on stderr. |
 
 `horsies worker` exit codes:
 

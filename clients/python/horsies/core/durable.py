@@ -123,7 +123,8 @@ from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
-from horsies.core.exception_text import exception_end_text, exception_message
+from horsies.core.body_log import durable_body, log_raised
+from horsies.core.exception_text import exception_message
 from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
     decode_bytes,
@@ -133,7 +134,9 @@ from horsies.core.codec import (
     extract_declared_error_payload,
     extract_signal_reply_type,
     is_never_type,
+    log_codec_failure,
     require_ended_at,
+    stored_text_of_hook_input,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
@@ -906,10 +909,12 @@ def _unwrap_stored_bytes(
         _unreadable(record, role.value, f'a stored value has the codec header {header!r}, which is no header of a stored value')
     if value_codec is None:
         raise HorsiesDefect('ValueCodec', f'custom-encoded stored value ({role.value}) received with no ValueCodec')
+    context = CodecContext(role=role, root=root)
     try:
-        decoded = value_codec.decode(body, CodecContext(role=role, root=root))
+        decoded = value_codec.decode(body, context)
     except Exception as refused:
-        _unreadable(record, role.value, f'the value codec raised {exception_end_text(refused)}')
+        log_codec_failure('decode', context, refused)
+        _unreadable(record, role.value, f'the value codec raised {type(refused).__name__}')
     if decoded is None:
         return ValueErased(subject=_subject(call), detail=f'stored value ({role.value}) erased by value codec')
     return decoded
@@ -2473,7 +2478,7 @@ class DurableContextEngine:
                 'ctx.new_segment',
                 f'new_segment names the workflow `{workflow.name}`; a segment continues the workflow `{self._wf_name}` only',
             )
-        carry = encoded_or_defect(input_val, 'ctx.new_segment', 'the carried input', declared=workflow._input_type)
+        carry = _carried_input(input_val, workflow._input_type)
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
@@ -2498,6 +2503,20 @@ class DurableContextEngine:
                 return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
             case _:
                 assert_never(ans)
+
+
+# SAFETY: `value` is the input that the caller gives to its next segment, and `declared` is a type expression; the codec checks both.
+def _carried_input(value: object, declared: object) -> bytes:
+    """The bytes of the input of the next segment. A run that an end hook started carries the input of the hook on as it was
+    stored. An input that does not fit `declared` is a defect."""
+    stored = stored_text_of_hook_input(value)
+    if stored is None:
+        return encoded_or_defect(value, 'ctx.new_segment', 'the carried input', declared=declared)
+    read = decode_bytes(stored, declared)
+    if isinstance(read, Err):
+        raise HorsiesDefect('ctx.new_segment', f'the carried input does not fit the input type: {read.error.message}')
+    return stored
+
 
 class _SentReceiverMeta(Protocol):
     """The receiver record of the `sent` metadata that each signal answer of the core carries."""
@@ -2848,6 +2867,7 @@ def wrap_async_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(durable_body(wf.name, core_ctx), exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
@@ -2877,6 +2897,7 @@ def wrap_blocking_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(durable_body(wf.name, core_ctx), exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)

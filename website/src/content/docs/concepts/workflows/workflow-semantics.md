@@ -336,6 +336,8 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` until the workf
 - A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
 - A child run has its own deadline, its own end and its own retention. A parent that ends releases or cancels its children by `ChildAtParentEnd`.
 - `end_hooks` start a task or a workflow when a run or a step ends. The hook gets a `RunEndHookInput` or a `StepEndHookInput` with the end.
+- A graph that an end hook starts needs a sample of the hook input in its `check_inputs`. `for_check` makes one: `RunEndHookInput[Order, int, Never].for_check(input=Order("o-1"), end=Completed(2))`, and `StepEndHookInput[...]` in the same way. The run of a sample has an id of zeros and no workflow name.
+- A durable function that an end hook starts can go on in a new segment with its own input: `ctx.new_segment(workflow, input)`.
 - Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`.
 
 ## Next Steps

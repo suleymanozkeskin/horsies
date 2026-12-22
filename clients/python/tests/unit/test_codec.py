@@ -31,6 +31,7 @@ from horsies import (
     Err,
     GraphBuilder,
     GraphEnd,
+    GraphRunRef,
     HorsiesDefect,
     InvalidCallCode,
     NodeOutcome,
@@ -52,6 +53,7 @@ from horsies import (
     DurableRunRef,
 )
 from horsies.core import codec as codec_module
+from horsies.core.client_checks.union_forms import shared_json_forms
 from horsies.core.codec import (
     MAX_STORED_JSON_DEPTH,
     encode_failed_outcome_error_data,
@@ -345,6 +347,41 @@ def test_codec_task_and_workflow_run_refs_round_trip() -> None:
     assert _dec(_enc(wref), DurableRunRef[int, str, Never]) == wref
 
 
+def test_the_json_form_of_a_run_ref_names_the_form_of_its_workflow() -> None:
+    """The texts are stored: a change of one makes the stored inputs of an app unreadable."""
+    run = _SAMPLE_WID.to_text()
+    assert _enc(TaskRunRef[object, object, object](_SAMPLE_TID, 'pay')) == b'{"id":"%s","task_name":"pay"}' % _SAMPLE_TID.to_text().encode()
+    for ref, form in (
+        (DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2), 'DURABLE_FUNCTION'),
+        (GraphRunRef[object, object](_SAMPLE_WID, 'order', 2), 'GRAPH'),
+    ):
+        written = f'{{"id":"{run}","form":"{form}","workflow_name":"order","workflow_version":2}}'
+        assert _enc(ref) == written.encode()
+
+
+@pytest.mark.parametrize(
+    'ref',
+    [
+        TaskRunRef[object, object, object](_SAMPLE_TID, 'pay'),
+        DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2),
+        GraphRunRef[object, object](_SAMPLE_WID, 'order', 2),
+        DurableRunRef.of_id(_SAMPLE_WID),
+        GraphRunRef.of_id(_SAMPLE_WID),
+    ],
+    ids=['task', 'durable', 'graph', 'durable_of_an_id', 'graph_of_an_id'],
+)
+def test_any_run_ref_reads_back_as_the_ref_that_was_written(ref: horsies.AnyRunRef) -> None:
+    assert _dec(_enc(ref), horsies.AnyRunRef) == ref
+    assert shared_json_forms(horsies.AnyRunRef, subject='input') == []
+
+
+def test_a_run_ref_of_the_other_form_is_refused() -> None:
+    graph = decode_bytes(_enc(GraphRunRef[object, object](_SAMPLE_WID, 'order', 2)), DurableRunRef[int, str, Never])
+    assert isinstance(graph, Err) and graph.error == ValueRefused('DurableRunRef', 'the form of a DurableRunRef is DURABLE_FUNCTION')
+    durable = decode_bytes(_enc(DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2)), GraphRunRef[int, str])
+    assert isinstance(durable, Err) and durable.error == ValueRefused('GraphRunRef', 'the form of a GraphRunRef is GRAPH')
+
+
 def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empty_name() -> None:
     """A stored ref that names no task name, workflow name or workflow version is a refused read naming the missing
     member (`MemberMissing`): no empty fallback."""
@@ -353,13 +390,19 @@ def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empt
     cases: list[tuple[bytes, object, str, str]] = [
         (b'{"id": "%s"}' % task_id, TaskRunRef[int, str, Never], 'TaskRunRef', 'task_name'),
         (
-            b'{"id": "%s", "workflow_version": 2}' % workflow_id,
+            b'{"id": "%s", "workflow_name": "order", "workflow_version": 2}' % workflow_id,
+            DurableRunRef[int, str, Never],
+            'DurableRunRef',
+            'form',
+        ),
+        (
+            b'{"id": "%s", "form": "DURABLE_FUNCTION", "workflow_version": 2}' % workflow_id,
             DurableRunRef[int, str, Never],
             'DurableRunRef',
             'workflow_name',
         ),
         (
-            b'{"id": "%s", "workflow_name": "order"}' % workflow_id,
+            b'{"id": "%s", "form": "DURABLE_FUNCTION", "workflow_name": "order"}' % workflow_id,
             DurableRunRef[int, str, Never],
             'DurableRunRef',
             'workflow_version',
@@ -874,7 +917,7 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     role: str, raw_root: str, expected_root_type: type[object]
 ) -> None:
     """`ValueCodecBridgeAdapter` decodes every core `CodecRoot` text form and propagates erasure (`None`)."""
-    seen_roots: list[object] = []
+    seen_roots: list[horsies.CodecRoot] = []
 
     class _CapturingCodec:
         def encode(self, data: bytes, context: CodecContext) -> bytes:
@@ -892,10 +935,72 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     assert wire == b'}1:"a"{'
     assert adapter.decode(wire, ctx_dict) == b'{"a":1}'
     assert len(seen_roots) == 2
-    assert all(isinstance(r, expected_root_type) for r in seen_roots)
+    assert all(isinstance(root, expected_root_type) for root in seen_roots)
+    # A codec can store the text of the root as a key id, and the three clients share this text.
+    assert [root.to_text() for root in seen_roots] == [raw_root, raw_root]
 
     erasing = ValueCodecBridgeAdapter(_ErasingCodec())
     assert erasing.decode(b'{"a":1}', ctx_dict) is None
+
+
+class _BrokenCodec:
+    """Raises an exception whose text holds a part of the value, as a codec can."""
+
+    def encode(self, data: bytes, context: CodecContext) -> bytes:
+        _ = context
+        raise KeyError(data.decode())
+
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        _ = context
+        raise KeyError(data.decode())
+
+
+class _CodecOfText:
+    """Returns text, as a codec of an app with no type checker can."""
+
+    def encode(self, data: bytes, context: CodecContext) -> bytes:
+        _ = context
+        # SAFETY: the wrong type of the returned value is what the test needs.
+        return cast('bytes', data.decode())
+
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        _ = context
+        # SAFETY: the wrong type of the returned value is what the test needs.
+        return cast('bytes', data.decode())
+
+
+@pytest.mark.parametrize('operation', ['encode', 'decode'])
+@pytest.mark.parametrize(
+    ('codec', 'raised', 'last_line'),
+    [
+        pytest.param(_BrokenCodec(), KeyError, "KeyError: 'lost'", id='raises'),
+        pytest.param(_CodecOfText(), TypeError, 'and it returned str', id='returns_text'),
+    ],
+)
+def test_the_exception_of_a_codec_is_in_the_log_and_goes_on_to_the_bridge(
+    codec: ValueCodec, raised: type[Exception], last_line: str, operation: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter = ValueCodecBridgeAdapter(codec)
+    # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
+    context: dict[str, object] = {'role': 'INPUT', 'root': f'sc_{_SAMPLE_UUID}'}
+    call = adapter.encode if operation == 'encode' else adapter.decode
+    with pytest.raises(raised):
+        call(b'lost', context)
+    (record,) = caplog.records
+    assert (record.levelname, record.name) == ('ERROR', 'horsies.codec')
+    text = record.getMessage()
+    assert text.startswith(
+        f'the value codec, in its {operation} of the role INPUT for sc_{_SAMPLE_UUID}, raised {raised.__name__}\nTraceback'
+    )
+    assert text.endswith(last_line)
+
+
+@pytest.mark.parametrize('raw_root', [str(_SAMPLE_UUID), f'xx_{_SAMPLE_UUID}', ''], ids=['no_kind', 'unknown_kind', 'empty'])
+def test_a_codec_root_of_no_known_kind_is_a_defect(raw_root: str) -> None:
+    # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
+    context: dict[str, object] = {'role': 'INPUT', 'root': raw_root}
+    with pytest.raises(HorsiesDefect, match='names no run, no schedule and no held call'):
+        ValueCodecBridgeAdapter(_ErasingCodec()).decode(b'1', context)
 
 
 @pytest.mark.parametrize(

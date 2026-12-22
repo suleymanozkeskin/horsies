@@ -51,6 +51,7 @@ from horsies._reasons import (
     ReasonSubject,
     RunEndReason,
     SystemFailure,
+    ValueErased,
 )
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.codec_failures import (
@@ -94,7 +95,7 @@ from horsies._runs import (
 )
 
 if TYPE_CHECKING:
-    from horsies._app import CodecContext, ValueCodec
+    from horsies._app import CodecContext, CodecRoot, ValueCodec
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 """The subject of a run end that a wait or a body reads. `app.step` gives its own."""
@@ -570,6 +571,18 @@ def undeclared_member(value: object) -> str | None:
     return None
 
 
+def _workflow_run_ref_to_json(
+    ref: DurableRunRef[object, object, object] | GraphRunRef[object, object],
+) -> dict[str, str | int | None]:
+    """The stored JSON object of a workflow run ref. `form` tells a reader which of the two refs it is."""
+    return {
+        'id': ref.id.to_text(),
+        'form': ref._form.value,
+        'workflow_name': ref._workflow_name,
+        'workflow_version': ref._workflow_version,
+    }
+
+
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
@@ -580,16 +593,12 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         # SAFETY: `isinstance(value, TaskRunRef)` above; the type arguments only exist at run time and the code reads only `id` and `task_name`.
         ref = cast('TaskRunRef[object, object, object]', value)
         return Ok({'id': ref.id.to_text(), 'task_name': ref._task_name})
-    if isinstance(value, (DurableRunRef, GraphRunRef)):
-        # SAFETY: `isinstance(value, (DurableRunRef, GraphRunRef))` above; the type arguments only exist at run time and the code reads only `id`, `workflow_name` and `workflow_version`.
-        wf_ref = cast('DurableRunRef[object, object, object]', value)
-        return Ok(
-            {
-                'id': wf_ref.id.to_text(),
-                'workflow_name': wf_ref._workflow_name,
-                'workflow_version': wf_ref._workflow_version,
-            }
-        )
+    if isinstance(value, DurableRunRef):
+        # SAFETY: `isinstance(value, DurableRunRef)` above; the type arguments only exist at run time and the code reads no value of them.
+        return Ok(_workflow_run_ref_to_json(cast('DurableRunRef[object, object, object]', value)))
+    if isinstance(value, GraphRunRef):
+        # SAFETY: `isinstance(value, GraphRunRef)` above; the type arguments only exist at run time and the code reads no value of them.
+        return Ok(_workflow_run_ref_to_json(cast('GraphRunRef[object, object]', value)))
     if isinstance(value, (list, tuple)):
         # SAFETY: `isinstance(value, (list, tuple))` above; the elements go to `to_json_native`, which accepts any object.
         return _native_items(cast('Sequence[object]', value), depth=depth)
@@ -778,9 +787,31 @@ def decode_bytes(
     if isinstance(parsed, Err):
         return parsed
     try:
-        return decode_parsed(parsed.value, unwrapped, error_map=error_map)
+        decoded = decode_parsed(parsed.value, unwrapped, error_map=error_map)
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
+    if isinstance(decoded, Ok):
+        _keep_text_of_hook_input(decoded.value, raw)
+    return decoded
+
+
+# SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
+def _keep_text_of_hook_input(value: object, text: bytes) -> None:
+    """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
+    segment of a run carries it on (`stored_text_of_hook_input`)."""
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
+        value._stored_text = text
+
+
+# SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
+def stored_text_of_hook_input(value: object) -> bytes | None:
+    """The JSON text that the input of an end hook was read from, or `None` for a sample (`for_check`) and for a value of
+    another class. Pure."""
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
 
 
 # SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
@@ -2094,6 +2125,11 @@ def _decode_workflow_run_ref(
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
         return Err(ValueRefused(ref_type.__name__, f'the id of a {ref_type.__name__} is not the text form of a run id'))
+    if 'form' not in d:
+        return Err(MemberMissing(ref_type.__name__, 'form'))
+    form = ref_type._form.value
+    if d['form'] != form:
+        return Err(ValueRefused(ref_type.__name__, f'the form of a {ref_type.__name__} is {form}'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
     if 'workflow_name' not in d:
@@ -3330,6 +3366,37 @@ def extract_signal_reply_type(sig_cls: type[object]) -> object:
     return Never
 
 
+def _codec_root_of_text(text: str) -> CodecRoot:
+    """The root that `text`, which the core gives, names. A text of no known kind is a defect: a codec that takes its key by
+    the root would take the key of another tree."""
+    from horsies._app import HELD_CALL_ROOT_PREFIX, SCHEDULE_ROOT_PREFIX, CodecHeldCallRoot, CodecScheduleRoot
+
+    kind, separator, rest = text.partition('_')
+    match kind + separator:
+        case 'tr_':
+            run = TaskRunId.parse(text)
+        case 'wr_':
+            run = WorkflowRunId.parse(text)
+        case prefix if prefix == SCHEDULE_ROOT_PREFIX:
+            return CodecScheduleRoot(uuid.UUID(rest))
+        case prefix if prefix == HELD_CALL_ROOT_PREFIX:
+            return CodecHeldCallRoot(uuid.UUID(rest))
+        case _:
+            raise HorsiesDefect('ValueCodec', f'the codec root {text!r} of the core names no run, no schedule and no held call')
+    if isinstance(run, Err):
+        raise HorsiesDefect('ValueCodec', f'the codec root {text!r} of the core is no run id: {run.error}')
+    return run.value
+
+
+def log_codec_failure(operation: Literal['encode', 'decode'], context: CodecContext, error: Exception) -> None:
+    """Writes the exception of a codec to the log. The refusal that the caller gets names only its type, because its text can
+    hold a part of the value."""
+    from horsies.core.body_log import AppCode, log_raised
+
+    code = AppCode(f'the value codec, in its {operation} of the role {context.role.value} for {context.root.to_text()},')
+    log_raised(code, error, logger_name='horsies.codec')
+
+
 class ValueCodecBridgeAdapter:
     """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
 
@@ -3341,39 +3408,33 @@ class ValueCodecBridgeAdapter:
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; both are converted with `str` and parsed into closed types.
     def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
-        from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
+        from horsies._app import CodecContext, CodecRole
 
         role = CodecRole(str(raw_ctx['role']))
-        raw_root = str(raw_ctx['root'])
-        root: TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot
-        if raw_root.startswith('tr_'):
-            parsed_task = TaskRunId.parse(raw_root)
-            if not isinstance(parsed_task, Ok):
-                raise HorsiesDefect('codec.root', f'the core sent an invalid TaskRunId codec root {raw_root!r}')
-            root = parsed_task.value
-        elif raw_root.startswith('wr_'):
-            parsed_wf = WorkflowRunId.parse(raw_root)
-            if not isinstance(parsed_wf, Ok):
-                raise HorsiesDefect('codec.root', f'the core sent an invalid WorkflowRunId codec root {raw_root!r}')
-            root = parsed_wf.value
-        elif raw_root.startswith('sc_'):
-            root = CodecScheduleRoot(uuid.UUID(raw_root[3:]))
-        elif raw_root.startswith('hc_'):
-            root = CodecHeldCallRoot(uuid.UUID(raw_root[3:]))
-        else:
-            root_uuid = uuid.UUID(raw_root)
-            if role is CodecRole.STORED_SCHEDULE_INPUT:
-                root = CodecScheduleRoot(root_uuid)
-            else:
-                root = WorkflowRunId._from_uuid(root_uuid)
-        return CodecContext(role=role, root=root)
+        return CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
         ctx = self._build_context(raw_ctx)
-        return self._codec.encode(data, ctx)
+        try:
+            # SAFETY: a codec of an app with no type checker can return any value; the check below reads its class.
+            encoded = cast('object', self._codec.encode(data, ctx))
+            if not isinstance(encoded, bytes):
+                raise TypeError(f'ValueCodec.encode returns bytes, and it returned {type(encoded).__name__}')
+        except Exception as error:
+            log_codec_failure('encode', ctx, error)
+            raise
+        return encoded
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
-    def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | None:
+    def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | ValueErased | None:
         ctx = self._build_context(raw_ctx)
-        return self._codec.decode(data, ctx)
+        try:
+            # SAFETY: a codec of an app with no type checker can return any value; the check below reads its class.
+            decoded = cast('object', self._codec.decode(data, ctx))
+            if not isinstance(decoded, (bytes, types.NoneType, ValueErased)):
+                raise TypeError(f'ValueCodec.decode returns bytes or None, and it returned {type(decoded).__name__}')
+        except Exception as error:
+            log_codec_failure('decode', ctx, error)
+            raise
+        return decoded

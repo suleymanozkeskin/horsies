@@ -162,6 +162,7 @@ The exit code of `horsies worker`:
 | 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
 | 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
 | 64 | `USAGE_INVALID`. The command line is wrong. |
+| 70 | `WORKER_DEFECT`. A defect ended the worker. The same command may succeed later. |
 
 The exit code of `horsies check`:
 
@@ -173,6 +174,7 @@ The exit code of `horsies check`:
 | 3 | A transient error. The same command may succeed later. |
 | 5 | Importing the app raised. |
 | 64 | The command line is wrong. |
+| 70 | An exception stopped the check. |
 
 See [CLI Reference](/horsies/cli/) for the output of each exit code.
 
@@ -189,6 +191,8 @@ Send `SIGTERM` or `SIGINT` to the process. The worker drains and exits with the 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00
 ```
+
+A program can also cancel `await app.serve()`, for example with `asyncio.timeout` or when another task of its task group fails. The worker then drains as after `SIGTERM`. The cancel is raised only after the worker stopped, so no running attempt is cut by the end of the program. The wait for the running work ends after `shutdown_wait_limit`. A second cancel does not end the drain.
 
 ## Next Steps
 

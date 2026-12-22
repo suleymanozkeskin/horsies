@@ -41,6 +41,10 @@ The Python client writes these JSON forms:
 | `list`, `tuple` | A JSON array |
 | `set`, `frozenset` | A JSON array. The items are in the order of their JSON texts, so equal sets have one text in every process |
 | A dataclass, a `TypedDict`, a pydantic model | A JSON object of its fields. Each field has the form of its declared type in this table |
+| `TaskRunRef` | `{"id": "tr_...", "task_name": "charge_card"}` |
+| `DurableRunRef`, `GraphRunRef` | `{"id": "wr_...", "form": "DURABLE_FUNCTION", "workflow_name": "order", "workflow_version": 1}`. The `form` of a graph run is `"GRAPH"` |
+
+A run ref that was made from an id alone (`of_id`) has `null` for the name and the version. The three refs have three JSON forms, so an input can have a field of the type `AnyWorkflowRunRef` or `AnyRunRef`, which takes a ref of any run.
 
 TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
 

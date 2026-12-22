@@ -158,6 +158,7 @@ use HostCoreState
 use HostCoreStop
 use HostCoreWatch
 use HostLoop
+use HostLoopProgram
 use HostStopState
 use HostWork
 use HostWorkRefused

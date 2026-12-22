@@ -152,7 +152,7 @@ class _RefusingCodec:
     [
         (b'\x07[1]', "a stored value has the codec header b'\\\\x07'"),
         (b'', "a stored value has the codec header b''"),
-        (b'\x01[1]', 'the value codec raised ValueError: the key is not here'),
+        (b'\x01[1]', 'the value codec raised ValueError'),
     ],
     ids=['unknown_header', 'no_bytes', 'codec_raises'],
 )
@@ -227,7 +227,11 @@ def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_t
     durable = cast('dict[str, list[dict[str, Callable[..., Coroutine[None, None, BridgeDict]]]]]', code['workflows'])['durable']
     by_caller = {'kind': 'SENT_BY_CALLER'}
     context = SimpleNamespace(
-        origin=by_caller, root_origin=by_caller, input_bytes=json.dumps(how).encode(), dispatch_wire_async=no_core
+        workflow_run_id=str(RUN),
+        origin=by_caller,
+        root_origin=by_caller,
+        input_bytes=json.dumps(how).encode(),
+        dispatch_wire_async=no_core,
     )
     end = asyncio.run(durable[0]['body'](context))
     assert end['error_type'] == 'ConnectionError', end

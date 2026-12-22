@@ -59,6 +59,7 @@ the live check is the same as `app.ops().check_live().await`.
 | `check --live`: transient fault stopped the live check | 3 |
 | `check --live`: deployment refused the live check | 2 |
 | Wrong command line | 64 |
+| `check`: a panic stopped the check (`CHECK_CRASHED: <cause>` on stderr) | 70 |
 
 When `Client::create` refuses the definitions or the config, `create_and_run` prints each problem on standard error:
 `check` exits 2, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
