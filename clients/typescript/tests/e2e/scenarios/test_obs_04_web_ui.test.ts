@@ -6,7 +6,6 @@ import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
 import {
-  makeWorkflowRunIdFromWire,
   taskRunIdToUuid,
   workflowRunIdToUuid,
 } from "../../../horsies/src/engine/ids.ts";
@@ -369,7 +368,15 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       assert.equal(childRunJson["workflow_name"], "obs04_child", JSON.stringify(childRunJson));
       // guarantee: E03p
       assert.equal(childRunJson["workflow_run_id"], childId, JSON.stringify(childRunJson));
-      const childRef = prog.child.ref(makeWorkflowRunIdFromWire(childId));
+      const parsedChild = H.WorkflowRunId.parse(childId);
+
+      assert.equal(parsedChild.kind, "OK", JSON.stringify(parsedChild));
+
+      if (parsedChild.kind !== "OK") {
+        return;
+      }
+
+      const childRef = prog.child.ref(parsedChild.value);
       const childState = await app.state(childRef);
 
       assert.equal(childState.kind, "FOUND", JSON.stringify(childState));
@@ -481,7 +488,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
         .map((item) => jsonObject(item, "workflow entry")["workflow_run_id"]);
 
       // guarantee: O17
-      assert.ok(listedFlowIds.includes(runUuid), JSON.stringify(listedFlowIds));
+      assert.ok(listedFlowIds.includes(run.id.toText()), JSON.stringify(listedFlowIds));
 
       const badStarted = await harness.whenRangeOpen(() => app.start(prog.bad, { label: "obs04-bad" }));
 
@@ -492,12 +499,12 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       }
 
       const badRun = badStarted.run;
-      const badUuid = workflowRunIdToUuid(badRun.id);
+      const badId = badRun.id.toText();
 
       const quarantinedDetail = async (): Promise<JsonObject | undefined> => {
         const page = await getJson(web, "/api/quarantines");
         const entries = jsonList(page["entries"], "quarantine entries").map((item) => jsonObject(item, "quarantine entry"));
-        const found = entries.find((entry) => entry["workflow_run_id"] === badUuid);
+        const found = entries.find((entry) => entry["workflow_run_id"] === badId);
 
         return found;
       };
@@ -533,7 +540,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
         .map((item) => jsonObject(item, "quarantine entry")["workflow_run_id"]);
 
       // guarantee: O17
-      assert.ok(!afterIds.includes(badUuid), JSON.stringify(afterIds));
+      assert.ok(!afterIds.includes(badId), JSON.stringify(afterIds));
     });
   });
 }, 240_000);
