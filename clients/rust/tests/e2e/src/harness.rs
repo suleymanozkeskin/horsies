@@ -501,6 +501,7 @@ static FOLDER_COUNT: AtomicU32 = AtomicU32::new(0);
 pub struct Scenario {
     pub url: String,
     pub workers: Workers,
+    label: String,
     log_folder: PathBuf,
     // The database drops after the workers (field order): a worker never outlives its database.
     _database: ScratchDatabase,
@@ -549,6 +550,7 @@ impl Scenario {
         Ok(Scenario {
             url,
             workers,
+            label: label.to_owned(),
             log_folder,
             _database: database,
             _serial: serial,
@@ -563,6 +565,8 @@ impl Scenario {
             Err(error) => vec![error.to_string()],
         };
         if problems.is_empty() {
+            crate::history_capture::capture_if_requested(&self.url, &self.label)
+                .map_err(|error| ScenarioProblems(vec![error]))?;
             let _removed = std::fs::remove_dir_all(&self.log_folder);
             Ok(())
         } else {
