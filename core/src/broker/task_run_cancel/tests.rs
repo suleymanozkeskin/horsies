@@ -8,6 +8,7 @@ use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::AttemptFence;
+use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::cancel_router::CANCEL_CHANNEL;
@@ -625,5 +626,69 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
             "round {round}: {claimed_ids:?}"
         );
         assert_cancelled_without_begin(&fx, task_id, round).await;
+    }
+}
+
+/// The breach that refuses a cancel of `task_run_id`.
+async fn refused_cancel(fx: &TaskSendFixture, task_run_id: Uuid) -> String {
+    let cancel = cancel(fx, task_run_id, OPERATOR, STOP);
+    match cancel_task_run(&fx.core, StatementLog::Off, &cancel, None).await {
+        Err(CancelTaskRunError::Broker(refused)) => breach_text(&refused),
+        other => panic!("task run {task_run_id}: expected a broken row, got {other:?}"),
+    }
+}
+
+/// A cancel reads the queue entry of its task run, or its end row when it has
+/// none: a broken one refuses the cancel with the task run.
+#[tokio::test]
+async fn a_broken_entry_or_end_refuses_the_cancel_with_the_task_run() {
+    let fx = fixture().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let ended = send_plain(&fx, "broken-end").await;
+    let _cancelled = run(&fx, &cancel(&fx, ended, OPERATOR, STOP)).await;
+    let queued = send_plain(&fx, "broken-origin").await;
+    let stopping = send_plain(&fx, "broken-stop").await;
+    let _generation = claim_entry(&fx, stopping, 3).await;
+    let _requested = run(&fx, &cancel(&fx, stopping, OPERATOR, STOP)).await;
+    let of_ends = [
+        "horsies_task_run_ends_outcome_known",
+        "horsies_task_run_ends_stop_ends_cancelled",
+    ];
+    lift_checks(&client, "horsies_task_run_ends", &of_ends).await;
+    let of_entries = [
+        "horsies_attempt_queue_state_known",
+        "horsies_attempt_queue_attempt_shape",
+        "horsies_attempt_queue_stop_by_state",
+    ];
+    lift_checks(&client, "horsies_attempt_queue", &of_entries).await;
+
+    let entry = |task_run: Uuid| format!("the queue entry of task run {task_run}");
+    for (task_run, change, refusal) in [
+        (
+            ended,
+            "UPDATE horsies.horsies_task_run_ends SET outcome = 9 WHERE task_run_id = $1",
+            format!("the end of task run {ended} has the outcome 9, outside its CHECK"),
+        ),
+        (
+            queued,
+            "UPDATE horsies.horsies_attempt_queue SET state = 99 WHERE task_run_id = $1",
+            format!("{} has the state 99, outside its CHECK", entry(queued)),
+        ),
+        (
+            queued,
+            "UPDATE horsies.horsies_attempt_queue SET origin = 99 WHERE task_run_id = $1",
+            format!("{} has the origin 99, outside its CHECK", entry(queued)),
+        ),
+        (
+            stopping,
+            "UPDATE horsies.horsies_attempt_queue SET stop_cause = NULL WHERE task_run_id = $1",
+            format!(
+                "{} has no stop cause or stop time, and its stop is requested",
+                entry(stopping)
+            ),
+        ),
+    ] {
+        change_one_row(&client, change, &[&task_run]).await;
+        assert_eq!(refused_cancel(&fx, task_run).await, refusal);
     }
 }

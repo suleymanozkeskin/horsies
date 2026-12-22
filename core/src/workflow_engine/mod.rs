@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod args_merge;
+#[cfg(test)]
+mod broken_row_tests;
 pub mod change_waiters;
 pub(crate) mod child_cascade;
 pub(crate) mod child_failure;

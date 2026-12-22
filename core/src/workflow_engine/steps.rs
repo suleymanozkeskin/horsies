@@ -96,6 +96,7 @@ use crate::workflow_engine::run_ending::{
     ending_command_policy, lock_run_state_in, EndingFacts, LockedRunState,
 };
 use crate::workflow_engine::signals::workflow_run_leaves_in;
+use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
@@ -770,22 +771,26 @@ struct RegistryLookup {
 
 impl RegistryLookup {
     /// The value name id of `name`, which step `step_seq` of graph run `run`
-    /// publishes its output as.
+    /// publishes its output as. Pure.
     ///
-    /// # Panics
-    ///
-    /// When the run's workflow does not declare `name`: the build refuses a
+    /// Errors: the run's workflow does not declare `name`. The build refuses a
     /// shape with such a node (`PUBLISHED_VALUE_NOT_DECLARED`), and no path
-    /// deletes a value name, so a built run never names one.
-    fn declared_value_name_id(&self, run: Uuid, step_seq: i32, name: &str) -> i32 {
-        match self.published_ids_by_name.get(name) {
-            Some(&value_name_id) => value_name_id,
-            None => panic!(
-                "graph run {run}: step {step_seq} publishes its output as {name:?}, which the \
-                 workflow does not declare; the build refuses such a shape and no path deletes \
-                 a value name"
-            ),
-        }
+    /// deletes a value name.
+    fn declared_value_name_id(
+        &self,
+        run: Uuid,
+        step_seq: i32,
+        name: &str,
+    ) -> Result<i32, ContractBreach> {
+        self.published_ids_by_name
+            .get(name)
+            .copied()
+            .ok_or_else(|| {
+                let value = format!(
+                    "the published value {name:?} of step {step_seq} of workflow run {run}"
+                );
+                ContractBreach::row_missing(value, "horsies_value_names")
+            })
     }
 
     fn resolve_child_version(
@@ -1825,11 +1830,17 @@ fn graph_build_refused_detail(problems: &[GraphValidationProblem]) -> Quarantine
 }
 
 /// The run deadline of a child version row of `LOAD_CHILD_WORKFLOW_VERSIONS`.
+/// Pure.
+///
+/// Errors: a column that does not decode; a kind and a length that do not fit
+/// ([`BrokerError::ReadContract`]).
 fn child_run_deadline(row: &crate::db::Row) -> Result<WorkflowRunDeadline, BrokerError> {
+    let version_id: i32 = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "workflow_version_id")?;
     let kind: i16 = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_kind")?;
     let micros: Option<i64> = column(row, &LOAD_CHILD_WORKFLOW_VERSIONS, "run_deadline_micros")?;
-    Ok(WorkflowRunDeadline::from_stored(kind, micros)
-        .unwrap_or_else(|cause| panic!("child workflow version row: {cause}, outside its CHECK")))
+    let deadline = WorkflowRunDeadline::from_stored(kind, micros)
+        .map_err(|cause| broken_run_deadline(version_id, cause))?;
+    Ok(deadline)
 }
 
 /// The deadline of a new child's first wake-up entry: the resolved run deadline
@@ -3792,7 +3803,7 @@ async fn try_match_graph_signal_in(
 
     if let Some(node) = shape.node(step_seq) {
         if let Some(pub_name) = node.kind.publish_as() {
-            let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name);
+            let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name)?;
             upsert_published_value_in(
                 tx,
                 log,
@@ -4065,7 +4076,7 @@ async fn try_consume_buffered_signal_in(
     );
 
     if let Some(pub_name) = sig_spec.publish_as.as_deref() {
-        let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name);
+        let val_id = reg.declared_value_name_id(workflow_run_id, step_seq, pub_name)?;
         upsert_published_value_in(
             tx,
             log,

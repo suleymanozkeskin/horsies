@@ -472,7 +472,7 @@ fn version_row(row: &tokio_postgres::Row) -> Result<VersionRow, StartWorkflowErr
 
 /// The breach of a workflow version whose stored run deadline does not decode,
 /// for `cause`. Pure.
-pub(super) fn broken_run_deadline(
+pub(crate) fn broken_run_deadline(
     workflow_version_id: i32,
     cause: StoredDeadlineError,
 ) -> ContractBreach {

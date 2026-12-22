@@ -1,6 +1,7 @@
 //! Live PostgreSQL test of the work that the replay of a version move starts:
 //! the next attempt of an open step belongs to the version that the run has
-//! after the replay, so it starts only when the move is final.
+//! after the replay, so it starts only when the move is final. A version that
+//! has no row refuses the move.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,10 +17,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{roll_back, StatementLog};
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::db::{CheckoutClass, IsolationLevel};
+use crate::test_support::broken_rows::breach_text;
 use crate::workflow_engine::durable::tests::flaky_retry_options;
 use crate::workflow_engine::durable::{
     DurableBodyResult, DurableContext, DurableTurnOutcome, InlineStepBodyError, InlineStepConfig,
@@ -144,6 +147,36 @@ async fn a_refused_move_runs_no_next_attempt_of_an_open_step() {
         attempts.load(Ordering::SeqCst),
         1,
         "the refused version ran an attempt"
+    );
+    h.teardown().await;
+}
+
+/// The row of a run names the version that it moved to, and no path deletes a
+/// version: one with no row is refused with its id.
+#[tokio::test]
+async fn a_version_with_no_row_refuses_the_move_with_its_id() {
+    let h = fixture().await;
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = h
+        .pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .expect("checkout");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+
+    let read = super::read_version_meta_in(&mut tx, StatementLog::Off, i32::MAX, deadline).await;
+
+    roll_back(tx, deadline).await.expect("roll back");
+    let refused = read.expect_err("no version has the id");
+    assert_eq!(
+        breach_text(&refused),
+        format!(
+            "workflow version {}, which a run moved to, has no row in horsies_workflow_versions",
+            i32::MAX
+        )
     );
     h.teardown().await;
 }

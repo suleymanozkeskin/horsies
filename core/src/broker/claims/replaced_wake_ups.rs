@@ -16,8 +16,8 @@
 //! - Outcome: per run whose row it read, its [`ReplacedWakeUp`], or the breach
 //!   of its records: one broken record is a fact about its own run only.
 //! - Effects: reads only (one retention class read, one statement per pair
-//!   of leaves, two when a run of the pair would need a fresh process or has a
-//!   broken record); it takes no lock and writes nothing.
+//!   of leaves, two when a run of the pair would need a fresh process); it
+//!   takes no lock and writes nothing.
 
 #![deny(
     clippy::too_many_lines,
@@ -200,9 +200,22 @@ pub struct ReplacedWakeUpRead {
     /// no run and answers so.
     pub found: HashMap<Uuid, ReplacedWakeUp>,
     /// The runs whose stored wake-up records break their contract, each with
-    /// its breach: whether the next wake-up needs a fresh process is not known.
-    /// A run that is about to end is in `found`: it needs none.
+    /// its breach. A run that is about to end is in `found` instead.
     pub broken: HashMap<Uuid, ContractBreach>,
+}
+
+impl ReplacedWakeUpRead {
+    /// Whether the next wake-up of `workflow_run_id` runs alone in a fresh
+    /// isolated child: its replaced wake-ups ask for it, or a broken record
+    /// hides whether they do. The rule then fails closed, as at the bound of the
+    /// walk: it costs one boot of a child, and the run goes on. Pure.
+    pub fn needs_fresh_process_confirmation(&self, workflow_run_id: Uuid) -> bool {
+        self.broken.contains_key(&workflow_run_id)
+            || self
+                .found
+                .get(&workflow_run_id)
+                .is_some_and(|replaced| replaced.needs_fresh_process_confirmation())
+    }
 }
 
 /// The two leaves that the probe of one retention class and period names.
@@ -217,9 +230,9 @@ struct ProbeLeaf {
 /// begun wake-ups: one statement per pair of leaves (the workflow runs leaf
 /// by `id = ANY`, the wake-up records leaf by a backward range of its
 /// primary key, at most [`FRESH_RULE_PROBE_DEPTH`] records, once per run,
-/// with no sort), and one more for the runs that would need a fresh process
-/// or have a broken record: which of them are about to end. Reads only; takes
-/// no lock. A broken record is in [`ReplacedWakeUpRead::broken`], not an error.
+/// with no sort), and one more for the runs that would need a fresh process:
+/// which of them are about to end. Reads only; takes no lock. A broken record is
+/// in [`ReplacedWakeUpRead::broken`], not an error.
 ///
 /// Errors: the checkout, the retention class read or a probe statement
 /// failed ([`BrokerError`]); nothing was written. A retention class that is
@@ -335,10 +348,10 @@ async fn probe_leaf(
     note_ending_runs(conn, log, leaf, runs, deadline, read).await
 }
 
-/// Notes as [`ReplacedWakeUp::RunIsEnding`] each run of `runs` in `leaf` that is
-/// about to end and that `read` gives a fresh process or a broken record: such
-/// a run runs no code, so a cancel ends it whatever its records say. Sends no
-/// statement when `read` has no such run, as for nearly every claim.
+/// Notes as [`ReplacedWakeUp::RunIsEnding`] each run of `runs` in `leaf` that
+/// `read` gives a fresh process and that is about to end: it runs none of its
+/// code, whatever its records say. Sends no statement when `read` gives none of
+/// them a fresh process, as for nearly every claim.
 async fn note_ending_runs(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -347,18 +360,12 @@ async fn note_ending_runs(
     deadline: WorkDeadline,
     read: &mut ReplacedWakeUpRead,
 ) -> Result<(), BrokerError> {
-    let not_begun_as_usual: Vec<Uuid> = runs
+    let given_a_fresh_process: Vec<Uuid> = runs
         .iter()
         .copied()
-        .filter(|run| {
-            read.broken.contains_key(run)
-                || read
-                    .found
-                    .get(run)
-                    .is_some_and(|replaced| replaced.needs_fresh_process_confirmation())
-        })
+        .filter(|run| read.needs_fresh_process_confirmation(*run))
         .collect();
-    if not_begun_as_usual.is_empty() {
+    if given_a_fresh_process.is_empty() {
         return Ok(());
     }
     let sql = format!(
@@ -374,7 +381,7 @@ async fn note_ending_runs(
         ENDING_RUNS_STATEMENT,
         &sql,
         &[ParameterType::UuidArray, ParameterType::Int2],
-        &[&not_begun_as_usual, &leaf.retention_class_id],
+        &[&given_a_fresh_process, &leaf.retention_class_id],
         deadline,
     )
     .await;
@@ -410,9 +417,10 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::catalog::EndingTaskPolicy;
+    use crate::test_support::broken_rows::{change_one_row, lift_checks};
     use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
     use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
@@ -497,7 +505,7 @@ mod tests {
     }
 
     /// A run whose last begun wake-up was lost in a reused child process.
-    async fn run_lost_in_a_reused_child(h: &GraphTestHarness) -> Uuid {
+    pub(crate) async fn run_lost_in_a_reused_child(h: &GraphTestHarness) -> Uuid {
         let run = h.start_graph("wf.main", 1, b"{}").await;
         let begun = h.begin_next_wake_up_of("wf.main").await;
         assert_eq!(begun.workflow_run_id, run);
@@ -522,16 +530,46 @@ mod tests {
         run
     }
 
+    /// Gives the one wake-up record of `run` a seat end that no build writes.
+    pub(crate) async fn break_the_wake_up_record(h: &GraphTestHarness, run: Uuid) {
+        let client = h.db.client();
+        lift_checks(
+            client,
+            "horsies_workflow_run_wake_ups",
+            &[
+                "horsies_workflow_run_wake_ups_how_known",
+                "horsies_workflow_run_wake_ups_exit_by_seat_end",
+            ],
+        )
+        .await;
+        change_one_row(
+            client,
+            "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 99 \
+             WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await;
+    }
+
+    /// The probe of the claimed runs `runs`.
+    async fn probe_of_runs(h: &GraphTestHarness, runs: &[Uuid]) -> ReplacedWakeUpRead {
+        let keys: Vec<ReplacedWakeUpKey> = runs
+            .iter()
+            .map(|run| ReplacedWakeUpKey {
+                workflow_run_id: *run,
+                retention_class_id: h.workflow_class_id,
+            })
+            .collect();
+        read_replaced_wake_ups(&h.pool, StatementLog::Off, &keys)
+            .await
+            .expect("the probe")
+    }
+
     /// Whether the next claim of `run` waits for a fresh isolated child.
     async fn waits_for_a_fresh_child(h: &GraphTestHarness, run: Uuid) -> bool {
-        let key = ReplacedWakeUpKey {
-            workflow_run_id: run,
-            retention_class_id: h.workflow_class_id,
-        };
-        let read = read_replaced_wake_ups(&h.pool, StatementLog::Off, &[key])
+        probe_of_runs(h, &[run])
             .await
-            .expect("the probe");
-        read.found[&run].needs_fresh_process_confirmation()
+            .needs_fresh_process_confirmation(run)
     }
 
     /// Puts the command `command` into the inbox of `run`, as a cascade of its
@@ -574,6 +612,44 @@ mod tests {
             !waits_for_a_fresh_child(&h, run).await,
             "an ending runs no code of the run"
         );
+        h.teardown().await;
+    }
+
+    /// A broken record is the breach of its run alone, and it does not say whether
+    /// the run needs a fresh process: the rule fails closed. A cancelled run needs
+    /// none, whatever its records say.
+    #[tokio::test]
+    async fn a_broken_record_gives_its_run_alone_a_fresh_process_until_the_run_is_cancelled() {
+        let h = GraphTestHarness::default_harness().await;
+        let broken = run_lost_in_a_reused_child(&h).await;
+        break_the_wake_up_record(&h, broken).await;
+        let good = h.start_graph("wf.child", 1, b"{}").await;
+
+        let read = probe_of_runs(&h, &[broken, good]).await;
+
+        assert_eq!(
+            read.found,
+            HashMap::from([(good, ReplacedWakeUp::FirstWakeUp)])
+        );
+        let breach = read.broken[&broken].to_string();
+        assert!(
+            breach.ends_with(&format!(
+                " of workflow run {broken} has the seat end 99, outside its CHECK"
+            )),
+            "{breach}"
+        );
+        assert!(read.needs_fresh_process_confirmation(broken));
+        assert!(!read.needs_fresh_process_confirmation(good));
+
+        let cancel = WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::IncludeRunning,
+        };
+        h.command_applies(broken, cancel).await;
+
+        assert!(!waits_for_a_fresh_child(&h, broken).await);
+        let ending = HashMap::from([(broken, ReplacedWakeUp::RunIsEnding)]);
+        let read = probe_of_runs(&h, &[broken]).await;
+        assert_eq!((read.found, read.broken), (ending, HashMap::new()));
         h.teardown().await;
     }
 

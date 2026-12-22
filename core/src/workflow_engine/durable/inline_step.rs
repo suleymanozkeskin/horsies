@@ -2356,11 +2356,7 @@ async fn end_lost_attempt(
 /// The wake-up record of generation `generation` of the run (`None`: no
 /// record, or no leaf of it).
 ///
-/// Errors: the read failed, or a column does not decode.
-///
-/// # Panics
-///
-/// As [`lost_wake_up_record`], for a record outside its CHECKs.
+/// Errors: the read failed; as [`lost_wake_up_record`].
 async fn read_lost_wake_up_record(
     tx: &mut Transaction<'_>,
     log: StatementLog,

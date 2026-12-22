@@ -84,6 +84,8 @@ use crate::workflow_engine::wake_up::{
 };
 
 #[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
 mod tests;
 
 /// Delay applied when releasing an attempt whose task body is absent, whose
@@ -1858,10 +1860,9 @@ pub struct WakeUpClaimPassOutcome {
 /// fresh-process confirmation (seat end 16 behind the worker losses, or the
 /// bound of the walk reached) is not begun here: it goes to
 /// `confirmations`, and begins only once its fresh isolated child is
-/// ready. An entry whose stored wake-up records break their contract is
-/// released with the release delay, and the entries claimed with it go on. Once
-/// the stop is requested, the pass begins no entry any more, and the entries
-/// claimed and not begun are in `unbegun`.
+/// ready. So is an entry whose stored wake-up records break their contract: the
+/// breach is logged. Once the stop is requested, the pass begins no entry any
+/// more, and the entries claimed and not begun are in `unbegun`.
 ///
 /// Errors: the claim, the probe, a release or a begin failed
 /// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
@@ -1950,10 +1951,9 @@ struct WakeUpBegins<'a> {
 impl WakeUpBegins<'_> {
     /// Begins the claimed `entry` into `outcome`: a fresh-process
     /// confirmation of a served version is kept not begun; an entry of a
-    /// version that this worker does not serve is released unhosted, and one
-    /// with broken wake-up records too ([`Self::release_broken`]); a begun one
-    /// is ready to dispatch; every other answer of the begin is counted as
-    /// reconciled without dispatch.
+    /// version that this worker does not serve is released unhosted; a
+    /// begun one is ready to dispatch; every other answer of the begin is
+    /// counted as reconciled without dispatch.
     ///
     /// Errors: a release or the begin failed ([`BrokerError`]).
     async fn begin_claimed(
@@ -1962,16 +1962,11 @@ impl WakeUpBegins<'_> {
         unserved_seen: &mut HashSet<i32>,
         outcome: &mut WakeUpClaimPassOutcome,
     ) -> Result<(), BrokerError> {
-        if let Some(breach) = self.replaced.broken.get(&entry.workflow_run_id) {
-            return self.release_broken(&entry, breach, outcome).await;
-        }
         let versions = self.registered_versions;
-        let confirmation = self
-            .replaced
-            .found
-            .get(&entry.workflow_run_id)
-            .is_some_and(|replaced| replaced.needs_fresh_process_confirmation());
+        let run = entry.workflow_run_id;
+        let confirmation = self.replaced.needs_fresh_process_confirmation(run);
         if confirmation && (versions.is_empty() || versions.contains(entry.workflow_version_id)) {
+            self.log_broken_records(&entry);
             outcome.confirmations.push(entry);
             return Ok(());
         }
@@ -2017,37 +2012,20 @@ impl WakeUpBegins<'_> {
         Ok(())
     }
 
-    /// Releases `entry`, whose stored wake-up records break their contract with
-    /// `breach`, so whether its code must run in a fresh process is not known.
-    /// It is due again after the release delay: a worker of a build that reads
-    /// the record can take it, and each claim logs the breach.
-    ///
-    /// Errors: the release failed ([`BrokerError`]).
-    async fn release_broken(
-        &self,
-        entry: &ClaimedWakeUp,
-        breach: &ContractBreach,
-        outcome: &mut WakeUpClaimPassOutcome,
-    ) -> Result<(), BrokerError> {
+    /// Logs the breach of the stored wake-up records of `entry`, when the probe
+    /// found one: the wake-up runs in a fresh process because they do not say
+    /// whether it needs one.
+    fn log_broken_records(&self, entry: &ClaimedWakeUp) {
+        let Some(breach) = self.replaced.broken.get(&entry.workflow_run_id) else {
+            return;
+        };
         tracing::error!(
             workflow_run_id = %entry.workflow_run_id,
             claim_generation = entry.claim_generation,
             cause = %breach,
-            "a claimed wake-up is not begun ({breach}); the worker releases its claim",
+            "a claimed run has a broken wake-up record ({breach}); its next wake-up runs alone in \
+             a fresh process",
         );
-        let _released = release_wake_up_unhosted(
-            self.pool,
-            self.log,
-            entry.workflow_run_id,
-            entry.retention_class_id,
-            self.worker_id,
-            entry.claim_generation,
-            Some(entry.claimed_at + UNHOSTED_OR_CODEC_RELEASE_DELAY),
-            None,
-        )
-        .await?;
-        outcome.reconciled_without_dispatch += 1;
-        Ok(())
     }
 
     /// Notes the answer `begin_res` of the begin of `entry` in `outcome`.

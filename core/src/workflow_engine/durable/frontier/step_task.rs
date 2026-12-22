@@ -183,11 +183,11 @@ impl DurableContext {
         match (queue_id, priority) {
             (Some(queue_id), Some(priority)) => Ok(StepQueue { queue_id, priority }),
             (None, _) => Err(not_registered()),
-            (Some(queue_id), None) => panic!(
-                "task {:?} has queue id {queue_id} and no queue priority: a task row and its \
-                 queue row come together",
-                req.task_name
-            ),
+            (Some(queue_id), None) => {
+                let queue = format!("the queue {queue_id} of the task {:?}", req.task_name);
+                let breach = ContractBreach::row_missing(queue, "horsies_queues");
+                Err(BrokerError::from(breach).into())
+            }
         }
     }
 

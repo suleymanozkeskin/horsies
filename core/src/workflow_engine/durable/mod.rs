@@ -21,6 +21,8 @@
 
 mod body_panic;
 #[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
 mod claim_fence_tests;
 #[cfg(test)]
 mod context_wire_not_known_tests;

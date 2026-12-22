@@ -18,10 +18,12 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::step_attempt_tests::turn_of;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, SeatEndCode};
+use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::wake_up::{
     record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
     WakeUpReleaseOutcome,
@@ -285,4 +287,61 @@ async fn a_retry_policy_names_a_failed_database_call_and_a_time_limit_each_by_it
         }
     }
     let _events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
+}
+
+/// The record of the wake-up that left the attempt has a seat end that no build
+/// writes, so the attempt has no cause: the next wake-up stops with the record.
+#[tokio::test]
+async fn an_attempt_left_by_a_wake_up_with_a_broken_record_stops_the_next_wake_up_with_the_record()
+{
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    leave_the_attempt(&fx, StepRetry::NoRetry, Cause::FailedDatabaseCall).await;
+    let client = fx.db.client();
+    let left_by: i64 = client
+        .query_one(
+            "SELECT wake_up_generation FROM horsies.horsies_workflow_run_wake_ups \
+             WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the wake-up that left the attempt has its record")
+        .get(0);
+    lift_checks(
+        client,
+        "horsies_workflow_run_wake_ups",
+        &["horsies_workflow_run_wake_ups_how_known"],
+    )
+    .await;
+    change_one_row(
+        client,
+        "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 99 \
+         WHERE workflow_run_id = $1",
+        &[&run],
+    )
+    .await;
+
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let next = turn_of(&fx, &begun, &options, |ctx| {
+        Box::pin(async move {
+            let config = InlineStepConfig::default();
+            let _outcome = ctx
+                .inline_step("work.inline", b"{}".to_vec(), config, &[], |_input| {
+                    std::future::ready(Ok(b"\"again\"".to_vec()))
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+
+    let refused = next.expect_err("the record of the wake-up is broken");
+    assert_eq!(
+        breach_text(&refused),
+        format!(
+            "the record of wake-up {left_by} of workflow run {run} has the seat end 99, outside \
+             its CHECK"
+        )
+    );
 }

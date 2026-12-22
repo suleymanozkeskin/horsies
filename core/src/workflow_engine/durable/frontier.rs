@@ -145,6 +145,7 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::step_events::{
     record_durable_step_change_in, record_step_changes_in, step_change_has_own_event,
     StepEventScope, StepStateChange,
@@ -2104,7 +2105,7 @@ impl DurableContext {
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_kind")?,
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_micros")?,
             )
-            .unwrap_or_else(|cause| panic!("child version {child_version_id}: {cause}"));
+            .map_err(|cause| BrokerError::from(broken_run_deadline(child_version_id, cause)))?;
             let priority = req.priority_override.unwrap_or(wake_up_priority);
 
             let child_run_id = mint_child_workflow_run_id(
@@ -6534,10 +6535,7 @@ pub(super) async fn load_durable_run_row_in(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
-    let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
-        panic!("durable run {workflow_run_id} has origin {origin_code}, outside its CHECK");
-    };
+    let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
     // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
     // neither, and its parent reads it with `load_child_run_row_in`.
@@ -6561,7 +6559,7 @@ pub(super) async fn load_durable_run_row_in(
         parent_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "parent_workflow_run_id")?,
         workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
         pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
-        state: get_col(row, LOAD_DURABLE_RUN_ROW, "state")?,
+        state,
         intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
         ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
         depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
@@ -6584,6 +6582,28 @@ pub(super) async fn load_durable_run_row_in(
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
+}
+
+/// The origin and the state code of the row of `workflow_run_id`: the state is
+/// one of [`WorkflowRunState`] for every reader of a [`DurableRunRow`]. Pure.
+///
+/// Errors: a column that does not decode; a code outside its CHECK
+/// ([`BrokerError::ReadContract`]).
+fn origin_and_state_of(
+    row: &tokio_postgres::Row,
+    workflow_run_id: Uuid,
+) -> Result<(WorkflowOrigin, i16), BrokerError> {
+    let outside = |column: &'static str, found: i16| {
+        ContractBreach::outside_its_set(format!("workflow run {workflow_run_id}"), column, found)
+    };
+    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
+    let origin =
+        WorkflowOrigin::from_db_code(origin_code).ok_or_else(|| outside("origin", origin_code))?;
+    let state: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "state")?;
+    match WorkflowRunState::from_db_code(state) {
+        Some(_known) => Ok((origin, state)),
+        None => Err(outside("state", state).into()),
+    }
 }
 
 /// The statement that reads a [`ChildRunRow`].
@@ -6917,6 +6937,9 @@ where
 /// run and a paused run apply it here; the run deadline and a window that was
 /// due at the begin of the wake-up are applied by `horsies_begin_wake_up`.
 /// Pure.
+///
+/// Panics (a defect): a code that is no run state. The load of the run row
+/// refuses it ([`origin_and_state_of`]).
 fn end_window_is_due(
     state: i16,
     end_window_ends_at: Option<DateTime<Utc>>,
@@ -6934,7 +6957,7 @@ fn end_window_is_due(
             | WorkflowRunState::Cancelled
             | WorkflowRunState::Expired,
         ) => false,
-        None => panic!("a durable run has the state {state}, outside its CHECK"),
+        None => panic!("the state {state} of a loaded durable run is no run state"),
     };
     applies && end_window_ends_at.is_some_and(|ends_at| ends_at <= db_now)
 }

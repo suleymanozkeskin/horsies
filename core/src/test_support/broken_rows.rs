@@ -1,13 +1,13 @@
 //! A stored row that breaks its contract, as a defect or a change by hand can
-//! leave it: a test lifts the CHECKs that keep the row whole, and changes it.
+//! leave it: a test lifts the constraints that keep the row whole, and changes it.
 
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
 use crate::broker::error::BrokerError;
 
-/// Lifts the constraints `checks` of `horsies.<table>`; a partitioned table
-/// lifts them from its partitions too.
+/// Lifts `checks`, CHECKs or foreign keys of `horsies.<table>`; a partitioned
+/// table lifts them from its partitions too.
 pub(crate) async fn lift_checks(client: &Client, table: &str, checks: &[&str]) {
     for check in checks {
         let lift = format!("ALTER TABLE horsies.{table} DROP CONSTRAINT {check}");

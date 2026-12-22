@@ -41,6 +41,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -286,6 +287,12 @@ impl From<RowDecodeError> for CancelTaskRunError {
     }
 }
 
+impl From<ContractBreach> for CancelTaskRunError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::ReadContract(breach))
+    }
+}
+
 /// What the cancel's transaction holds for its commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CancelWrites {
@@ -476,10 +483,15 @@ const fn issued_by_target(cancel: &TaskRunCancel) -> bool {
     }
 }
 
+/// The queue entry of `task_run_id` as the subject of a breach. Pure.
+fn entry_of(task_run_id: Uuid) -> String {
+    format!("the queue entry of task run {task_run_id}")
+}
+
 /// Reads the entry with no lock and decodes its origin.
 ///
-/// Panics (a defect: the entry breaks its CHECK): an unknown origin, or a step
-/// entry with no workflow run.
+/// Errors: a failed statement; an unknown origin, or a step entry with no
+/// workflow run ([`BrokerError::ReadContract`]).
 async fn peek_entry(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -493,17 +505,17 @@ async fn peek_entry(
     };
     let origin_code: i16 = column(row, &PEEK_CANCEL_LOCKS, "origin")?;
     let workflow_run_id: Option<Uuid> = column(row, &PEEK_CANCEL_LOCKS, "workflow_run_id")?;
-    let origin = TaskRunOrigin::from_db_code(origin_code).unwrap_or_else(|| {
-        panic!(
-            "task run {task_run_id}: entry origin {origin_code} is no task run origin, outside the entry's CHECK"
-        )
-    });
+    let origin = TaskRunOrigin::from_db_code(origin_code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(task_run_id), "origin", origin_code)
+    })?;
     match origin {
-        TaskRunOrigin::WorkflowStep => Ok(EntryPeek::StepOfWorkflowRun {
-            workflow_run_id: workflow_run_id.unwrap_or_else(|| {
-                panic!("task run {task_run_id}: a step entry has no workflow run, outside the entry's CHECK")
-            }),
-        }),
+        TaskRunOrigin::WorkflowStep => {
+            let workflow_run_id = workflow_run_id.ok_or_else(|| {
+                let fact = "workflow run, and its origin is a workflow step";
+                ContractBreach::fact_missing(entry_of(task_run_id), fact)
+            })?;
+            Ok(EntryPeek::StepOfWorkflowRun { workflow_run_id })
+        }
         TaskRunOrigin::Send
         | TaskRunOrigin::ScheduleFire
         | TaskRunOrigin::Rerun
@@ -569,7 +581,8 @@ async fn no_entry_answer(
 
 /// Acts on the locked entry by its state.
 ///
-/// Panics (a defect): a state code outside the entry's CHECK.
+/// Errors: a failed statement; a state code outside the entry's CHECK, or a
+/// stopping entry with no stop facts ([`BrokerError::ReadContract`]).
 async fn act_on_locked_entry(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -578,12 +591,9 @@ async fn act_on_locked_entry(
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     let state_code: i16 = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "state")?;
-    let state = AttemptQueueState::from_db_code(state_code).unwrap_or_else(|| {
-        panic!(
-            "task run {}: entry state {state_code} is outside the entry's CHECK",
-            cancel.task_run_id
-        )
-    });
+    let state = AttemptQueueState::from_db_code(state_code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(cancel.task_run_id), "state", state_code)
+    })?;
     match (state, cancel.scope) {
         (AttemptQueueState::Begun, CancelScope::StopIfRunning) => {
             request_stop_in(tx, log, cancel, deadline).await
@@ -614,22 +624,23 @@ async fn act_on_locked_entry(
     }
 }
 
-/// The stop facts of a stopping entry.
+/// The stop facts of a stopping entry. Pure.
 ///
-/// Panics (a defect: the entry breaks its CHECK): a stopping entry without its
-/// stop cause and time, or with an unknown cause.
+/// Errors: a column that does not decode; a stopping entry without its stop
+/// cause and time, or with an unknown cause ([`BrokerError::ReadContract`]).
 fn already_cancelling(
     task_run_id: Uuid,
     locked: &crate::db::Row,
-) -> Result<CancelTaskRunOutcome, RowDecodeError> {
+) -> Result<CancelTaskRunOutcome, BrokerError> {
     let code: Option<i16> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_cause")?;
     let at: Option<DateTime<Utc>> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_requested_at")?;
     let (Some(code), Some(stop_requested_at)) = (code, at) else {
-        panic!("task run {task_run_id}: a stopping entry has no stop cause or stop time, outside its CHECK")
+        let fact = "stop cause or stop time, and its stop is requested";
+        return Err(ContractBreach::fact_missing(entry_of(task_run_id), fact).into());
     };
-    let stop_cause = AttemptEndedBy::from_db_code(code).unwrap_or_else(|| {
-        panic!("task run {task_run_id}: stop cause {code} is no attempt end cause")
-    });
+    let stop_cause = AttemptEndedBy::from_db_code(code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(task_run_id), "stop cause", code)
+    })?;
     Ok(CancelTaskRunOutcome::AlreadyCancelling {
         stop_requested_at,
         stop_cause,
@@ -713,12 +724,12 @@ async fn end_cancelled_in(
         deadline,
     )
     .await?;
-    let Some((_, item_out)) = batch.results.pop() else {
-        panic!(
-            "task run {}: the end batch of one cancel answered no item",
-            cancel.task_run_id
+    let (_, item_out) = batch.results.pop().ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("the end of the cancelled task run {}", cancel.task_run_id),
+            "its batch answered no item",
         )
-    };
+    })?;
     match item_out {
         EndTaskRunItemOutcome::Applied { ended_at, .. } => {
             record_cancel_in(tx, log, cancel, StoredAnswer::Applied, ended_at, deadline).await?;
@@ -811,7 +822,8 @@ async fn record_cancel_in(
 
 /// The end of a task run with no entry: its end state, or its absence.
 ///
-/// Panics (a defect): an end outcome code outside the end's CHECK.
+/// Errors: a failed statement; an outcome code outside the CHECK of the end
+/// ([`BrokerError::ReadContract`]).
 async fn probe_ended_outcome(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -843,9 +855,10 @@ async fn probe_ended_outcome(
         return Ok(CancelTaskRunOutcome::TaskAbsent);
     };
     let outcome_code: i16 = column(row, statement, "outcome")?;
-    let outcome = RunEndKind::from_db_code(outcome_code).unwrap_or_else(|| {
-        panic!("task run {task_run_id}: end outcome {outcome_code} is outside the end's CHECK")
-    });
+    let outcome = RunEndKind::from_db_code(outcome_code).ok_or_else(|| {
+        let end = format!("the end of task run {task_run_id}");
+        ContractBreach::outside_its_set(end, "outcome", outcome_code)
+    })?;
     Ok(CancelTaskRunOutcome::AlreadyEnded {
         outcome,
         ended_at: column(row, statement, "ended_at")?,

@@ -1483,6 +1483,9 @@ fn recorded_end_request(
 }
 
 #[cfg(test)]
+mod broken_row_tests;
+
+#[cfg(test)]
 mod stored_refusal_tests {
     use super::*;
 

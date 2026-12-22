@@ -209,7 +209,7 @@ async fn publish_output_in(
     let value_name_id = ctx
         .start
         .reg
-        .declared_value_name_id(workflow_run_id, step_seq, name);
+        .declared_value_name_id(workflow_run_id, step_seq, name)?;
     upsert_published_value_in(
         tx,
         ctx.start.log,

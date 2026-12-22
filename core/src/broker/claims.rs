@@ -75,6 +75,8 @@ mod tests;
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
 pub use left::{LeftInRoutes, NextDue};
+#[cfg(test)]
+pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_a_reused_child};
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
@@ -1258,10 +1260,9 @@ async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<
 /// `horsies_task_runs`: the coverage pass creates and drops the task fact
 /// tables of one period together.
 ///
-/// # Panics
-///
-/// As [`ReplacedAttempt`] when the stored superseded attempt rows break
-/// their invariants (a defect).
+/// Errors: a failed statement; a row of one key, or its superseded attempt rows,
+/// that break their contract ([`BrokerError::ReadContract`]). One broken row
+/// refuses the read of every key of the call.
 pub(crate) async fn read_task_run_inputs(
     pool: &CorePool,
     log: StatementLog,

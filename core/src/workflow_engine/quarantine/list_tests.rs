@@ -9,6 +9,7 @@ use super::*;
 use crate::broker::ops::database_time::read_database_time;
 use crate::catalog::WorkflowEventKind;
 use crate::db::{CheckoutClass, IsolationLevel};
+use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -330,6 +331,69 @@ async fn step_rows(h: &GraphTestHarness, run: Uuid) -> i64 {
         .await
         .expect("step task runs")
         .get(0)
+}
+
+/// The breach that refuses the first page of the list.
+async fn refused_page(h: &GraphTestHarness) -> String {
+    let request = QuarantinedRunListRequest::first(2).expect("size");
+    let refused = list_quarantined_runs(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect_err("a broken quarantine");
+    breach_text(&refused)
+}
+
+/// The quarantine row and the run row are two copies of one quarantine: a run
+/// row that is not quarantined, or that holds another quarantine, refuses the
+/// page.
+#[tokio::test]
+async fn a_quarantine_that_its_run_row_does_not_hold_refuses_the_page() {
+    let h = GraphTestHarness::default_harness().await;
+    let (run, _) = quarantined_run(&h, "wf.main", QuarantineReason::RecordUnreadable).await;
+    let client = h.db.client();
+    let quarantine: i64 = client
+        .query_one(
+            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_run_quarantines \
+             WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the run has a current quarantine")
+        .get(0);
+    lift_checks(
+        client,
+        "horsies_workflow_runs",
+        &["horsies_workflow_runs_quarantine_by_state"],
+    )
+    .await;
+
+    change_one_row(
+        client,
+        "UPDATE horsies.horsies_workflow_runs SET state = 1 WHERE id = $1",
+        &[&run],
+    )
+    .await;
+    assert_eq!(
+        refused_page(&h).await,
+        format!(
+            "workflow run {run} breaks its contract: it is Active and has a current quarantine row"
+        )
+    );
+
+    let another = quarantine + 1;
+    change_one_row(
+        client,
+        "UPDATE horsies.horsies_workflow_runs SET quarantine_event_seq = $2 WHERE id = $1",
+        &[&run, &another],
+    )
+    .await;
+    assert_eq!(
+        refused_page(&h).await,
+        format!(
+            "quarantine {quarantine} of workflow run {run} breaks its contract: it is the current \
+             one, and the run row names Some({another})"
+        )
+    );
+    h.teardown().await;
 }
 
 #[tokio::test]

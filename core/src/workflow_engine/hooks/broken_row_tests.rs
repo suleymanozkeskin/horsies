@@ -101,12 +101,12 @@ async fn a_broken_hook_target_is_refused_with_its_id_and_a_broken_task_name_with
         deadline,
     )
     .await;
-    let Err(ResolveEndHooksError::Database(refused)) = declared else {
+    let Err(ResolveEndHooksError::Database(refused)) = &declared else {
         panic!("a broken task name names no hook target: {declared:?}");
     };
     let task_name_id = h.ids.task_names["t.hook"];
     assert_eq!(
-        breach_text(&refused),
+        breach_text(refused),
         format!("task name {task_name_id} has the kind 9, outside its CHECK")
     );
 
@@ -141,7 +141,7 @@ async fn a_broken_run_hook_list_is_refused_with_its_workflow_version() {
     let version = h.ids.workflow_versions[&("dur.with_hooks".to_owned(), 1)];
     change_one_row(
         h.db.client(),
-        "UPDATE horsies.horsies_workflow_versions SET hook_target_ids = '{0}' \
+        "UPDATE horsies.horsies_workflow_versions SET hook_target_ids = ARRAY[0] \
          WHERE workflow_version_id = $1",
         &[&version],
     )
@@ -207,7 +207,7 @@ async fn each_broken_row_of_a_run_end_refuses_the_input_of_its_hook_with_the_run
 
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET result_or_error = '{' WHERE id = $1",
+        "UPDATE horsies.horsies_workflow_runs SET result_or_error = '\\x7b' WHERE id = $1",
         &[&run],
     )
     .await;

@@ -40,7 +40,7 @@ use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::catalog::QuarantineReason;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::host::hosted_steps::CodeAccess;
@@ -265,12 +265,6 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
-    if WorkflowRunState::from_db_code(row.state).is_none() {
-        panic!(
-            "durable run {} has the state {}, outside its CHECK",
-            inputs.run.workflow_run_id, row.state
-        );
-    }
     DurableContext {
         pool: Arc::clone(inputs.pool),
         step_pool: super::StepPool::SameAsWakeUp,
