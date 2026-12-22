@@ -24,7 +24,7 @@ pub struct NodeValue<T> {
 
 impl<T> NodeValue<T> {
     /// A node value that holds the real value `value`: for the check input of a graph whose input has a node value, and
-    /// for a test that calls a body with such an input.
+    /// for a test that calls a body with such an input. In a builder, [`WorkNode::value`] stands for the output of a node.
     pub fn of(value: T) -> NodeValue<T> {
         let _ = value;
         unimplemented!("API design crate")
